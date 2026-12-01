@@ -1,0 +1,244 @@
+schema_version: 1
+spec_revision: "1.1"
+
+meta:
+  id: "golden_aws_workload_discovery"
+  title: "AWS Workload Discovery Architecture"
+  default_region: "us-east-1"
+  catalog_ref:
+    catalog_id: "aws-icons"
+    schema_version: 2
+    content_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  tags: ["aws", "workload-discovery", "golden"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+
+        - id: "web_ui"
+          kind: "component_group"
+          label: "Web UI component"
+          parent: "aws_cloud"
+
+        - id: "storage_mgmt"
+          kind: "component_group"
+          label: "Storage management component"
+          parent: "aws_cloud"
+
+        - id: "cost_comp"
+          kind: "component_group"
+          label: "Cost component"
+          parent: "aws_cloud"
+
+        - id: "vpc_main"
+          kind: "vpc"
+          label: "VPC"
+          parent: "aws_cloud"
+
+        - id: "priv_subnet"
+          kind: "private_subnet"
+          label: "Private subnet"
+          parent: "vpc_main"
+
+        - id: "data_comp"
+          kind: "component_group"
+          label: "Data component"
+          parent: "priv_subnet"
+
+        - id: "discovery_comp"
+          kind: "component_group"
+          label: "Discovery component"
+          parent: "priv_subnet"
+
+        - id: "image_deploy"
+          kind: "component_group"
+          label: "Image deployment component"
+          parent: "aws_cloud"
+
+      nodes:
+        # Outside AWS Cloud
+        - id: "users"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "resource:general-icons:users"
+            kind: "resource"
+            category: "general-icons"
+            slug: "users"
+            asset: "icons/resources/general-icons/users.svg"
+          label: "Users"
+          kind: "actor"
+
+        # Web UI component
+        - id: "cloudfront"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-cloudfront", kind: "service", category: "networking-content-delivery", slug: "amazon-cloudfront", asset: "icons/services/networking-content-delivery/amazon-cloudfront.svg" }
+          label: "Amazon CloudFront"
+          parent: "web_ui"
+        - id: "s3_web_ui"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3 bucket"
+          subtitle: "WebUIBucket"
+          parent: "web_ui"
+        - id: "waf"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:aws-waf", kind: "service", category: "security-identity", slug: "aws-waf", asset: "icons/services/security-identity/aws-waf.svg" }
+          label: "AWS WAF"
+          parent: "web_ui"
+        - id: "appsync"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:aws-appsync", kind: "service", category: "application-integration", slug: "aws-appsync", asset: "icons/services/application-integration/aws-appsync.svg" }
+          label: "AWS AppSync"
+          parent: "web_ui"
+        - id: "cognito"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:amazon-cognito", kind: "service", category: "security-identity", slug: "amazon-cognito", asset: "icons/services/security-identity/amazon-cognito.svg" }
+          label: "Amazon Cognito"
+          parent: "web_ui"
+        - id: "ddb_settings"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-dynamodb", kind: "service", category: "databases", slug: "amazon-dynamodb", asset: "icons/services/databases/amazon-dynamodb.svg" }
+          label: "Amazon DynamoDB"
+          subtitle: "Settings table"
+          parent: "web_ui"
+        - id: "lambda_settings"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Settings function"
+          parent: "web_ui"
+
+        # Storage management component
+        - id: "amplify"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:front-end-web-mobile:aws-amplify", kind: "service", category: "front-end-web-mobile", slug: "aws-amplify", asset: "icons/services/front-end-web-mobile/aws-amplify.svg" }
+          label: "AWS Amplify"
+          parent: "storage_mgmt"
+        - id: "s3_amplify"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3 bucket"
+          subtitle: "AmplifyStorageBucket"
+          parent: "storage_mgmt"
+
+        # Shared services inside AWS Cloud
+        - id: "aws_sdk"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:developer-tools:aws-tools-and-sdks", kind: "service", category: "developer-tools", slug: "aws-tools-and-sdks", asset: "icons/services/developer-tools/aws-tools-and-sdks.svg" }
+          label: "AWS SDK"
+          parent: "aws_cloud"
+        - id: "aws_config"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:aws-config", kind: "service", category: "management-tools", slug: "aws-config", asset: "icons/services/management-tools/aws-config.svg" }
+          label: "AWS Config"
+          parent: "aws_cloud"
+
+        # Cost component
+        - id: "lambda_cost"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Cost function"
+          parent: "cost_comp"
+        - id: "athena"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:amazon-athena", kind: "service", category: "analytics", slug: "amazon-athena", asset: "icons/services/analytics/amazon-athena.svg" }
+          label: "Amazon Athena"
+          parent: "cost_comp"
+        - id: "s3_cur"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3 bucket"
+          subtitle: "CURBucket"
+          parent: "cost_comp"
+        - id: "cur"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:cloud-financial-management:aws-cost-and-usage-report", kind: "service", category: "cloud-financial-management", slug: "aws-cost-and-usage-report", asset: "icons/services/cloud-financial-management/aws-cost-and-usage-report.svg" }
+          label: "AWS Cost & Usage Report (CUR)"
+          parent: "cost_comp"
+        - id: "s3_athena_results"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3 bucket"
+          subtitle: "AthenaResultsBucket"
+          parent: "cost_comp"
+
+        # Data component (inside VPC -> Private subnet)
+        - id: "lambda_gremlin"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Gremlin Resolver"
+          parent: "data_comp"
+        - id: "neptune"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-neptune", kind: "service", category: "databases", slug: "amazon-neptune", asset: "icons/services/databases/amazon-neptune.svg" }
+          label: "Amazon Neptune"
+          parent: "data_comp"
+        - id: "lambda_search"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Search Resolver"
+          parent: "data_comp"
+        - id: "opensearch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:amazon-opensearch-service", kind: "service", category: "analytics", slug: "amazon-opensearch-service", asset: "icons/services/analytics/amazon-opensearch-service.svg" }
+          label: "Amazon OpenSearch Service"
+          parent: "data_comp"
+
+        # Discovery component (inside VPC -> Private subnet)
+        - id: "fargate"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:aws-fargate", kind: "service", category: "containers", slug: "aws-fargate", asset: "icons/services/containers/aws-fargate.svg" }
+          label: "AWS Fargate"
+          parent: "discovery_comp"
+        - id: "ecs"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:amazon-elastic-container-service", kind: "service", category: "containers", slug: "amazon-elastic-container-service", asset: "icons/services/containers/amazon-elastic-container-service.svg" }
+          label: "Amazon Elastic Container Service"
+          parent: "discovery_comp"
+        - id: "ecr"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:amazon-elastic-container-registry", kind: "service", category: "containers", slug: "amazon-elastic-container-registry", asset: "icons/services/containers/amazon-elastic-container-registry.svg" }
+          label: "Amazon Elastic Container Registry"
+          parent: "discovery_comp"
+
+        # Image deployment component
+        - id: "s3_discovery"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3 bucket"
+          subtitle: "DiscoveryBucket"
+          parent: "image_deploy"
+        - id: "codebuild"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:developer-tools:aws-codebuild", kind: "service", category: "developer-tools", slug: "aws-codebuild", asset: "icons/services/developer-tools/aws-codebuild.svg" }
+          label: "AWS CodeBuild"
+          parent: "image_deploy"
+        - id: "container_image"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:containers:amazon-elastic-container-registry-image", kind: "resource", category: "containers", slug: "amazon-elastic-container-registry-image", asset: "icons/resources/containers/amazon-elastic-container-registry-image.svg" }
+          label: "Container image"
+          kind: "resource"
+          parent: "image_deploy"
+
+      edges:
+        # Web UI flow
+        - { id: "e01", from: "users", to: "cloudfront", relation: "traffic" }
+        - { id: "e02", from: "cloudfront", to: "s3_web_ui", relation: "traffic" }
+        - { id: "e03", from: "s3_web_ui", to: "cognito", relation: "auth" }
+        - { id: "e04", from: "s3_web_ui", to: "waf", relation: "traffic" }
+        - { id: "e05", from: "waf", to: "appsync", relation: "traffic" }
+        - { id: "e06", from: "appsync", to: "cognito", relation: "auth" }
+        - { id: "e07", from: "appsync", to: "lambda_settings", relation: "event_trigger" }
+        - { id: "e08", from: "lambda_settings", to: "ddb_settings", relation: "data_write" }
+
+        # Storage management flow (includes node -> container edge)
+        - { id: "e09", from: "s3_web_ui", to: "storage_mgmt", relation: "data_read" }
+        - { id: "e10", from: "amplify", to: "s3_amplify", direction: "bidirectional", relation: "data_write" }
+
+        # Cost flow
+        - { id: "e11", from: "appsync", to: "lambda_cost", relation: "event_trigger" }
+        - { id: "e12", from: "lambda_cost", to: "athena", relation: "data_read" }
+        - { id: "e13", from: "athena", to: "s3_cur", relation: "data_read" }
+        - { id: "e14", from: "cur", to: "s3_cur", relation: "data_write" }
+        - { id: "e15", from: "s3_athena_results", to: "lambda_cost", relation: "data_read" }
+
+        # Data component flow
+        - { id: "e16", from: "appsync", to: "lambda_gremlin", relation: "event_trigger" }
+        - { id: "e17", from: "lambda_gremlin", to: "neptune", direction: "bidirectional", relation: "data_write" }
+        - { id: "e18", from: "appsync", to: "lambda_search", relation: "event_trigger" }
+        - { id: "e19", from: "lambda_search", to: "opensearch", direction: "bidirectional", relation: "data_read" }
+
+        # Discovery & Image deployment flow
+        - { id: "e20", from: "fargate", to: "ecs", relation: "traffic" }
+        - { id: "e21", from: "ecs", to: "ecr", relation: "data_read" }
+        - { id: "e22", from: "fargate", to: "appsync", relation: "data_write" }
+        - { id: "e23", from: "fargate", to: "aws_sdk", relation: "data_read" }
+        - { id: "e24", from: "fargate", to: "aws_config", relation: "data_read" }
+        - { id: "e25", from: "s3_discovery", to: "codebuild", relation: "event_trigger" }
+        - { id: "e26", from: "codebuild", to: "container_image", relation: "deploy" }
+        - { id: "e27", from: "container_image", to: "ecr", relation: "deploy" }

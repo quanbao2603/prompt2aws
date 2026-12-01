@@ -1,0 +1,394 @@
+# Human-curated AWS semantic rules for prompt2aws (`p2a-catalog`).
+# Separated strictly from `catalog.generated.json`.
+# Every key in `services` MUST match an official `CatalogIconEntry.id`.
+schema_version: 1
+
+services:
+  # --- Global Services ---
+  "service:networking-content-delivery:amazon-cloudfront":
+    scope: global
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    forbidden_parent_kinds: ["vpc", "availability_zone", "public_subnet", "private_subnet", "security_group", "auto_scaling_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.cloudfront"
+    terraform_resource: "aws_cloudfront_distribution"
+
+  "service:networking-content-delivery:amazon-route-53":
+    scope: global
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    forbidden_parent_kinds: ["vpc", "availability_zone", "public_subnet", "private_subnet", "security_group", "auto_scaling_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.route_53"
+    terraform_resource: "aws_route53_zone"
+
+  "service:security-identity:aws-waf":
+    scope: global
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    forbidden_parent_kinds: ["vpc", "availability_zone", "public_subnet", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.waf"
+    terraform_resource: "aws_wafv2_web_acl"
+
+  "service:security-identity:aws-identity-and-access-management":
+    scope: global
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    forbidden_parent_kinds: ["vpc", "availability_zone", "public_subnet", "private_subnet", "security_group", "auto_scaling_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.identity_and_access_management"
+    terraform_resource: "aws_iam_role"
+
+  # --- Regional Storage & Data Services (strictly outside VPC subnets) ---
+  "service:storage:amazon-simple-storage-service":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    forbidden_parent_kinds: ["vpc", "availability_zone", "public_subnet", "private_subnet", "security_group", "auto_scaling_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.s3"
+    terraform_resource: "aws_s3_bucket"
+
+  "service:databases:amazon-dynamodb":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    forbidden_parent_kinds: ["vpc", "availability_zone", "public_subnet", "private_subnet", "security_group", "auto_scaling_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.dynamodb"
+    terraform_resource: "aws_dynamodb_table"
+
+  "service:application-integration:amazon-simple-queue-service":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    forbidden_parent_kinds: ["public_subnet", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.sqs"
+    terraform_resource: "aws_sqs_queue"
+
+  "service:application-integration:amazon-simple-notification-service":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    forbidden_parent_kinds: ["public_subnet", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.sns"
+    terraform_resource: "aws_sns_topic"
+
+  "service:application-integration:aws-appsync":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    forbidden_parent_kinds: ["public_subnet", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.appsync"
+    terraform_resource: "aws_appsync_graphql_api"
+
+  "service:application-integration:amazon-eventbridge":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    forbidden_parent_kinds: ["public_subnet", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.eventbridge"
+    terraform_resource: "aws_cloudwatch_event_bus"
+
+  "service:application-integration:aws-step-functions":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    forbidden_parent_kinds: ["public_subnet", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.step_functions"
+    terraform_resource: "aws_sfn_state_machine"
+
+  "service:security-identity:amazon-cognito":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    forbidden_parent_kinds: ["vpc", "public_subnet", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.cognito"
+    terraform_resource: "aws_cognito_user_pool"
+
+  "service:front-end-web-mobile:aws-amplify":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    forbidden_parent_kinds: ["vpc", "public_subnet", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.amplify"
+    terraform_resource: "aws_amplify_app"
+
+  "service:analytics:amazon-athena":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    forbidden_parent_kinds: ["public_subnet", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.athena"
+    terraform_resource: "aws_athena_workgroup"
+
+  "service:cloud-financial-management:aws-cost-and-usage-report":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    forbidden_parent_kinds: ["vpc", "public_subnet", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.cost_and_usage_report"
+    terraform_resource: "aws_cur_report_definition"
+
+  "service:management-tools:aws-config":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    forbidden_parent_kinds: ["public_subnet", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.config"
+    terraform_resource: "aws_config_configuration_recorder"
+
+  "service:management-tools:amazon-cloudwatch":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    contextual_parent_kinds: ["vpc", "private_subnet"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.cloudwatch"
+    terraform_resource: "aws_cloudwatch_log_group"
+
+  "service:developer-tools:aws-tools-and-sdks":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region", "vpc", "private_subnet", "public_subnet", "on_premises", "external_zone"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.tools_and_sdks"
+
+  "service:networking-content-delivery:amazon-api-gateway":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    contextual_parent_kinds: ["vpc", "private_subnet"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.api_gateway"
+    terraform_resource: "aws_api_gateway_rest_api"
+
+  "service:analytics:amazon-kinesis":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    contextual_parent_kinds: ["vpc", "private_subnet"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.kinesis"
+    terraform_resource: "aws_kinesis_stream"
+
+  "service:analytics:aws-glue":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    contextual_parent_kinds: ["vpc", "private_subnet"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.glue"
+    terraform_resource: "aws_glue_job"
+
+  # --- Regional Services Frequently Placed Contextually in Subnets (VPC Endpoint / Private Access) ---
+  "service:containers:amazon-elastic-container-registry":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    contextual_parent_kinds: ["vpc", "availability_zone", "private_subnet", "public_subnet"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.ecr"
+    terraform_resource: "aws_ecr_repository"
+
+  "service:developer-tools:aws-codebuild":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region", "vpc", "private_subnet"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.codebuild"
+    terraform_resource: "aws_codebuild_project"
+
+  "service:security-identity:aws-key-management-service":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    contextual_parent_kinds: ["vpc", "private_subnet"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.kms"
+    terraform_resource: "aws_kms_key"
+
+  "service:security-identity:aws-secrets-manager":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region"]
+    contextual_parent_kinds: ["vpc", "private_subnet"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.secrets_manager"
+    terraform_resource: "aws_secretsmanager_secret"
+
+  # --- Hybrid Services (valid both Regional and VPC/Subnet attached) ---
+  "service:compute:aws-lambda":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region", "vpc", "availability_zone", "public_subnet", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.lambda"
+    terraform_resource: "aws_lambda_function"
+
+  "service:containers:aws-fargate":
+    scope: subnet
+    allowed_parent_kinds: ["vpc", "availability_zone", "public_subnet", "private_subnet", "security_group", "auto_scaling_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.fargate"
+    terraform_resource: "aws_ecs_service"
+
+  "service:containers:amazon-elastic-container-service":
+    scope: vpc
+    allowed_parent_kinds: ["aws_cloud", "region", "vpc", "availability_zone", "public_subnet", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.ecs"
+    terraform_resource: "aws_ecs_cluster"
+
+  "service:containers:amazon-elastic-kubernetes-service":
+    scope: vpc
+    allowed_parent_kinds: ["vpc", "availability_zone", "public_subnet", "private_subnet"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.eks"
+    terraform_resource: "aws_eks_cluster"
+
+  "service:analytics:amazon-opensearch-service":
+    scope: vpc
+    allowed_parent_kinds: ["aws_cloud", "region", "vpc", "availability_zone", "private_subnet", "public_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.opensearch_service"
+    terraform_resource: "aws_opensearch_domain"
+
+  # --- VPC / Subnet-Bound Infrastructure Services ---
+  "service:compute:amazon-ec2":
+    scope: subnet
+    allowed_parent_kinds: ["vpc", "availability_zone", "public_subnet", "private_subnet", "security_group", "auto_scaling_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.ec2"
+    terraform_resource: "aws_instance"
+
+  "service:databases:amazon-rds":
+    scope: subnet
+    allowed_parent_kinds: ["vpc", "availability_zone", "private_subnet", "public_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.rds"
+    terraform_resource: "aws_db_instance"
+
+  "service:databases:amazon-aurora":
+    scope: subnet
+    allowed_parent_kinds: ["vpc", "availability_zone", "private_subnet", "public_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.aurora"
+    terraform_resource: "aws_rds_cluster"
+
+  "service:databases:amazon-neptune":
+    scope: subnet
+    allowed_parent_kinds: ["vpc", "availability_zone", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.neptune"
+    terraform_resource: "aws_neptune_cluster"
+
+  "service:databases:amazon-elasticache":
+    scope: subnet
+    allowed_parent_kinds: ["vpc", "availability_zone", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.elasticache"
+    terraform_resource: "aws_elasticache_cluster"
+
+  "service:analytics:amazon-redshift":
+    scope: subnet
+    allowed_parent_kinds: ["vpc", "availability_zone", "private_subnet", "public_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.redshift"
+    terraform_resource: "aws_redshift_cluster"
+
+  "service:storage:amazon-efs":
+    scope: vpc
+    allowed_parent_kinds: ["vpc", "availability_zone", "private_subnet", "public_subnet"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.efs"
+    terraform_resource: "aws_efs_file_system"
+
+  "service:networking-content-delivery:elastic-load-balancing":
+    scope: vpc
+    allowed_parent_kinds: ["vpc", "availability_zone", "public_subnet", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.elastic_load_balancing"
+    terraform_resource: "aws_lb"
+
+  "resource:networking-content-delivery:elastic-load-balancing-application-load-balancer":
+    scope: subnet
+    allowed_parent_kinds: ["vpc", "availability_zone", "public_subnet", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.application_load_balancer"
+    terraform_resource: "aws_lb"
+
+  "resource:networking-content-delivery:elastic-load-balancing-network-load-balancer":
+    scope: subnet
+    allowed_parent_kinds: ["vpc", "availability_zone", "public_subnet", "private_subnet", "security_group"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.network_load_balancer"
+    terraform_resource: "aws_lb"
+
+  "resource:networking-content-delivery:amazon-vpc-nat-gateway":
+    scope: subnet
+    allowed_parent_kinds: ["vpc", "availability_zone", "public_subnet"]
+    forbidden_parent_kinds: ["private_subnet"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.nat_gateway"
+    terraform_resource: "aws_nat_gateway"
+
+  "resource:networking-content-delivery:amazon-vpc-internet-gateway":
+    scope: vpc
+    allowed_parent_kinds: ["vpc", "aws_cloud", "region"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.internet_gateway"
+    terraform_resource: "aws_internet_gateway"
+
+  "resource:networking-content-delivery:amazon-vpc-endpoints":
+    scope: vpc
+    allowed_parent_kinds: ["vpc", "availability_zone", "private_subnet", "public_subnet"]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.endpoints"
+    terraform_resource: "aws_vpc_endpoint"
+
+  # --- Resources & External Actors ---
+  "resource:general-icons:users":
+    scope: external
+    allowed_parent_kinds: ["root", "external_zone", "on_premises"]
+    forbidden_parent_kinds: ["vpc", "private_subnet", "public_subnet"]
+    capabilities: { can_render: true, requires_approval: false }
+    drawio_shape: "mxgraph.aws4.users"
+
+  "resource:containers:amazon-elastic-container-registry-image":
+    scope: regional
+    allowed_parent_kinds: ["aws_cloud", "aws_account", "region", "vpc", "private_subnet", "public_subnet"]
+    capabilities: { can_render: true, requires_approval: false }
+    drawio_shape: "mxgraph.aws4.container_image"
+
+aliases:
+  s3: "service:storage:amazon-simple-storage-service"
+  lambda: "service:compute:aws-lambda"
+  ec2: "service:compute:amazon-ec2"
+  cloudfront: "service:networking-content-delivery:amazon-cloudfront"
+  route53: "service:networking-content-delivery:amazon-route-53"
+  waf: "service:security-identity:aws-waf"
+  iam: "service:security-identity:aws-identity-and-access-management"
+  cognito: "service:security-identity:amazon-cognito"
+  kms: "service:security-identity:aws-key-management-service"
+  secretsmanager: "service:security-identity:aws-secrets-manager"
+  appsync: "service:application-integration:aws-appsync"
+  sqs: "service:application-integration:amazon-simple-queue-service"
+  sns: "service:application-integration:amazon-simple-notification-service"
+  eventbridge: "service:application-integration:amazon-eventbridge"
+  stepfunctions: "service:application-integration:aws-step-functions"
+  dynamodb: "service:databases:amazon-dynamodb"
+  rds: "service:databases:amazon-rds"
+  aurora: "service:databases:amazon-aurora"
+  neptune: "service:databases:amazon-neptune"
+  elasticache: "service:databases:amazon-elasticache"
+  athena: "service:analytics:amazon-athena"
+  opensearch: "service:analytics:amazon-opensearch-service"
+  kinesis: "service:analytics:amazon-kinesis"
+  glue: "service:analytics:aws-glue"
+  redshift: "service:analytics:amazon-redshift"
+  fargate: "service:containers:aws-fargate"
+  ecs: "service:containers:amazon-elastic-container-service"
+  ecr: "service:containers:amazon-elastic-container-registry"
+  eks: "service:containers:amazon-elastic-kubernetes-service"
+  amplify: "service:front-end-web-mobile:aws-amplify"
+  codebuild: "service:developer-tools:aws-codebuild"
+  aws-sdk: "service:developer-tools:aws-tools-and-sdks"
+  config: "service:management-tools:aws-config"
+  cloudwatch: "service:management-tools:amazon-cloudwatch"
+  cur: "service:cloud-financial-management:aws-cost-and-usage-report"
+  apigateway: "service:networking-content-delivery:amazon-api-gateway"
+  alb: "resource:networking-content-delivery:elastic-load-balancing-application-load-balancer"
+  nlb: "resource:networking-content-delivery:elastic-load-balancing-network-load-balancer"
+  elb: "service:networking-content-delivery:elastic-load-balancing"
+  nat-gateway: "resource:networking-content-delivery:amazon-vpc-nat-gateway"
+  internet-gateway: "resource:networking-content-delivery:amazon-vpc-internet-gateway"
+  vpc-endpoint: "resource:networking-content-delivery:amazon-vpc-endpoints"
+  efs: "service:storage:amazon-efs"
+  users: "resource:general-icons:users"

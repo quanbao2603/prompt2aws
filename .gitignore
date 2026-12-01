@@ -1,0 +1,18 @@
+# Private documents
+document/
+
+# Agent configuration
+.agents/
+
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Local secrets, environment & runtime caches (never commit)
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite3
+*.db
+.prompt2aws/

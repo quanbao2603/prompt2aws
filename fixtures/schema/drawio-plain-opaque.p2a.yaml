@@ -1,0 +1,47 @@
+schema_version: 1
+spec_revision: "1.1"
+
+meta:
+  id: "fixture_drawio_plain_opaque"
+  title: "Draw.io Plain XML With Opaque Cell"
+
+pages:
+  - id: "page_main"
+    name: "Imported Draw.io"
+    direction: "LR"
+    profiles: ["aws"]
+
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+      nodes:
+        - id: "s3_bucket"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:storage:amazon-simple-storage-service"
+            kind: "service"
+            category: "storage"
+            slug: "amazon-simple-storage-service"
+            asset: "icons/services/storage/amazon-simple-storage-service.svg"
+          label: "Amazon S3"
+          parent: "aws_cloud"
+
+    projections:
+      drawio:
+        format: "drawio-mxfile"
+        source_version: "24.7.17"
+        projection_schema_version: 1
+        source_fingerprint: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        compression: "plain_xml"
+        fidelity: "opaque-preserved"
+        warnings:
+          - code: "OPAQUE_SHAPE_PRESERVED"
+            severity: "warning"
+            cell_id: "custom_banner_99"
+            message: "Custom banner shape could not be mapped to canonical topology and is preserved verbatim."
+        opaque_cells:
+          - cell_id: "custom_banner_99"
+            parent_cell_id: "1"
+            raw_xml: "<mxCell id=\"custom_banner_99\" value=\"Confidential Banner\" style=\"shape=callout;\" vertex=\"1\" parent=\"1\"><mxGeometry x=\"20\" y=\"20\" width=\"240\" height=\"48\" as=\"geometry\"/></mxCell>"

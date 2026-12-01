@@ -1,0 +1,39 @@
+schema_version: 1
+spec_revision: "1.1"
+
+meta:
+  id: "shorthand_serverless_api"
+  title: "Shorthand Serverless API"
+  default_region: "ap-southeast-1"
+
+direction: "LR"
+
+topology:
+  containers:
+    - id: "aws_cloud"
+      kind: "aws_cloud"
+      label: "AWS Cloud"
+  nodes:
+    - id: "apigw"
+      catalog_ref:
+        catalog_id: "aws-icons"
+        entry_id: "service:networking-content-delivery:amazon-api-gateway"
+        kind: "service"
+        category: "networking-content-delivery"
+        slug: "amazon-api-gateway"
+        asset: "icons/services/networking-content-delivery/amazon-api-gateway.svg"
+      label: "Amazon API Gateway"
+      parent: "aws_cloud"
+    - id: "fn_orders"
+      catalog_ref:
+        catalog_id: "aws-icons"
+        entry_id: "service:compute:aws-lambda"
+        kind: "service"
+        category: "compute"
+        slug: "aws-lambda"
+        asset: "icons/services/compute/aws-lambda.svg"
+      label: "AWS Lambda"
+      subtitle: "OrdersHandler"
+      parent: "aws_cloud"
+  edges:
+    - { id: "e_api_fn", from: "apigw", to: "fn_orders", relation: "event_trigger" }

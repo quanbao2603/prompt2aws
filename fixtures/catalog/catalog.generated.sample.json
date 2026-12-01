@@ -1,0 +1,75 @@
+{
+  "schema_version": 2,
+  "source": {
+    "page_url": "https://aws.amazon.com/architecture/icons/",
+    "archive_url": "https://d1.awsstatic.com/onedam/marketing-channels/website/public/shared/architecture-icon-release/Icon-package_07312026.sample.zip",
+    "archive_sha256": "sha256:d2d166c453526471749d520e0db022c459abef759d2946cf2dd1d1c992dc6526",
+    "release_date": "2026-07-31",
+    "retrieved_at": "2026-12-01T00:00:00Z"
+  },
+  "content_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "counts": {
+    "categories": 2,
+    "services": 2,
+    "resources": 2,
+    "groups": 1
+  },
+  "categories": [
+    {
+      "slug": "compute",
+      "name": "Compute"
+    },
+    {
+      "slug": "general-icons",
+      "name": "General Icons"
+    }
+  ],
+  "icons": [
+    {
+      "id": "service:compute:aws-lambda",
+      "kind": "service",
+      "name": "AWS Lambda",
+      "slug": "aws-lambda",
+      "category": "compute",
+      "asset": "icons/services/compute/aws-lambda.svg"
+    },
+    {
+      "id": "service:storage:amazon-simple-storage-service",
+      "kind": "service",
+      "name": "Amazon Simple Storage Service",
+      "slug": "amazon-simple-storage-service",
+      "category": "storage",
+      "aka": "S3",
+      "asset": "icons/services/storage/amazon-simple-storage-service.svg"
+    },
+    {
+      "id": "resource:compute:aws-lambda-function",
+      "kind": "resource",
+      "name": "Lambda Function",
+      "full_name": "AWS Lambda Function",
+      "slug": "aws-lambda-function",
+      "category": "compute",
+      "service_entry_id": "service:compute:aws-lambda",
+      "asset": "icons/resources/compute/aws-lambda-function.svg",
+      "asset_dark": "icons/resources/compute/aws-lambda-function_dark.svg"
+    },
+    {
+      "id": "resource:general-icons:container-image",
+      "kind": "resource",
+      "name": "Container image",
+      "full_name": "Container image",
+      "slug": "container-image",
+      "category": "general-icons",
+      "service_entry_id": null,
+      "asset": "icons/resources/general-icons/container-image.svg"
+    },
+    {
+      "id": "group:virtual-private-cloud-vpc",
+      "kind": "group",
+      "name": "Virtual private cloud (VPC)",
+      "slug": "virtual-private-cloud-vpc",
+      "asset": "icons/groups/virtual-private-cloud-vpc.svg",
+      "asset_dark": "icons/groups/virtual-private-cloud-vpc_dark.svg"
+    }
+  ]
+}

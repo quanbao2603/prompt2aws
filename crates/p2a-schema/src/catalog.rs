@@ -1,0 +1,131 @@
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::model::{AwsScope, CatalogEntryKind};
+
+/// Contract for `catalog.generated.json` (100% auto-generated from AWS icon archives).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GeneratedCatalog {
+    pub schema_version: u32,
+    pub source: CatalogSource,
+    pub content_hash: String,
+    pub counts: CatalogCounts,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<CatalogCategory>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub icons: Vec<CatalogIconEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CatalogSource {
+    pub page_url: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_url: Option<String>,
+
+    pub archive_sha256: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieved_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CatalogCounts {
+    pub categories: usize,
+    pub services: usize,
+    pub resources: usize,
+    pub groups: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CatalogCategory {
+    pub slug: String,
+    pub name: String,
+}
+
+/// Canonical icon entry in `catalog.generated.json`.
+/// `service_entry_id` is nullable so unmapped resources are preserved and still renderable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CatalogIconEntry {
+    pub id: String,
+    pub kind: CatalogEntryKind,
+    pub name: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_name: Option<String>,
+
+    pub slug: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_entry_id: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aka: Option<String>,
+
+    pub asset: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_dark: Option<String>,
+}
+
+/// Contract for `rules.curated.yaml` (human-curated AWS semantic rules separated from generated catalog).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CuratedRulesDocument {
+    pub schema_version: u32,
+
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub services: BTreeMap<String, CuratedServiceRule>,
+
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aliases: BTreeMap<String, String>,
+}
+
+/// Capability matrix per AWS service (per AGENTS.md §8 & schema-dsl-spec.md §9.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct CapabilityMatrix {
+    pub can_discover: bool,
+    pub can_render: bool,
+    pub can_deploy: bool,
+    pub can_destroy: bool,
+    pub can_read_logs: bool,
+    pub can_price: bool,
+    pub supports_local: bool,
+    pub requires_approval: bool,
+}
+
+/// Human-curated rule attached to a catalog `entry_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CuratedServiceRule {
+    pub scope: AwsScope,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_parent_kinds: Vec<String>,
+
+    /// Parent container kinds allowed contextually with a warning (e.g., ECR inside private subnet via VPC Endpoint).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contextual_parent_kinds: Vec<String>,
+
+    /// Parent container kinds explicitly forbidden (blocking error).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forbidden_parent_kinds: Vec<String>,
+
+    #[serde(default)]
+    pub capabilities: CapabilityMatrix,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawio_shape: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terraform_resource: Option<String>,
+}
