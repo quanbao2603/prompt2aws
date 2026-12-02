@@ -1,6 +1,6 @@
 [package]
 name = "p2a-catalog"
-description = "Pure-Rust AWS architecture icon catalog parser, curated rule resolver, and fallback registry"
+description = "Pure AWS icon catalog parser, deterministic hash verifier, curated rules loader, and registry"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+flate2.workspace = true
 hex.workspace = true
 p2a-schema.workspace = true
 serde.workspace = true

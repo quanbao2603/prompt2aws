@@ -2,17 +2,17 @@
   "schema_version": 2,
   "source": {
     "page_url": "https://aws.amazon.com/architecture/icons/",
-    "archive_url": null,
-    "archive_sha256": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "archive_url": "https://d1.awsstatic.com/onedam/marketing-channels/website/public/shared/architecture-icon-release/Icon-package_07312026.5846e92413caa21490223536cc97f1269e44fa92.zip",
+    "archive_sha256": "sha256:d2d166c453526471749d520e0db022c459abef759d2946cf2dd1d1c992dc6526",
     "release_date": "2026-07-31",
-    "retrieved_at": null
+    "retrieved_at": "2026-12-02T00:00:00Z"
   },
-  "content_hash": "sha256:baseline-metadata-only",
+  "content_hash": "sha256:embedded-baseline-metadata-only-v1",
   "counts": {
     "categories": 12,
     "services": 38,
-    "resources": 7,
-    "groups": 4
+    "resources": 8,
+    "groups": 2
   },
   "categories": [
     { "slug": "analytics", "name": "Analytics" },
@@ -30,19 +30,6 @@
     { "slug": "storage", "name": "Storage" }
   ],
   "icons": [
-    { "id": "group:aws-cloud", "kind": "group", "name": "AWS Cloud", "slug": "aws-cloud", "asset": "icons/groups/aws-cloud.svg" },
-    { "id": "group:private-subnet", "kind": "group", "name": "Private subnet", "slug": "private-subnet", "asset": "icons/groups/private-subnet.svg" },
-    { "id": "group:public-subnet", "kind": "group", "name": "Public subnet", "slug": "public-subnet", "asset": "icons/groups/public-subnet.svg" },
-    { "id": "group:virtual-private-cloud-vpc", "kind": "group", "name": "Virtual private cloud (VPC)", "slug": "virtual-private-cloud-vpc", "asset": "icons/groups/virtual-private-cloud-vpc.svg" },
-
-    { "id": "resource:containers:amazon-elastic-container-registry-image", "kind": "resource", "name": "Image", "full_name": "Amazon Elastic Container Registry Image", "slug": "amazon-elastic-container-registry-image", "category": "containers", "service_entry_id": "service:containers:amazon-elastic-container-registry", "asset": "icons/resources/containers/amazon-elastic-container-registry-image.svg" },
-    { "id": "resource:general-icons:users", "kind": "resource", "name": "Users", "full_name": "Users", "slug": "users", "category": "general-icons", "service_entry_id": null, "asset": "icons/resources/general-icons/users.svg" },
-    { "id": "resource:networking-content-delivery:amazon-vpc-endpoints", "kind": "resource", "name": "Endpoints", "full_name": "Amazon VPC Endpoints", "slug": "amazon-vpc-endpoints", "category": "networking-content-delivery", "service_entry_id": null, "asset": "icons/resources/networking-content-delivery/amazon-vpc-endpoints.svg" },
-    { "id": "resource:networking-content-delivery:amazon-vpc-internet-gateway", "kind": "resource", "name": "Internet Gateway", "full_name": "Amazon VPC Internet Gateway", "slug": "amazon-vpc-internet-gateway", "category": "networking-content-delivery", "service_entry_id": null, "asset": "icons/resources/networking-content-delivery/amazon-vpc-internet-gateway.svg" },
-    { "id": "resource:networking-content-delivery:amazon-vpc-nat-gateway", "kind": "resource", "name": "NAT Gateway", "full_name": "Amazon VPC NAT Gateway", "slug": "amazon-vpc-nat-gateway", "category": "networking-content-delivery", "service_entry_id": null, "asset": "icons/resources/networking-content-delivery/amazon-vpc-nat-gateway.svg" },
-    { "id": "resource:networking-content-delivery:elastic-load-balancing-application-load-balancer", "kind": "resource", "name": "Application Load Balancer", "full_name": "Elastic Load Balancing Application Load Balancer", "slug": "elastic-load-balancing-application-load-balancer", "category": "networking-content-delivery", "service_entry_id": "service:networking-content-delivery:elastic-load-balancing", "asset": "icons/resources/networking-content-delivery/elastic-load-balancing-application-load-balancer.svg" },
-    { "id": "resource:networking-content-delivery:elastic-load-balancing-network-load-balancer", "kind": "resource", "name": "Network Load Balancer", "full_name": "Elastic Load Balancing Network Load Balancer", "slug": "elastic-load-balancing-network-load-balancer", "category": "networking-content-delivery", "service_entry_id": "service:networking-content-delivery:elastic-load-balancing", "asset": "icons/resources/networking-content-delivery/elastic-load-balancing-network-load-balancer.svg" },
-
     { "id": "service:analytics:amazon-athena", "kind": "service", "name": "Amazon Athena", "slug": "amazon-athena", "category": "analytics", "asset": "icons/services/analytics/amazon-athena.svg" },
     { "id": "service:analytics:amazon-kinesis", "kind": "service", "name": "Amazon Kinesis", "slug": "amazon-kinesis", "category": "analytics", "asset": "icons/services/analytics/amazon-kinesis.svg" },
     { "id": "service:analytics:amazon-opensearch-service", "kind": "service", "name": "Amazon OpenSearch Service", "slug": "amazon-opensearch-service", "category": "analytics", "asset": "icons/services/analytics/amazon-opensearch-service.svg" },
@@ -64,7 +51,7 @@
     { "id": "service:databases:amazon-dynamodb", "kind": "service", "name": "Amazon DynamoDB", "slug": "amazon-dynamodb", "category": "databases", "asset": "icons/services/databases/amazon-dynamodb.svg" },
     { "id": "service:databases:amazon-elasticache", "kind": "service", "name": "Amazon ElastiCache", "slug": "amazon-elasticache", "category": "databases", "asset": "icons/services/databases/amazon-elasticache.svg" },
     { "id": "service:databases:amazon-neptune", "kind": "service", "name": "Amazon Neptune", "slug": "amazon-neptune", "category": "databases", "asset": "icons/services/databases/amazon-neptune.svg" },
-    { "id": "service:databases:amazon-rds", "kind": "service", "name": "Amazon RDS", "slug": "amazon-rds", "category": "databases", "aka": "RDS", "asset": "icons/services/databases/amazon-rds.svg" },
+    { "id": "service:databases:amazon-rds", "kind": "service", "name": "Amazon RDS", "slug": "amazon-rds", "category": "databases", "asset": "icons/services/databases/amazon-rds.svg" },
     { "id": "service:developer-tools:aws-codebuild", "kind": "service", "name": "AWS CodeBuild", "slug": "aws-codebuild", "category": "developer-tools", "asset": "icons/services/developer-tools/aws-codebuild.svg" },
     { "id": "service:developer-tools:aws-tools-and-sdks", "kind": "service", "name": "AWS Tools and SDKs", "slug": "aws-tools-and-sdks", "category": "developer-tools", "asset": "icons/services/developer-tools/aws-tools-and-sdks.svg" },
     { "id": "service:front-end-web-mobile:aws-amplify", "kind": "service", "name": "AWS Amplify", "slug": "aws-amplify", "category": "front-end-web-mobile", "asset": "icons/services/front-end-web-mobile/aws-amplify.svg" },
@@ -73,13 +60,25 @@
     { "id": "service:networking-content-delivery:amazon-api-gateway", "kind": "service", "name": "Amazon API Gateway", "slug": "amazon-api-gateway", "category": "networking-content-delivery", "asset": "icons/services/networking-content-delivery/amazon-api-gateway.svg" },
     { "id": "service:networking-content-delivery:amazon-cloudfront", "kind": "service", "name": "Amazon CloudFront", "slug": "amazon-cloudfront", "category": "networking-content-delivery", "asset": "icons/services/networking-content-delivery/amazon-cloudfront.svg" },
     { "id": "service:networking-content-delivery:amazon-route-53", "kind": "service", "name": "Amazon Route 53", "slug": "amazon-route-53", "category": "networking-content-delivery", "asset": "icons/services/networking-content-delivery/amazon-route-53.svg" },
+    { "id": "service:networking-content-delivery:amazon-virtual-private-cloud", "kind": "service", "name": "Amazon Virtual Private Cloud", "slug": "amazon-virtual-private-cloud", "category": "networking-content-delivery", "aka": "VPC", "asset": "icons/services/networking-content-delivery/amazon-virtual-private-cloud.svg" },
     { "id": "service:networking-content-delivery:elastic-load-balancing", "kind": "service", "name": "Elastic Load Balancing", "slug": "elastic-load-balancing", "category": "networking-content-delivery", "aka": "ELB", "asset": "icons/services/networking-content-delivery/elastic-load-balancing.svg" },
     { "id": "service:security-identity:amazon-cognito", "kind": "service", "name": "Amazon Cognito", "slug": "amazon-cognito", "category": "security-identity", "asset": "icons/services/security-identity/amazon-cognito.svg" },
     { "id": "service:security-identity:aws-identity-and-access-management", "kind": "service", "name": "AWS Identity and Access Management", "slug": "aws-identity-and-access-management", "category": "security-identity", "aka": "IAM", "asset": "icons/services/security-identity/aws-identity-and-access-management.svg" },
     { "id": "service:security-identity:aws-key-management-service", "kind": "service", "name": "AWS Key Management Service", "slug": "aws-key-management-service", "category": "security-identity", "aka": "KMS", "asset": "icons/services/security-identity/aws-key-management-service.svg" },
     { "id": "service:security-identity:aws-secrets-manager", "kind": "service", "name": "AWS Secrets Manager", "slug": "aws-secrets-manager", "category": "security-identity", "asset": "icons/services/security-identity/aws-secrets-manager.svg" },
     { "id": "service:security-identity:aws-waf", "kind": "service", "name": "AWS WAF", "slug": "aws-waf", "category": "security-identity", "asset": "icons/services/security-identity/aws-waf.svg" },
-    { "id": "service:storage:amazon-efs", "kind": "service", "name": "Amazon EFS", "slug": "amazon-efs", "category": "storage", "aka": "EFS", "asset": "icons/services/storage/amazon-efs.svg" },
-    { "id": "service:storage:amazon-simple-storage-service", "kind": "service", "name": "Amazon Simple Storage Service", "slug": "amazon-simple-storage-service", "category": "storage", "aka": "S3", "asset": "icons/services/storage/amazon-simple-storage-service.svg" }
+    { "id": "service:storage:amazon-efs", "kind": "service", "name": "Amazon EFS", "slug": "amazon-efs", "category": "storage", "asset": "icons/services/storage/amazon-efs.svg" },
+    { "id": "service:storage:amazon-simple-storage-service", "kind": "service", "name": "Amazon Simple Storage Service", "slug": "amazon-simple-storage-service", "category": "storage", "aka": "S3", "asset": "icons/services/storage/amazon-simple-storage-service.svg" },
+    { "id": "resource:containers:amazon-elastic-container-registry-image", "kind": "resource", "name": "Image", "full_name": "Amazon Elastic Container Registry Image", "slug": "amazon-elastic-container-registry-image", "category": "containers", "service_entry_id": "service:containers:amazon-elastic-container-registry", "asset": "icons/resources/containers/amazon-elastic-container-registry-image.svg" },
+    { "id": "resource:general-icons:alert", "kind": "resource", "name": "Alert", "full_name": "Alert", "slug": "alert", "category": "general-icons", "service_entry_id": null, "asset": "icons/resources/general-icons/alert.svg" },
+    { "id": "resource:general-icons:sdk", "kind": "resource", "name": "SDK", "full_name": "SDK", "slug": "sdk", "category": "general-icons", "service_entry_id": null, "asset": "icons/resources/general-icons/sdk.svg" },
+    { "id": "resource:general-icons:users", "kind": "resource", "name": "Users", "full_name": "Users", "slug": "users", "category": "general-icons", "service_entry_id": null, "asset": "icons/resources/general-icons/users.svg" },
+    { "id": "resource:networking-content-delivery:amazon-vpc-endpoints", "kind": "resource", "name": "Endpoints", "full_name": "Amazon VPC Endpoints", "slug": "amazon-vpc-endpoints", "category": "networking-content-delivery", "service_entry_id": "service:networking-content-delivery:amazon-virtual-private-cloud", "asset": "icons/resources/networking-content-delivery/amazon-vpc-endpoints.svg" },
+    { "id": "resource:networking-content-delivery:amazon-vpc-internet-gateway", "kind": "resource", "name": "Internet Gateway", "full_name": "Amazon VPC Internet Gateway", "slug": "amazon-vpc-internet-gateway", "category": "networking-content-delivery", "service_entry_id": "service:networking-content-delivery:amazon-virtual-private-cloud", "asset": "icons/resources/networking-content-delivery/amazon-vpc-internet-gateway.svg" },
+    { "id": "resource:networking-content-delivery:amazon-vpc-nat-gateway", "kind": "resource", "name": "NAT Gateway", "full_name": "Amazon VPC NAT Gateway", "slug": "amazon-vpc-nat-gateway", "category": "networking-content-delivery", "service_entry_id": "service:networking-content-delivery:amazon-virtual-private-cloud", "asset": "icons/resources/networking-content-delivery/amazon-vpc-nat-gateway.svg" },
+    { "id": "resource:networking-content-delivery:elastic-load-balancing-application-load-balancer", "kind": "resource", "name": "Application Load Balancer", "full_name": "Elastic Load Balancing Application Load Balancer", "slug": "elastic-load-balancing-application-load-balancer", "category": "networking-content-delivery", "service_entry_id": "service:networking-content-delivery:elastic-load-balancing", "asset": "icons/resources/networking-content-delivery/elastic-load-balancing-application-load-balancer.svg" },
+    { "id": "resource:networking-content-delivery:elastic-load-balancing-network-load-balancer", "kind": "resource", "name": "Network Load Balancer", "full_name": "Elastic Load Balancing Network Load Balancer", "slug": "elastic-load-balancing-network-load-balancer", "category": "networking-content-delivery", "service_entry_id": "service:networking-content-delivery:elastic-load-balancing", "asset": "icons/resources/networking-content-delivery/elastic-load-balancing-network-load-balancer.svg" },
+    { "id": "group:aws-cloud", "kind": "group", "name": "AWS Cloud", "slug": "aws-cloud", "asset": "icons/groups/aws-cloud.svg" },
+    { "id": "group:virtual-private-cloud-vpc", "kind": "group", "name": "Virtual private cloud (VPC)", "slug": "virtual-private-cloud-vpc", "asset": "icons/groups/virtual-private-cloud-vpc.svg" }
   ]
 }

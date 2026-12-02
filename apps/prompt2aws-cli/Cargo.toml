@@ -1,6 +1,6 @@
 [package]
 name = "prompt2aws-cli"
-description = "Thin CLI entrypoint and local sync I/O adapter for prompt2aws"
+description = "Thin CLI entrypoint and local catalog sync I/O adapter for prompt2aws"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

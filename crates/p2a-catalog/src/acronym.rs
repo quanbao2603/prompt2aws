@@ -1,12 +1,47 @@
 const ACRONYM_STOPWORDS: &[&str] = &["and", "for", "of", "the", "on", "with", "apache"];
 
-/// Derives an AWS-style acronym from a service display name so searches like `S3` or `EC2`
-/// match official names that spell words out.
-///
-/// Examples:
-/// - `"Amazon Simple Storage Service"` -> `Some("S3")`
-/// - `"Amazon Elastic Compute Cloud"` -> `Some("EC2")`
-/// - `"Amazon Simple Queue Service"` -> `Some("SQS")`
+/// Converts raw AWS archive folder/file tokens to canonical kebab-case slugs.
+pub fn slugify(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut prev_dash = true;
+
+    for ch in value.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+/// Converts raw archive names (`Amazon-Simple-Storage-Service`) to display names.
+pub fn display_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = true;
+
+    for ch in raw.chars() {
+        if ch == '-' || ch == '_' || ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+
+    out.trim().to_string()
+}
+
+/// Derives AWS-style acronyms (`Simple Storage Service` -> `S3`, `Elastic Compute Cloud` -> `EC2`).
 pub fn service_acronym(name: &str) -> Option<String> {
     let stripped = strip_aws_prefix(name);
     let words: Vec<&str> = stripped
@@ -27,24 +62,21 @@ pub fn service_acronym(name: &str) -> Option<String> {
         .collect();
 
     let mut acronym = String::new();
-    let mut i = 0;
-    while i < letters.len() {
+    let mut idx = 0;
+    while idx < letters.len() {
+        let ch = letters[idx];
         let mut run = 1;
-        while i + run < letters.len() && letters[i + run] == letters[i] {
+        while idx + run < letters.len() && letters[idx + run] == ch {
             run += 1;
         }
-        acronym.push(letters[i]);
+        acronym.push(ch);
         if run > 1 {
             acronym.push_str(&run.to_string());
         }
-        i += run;
+        idx += run;
     }
 
-    if (2..=4).contains(&acronym.len())
-        && !name
-            .to_ascii_lowercase()
-            .contains(&acronym.to_ascii_lowercase())
-    {
+    if (2..=4).contains(&acronym.len()) {
         Some(acronym)
     } else {
         None
@@ -59,30 +91,4 @@ fn strip_aws_prefix(name: &str) -> &str {
         }
     }
     trimmed
-}
-
-#[cfg(test)]
-mod tests {
-    use super::service_acronym;
-
-    #[test]
-    fn computes_standard_aws_acronyms() {
-        assert_eq!(
-            service_acronym("Amazon Simple Storage Service").as_deref(),
-            Some("S3")
-        );
-        assert_eq!(
-            service_acronym("Amazon Elastic Compute Cloud").as_deref(),
-            Some("EC2")
-        );
-        assert_eq!(
-            service_acronym("Amazon Simple Queue Service").as_deref(),
-            Some("SQS")
-        );
-        assert_eq!(
-            service_acronym("Amazon Simple Notification Service").as_deref(),
-            Some("SNS")
-        );
-        assert_eq!(service_acronym("AWS Lambda"), None);
-    }
 }

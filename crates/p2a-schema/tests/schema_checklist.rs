@@ -437,6 +437,11 @@ fn catalog_generated_and_curated_fixtures_stay_separated_and_keep_unmapped_resou
     let curated: CuratedRulesDocument = serde_yaml_ng::from_str(&curated_yaml)?;
     assert_eq!(curated.schema_version, 1);
     assert!(curated.services.contains_key("service:compute:aws-lambda"));
+    if let Some(lambda_rule) = curated.services.get("service:compute:aws-lambda") {
+        // Backward compatibility: older fixtures without contextual/forbidden fields parse cleanly
+        assert!(lambda_rule.contextual_parent_kinds.is_empty());
+        assert!(lambda_rule.forbidden_parent_kinds.is_empty());
+    }
     assert_eq!(
         curated.aliases.get("s3").map(String::as_str),
         Some("service:storage:amazon-simple-storage-service")

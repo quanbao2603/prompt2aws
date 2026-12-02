@@ -14,42 +14,36 @@ const DATABASE_ENTRY_IDS: &[&str] = &[
     "service:analytics:amazon-redshift",
 ];
 
-const OUTBOUND_GATEWAY_ENTRY_IDS: &[&str] = &[
+const EGRESS_GATEWAY_ENTRY_IDS: &[&str] = &[
     "resource:networking-content-delivery:amazon-vpc-nat-gateway",
     "resource:networking-content-delivery:amazon-vpc-endpoints",
 ];
 
-/// Layer 4: Non-blocking AWS architecture best-practice warnings.
+/// Layer 4: Emits non-blocking AWS best-practice warnings (never blocking errors).
 pub fn validate_best_practices(
     ctx: &PageContext<'_>,
     page_path: &str,
     report: &mut ValidationReport,
 ) {
-    if !ctx.aws_profile_active {
-        return;
-    }
-
     check_public_databases(ctx, page_path, report);
-    check_private_subnet_outbound(ctx, page_path, report);
+    check_private_subnet_egress(ctx, page_path, report);
     check_isolated_nodes(ctx, page_path, report);
 }
 
 fn check_public_databases(ctx: &PageContext<'_>, page_path: &str, report: &mut ValidationReport) {
     for (idx, node) in ctx.page.topology.nodes.iter().enumerate() {
-        let is_db = node
-            .catalog_ref
-            .as_ref()
-            .is_some_and(|c| DATABASE_ENTRY_IDS.contains(&c.entry_id.as_str()))
-            || node.kind == NodeKind::Database;
-        if !is_db {
-            continue;
-        }
-        if ctx.is_inside_container_kind(node.parent.as_deref(), &ContainerKind::PublicSubnet) {
+        let is_db = node.kind == NodeKind::Database
+            || node
+                .catalog_ref
+                .as_ref()
+                .is_some_and(|r| DATABASE_ENTRY_IDS.contains(&r.entry_id.as_str()));
+
+        if is_db && ctx.has_ancestor_kind(node.parent.as_deref(), &ContainerKind::PublicSubnet) {
             report.push(ValidationIssue::warning(
                 validator_codes::BP_PUBLIC_DATABASE,
                 format!("{page_path}.topology.nodes[{idx}].parent"),
                 format!(
-                    "database node '{}' is placed in a public_subnet; consider moving it into a private_subnet",
+                    "database node '{}' is placed inside a public_subnet; consider moving it to a private_subnet",
                     node.id
                 ),
             ));
@@ -57,37 +51,39 @@ fn check_public_databases(ctx: &PageContext<'_>, page_path: &str, report: &mut V
     }
 }
 
-fn check_private_subnet_outbound(
+fn check_private_subnet_egress(
     ctx: &PageContext<'_>,
     page_path: &str,
     report: &mut ValidationReport,
 ) {
-    // Collect VPCs that contain at least one NAT Gateway or VPC Endpoint.
-    let mut vpcs_with_egress = HashSet::new();
+    // Track which VPCs already include a NAT Gateway or VPC Endpoint.
+    let mut vpcs_with_egress: HashSet<&str> = HashSet::new();
     for node in &ctx.page.topology.nodes {
-        let is_egress_gateway = node
+        let is_egress = node
             .catalog_ref
             .as_ref()
-            .is_some_and(|c| OUTBOUND_GATEWAY_ENTRY_IDS.contains(&c.entry_id.as_str()));
-        if is_egress_gateway {
+            .is_some_and(|r| EGRESS_GATEWAY_ENTRY_IDS.contains(&r.entry_id.as_str()));
+        if is_egress {
             if let Some(vpc_id) = ctx.enclosing_vpc_id(node.parent.as_deref()) {
                 vpcs_with_egress.insert(vpc_id);
             }
         }
     }
 
-    let mut warned_vpcs = HashSet::new();
-    for (idx, edge) in ctx.page.topology.edges.iter().enumerate() {
+    let mut warned_vpcs: HashSet<&str> = HashSet::new();
+    for edge in &ctx.page.topology.edges {
         let Some(src_node) = ctx.nodes.get(edge.from.as_str()) else {
             continue;
         };
-        if !ctx.is_inside_container_kind(src_node.parent.as_deref(), &ContainerKind::PrivateSubnet)
-        {
+        if !ctx.has_ancestor_kind(src_node.parent.as_deref(), &ContainerKind::PrivateSubnet) {
             continue;
         }
         let Some(src_vpc) = ctx.enclosing_vpc_id(src_node.parent.as_deref()) else {
             continue;
         };
+        if vpcs_with_egress.contains(src_vpc) || warned_vpcs.contains(src_vpc) {
+            continue;
+        }
 
         let target_vpc = if let Some(tgt_node) = ctx.nodes.get(edge.to.as_str()) {
             ctx.enclosing_vpc_id(tgt_node.parent.as_deref())
@@ -101,16 +97,14 @@ fn check_private_subnet_outbound(
             None
         };
 
-        if target_vpc != Some(src_vpc)
-            && !vpcs_with_egress.contains(src_vpc)
-            && warned_vpcs.insert(src_vpc)
-        {
+        if target_vpc != Some(src_vpc) {
+            warned_vpcs.insert(src_vpc);
             report.push(ValidationIssue::warning(
                 validator_codes::BP_MISSING_NAT_OR_ENDPOINT,
-                format!("{page_path}.topology.edges[{idx}]"),
+                format!("{page_path}.topology.containers"),
                 format!(
-                    "private_subnet node '{}' communicates outside VPC '{}' (to '{}') without a modeled NAT Gateway or VPC Endpoint",
-                    src_node.id, src_vpc, edge.to
+                    "VPC '{src_vpc}' has outbound traffic from private_subnet ('{}' -> '{}') without a NAT Gateway or VPC Endpoint",
+                    edge.from, edge.to
                 ),
             ));
         }
@@ -121,15 +115,15 @@ fn check_isolated_nodes(ctx: &PageContext<'_>, page_path: &str, report: &mut Val
     if ctx.page.topology.nodes.len() <= 1 {
         return;
     }
-
-    let mut connected = HashSet::new();
-    for edge in &ctx.page.topology.edges {
-        connected.insert(edge.from.as_str());
-        connected.insert(edge.to.as_str());
-    }
-
     for (idx, node) in ctx.page.topology.nodes.iter().enumerate() {
-        if node.kind == NodeKind::Service && !connected.contains(node.id.as_str()) {
+        if node.kind == NodeKind::Service
+            && ctx
+                .incident_edge_counts
+                .get(node.id.as_str())
+                .copied()
+                .unwrap_or(0)
+                == 0
+        {
             report.push(ValidationIssue::warning(
                 validator_codes::BP_ISOLATED_NODE,
                 format!("{page_path}.topology.nodes[{idx}]"),

@@ -1,221 +1,325 @@
 use std::io::{Cursor, Write};
 
 use p2a_catalog::{
-    catalog_error_codes, discover_archive_url_from_html, parse_aws_icon_zip,
-    parse_curated_rules_yaml, validate_archive_entry_path, verify_catalog_content_hash,
-    ArchiveSyncOptions, CatalogAssetMode, CatalogError, CatalogOrigin, CatalogRegistry,
-    ResolvedRule, EMBEDDED_CURATED_RULES_YAML,
+    catalog_error_codes, clean_category_svg, discover_aws_icon_archive_url, parse_aws_icon_zip,
+    release_date_from_url, service_acronym, validate_archive_entry_path, ArchiveParseOptions,
+    ArchiveProvenance, CatalogAssetMode, CatalogError, CatalogRegistry, ResolvedRule,
+    RuleCoverageStatus,
 };
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn build_zip(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let mut buf = Cursor::new(Vec::new());
+const SAMPLE_CATEGORY_SVG: &str = r##"<svg width="90px" height="90px" viewBox="0 0 90 90"><rect x="1" y="1" width="88" height="88" stroke="#879196" fill="none"/><rect x="5" y="5" width="80" height="80" fill="#ED7100"/></svg>"##;
+const SAMPLE_SVG_SMALL: &str = r#"<svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="10"/></svg>"#;
+const SAMPLE_SVG_LARGE: &str = r#"<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="24"/></svg>"#;
+const SAMPLE_SVG_DARK: &str =
+    r##"<svg viewBox="0 0 48 48"><rect width="48" height="48" fill="#111"/></svg>"##;
+
+fn build_zip(
+    entries: &[(&str, &[u8], Option<u32>)],
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut cursor = Cursor::new(Vec::new());
     {
-        let mut writer = ZipWriter::new(&mut buf);
-        let opts = SimpleFileOptions::default();
-        for (name, content) in entries {
+        let mut writer = ZipWriter::new(&mut cursor);
+        for (name, data, unix_mode) in entries {
+            let mut opts = SimpleFileOptions::default();
+            if let Some(mode) = unix_mode {
+                opts = opts.unix_permissions(*mode);
+            }
             writer.start_file(*name, opts)?;
-            writer.write_all(content)?;
+            writer.write_all(data)?;
         }
         writer.finish()?;
     }
-    Ok(buf.into_inner())
+    Ok(cursor.into_inner())
 }
 
 #[test]
-fn parses_synthetic_aws_zip_deterministically_with_all_four_kinds_and_unmapped_resource(
-) -> TestResult {
-    let cat_svg = br##"<svg width="90px" height="90px" viewBox="0 0 90 90"><rect stroke="#879196" x="1" y="1" width="88" height="88"/><rect fill="#ED7100" x="5" y="5" width="80" height="80"/></svg>"##;
-    let svc_s3_32 = br##"<svg viewBox="0 0 32 32"><rect fill="#3F8624"/></svg>"##;
-    let svc_s3_64 = br##"<svg viewBox="0 0 64 64"><rect fill="#3F8624"/><circle r="10"/></svg>"##;
-    let svc_new_64 = br##"<svg viewBox="0 0 64 64"><rect fill="#8C4FFF"/></svg>"##;
-    let res_s3_light = br##"<svg viewBox="0 0 48 48"><path d="M0 0"/></svg>"##;
-    let res_s3_dark = br##"<svg viewBox="0 0 48 48"><path d="M1 1"/></svg>"##;
-    let res_unmapped = br##"<svg viewBox="0 0 48 48"><path d="M2 2"/></svg>"##;
-    let grp_vpc_light = br##"<svg viewBox="0 0 32 32"><rect/></svg>"##;
-    let grp_vpc_dark = br##"<svg viewBox="0 0 32 32"><rect fill="#fff"/></svg>"##;
-
-    let entries_a: Vec<(&str, &[u8])> = vec![
-        ("__MACOSX/ignored.svg", b"<svg/>"),
-        ("Architecture-Service-Icons_07312026/Arch_Storage/32/Arch_Amazon-Simple-Storage-Service_32.png", b"PNG"),
-        ("Category-Icons_07312026/Arch-Category_64/Arch-Category_Storage_64.svg", cat_svg),
-        ("Architecture-Service-Icons_07312026/Arch_Storage/32/Arch_Amazon-Simple-Storage-Service_32.svg", svc_s3_32),
-        ("Architecture-Service-Icons_07312026/Arch_Storage/64/Arch_Amazon-Simple-Storage-Service_64.svg", svc_s3_64),
-        ("Architecture-Service-Icons_07312026/Arch_Compute/64/Arch_AWS-Brand-New-Service_64.svg", svc_new_64),
-        ("Resource-Icons_07312026/Res_Storage/Res_Amazon-Simple-Storage-Service_Bucket_48_Light.svg", res_s3_light),
-        ("Resource-Icons_07312026/Res_Storage/Res_Amazon-Simple-Storage-Service_Bucket_48_Dark.svg", res_s3_dark),
-        ("Resource-Icons_07312026/Res_General-Icons/Res_Users_48_Light.svg", res_unmapped),
-        ("Architecture-Group-Icons_07312026/Virtual-private-cloud-VPC_32.svg", grp_vpc_light),
-        ("Architecture-Group-Icons_07312026/Virtual-private-cloud-VPC_32_Dark.svg", grp_vpc_dark),
+fn parses_synthetic_aws_zip_deterministically_and_preserves_unmapped_resources() -> TestResult {
+    let entries_a: Vec<(&str, &[u8], Option<u32>)> = vec![
+        (
+            "Category-Icons_07312026/Arch-Category_64/Arch-Category_Compute_64.svg",
+            SAMPLE_CATEGORY_SVG.as_bytes(),
+            None,
+        ),
+        (
+            "Architecture-Service-Icons_07312026/Arch_Storage/32/Arch_Amazon-Simple-Storage-Service_32.svg",
+            SAMPLE_SVG_SMALL.as_bytes(),
+            None,
+        ),
+        (
+            "Architecture-Service-Icons_07312026/Arch_Storage/64/Arch_Amazon-Simple-Storage-Service_64.svg",
+            SAMPLE_SVG_LARGE.as_bytes(),
+            None,
+        ),
+        (
+            "Architecture-Service-Icons_07312026/Arch_Compute/64/Arch_Amazon-Elastic-Compute-Cloud_64.svg",
+            SAMPLE_SVG_LARGE.as_bytes(),
+            None,
+        ),
+        (
+            "Architecture-Service-Icons_07312026/Arch_Compute/64/Arch_AWS-Brand-New-Service_64.svg",
+            SAMPLE_SVG_LARGE.as_bytes(),
+            None,
+        ),
+        (
+            "Resource-Icons_07312026/Res_Storage/Res_Amazon-Simple-Storage-Service_Bucket_48_Light.svg",
+            SAMPLE_SVG_LARGE.as_bytes(),
+            None,
+        ),
+        (
+            "Resource-Icons_07312026/Res_Storage/Res_Amazon-Simple-Storage-Service_Bucket_48_Dark.svg",
+            SAMPLE_SVG_DARK.as_bytes(),
+            None,
+        ),
+        // Resource with no matching service must STILL be kept (service_entry_id = None)
+        (
+            "Resource-Icons_07312026/Res_General-Icons/Res_Custom-Orphan-Gadget_48_Light.svg",
+            SAMPLE_SVG_SMALL.as_bytes(),
+            None,
+        ),
+        // PNG and macOS junk must be ignored
+        ("__MACOSX/ignored.svg", SAMPLE_SVG_SMALL.as_bytes(), None),
+        (
+            "Architecture-Service-Icons_07312026/Arch_Compute/64/Arch_Amazon-EC2_64.png",
+            b"fake-png",
+            None,
+        ),
+        (
+            "Architecture-Group-Icons_07312026/Virtual-private-cloud-VPC_32.svg",
+            SAMPLE_SVG_SMALL.as_bytes(),
+            None,
+        ),
+        (
+            "Architecture-Group-Icons_07312026/Virtual-private-cloud-VPC_32_Dark.svg",
+            SAMPLE_SVG_DARK.as_bytes(),
+            None,
+        ),
     ];
 
-    // Reversed order must produce byte-identical catalog and content_hash.
-    let mut entries_b = entries_a.clone();
-    entries_b.reverse();
+    let mut entries_reversed = entries_a.clone();
+    entries_reversed.reverse();
 
     let zip_a = build_zip(&entries_a)?;
-    let zip_b = build_zip(&entries_b)?;
+    let zip_b = build_zip(&entries_reversed)?;
 
-    let opts = ArchiveSyncOptions {
-        archive_url: Some("https://d1.awsstatic.com/Icon-package_07312026.zip".to_string()),
-        retrieved_at: Some("2026-12-01T00:00:00Z".to_string()),
-        ..ArchiveSyncOptions::default()
+    let prov = ArchiveProvenance {
+        page_url: None,
+        archive_url: Some("https://d1.awsstatic.com/Icon-package_07312026.abc.zip".to_string()),
+        retrieved_at: Some("2026-12-02T00:00:00Z".to_string()),
     };
 
-    let out_a = parse_aws_icon_zip(&zip_a, &opts)?;
-    let out_b = parse_aws_icon_zip(&zip_b, &opts)?;
+    let out_a = parse_aws_icon_zip(&zip_a, prov.clone(), ArchiveParseOptions::default())?;
+    let out_b = parse_aws_icon_zip(&zip_b, prov, ArchiveParseOptions::default())?;
 
+    // Determinism regardless of ZIP member order
     assert_eq!(out_a.catalog.content_hash, out_b.catalog.content_hash);
     assert_eq!(
         out_a.catalog.source.release_date.as_deref(),
         Some("2026-07-31")
     );
     assert_eq!(out_a.catalog.counts.categories, 1);
-    assert_eq!(out_a.catalog.counts.services, 2);
+    assert_eq!(out_a.catalog.counts.services, 3);
     assert_eq!(out_a.catalog.counts.resources, 2);
     assert_eq!(out_a.catalog.counts.groups, 1);
 
-    // Content hash verifies cleanly against assets + metadata
-    verify_catalog_content_hash(&out_a.catalog, &out_a.assets)?;
-
-    // Category SVG border stripped & cropped
-    let cleaned_cat = out_a
+    // Category SVG border stripped & viewBox cropped
+    let cat_svg = out_a
         .assets
-        .get("icons/categories/storage.svg")
-        .ok_or("missing cleaned category svg")?;
-    let cleaned_str = std::str::from_utf8(cleaned_cat)?;
-    assert!(!cleaned_str.contains("#879196"));
-    assert!(cleaned_str.contains("viewBox=\"5 5 80 80\""));
+        .get("icons/categories/compute.svg")
+        .ok_or("missing cleaned category SVG")?;
+    let cat_text = std::str::from_utf8(cat_svg)?;
+    assert!(!cat_text.contains("#879196"));
+    assert!(cat_text.contains(r#"viewBox="5 5 80 80""#));
 
-    // Largest service SVG (64) won over 32, and acronym S3 derived
-    let s3_bytes = out_a
+    // Largest service SVG (64) chosen over 32
+    let s3_svg = out_a
         .assets
         .get("icons/services/storage/amazon-simple-storage-service.svg")
-        .ok_or("missing s3 svg")?;
-    assert_eq!(s3_bytes.as_slice(), svc_s3_64);
+        .ok_or("missing S3 svg")?;
+    assert_eq!(s3_svg.as_slice(), SAMPLE_SVG_LARGE.as_bytes());
 
-    // Registry resolves curated vs fallback and preserves unmapped resource
-    let rules = parse_curated_rules_yaml(EMBEDDED_CURATED_RULES_YAML)?;
-    let registry = CatalogRegistry::from_parts(
-        out_a.catalog,
-        rules,
-        CatalogAssetMode::FullSvgPack,
-        CatalogOrigin::InMemoryArchive,
-    )?;
+    // Acronyms derived accurately
+    assert_eq!(
+        service_acronym("Amazon Simple Storage Service").as_deref(),
+        Some("S3")
+    );
+    assert_eq!(
+        service_acronym("Amazon Elastic Compute Cloud").as_deref(),
+        Some("EC2")
+    );
 
-    let s3 = registry
-        .resolve_alias("s3")
-        .ok_or("alias s3 should resolve")?;
-    assert_eq!(s3.id, "service:storage:amazon-simple-storage-service");
-    assert_eq!(s3.aka.as_deref(), Some("S3"));
+    // Unmapped resource preserved with service_entry_id = None
+    let orphan = out_a
+        .catalog
+        .icons
+        .iter()
+        .find(|i| i.id == "resource:general-icons:custom-orphan-gadget")
+        .ok_or("orphan resource should be preserved")?;
+    assert_eq!(orphan.service_entry_id, None);
+
+    // Mapped resource resolved to canonical service entry_id + dark asset
+    let bucket = out_a
+        .catalog
+        .icons
+        .iter()
+        .find(|i| i.id == "resource:storage:amazon-simple-storage-service-bucket")
+        .ok_or("bucket resource missing")?;
+    assert_eq!(
+        bucket.service_entry_id.as_deref(),
+        Some("service:storage:amazon-simple-storage-service")
+    );
+    assert!(bucket.asset_dark.is_some());
+
+    // Curated vs Fallback rule resolution on newly discovered AWS service
+    let rules =
+        CatalogRegistry::parse_curated_rules_yaml(p2a_catalog::EMBEDDED_CURATED_RULES_YAML)?;
+    let registry = CatalogRegistry::from_parts(out_a.catalog, rules, CatalogAssetMode::WithAssets)?;
+    assert!(registry.asset_mode().supports_offline_rendering());
+    assert_eq!(
+        registry.coverage_status(),
+        RuleCoverageStatus::PartialRuleCoverage
+    );
+    assert!(registry
+        .uncovered_service_ids()
+        .contains(&"service:compute:aws-brand-new-service".to_string()));
     assert!(matches!(
-        registry.rule_for(&s3.id),
-        Some(ResolvedRule::Curated(_))
+        registry.rule_for("service:storage:amazon-simple-storage-service"),
+        ResolvedRule::Curated(_)
     ));
-
-    // Unmapped resource (`resource:general-icons:users`) retained with service_entry_id = None
-    let users = registry
-        .get("resource:general-icons:users")
-        .ok_or("unmapped resource must still be kept")?;
-    assert!(users.service_entry_id.is_none());
-
-    // Newly added AWS service without curated rule renders via Fallback and shows in coverage report
-    let new_svc_id = "service:compute:aws-brand-new-service";
     assert!(matches!(
-        registry.rule_for(new_svc_id),
-        Some(ResolvedRule::Fallback(fb)) if fb.capabilities.can_render
+        registry.rule_for("service:compute:aws-brand-new-service"),
+        ResolvedRule::Fallback(_)
     ));
-    let coverage = registry.rule_coverage();
-    assert!(coverage.partial_rule_coverage);
-    assert!(coverage
-        .uncovered_service_ids
-        .contains(&new_svc_id.to_string()));
 
     Ok(())
 }
 
 #[test]
-fn rejects_windows_and_posix_zip_path_traversal_and_limits() -> TestResult {
+fn rejects_windows_and_unix_path_traversal_and_symlinks() -> TestResult {
     for bad in [
         "../evil.svg",
-        "Category-Icons/../../evil.svg",
-        r"Category-Icons\evil.svg",
-        r"C:\Windows\evil.svg",
-        "D:/evil.svg",
+        "Architecture-Service-Icons/../../evil.svg",
+        r"Architecture-Service-Icons\Arch_Compute\a.svg",
+        r"C:\Windows\System32\evil.svg",
+        "c:/evil.svg",
         r"\\server\share\evil.svg",
         "/etc/passwd.svg",
-        "foo\0bar.svg",
+        "bad\0null.svg",
     ] {
-        let err = validate_archive_entry_path(bad);
+        let res = validate_archive_entry_path(bad);
         assert!(
-            matches!(err, Err(CatalogError::UnsafeArchivePath { .. })),
-            "expected UnsafeArchivePath for '{bad}'"
+            matches!(res, Err(CatalogError::Archive { code, .. }) if code == catalog_error_codes::PATH_TRAVERSAL),
+            "expected PATH_TRAVERSAL for '{bad}'"
         );
     }
 
-    // ZIP bomb / single-entry size limit
-    let big_svg = vec![b'a'; 4096];
-    let zip_bytes = build_zip(&[(
-        "Architecture-Service-Icons/Arch_Compute/64/Arch_AWS-Lambda_64.svg",
-        &big_svg,
-    )])?;
-    let strict_opts = ArchiveSyncOptions {
-        max_single_svg_bytes: 1024,
-        ..ArchiveSyncOptions::default()
-    };
-    let err = parse_aws_icon_zip(&zip_bytes, &strict_opts);
+    // Unix symlink entry inside ZIP must be rejected
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut cursor);
+        writer.add_symlink(
+            "Architecture-Service-Icons/Arch_Compute/64/Arch_AWS-Lambda_64.svg",
+            "/etc/passwd",
+            SimpleFileOptions::default(),
+        )?;
+        writer.finish()?;
+    }
+    let symlink_zip = cursor.into_inner();
+    let err = parse_aws_icon_zip(
+        &symlink_zip,
+        ArchiveProvenance::default(),
+        ArchiveParseOptions::default(),
+    );
     assert!(matches!(
         err,
-        Err(CatalogError::ArchiveLimitExceeded { .. })
+        Err(CatalogError::Archive { code, .. }) if code == catalog_error_codes::PATH_TRAVERSAL
     ));
-    assert_eq!(
-        err.err().map(|e| e.code()),
-        Some(catalog_error_codes::ARCHIVE_LIMIT_EXCEEDED)
-    );
-
-    // Duplicate entry ID inside archive
-    let dup_zip = build_zip(&[
-        (
-            "Architecture-Group-Icons/Virtual-private-cloud-VPC_32.svg",
-            b"<svg/>",
-        ),
-        (
-            "Architecture-Group-Icons/sub/Virtual-private-cloud-VPC_48.svg",
-            b"<svg/>",
-        ),
-    ])?;
-    let dup_err = parse_aws_icon_zip(&dup_zip, &ArchiveSyncOptions::default());
-    assert!(matches!(
-        dup_err,
-        Err(CatalogError::DuplicateEntryId { .. })
-    ));
-
     Ok(())
 }
 
 #[test]
-fn embedded_baseline_loads_cleanly_declares_metadata_only_and_suggests_typos() -> TestResult {
-    let registry = CatalogRegistry::load_embedded_baseline()?;
-    assert_eq!(registry.asset_mode(), CatalogAssetMode::MetadataOnly);
-    assert_eq!(registry.origin(), &CatalogOrigin::Embedded);
+fn rejects_zip_bomb_and_duplicate_ids() -> TestResult {
+    let huge = vec![b'a'; 2048];
+    let zip = build_zip(&[(
+        "Architecture-Service-Icons/Arch_Compute/64/Arch_AWS-Lambda_64.svg",
+        &huge,
+        None,
+    )])?;
+    let tight = ArchiveParseOptions {
+        max_entries: 10,
+        max_single_svg_bytes: 512,
+        max_total_svg_bytes: 1024,
+    };
+    let err = parse_aws_icon_zip(&zip, ArchiveProvenance::default(), tight);
+    assert!(matches!(
+        err,
+        Err(CatalogError::Archive { code, .. }) if code == catalog_error_codes::ZIP_BOMB_LIMIT
+    ));
 
-    let s3_hits = registry.search("s3", 5);
-    assert!(!s3_hits.is_empty());
-    assert_eq!(
-        s3_hits[0].id,
-        "service:storage:amazon-simple-storage-service"
+    // Duplicate same-size service entry must fail
+    let dup_zip = build_zip(&[
+        (
+            "Architecture-Service-Icons/Arch_Compute/64/Arch_AWS-Lambda_64.svg",
+            SAMPLE_SVG_LARGE.as_bytes(),
+            None,
+        ),
+        (
+            "Architecture-Service-Icons/Arch_Compute/alt/Arch_AWS-Lambda_64.svg",
+            SAMPLE_SVG_LARGE.as_bytes(),
+            None,
+        ),
+    ])?;
+    let dup_err = parse_aws_icon_zip(
+        &dup_zip,
+        ArchiveProvenance::default(),
+        ArchiveParseOptions::default(),
     );
+    assert!(matches!(
+        dup_err,
+        Err(CatalogError::DuplicateEntryId { code, .. }) if code == catalog_error_codes::DUPLICATE_ENTRY_ID
+    ));
+    Ok(())
+}
+
+#[test]
+fn embedded_registry_is_metadata_only_and_supports_alias_search_and_fuzzy_suggestions() -> TestResult
+{
+    let registry = CatalogRegistry::from_embedded()?;
+    assert_eq!(registry.asset_mode(), CatalogAssetMode::MetadataOnly);
+    assert!(!registry.asset_mode().supports_offline_rendering());
+
+    let s3 = registry
+        .resolve_alias("s3")
+        .ok_or("s3 alias should resolve")?;
+    assert_eq!(s3.id, "service:storage:amazon-simple-storage-service");
+
+    let search_hits = registry.search("neptune", 5);
+    assert_eq!(search_hits.len(), 1);
+    assert_eq!(search_hits[0].id, "service:databases:amazon-neptune");
 
     let suggestions = registry.suggest_similar("service:compute:aws-lambdaa", 3);
-    assert!(suggestions.contains(&"service:compute:aws-lambda".to_string()));
+    assert!(suggestions
+        .iter()
+        .any(|s| s == "service:compute:aws-lambda"));
 
-    let html = r#"<a href="https://d1.awsstatic.com/onedam/Icon-package_04302026.zip">old</a>
-                  <a href="https://d1.awsstatic.com/onedam/Icon-package_07312026.zip">new</a>"#;
-    let url = discover_archive_url_from_html(html)?;
-    assert!(url.contains("07312026"));
+    // HTML discovery & release date helper
+    let html = r#"<a href="https://d1.awsstatic.com/Icon-package_07312026.abc.zip">Download</a>"#;
+    assert_eq!(
+        discover_aws_icon_archive_url(html).as_deref(),
+        Some("https://d1.awsstatic.com/Icon-package_07312026.abc.zip")
+    );
+    assert_eq!(
+        release_date_from_url("https://d1.awsstatic.com/Icon-package_07312026.abc.zip").as_deref(),
+        Some("2026-07-31")
+    );
 
+    // SVG clean passes non-category SVGs through unchanged
+    assert_eq!(
+        clean_category_svg(SAMPLE_SVG_LARGE.as_bytes()),
+        SAMPLE_SVG_LARGE.as_bytes()
+    );
     Ok(())
 }

@@ -112,11 +112,12 @@ pub struct CuratedServiceRule {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_parent_kinds: Vec<String>,
 
-    /// Parent container kinds allowed contextually with a warning (e.g., ECR inside private subnet via VPC Endpoint).
+    /// Parent kinds that are contextually valid (e.g. Regional service accessed via VPC Endpoint
+    /// inside a subnet) and emit a contextual warning rather than a hard error.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contextual_parent_kinds: Vec<String>,
 
-    /// Parent container kinds explicitly forbidden (blocking error).
+    /// Parent kinds that are strictly forbidden for this service (hard validation error).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forbidden_parent_kinds: Vec<String>,
 

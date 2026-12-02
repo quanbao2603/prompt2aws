@@ -1,7 +1,7 @@
-//! Pure-Rust AWS icon catalog parser, curated rule resolver, and fallback registry.
+//! Pure AWS icon catalog parser, deterministic hash verifier, curated rules, and registry.
 //!
-//! Contains zero HTTP, filesystem, or OS clock dependencies so it remains portable
-//! across native CLI, server, MCP, and WebAssembly targets.
+//! Zero HTTP, filesystem, environment, or wall-clock dependencies — safe for both native
+//! binaries and WebAssembly targets.
 
 pub mod acronym;
 pub mod archive;
@@ -10,21 +10,22 @@ pub mod registry;
 pub mod rules;
 pub mod svg_clean;
 
-pub use acronym::service_acronym;
+/// Embedded baseline metadata snapshot (metadata-only; full SVG assets come from local cache or sync).
+pub const EMBEDDED_CATALOG_JSON: &str = include_str!("../data/catalog.generated.sample.json");
+
+/// Embedded human-curated AWS scope/capability rules.
+pub const EMBEDDED_CURATED_RULES_YAML: &str = include_str!("../data/rules.curated.yaml");
+
+pub use acronym::{display_name, service_acronym, slugify};
 pub use archive::{
-    compute_catalog_content_hash, discover_archive_url_from_html, parse_aws_icon_zip,
-    sha256_prefixed, validate_archive_entry_path, ArchiveSyncOptions, SyncedCatalogOutput,
-    AWS_ICONS_PAGE_URL, DEFAULT_MAX_ARCHIVE_ENTRIES, DEFAULT_MAX_SINGLE_SVG_BYTES,
-    DEFAULT_MAX_TOTAL_SVG_BYTES, GENERATED_CATALOG_SCHEMA_VERSION,
+    compute_catalog_content_hash, discover_aws_icon_archive_url, parse_aws_icon_zip,
+    release_date_from_url, validate_archive_entry_path, ArchiveParseOptions, ArchiveProvenance,
+    SyncedCatalogOutput, GENERATED_CATALOG_SCHEMA_VERSION, OFFICIAL_AWS_ICONS_PAGE_URL,
 };
 pub use error::{catalog_error_codes, CatalogError};
 pub use registry::{
-    parse_curated_rules_yaml, parse_generated_catalog_json, verify_catalog_content_hash,
-    CatalogAssetMode, CatalogOrigin, CatalogRegistry, EMBEDDED_BASELINE_CATALOG_JSON,
-    EMBEDDED_CURATED_RULES_YAML,
+    levenshtein_distance, CatalogAssetMode, CatalogRegistry, SUPPORTED_CATALOG_SCHEMA_VERSION,
+    SUPPORTED_RULES_SCHEMA_VERSION,
 };
-pub use rules::{
-    compute_rule_coverage, fallback_rule_for_category, FallbackRule, ResolvedRule,
-    RuleCoverageReport,
-};
+pub use rules::{compute_uncovered_services, FallbackRule, ResolvedRule, RuleCoverageStatus};
 pub use svg_clean::clean_category_svg;

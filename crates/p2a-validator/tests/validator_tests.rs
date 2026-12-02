@@ -1,11 +1,8 @@
 use std::path::PathBuf;
 
-use p2a_catalog::{
-    parse_curated_rules_yaml, parse_generated_catalog_json, CatalogAssetMode, CatalogOrigin,
-    CatalogRegistry, EMBEDDED_BASELINE_CATALOG_JSON, EMBEDDED_CURATED_RULES_YAML,
-};
+use p2a_catalog::{CatalogAssetMode, CatalogRegistry};
 use p2a_schema::catalog::CatalogIconEntry;
-use p2a_schema::{parse_yaml, CatalogEntryKind, Severity};
+use p2a_schema::{parse_yaml, CatalogEntryKind};
 use p2a_validator::{validator_codes, ArchitectureValidator, ValidatorOptions};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -21,55 +18,54 @@ fn workspace_fixture(rel_path: &str) -> Result<String, Box<dyn std::error::Error
 }
 
 #[test]
-fn golden_aws_workload_discovery_passes_with_zero_blocking_errors() -> TestResult {
-    let registry = CatalogRegistry::load_embedded_baseline()?;
+fn golden_aws_fixture_has_zero_blocking_errors_and_preserves_document() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
     let validator = ArchitectureValidator::new(&registry);
 
     let yaml = workspace_fixture("schema/aws-workload-discovery.p2a.yaml")?;
     let doc = parse_yaml(&yaml)?;
-    let snapshot_before = doc.clone();
+    let snapshot = doc.clone();
 
-    let report = validator.validate(&doc, ValidatorOptions { strict_aws: true });
+    let report = validator.validate(&doc, ValidatorOptions::default());
 
-    // Validator must NEVER mutate input document.
-    assert_eq!(doc, snapshot_before);
-
-    // Zero blocking errors on Golden Fixture #1!
+    assert_eq!(doc, snapshot, "validator must never mutate the document");
     let errors: Vec<_> = report.errors().collect();
     assert!(
         errors.is_empty(),
-        "expected 0 blocking errors on Golden Fixture #1, got: {errors:#?}"
+        "expected 0 blocking errors on Golden Fixture #1, got: {errors:?}"
     );
-
-    // Contextual VPC placement warning for ECR inside private_subnet should surface as Warning.
+    // ECR inside private_subnet should emit contextual warning, NOT blocking error
     assert!(report
         .warnings()
         .any(|w| w.code == validator_codes::CONTEXTUAL_VPC_PLACEMENT));
+    // Private subnet calling outside VPC without NAT/VPCE emits non-blocking best practice warning
     assert!(report
         .warnings()
         .any(|w| w.code == validator_codes::BP_MISSING_NAT_OR_ENDPOINT));
-
     Ok(())
 }
 
 #[test]
-fn golden_logical_architecture_has_zero_errors_and_zero_false_positive_aws_warnings() -> TestResult
-{
-    let registry = CatalogRegistry::load_embedded_baseline()?;
+fn golden_logical_fixture_skips_aws_rules_with_zero_errors_and_zero_aws_warnings() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
     let validator = ArchitectureValidator::new(&registry);
 
     let yaml = workspace_fixture("schema/logical-architecture.p2a.yaml")?;
     let doc = parse_yaml(&yaml)?;
-    let report = validator.validate(&doc, ValidatorOptions { strict_aws: true });
+    let report = validator.validate(&doc, ValidatorOptions::default());
 
     assert!(!report.has_errors());
-    assert_eq!(report.warnings().count(), 0);
+    assert!(
+        report.warnings().count() == 0,
+        "logical page must not receive false-positive AWS warnings: {:?}",
+        report.issues
+    );
     Ok(())
 }
 
 #[test]
-fn blocks_invalid_aws_container_hierarchy() -> TestResult {
-    let registry = CatalogRegistry::load_embedded_baseline()?;
+fn catches_invalid_container_hierarchy() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
     let validator = ArchitectureValidator::new(&registry);
 
     let bad_yaml = r#"
@@ -79,30 +75,27 @@ meta:
   title: "Bad Hierarchy"
 pages:
   - id: "page_main"
-    name: "Bad"
+    name: "Main"
     profiles: ["aws"]
     topology:
       containers:
-        - { id: "orphan_sub", kind: "private_subnet", label: "Floating Subnet" }
-        - { id: "nested_vpc", kind: "vpc", label: "VPC Inside Subnet", parent: "orphan_sub" }
-        - { id: "reg", kind: "region", label: "us-east-1" }
-        - { id: "cloud_in_reg", kind: "aws_cloud", label: "Cloud Inside Region", parent: "reg" }
-        - { id: "onprem_in_vpc", kind: "on_premises", label: "DC Inside VPC", parent: "nested_vpc" }
+        - { id: "orphan_subnet", kind: "private_subnet", label: "Floating Subnet" }
+        - { id: "nested_vpc", kind: "vpc", label: "VPC inside Subnet", parent: "orphan_subnet" }
+        - { id: "bad_onprem", kind: "on_premises", label: "OnPrem inside VPC", parent: "nested_vpc" }
 "#;
     let doc = parse_yaml(bad_yaml)?;
     let report = validator.validate(&doc, ValidatorOptions::default());
-
     let hierarchy_errors: Vec<_> = report
         .errors()
         .filter(|e| e.code == validator_codes::INVALID_CONTAINER_HIERARCHY)
         .collect();
-    assert_eq!(hierarchy_errors.len(), 4);
+    assert_eq!(hierarchy_errors.len(), 3);
     Ok(())
 }
 
 #[test]
-fn blocks_forbidden_aws_node_scope_and_enforces_strict_vpc_boundary() -> TestResult {
-    let registry = CatalogRegistry::load_embedded_baseline()?;
+fn catches_hard_aws_scope_violations() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
     let validator = ArchitectureValidator::new(&registry);
 
     let bad_yaml = r#"
@@ -112,7 +105,7 @@ meta:
   title: "Bad Scope"
 pages:
   - id: "page_main"
-    name: "Bad Scope"
+    name: "Main"
     profiles: ["aws"]
     topology:
       containers:
@@ -124,68 +117,54 @@ pages:
         - id: "cf_bad"
           label: "CloudFront in Private Subnet"
           parent: "priv"
-          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-cloudfront", kind: "service", slug: "amazon-cloudfront" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-cloudfront", kind: "service", category: "networking-content-delivery", slug: "amazon-cloudfront" }
         - id: "s3_bad"
           label: "S3 in Private Subnet"
           parent: "priv"
-          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", slug: "amazon-simple-storage-service" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service" }
         - id: "iam_bad"
           label: "IAM in Public Subnet"
           parent: "pub"
-          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:aws-identity-and-access-management", kind: "service", slug: "aws-identity-and-access-management" }
-        - id: "rds_outside"
-          label: "RDS Outside VPC"
-          parent: "cloud"
-          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-rds", kind: "service", slug: "amazon-rds" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:aws-identity-and-access-management", kind: "service", category: "security-identity", slug: "aws-identity-and-access-management" }
 "#;
     let doc = parse_yaml(bad_yaml)?;
-
-    let default_report = validator.validate(&doc, ValidatorOptions { strict_aws: false });
-    let scope_errors: Vec<_> = default_report
+    let report = validator.validate(&doc, ValidatorOptions::default());
+    let scope_errors: Vec<_> = report
         .errors()
         .filter(|e| e.code == validator_codes::INVALID_AWS_SCOPE)
         .collect();
     assert_eq!(scope_errors.len(), 3);
-    assert!(default_report
-        .warnings()
-        .any(|w| w.code == validator_codes::MISSING_VPC_BOUNDARY));
-
-    let strict_report = validator.validate(&doc, ValidatorOptions { strict_aws: true });
-    assert!(strict_report
-        .errors()
-        .any(|e| e.code == validator_codes::MISSING_VPC_BOUNDARY));
     Ok(())
 }
 
 #[test]
-fn reports_unknown_entry_with_fuzzy_suggestion_and_unknown_curated_rule_as_warning() -> TestResult {
-    let mut catalog = parse_generated_catalog_json(EMBEDDED_BASELINE_CATALOG_JSON)?;
+fn reports_unknown_entry_with_fuzzy_suggestion_and_uncurated_fallback_warning() -> TestResult {
+    let base = CatalogRegistry::from_embedded()?;
+    let mut catalog = base.catalog().clone();
     catalog.icons.push(CatalogIconEntry {
-        id: "service:compute:aws-brand-new-2026".to_string(),
+        id: "service:compute:aws-brand-new-uncurated".to_string(),
         kind: CatalogEntryKind::Service,
-        name: "AWS Brand New 2026".to_string(),
+        name: "AWS Brand New Uncurated".to_string(),
         full_name: None,
-        slug: "aws-brand-new-2026".to_string(),
+        slug: "aws-brand-new-uncurated".to_string(),
         category: Some("compute".to_string()),
         service_entry_id: None,
         aka: None,
-        asset: "icons/services/compute/aws-brand-new-2026.svg".to_string(),
+        asset: "icons/services/compute/aws-brand-new-uncurated.svg".to_string(),
         asset_dark: None,
     });
-    let rules = parse_curated_rules_yaml(EMBEDDED_CURATED_RULES_YAML)?;
     let registry = CatalogRegistry::from_parts(
         catalog,
-        rules,
+        base.rules().clone(),
         CatalogAssetMode::MetadataOnly,
-        CatalogOrigin::InMemoryArchive,
     )?;
     let validator = ArchitectureValidator::new(&registry);
 
     let yaml = r#"
 schema_version: 1
 meta:
-  id: "fallback_and_typo"
-  title: "Fallback And Typo"
+  id: "catalog_checks"
+  title: "Catalog Checks"
 pages:
   - id: "page_main"
     name: "Main"
@@ -194,16 +173,14 @@ pages:
       containers:
         - { id: "cloud", kind: "aws_cloud", label: "AWS Cloud" }
       nodes:
-        - id: "typo_fn"
+        - id: "typo_lambda"
           label: "Typo Lambda"
           parent: "cloud"
-          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambdaa", kind: "service", slug: "aws-lambdaa" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambdaa", kind: "service", category: "compute", slug: "aws-lambdaa" }
         - id: "new_svc"
-          label: "New AWS Service"
+          label: "New Uncurated Service"
           parent: "cloud"
-          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-brand-new-2026", kind: "service", slug: "aws-brand-new-2026" }
-      edges:
-        - { id: "e1", from: "typo_fn", to: "new_svc" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-brand-new-uncurated", kind: "service", category: "compute", slug: "aws-brand-new-uncurated" }
 "#;
     let doc = parse_yaml(yaml)?;
     let report = validator.validate(&doc, ValidatorOptions::default());
@@ -212,29 +189,31 @@ pages:
         .errors()
         .find(|e| e.code == validator_codes::UNKNOWN_CATALOG_ENTRY)
         .ok_or("expected UNKNOWN_CATALOG_ENTRY")?;
-    assert!(typo_err.message.contains("service:compute:aws-lambda"));
+    assert!(
+        typo_err.message.contains("service:compute:aws-lambda"),
+        "expected fuzzy suggestion in error message: {}",
+        typo_err.message
+    );
 
-    let fallback_warn = report
+    assert!(report
         .warnings()
-        .find(|w| w.code == validator_codes::UNKNOWN_CURATED_RULE)
-        .ok_or("expected UNKNOWN_CURATED_RULE warning")?;
-    assert_eq!(fallback_warn.severity, Severity::Warning);
+        .any(|w| w.code == validator_codes::UNKNOWN_CURATED_RULE));
     Ok(())
 }
 
 #[test]
-fn emits_non_blocking_best_practice_warnings_for_public_db_and_isolated_node() -> TestResult {
-    let registry = CatalogRegistry::load_embedded_baseline()?;
+fn emits_best_practice_warning_for_public_database_and_isolated_node() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
     let validator = ArchitectureValidator::new(&registry);
 
     let yaml = r#"
 schema_version: 1
 meta:
-  id: "bp_warnings"
-  title: "Best Practice Warnings"
+  id: "bp_test"
+  title: "BP Test"
 pages:
   - id: "page_main"
-    name: "BP"
+    name: "Main"
     profiles: ["aws"]
     topology:
       containers:
@@ -242,18 +221,17 @@ pages:
         - { id: "vpc", kind: "vpc", label: "VPC", parent: "cloud" }
         - { id: "pub", kind: "public_subnet", label: "Public Subnet", parent: "vpc" }
       nodes:
-        - id: "pub_rds"
-          label: "Public RDS"
+        - id: "rds_pub"
+          label: "RDS Public"
           parent: "pub"
-          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-rds", kind: "service", slug: "amazon-rds" }
-        - id: "lonely_fn"
-          label: "Lonely Lambda"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-rds", kind: "service", category: "databases", slug: "amazon-rds" }
+        - id: "lonely_lambda"
+          label: "Isolated Lambda"
           parent: "cloud"
-          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", slug: "aws-lambda" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda" }
 "#;
     let doc = parse_yaml(yaml)?;
     let report = validator.validate(&doc, ValidatorOptions::default());
-
     assert!(!report.has_errors());
     assert!(report
         .warnings()

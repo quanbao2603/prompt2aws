@@ -200,7 +200,7 @@ pages:
           label: "AWS CodeBuild"
           parent: "image_deploy"
         - id: "container_image"
-          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:containers:amazon-elastic-container-registry-image", kind: "resource", category: "containers", slug: "amazon-elastic-container-registry-image", asset: "icons/resources/containers/amazon-elastic-container-registry-image.svg" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:containers:amazon-elastic-container-registry-image", kind: "resource", category: "containers", slug: "amazon-elastic-container-registry-image", asset: "icons/resources/containers/amazon-elastic-container-registry-image.svg", service_entry_id: "service:containers:amazon-elastic-container-registry" }
           label: "Container image"
           kind: "resource"
           parent: "image_deploy"

@@ -2,17 +2,8 @@ use p2a_schema::catalog::{
     CapabilityMatrix, CuratedRulesDocument, CuratedServiceRule, GeneratedCatalog,
 };
 use p2a_schema::{AwsScope, CatalogEntryKind};
-use serde::{Deserialize, Serialize};
 
-/// Fallback rule synthesized when an official catalog entry exists in `catalog.generated.json`
-/// but has not yet been annotated in `rules.curated.yaml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FallbackRule {
-    pub inferred_scope: AwsScope,
-    pub capabilities: CapabilityMatrix,
-}
-
-/// Result of resolving AWS semantic rules for a catalog `entry_id`.
+/// Rule resolution outcome distinguishing human-curated rules from fallback rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedRule<'a> {
     Curated(&'a CuratedServiceRule),
@@ -39,66 +30,51 @@ impl<'a> ResolvedRule<'a> {
     }
 }
 
-/// Summary of how completely `rules.curated.yaml` covers the active `catalog.generated.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuleCoverageReport {
-    pub total_services: usize,
-    pub covered_services: usize,
-    pub uncovered_service_ids: Vec<String>,
-    pub partial_rule_coverage: bool,
+/// Safe fallback rule for newly released AWS catalog entries that have not yet been curated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FallbackRule {
+    pub inferred_scope: AwsScope,
+    pub capabilities: CapabilityMatrix,
+    pub reason: String,
 }
 
-/// Computes which service entries in `catalog` do not yet have curated rules.
-pub fn compute_rule_coverage(
+impl FallbackRule {
+    pub fn for_category(category: Option<&str>) -> Self {
+        let inferred_scope = match category {
+            Some("general-icons") => AwsScope::External,
+            _ => AwsScope::Regional,
+        };
+        Self {
+            inferred_scope,
+            capabilities: CapabilityMatrix {
+                can_render: true,
+                requires_approval: true,
+                ..CapabilityMatrix::default()
+            },
+            reason: "no curated rule found; using fallback capability".to_string(),
+        }
+    }
+}
+
+/// Indicates whether all service entries in the loaded catalog have matching curated rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleCoverageStatus {
+    Full,
+    PartialRuleCoverage,
+}
+
+/// Lists all `service:*` entries present in `catalog` that do not have a rule in `rules`.
+pub fn compute_uncovered_services(
     catalog: &GeneratedCatalog,
     rules: &CuratedRulesDocument,
-) -> RuleCoverageReport {
-    let mut total_services = 0usize;
-    let mut covered_services = 0usize;
-    let mut uncovered = Vec::new();
-
-    for entry in &catalog.icons {
-        if entry.kind != CatalogEntryKind::Service {
-            continue;
-        }
-        total_services += 1;
-        if rules.services.contains_key(&entry.id) {
-            covered_services += 1;
-        } else {
-            uncovered.push(entry.id.clone());
-        }
-    }
-
+) -> Vec<String> {
+    let mut uncovered: Vec<String> = catalog
+        .icons
+        .iter()
+        .filter(|icon| icon.kind == CatalogEntryKind::Service)
+        .filter(|icon| !rules.services.contains_key(&icon.id))
+        .map(|icon| icon.id.clone())
+        .collect();
     uncovered.sort();
-    let partial_rule_coverage = !uncovered.is_empty();
-
-    RuleCoverageReport {
-        total_services,
-        covered_services,
-        uncovered_service_ids: uncovered,
-        partial_rule_coverage,
-    }
-}
-
-/// Synthesizes a conservative fallback rule so newly released AWS services can render
-/// immediately while validators emit `VALIDATOR_UNKNOWN_CURATED_RULE`.
-pub fn fallback_rule_for_category(category: Option<&str>, kind: CatalogEntryKind) -> FallbackRule {
-    let inferred_scope = match (kind, category) {
-        (CatalogEntryKind::Resource, Some("general-icons")) => AwsScope::External,
-        _ => AwsScope::Regional,
-    };
-
-    FallbackRule {
-        inferred_scope,
-        capabilities: CapabilityMatrix {
-            can_discover: false,
-            can_render: true,
-            can_deploy: false,
-            can_destroy: false,
-            can_read_logs: false,
-            can_price: false,
-            supports_local: false,
-            requires_approval: true,
-        },
-    }
+    uncovered
 }

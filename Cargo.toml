@@ -10,7 +10,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.89"
 license = "Apache-2.0"
 repository = "https://github.com/prompt2aws/prompt2aws"
 authors = ["prompt2aws contributors"]
@@ -26,8 +26,9 @@ sha2 = "0.10"
 hex = "0.4"
 thiserror = "2.0"
 schemars = "0.8"
-zip = { version = "2.2", default-features = false, features = ["deflate"] }
-ureq = { version = "3.5", default-features = false, features = ["native-tls", "gzip"] }
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls", "gzip"] }
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 
 [workspace.lints.rust]

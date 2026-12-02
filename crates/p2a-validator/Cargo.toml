@@ -1,6 +1,6 @@
 [package]
 name = "p2a-validator"
-description = "Pure-Rust AWS scope, hierarchy, catalog, and best-practice architecture validator"
+description = "Pure 4-layer architecture and AWS scope validator for prompt2aws"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,4 +14,3 @@ workspace = true
 [dependencies]
 p2a-catalog.workspace = true
 p2a-schema.workspace = true
-serde.workspace = true

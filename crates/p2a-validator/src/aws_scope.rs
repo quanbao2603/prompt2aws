@@ -3,22 +3,17 @@ use p2a_schema::{AwsScope, ContainerKind, ValidationIssue, ValidationReport};
 
 use crate::codes::validator_codes;
 use crate::context::PageContext;
-use crate::ValidatorOptions;
 
-/// Layer 3: validates AWS container nesting hierarchy and node scope placement.
+/// Layer 3A + 3B: Validates AWS container hierarchy and AWS node placement scope.
 pub fn validate_aws_scope(
     ctx: &PageContext<'_>,
     page_path: &str,
     registry: &CatalogRegistry,
-    options: ValidatorOptions,
+    strict_aws: bool,
     report: &mut ValidationReport,
 ) {
-    if !ctx.aws_profile_active {
-        return;
-    }
-
     validate_container_hierarchy(ctx, page_path, report);
-    validate_node_placement(ctx, page_path, registry, options, report);
+    validate_node_placement(ctx, page_path, registry, strict_aws, report);
 }
 
 fn validate_container_hierarchy(
@@ -27,68 +22,43 @@ fn validate_container_hierarchy(
     report: &mut ValidationReport,
 ) {
     for (idx, container) in ctx.page.topology.containers.iter().enumerate() {
-        // Transparent grouping containers may live anywhere.
-        if matches!(
-            container.kind,
-            ContainerKind::ComponentGroup | ContainerKind::Custom(_)
-        ) {
-            continue;
-        }
+        let path = format!("{page_path}.topology.containers[{idx}].parent");
+        let effective_parent = ctx.effective_parent_kind(container.parent.as_deref());
 
-        let nearest = ctx.nearest_typed_ancestor(container.parent.as_deref());
-        let parent_kind = nearest.map(|c| &c.kind);
-
-        let is_valid = match container.kind {
-            ContainerKind::AwsCloud | ContainerKind::OnPremises | ContainerKind::ExternalZone => {
-                parent_kind.is_none()
+        let allowed: Option<&[&str]> = match &container.kind {
+            ContainerKind::AwsCloud => Some(&["root"]),
+            ContainerKind::AwsAccount => Some(&["root", "aws_cloud"]),
+            ContainerKind::Region => Some(&["root", "aws_cloud", "aws_account"]),
+            ContainerKind::Vpc => Some(&["root", "aws_cloud", "aws_account", "region"]),
+            ContainerKind::AvailabilityZone => Some(&["region", "vpc"]),
+            ContainerKind::PublicSubnet | ContainerKind::PrivateSubnet => {
+                Some(&["vpc", "availability_zone"])
             }
-            ContainerKind::AwsAccount => {
-                matches!(parent_kind, None | Some(ContainerKind::AwsCloud))
-            }
-            ContainerKind::Region => matches!(
-                parent_kind,
-                None | Some(ContainerKind::AwsCloud | ContainerKind::AwsAccount)
-            ),
-            ContainerKind::Vpc => matches!(
-                parent_kind,
-                None | Some(
-                    ContainerKind::AwsCloud | ContainerKind::AwsAccount | ContainerKind::Region
-                )
-            ),
-            ContainerKind::AvailabilityZone => {
-                matches!(
-                    parent_kind,
-                    Some(ContainerKind::Region | ContainerKind::Vpc)
-                )
-            }
-            ContainerKind::PublicSubnet | ContainerKind::PrivateSubnet => matches!(
-                parent_kind,
-                Some(ContainerKind::Vpc | ContainerKind::AvailabilityZone)
-            ),
-            ContainerKind::SecurityGroup | ContainerKind::AutoScalingGroup => matches!(
-                parent_kind,
-                Some(
-                    ContainerKind::Vpc
-                        | ContainerKind::AvailabilityZone
-                        | ContainerKind::PublicSubnet
-                        | ContainerKind::PrivateSubnet
-                )
-            ),
-            ContainerKind::ComponentGroup | ContainerKind::Custom(_) => true,
+            ContainerKind::SecurityGroup | ContainerKind::AutoScalingGroup => Some(&[
+                "vpc",
+                "availability_zone",
+                "public_subnet",
+                "private_subnet",
+            ]),
+            ContainerKind::OnPremises | ContainerKind::ExternalZone => Some(&["root"]),
+            // Component groups and custom containers inherit scope transparently.
+            ContainerKind::ComponentGroup | ContainerKind::Custom(_) => None,
         };
 
-        if !is_valid {
-            let parent_desc = parent_kind.map_or("root", ContainerKind::as_str);
-            report.push(ValidationIssue::error(
-                validator_codes::INVALID_CONTAINER_HIERARCHY,
-                format!("{page_path}.topology.containers[{idx}].parent"),
-                format!(
-                    "container '{}' (kind '{}') cannot be nested under '{}'",
-                    container.id,
-                    container.kind.as_str(),
-                    parent_desc
-                ),
-            ));
+        if let Some(valid_parents) = allowed {
+            if !valid_parents.contains(&effective_parent) {
+                report.push(ValidationIssue::error(
+                    validator_codes::INVALID_CONTAINER_HIERARCHY,
+                    path,
+                    format!(
+                        "container '{}' (kind='{}') cannot be placed inside '{}'; allowed parents: [{}]",
+                        container.id,
+                        container.kind.as_str(),
+                        effective_parent,
+                        valid_parents.join(", ")
+                    ),
+                ));
+            }
         }
     }
 }
@@ -97,7 +67,7 @@ fn validate_node_placement(
     ctx: &PageContext<'_>,
     page_path: &str,
     registry: &CatalogRegistry,
-    options: ValidatorOptions,
+    strict_aws: bool,
     report: &mut ValidationReport,
 ) {
     for (idx, node) in ctx.page.topology.nodes.iter().enumerate() {
@@ -107,78 +77,102 @@ fn validate_node_placement(
         if cref.catalog_id != "aws-icons" {
             continue;
         }
-        let Some(ResolvedRule::Curated(rule)) = registry.rule_for(&cref.entry_id) else {
+        // Skip unknown catalog entries; Layer 2 already emitted UNKNOWN_CATALOG_ENTRY.
+        if registry.get(&cref.entry_id).is_none() {
+            continue;
+        }
+
+        let ResolvedRule::Curated(rule) = registry.rule_for(&cref.entry_id) else {
+            // Uncurated fallback entries already got UNKNOWN_CURATED_RULE warning in Layer 2.
             continue;
         };
 
-        let nearest = ctx.nearest_typed_ancestor(node.parent.as_deref());
-        let parent_kind = nearest.map_or("root", |c| c.kind.as_str());
+        let effective_parent = ctx.effective_parent_kind(node.parent.as_deref());
         let path = format!("{page_path}.topology.nodes[{idx}].parent");
 
-        // Precedence 1: Explicit hard forbidden placement -> blocking Error.
-        if rule.forbidden_parent_kinds.iter().any(|k| k == parent_kind) {
+        // Precedence 1: Hard forbidden placement -> blocking Error.
+        if rule
+            .forbidden_parent_kinds
+            .iter()
+            .any(|k| k == effective_parent)
+        {
             report.push(ValidationIssue::error(
                 validator_codes::INVALID_AWS_SCOPE,
                 path,
                 format!(
-                    "node '{}' ('{}', scope '{:?}') cannot be placed inside '{}'",
-                    node.id, cref.entry_id, rule.scope, parent_kind
+                    "node '{}' ('{}', scope={:?}) is forbidden inside '{}'",
+                    node.id, cref.entry_id, rule.scope, effective_parent
                 ),
             ));
             continue;
         }
 
-        // Precedence 2: Contextual placement (e.g., ECR inside private_subnet via VPC Endpoint) -> Warning.
+        // Precedence 2: Contextual placement (e.g. Regional ECR inside Private Subnet via VPC Endpoint) -> Warning.
         if rule
             .contextual_parent_kinds
             .iter()
-            .any(|k| k == parent_kind)
+            .any(|k| k == effective_parent)
         {
             report.push(ValidationIssue::warning(
                 validator_codes::CONTEXTUAL_VPC_PLACEMENT,
                 path,
                 format!(
-                    "node '{}' ('{}') is placed inside '{}'; ensure VPC Endpoint or private connectivity is modeled",
-                    node.id, cref.entry_id, parent_kind
+                    "node '{}' ('{}', scope={:?}) is placed inside '{}'; verify VPC Endpoint / private connectivity",
+                    node.id, cref.entry_id, rule.scope, effective_parent
                 ),
             ));
             continue;
         }
 
-        // Precedence 3: Allowed parent kinds check.
-        if !rule.allowed_parent_kinds.is_empty()
-            && !rule.allowed_parent_kinds.iter().any(|k| k == parent_kind)
+        // Precedence 3: Directly allowed placement -> OK.
+        if rule.allowed_parent_kinds.is_empty()
+            || rule
+                .allowed_parent_kinds
+                .iter()
+                .any(|k| k == effective_parent)
         {
-            let outside_vpc =
-                matches!(parent_kind, "root" | "aws_cloud" | "aws_account" | "region");
-            if matches!(rule.scope, AwsScope::Vpc | AwsScope::Subnet) && outside_vpc {
-                let msg = format!(
-                    "VPC/Subnet-scoped node '{}' ('{}') is placed outside a VPC (in '{}')",
-                    node.id, cref.entry_id, parent_kind
-                );
-                if options.strict_aws {
-                    report.push(ValidationIssue::error(
-                        validator_codes::MISSING_VPC_BOUNDARY,
-                        path,
-                        msg,
-                    ));
-                } else {
-                    report.push(ValidationIssue::warning(
-                        validator_codes::MISSING_VPC_BOUNDARY,
-                        path,
-                        msg,
-                    ));
-                }
-            } else {
+            continue;
+        }
+
+        // Precedence 4: VPC/Subnet-scoped service placed outside a VPC boundary.
+        let is_vpc_scoped = matches!(rule.scope, AwsScope::Vpc | AwsScope::Az | AwsScope::Subnet);
+        let is_outside_vpc = matches!(
+            effective_parent,
+            "root" | "aws_cloud" | "aws_account" | "region"
+        );
+        if is_vpc_scoped && is_outside_vpc {
+            let msg = format!(
+                "VPC/subnet-scoped node '{}' ('{}') should be placed inside a VPC or subnet rather than '{}'",
+                node.id, cref.entry_id, effective_parent
+            );
+            if strict_aws {
                 report.push(ValidationIssue::error(
-                    validator_codes::INVALID_AWS_SCOPE,
+                    validator_codes::MISSING_VPC_BOUNDARY,
                     path,
-                    format!(
-                        "node '{}' ('{}', scope '{:?}') is not allowed inside '{}'",
-                        node.id, cref.entry_id, rule.scope, parent_kind
-                    ),
+                    msg,
+                ));
+            } else {
+                report.push(ValidationIssue::warning(
+                    validator_codes::MISSING_VPC_BOUNDARY,
+                    path,
+                    msg,
                 ));
             }
+            continue;
         }
+
+        // Precedence 5: Remaining disallowed placement -> blocking Error.
+        report.push(ValidationIssue::error(
+            validator_codes::INVALID_AWS_SCOPE,
+            path,
+            format!(
+                "node '{}' ('{}', scope={:?}) is not allowed inside '{}'; allowed: [{}]",
+                node.id,
+                cref.entry_id,
+                rule.scope,
+                effective_parent,
+                rule.allowed_parent_kinds.join(", ")
+            ),
+        ));
     }
 }
