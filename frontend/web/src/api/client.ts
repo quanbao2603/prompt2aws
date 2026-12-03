@@ -180,6 +180,45 @@ export class LocalCanvasApiClient {
     return this.parseOrThrow(res);
   }
 
+  async resetSample(docId: string): Promise<{
+    document: ArchitectureDocument;
+    topology_fingerprint: string;
+    full_fingerprint: string;
+    summary: DocumentSummary;
+    version: VersionSummary;
+    validation: ValidationReport;
+    layouts: LayoutResult[];
+    reset: boolean;
+  }> {
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/documents/${encodeURIComponent(docId)}/reset-sample`,
+      {
+        method: "POST",
+        headers: this.headers()
+      }
+    );
+    return this.parseOrThrow(res);
+  }
+
+  async saveCopy(docId: string): Promise<{
+    document: ArchitectureDocument;
+    topology_fingerprint: string;
+    full_fingerprint: string;
+    summary: DocumentSummary;
+    version: VersionSummary;
+    validation: ValidationReport;
+    layouts: LayoutResult[];
+  }> {
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/documents/${encodeURIComponent(docId)}/save-copy`,
+      {
+        method: "POST",
+        headers: this.headers()
+      }
+    );
+    return this.parseOrThrow(res);
+  }
+
   async importYaml(
     content: string,
     options?: { format?: "yaml" | "json"; save?: boolean; documentIdOverride?: string }

@@ -26,23 +26,42 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     }));
     expect(storageCounts).toEqual({ local: 0, session: 0 });
 
-    // 2. Load Sample ("AWS Workload (VPC + ALB + ECS + RDS)").
+    // 2. Load AWS Example ("AWS Workload (VPC + ALB + ECS + RDS)").
     await page.getByRole("button", { name: /\+ Sample/i }).click();
     await page.getByRole("button", { name: /AWS Workload \(VPC \+ ALB \+ ECS \+ RDS\)/i }).click();
 
-    await expect(page.getByTestId("status-banner")).toContainText("Loaded sample");
+    await expect(page.getByTestId("status-banner")).toContainText("Loaded AWS example");
     const main = page.locator("main[aria-label='Architecture Workspace']");
+    const awsNodes = page.locator(".react-flow__node-awsService");
+    await expect(awsNodes.first()).toBeVisible();
+    const exampleNodeId = await awsNodes.first().getAttribute("data-id");
+    expect(exampleNodeId).toBeTruthy();
+
+    // 2b. Delete a node in the Example -> reload -> verify Example AUTO-RESETS cleanly back to pristine state!
+    await page.locator(`.react-flow__node[data-id='${exampleNodeId}']`).click({ force: true });
+    await page.keyboard.press("Delete");
+    await expect(page.getByTestId("status-banner")).toContainText(`Deleted node "${exampleNodeId}"`);
+    await expect(page.locator(`.react-flow__node[data-id='${exampleNodeId}']`)).toHaveCount(0);
+
+    await page.reload();
+    await expect(page.getByTestId("status-banner")).toContainText("Reset AWS example");
+    await expect(page.locator(`.react-flow__node[data-id='${exampleNodeId}']`)).toHaveCount(1);
+
+    // 2c. Click "Save Copy" to create a persistent User Project (all edits survive reload).
+    await page.getByRole("button", { name: /Save Copy/i }).click();
+    await expect(page.getByTestId("status-banner")).toContainText("Saved persistent copy");
+
     const initialTopoFp = await main.getAttribute("data-topology-fingerprint");
     const initialRev = Number(await main.getAttribute("data-document-revision"));
     expect(initialTopoFp).toBeTruthy();
     expect(initialRev).toBeGreaterThanOrEqual(0);
 
-    // Wait for React Flow AWS service nodes to render from Rust LayoutResult.
-    const awsNodes = page.locator(".react-flow__node-awsService");
     await expect(awsNodes.first()).toBeVisible();
     const firstNode = awsNodes.first();
     const draggedNodeId = await firstNode.getAttribute("data-id");
+    const secondNodeId = await awsNodes.nth(1).getAttribute("data-id");
     expect(draggedNodeId).toBeTruthy();
+    expect(secondNodeId).toBeTruthy();
 
     // 3. Drag a node -> verify topology fingerprint is UNCHANGED while revision increases & pin persists across reload.
     const boxBefore = await firstNode.boundingBox();
@@ -78,7 +97,7 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     const transformAfterPan = await vpLocator.getAttribute("style");
     expect(transformAfterPan).not.toBe(transformBeforePan);
 
-    // 4. Reload browser and confirm pinned node remains persisted in canonical document layout_overrides.
+    // 4. Reload browser on User Project and confirm pinned node remains persisted in canonical document layout_overrides.
     await page.reload();
     await expect(page.locator(".react-flow__node-awsService").first()).toBeVisible();
     const revAfterReload = Number(await main.getAttribute("data-document-revision"));
@@ -96,6 +115,15 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     await page.getByRole("button", { name: /^Groups$/ }).click();
     await page.getByRole("button", { name: "Add Public Subnet to canvas" }).click();
     await expect(page.getByTestId("status-banner")).toContainText('Added AWS container "Public Subnet" (public_subnet)');
+    await expect(page.locator(".react-flow__node-awsContainer")).toHaveCount(containerCountBefore + 1);
+
+    // 4c. Delete a node using keyboard Delete key on User Project -> verify deletion persists across page reload!
+    await page.locator(`.react-flow__node[data-id='${secondNodeId}']`).click({ force: true });
+    await page.keyboard.press("Delete");
+    await expect(page.getByTestId("status-banner")).toContainText(`Deleted node "${secondNodeId}"`);
+    await page.reload();
+    await expect(page.locator(".react-flow__node-awsService").first()).toBeVisible();
+    await expect(page.locator(`.react-flow__node[data-id='${secondNodeId}']`)).toHaveCount(0);
     await expect(page.locator(".react-flow__node-awsContainer")).toHaveCount(containerCountBefore + 1);
 
     // 5. AI Mock preview -> Approve & Commit.
@@ -135,11 +163,13 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     await page.locator("input[type='file']").setInputFiles(sampleYamlFixture);
     await expect(page.getByTestId("status-banner")).toContainText("validated with Rust schema");
 
-    // 8. Lazy-loaded Workbench tabs (Terraform + Pricing + JSON Download).
-    await page.getByRole("button", { name: /^Terraform$/ }).click();
+    // 8. Lazy-loaded Workbench tabs via compact Tools dropdown (Terraform + Pricing + JSON Download).
+    await page.getByTestId("workbench-tools-trigger").click();
+    await page.getByRole("menuitem", { name: /^Terraform/i }).click();
     await expect(page.getByText(/Terraform HCL Baseline/i)).toBeVisible();
 
-    await page.getByRole("button", { name: /^Pricing$/ }).click();
+    await page.getByTestId("workbench-tools-trigger").click();
+    await page.getByRole("menuitem", { name: /^Pricing/i }).click();
     await expect(page.getByText(/Offline Monthly AWS Cost Estimate/i)).toBeVisible();
     const pricingDownloadPromise = page.waitForEvent("download");
     await page.getByRole("button", { name: /Download Report JSON/i }).click();
@@ -147,12 +177,14 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     expect(pricingDownload.suggestedFilename()).toMatch(/\.pricing\.json$/);
 
     // 8b. ECA Workbench tabs: Findings (Well-Architected + Guardrails + Offline HCL) and Drift (Compare Sources).
-    await page.getByRole("button", { name: /^Findings$/ }).click();
+    await page.getByTestId("workbench-tools-trigger").click();
+    await page.getByRole("menuitem", { name: /^Findings/i }).click();
     await expect(page.getByText(/AWS Well-Architected & Security\/Cost Guardrails/i)).toBeVisible();
     await expect(page.getByText(/Offline HCL Check/i)).toBeVisible();
     await expect(page.getByText(/PASS \(\d+ res\)/)).toBeVisible();
 
-    await page.getByRole("button", { name: /^Drift$/ }).click();
+    await page.getByTestId("workbench-tools-trigger").click();
+    await page.getByRole("menuitem", { name: /^Drift/i }).click();
     await expect(page.getByText(/Drift Detection & Controlled Bi-Directional Sync/i)).toBeVisible();
     await page.getByRole("button", { name: /Compare Sources/i }).click();
     await expect(page.getByText(/requires_approval=true/i)).toBeVisible();

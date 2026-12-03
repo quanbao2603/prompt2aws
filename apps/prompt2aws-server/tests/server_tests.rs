@@ -1270,3 +1270,219 @@ async fn server_eca_review_iac_validate_drift_compare_and_import_preview() {
     assert_eq!(imp_json["requires_approval"], true);
     assert_eq!(imp_json["preview"]["mapped_count"], 1);
 }
+
+#[tokio::test]
+async fn server_examples_reset_and_save_copy_persists_user_project() {
+    let (app, token) = make_test_app();
+
+    // 1. Create the new High-Availability 3-Tier AWS example and Event-Driven EDA example + Blank user project.
+    for (sample_id, expect_example) in [
+        ("ha_three_tier", true),
+        ("event_driven_eda", true),
+        ("blank", false),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/documents/from-sample")
+                    .header("host", "127.0.0.1:47831")
+                    .header("content-type", "application/json")
+                    .header("x-p2a-token", &token)
+                    .body(Body::from(
+                        serde_json::json!({ "sample_id": sample_id }).to_string(),
+                    ))
+                    .ok()
+                    .unwrap_or_else(|| unreachable!()),
+            )
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let json: serde_json::Value = serde_json::from_slice(&bytes)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(json["is_example"], expect_example);
+        assert!(json["layouts"].as_array().is_some_and(|a| !a.is_empty()));
+    }
+
+    // 2. Delete a node from sample_ha_three_tier via /topology-patch, confirm node count drops.
+    let get_before = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/sample_ha_three_tier/layout")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(get_before.status(), StatusCode::OK);
+    let before_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(get_before.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let initial_node_count = before_json["document"]["pages"][0]["topology"]["nodes"]
+        .as_array()
+        .map(|a| a.len())
+        .unwrap_or(0);
+    assert!(initial_node_count >= 5);
+    let topo_fp = before_json["topology_fingerprint"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let rev = before_json["document_revision"].as_u64().unwrap_or(0);
+    let page_id = before_json["document"]["pages"][0]["id"]
+        .as_str()
+        .unwrap_or("page_ha")
+        .to_string();
+
+    let del_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/sample_ha_three_tier/topology-patch")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": rev,
+                        "patch": {
+                            "patch_kind": "topology",
+                            "patch_version": 1,
+                            "target_page_id": page_id,
+                            "base_topology_fingerprint": topo_fp,
+                            "summary": "Delete rds_primary for reset test",
+                            "source": { "actor": "canvas", "request_id": "test-del-1" },
+                            "operations": [
+                                { "op": "delete_node", "id": "rds_primary", "cascade": true }
+                            ]
+                        }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(del_resp.status(), StatusCode::OK);
+    let del_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(del_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        del_json["document"]["pages"][0]["topology"]["nodes"]
+            .as_array()
+            .map(|a| a.len())
+            .unwrap_or(0),
+        initial_node_count - 1
+    );
+
+    // 3. POST /reset-sample restores the example back to its pristine original nodes.
+    let reset_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/sample_ha_three_tier/reset-sample")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(reset_resp.status(), StatusCode::OK);
+    let reset_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(reset_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(reset_json["reset"], true);
+    assert_eq!(
+        reset_json["document"]["pages"][0]["topology"]["nodes"]
+            .as_array()
+            .map(|a| a.len())
+            .unwrap_or(0),
+        initial_node_count
+    );
+
+    // 4. POST /save-copy creates a persistent user project that rejects /reset-sample.
+    let copy_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/sample_ha_three_tier/save-copy")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(copy_resp.status(), StatusCode::OK);
+    let copy_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(copy_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let copy_id = copy_json["summary"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(copy_id.starts_with("my_ha_three_tier_"));
+    let copy_tags = copy_json["document"]["meta"]["tags"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(!copy_tags.iter().any(|t| t == "p2a-example"));
+    assert!(copy_tags.iter().any(|t| t == "user-project"));
+
+    let bad_reset = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/documents/{copy_id}/reset-sample"))
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(bad_reset.status(), StatusCode::BAD_REQUEST);
+}

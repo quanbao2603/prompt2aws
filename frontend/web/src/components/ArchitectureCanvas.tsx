@@ -17,7 +17,11 @@ import { FileUp, Layers, Sparkles } from "lucide-react";
 
 import type { LocalCanvasApiClient } from "../api/client";
 import type { ArchitectureDocument, LayoutResult, ThemePreset } from "../api/types";
-import { layoutResultToReactFlow, type PinElementTarget } from "../canvas/layoutAdapter";
+import {
+  layoutResultToReactFlow,
+  type DeleteElementTarget,
+  type PinElementTarget
+} from "../canvas/layoutAdapter";
 import {
   AwsContainerNode,
   AwsServiceNode,
@@ -41,6 +45,7 @@ interface ArchitectureCanvasProps {
   fitSignal: number;
   onSelect: (sel: SelectedElement | null) => void;
   onPinElements: (items: PinElementTarget[]) => void;
+  onDeleteElements: (items: DeleteElementTarget[]) => void;
   onLoadSample: () => void;
   onImportFile: () => void;
   onOpenAiGenerate: () => void;
@@ -72,7 +77,8 @@ const CanvasViewportInner: React.FC<{
   selectedId: string | null;
   onSelect: (sel: SelectedElement | null) => void;
   onPinElements: (items: PinElementTarget[]) => void;
-}> = ({ rfNodes, rfEdges, theme, fitSignal, selectedId, onSelect, onPinElements }) => {
+  onDeleteElements: (items: DeleteElementTarget[]) => void;
+}> = ({ rfNodes, rfEdges, theme, fitSignal, selectedId, onSelect, onPinElements, onDeleteElements }) => {
   const [nodes, setNodes, onNodesChange] = useNodesState<RfNode>(rfNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<RfEdge>(rfEdges);
   const [ctrlPanning, setCtrlPanning] = useState(false);
@@ -91,11 +97,26 @@ const CanvasViewportInner: React.FC<{
       const prevSelected = new Set(prev.filter((n) => n.selected).map((n) => n.id));
       return rfNodes.map((n) => ({
         ...n,
-        selected: selectedId ? n.id === selectedId || prevSelected.has(n.id) : prevSelected.has(n.id)
+        selected: prevSelected.has(n.id)
       }));
     });
     setEdges(rfEdges);
-  }, [rfNodes, rfEdges, selectedId, setNodes, setEdges]);
+  }, [rfNodes, rfEdges, setNodes, setEdges]);
+
+  // Sync single-element selection triggered externally (e.g., clicking Outline sidebar or adding a container).
+  const lastExternalSelectedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (selectedId === lastExternalSelectedRef.current) return;
+    lastExternalSelectedRef.current = selectedId;
+    if (!selectedId) return;
+    setNodes((prev) => {
+      const alreadyOnlySelected =
+        prev.some((n) => n.id === selectedId && n.selected) &&
+        prev.filter((n) => n.selected).length === 1;
+      if (alreadyOnlySelected) return prev;
+      return prev.map((n) => ({ ...n, selected: n.id === selectedId }));
+    });
+  }, [selectedId, setNodes]);
 
   useEffect(() => {
     if (fitSignal > 0 && rfNodes.length > 0) {
@@ -196,7 +217,20 @@ const CanvasViewportInner: React.FC<{
         panOnScroll={false}
         zoomOnScroll={true}
         multiSelectionKeyCode={["Shift"]}
+        deleteKeyCode={["Backspace", "Delete"]}
         selectionKeyCode={null}
+        onDelete={({ nodes: deletedNodes, edges: deletedEdges }) => {
+          const targets: DeleteElementTarget[] = [
+            ...deletedNodes.map((n) => ({
+              type: (n.type === "awsContainer" ? "container" : "node") as "container" | "node",
+              id: n.id
+            })),
+            ...deletedEdges.map((e) => ({ type: "edge" as const, id: e.id }))
+          ];
+          if (targets.length > 0) {
+            onDeleteElements(targets);
+          }
+        }}
         onNodeClick={(_ev, node) => {
           onSelect({
             type: node.type === "awsContainer" ? "container" : "node",
@@ -249,6 +283,7 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   fitSignal,
   onSelect,
   onPinElements,
+  onDeleteElements,
   onLoadSample,
   onImportFile,
   onOpenAiGenerate
@@ -339,6 +374,7 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
           selectedId={selected?.id ?? null}
           onSelect={onSelect}
           onPinElements={onPinElements}
+          onDeleteElements={onDeleteElements}
         />
       </ReactFlowProvider>
     </CanvasApiContext.Provider>

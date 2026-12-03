@@ -15,7 +15,13 @@ export type NetworkState =
   | "requires-approval";
 
 export type ThemePreset = "aws_official" | "minimal_bw" | "dark";
-export type SampleId = "aws_workload_discovery" | "logical_architecture" | "shorthand_single_page";
+export type SampleId =
+  | "blank"
+  | "aws_workload_discovery"
+  | "ha_three_tier"
+  | "event_driven_eda"
+  | "logical_architecture"
+  | "shorthand_single_page";
 export type ExportFormat = "svg" | "png" | "drawio" | "mermaid";
 export type WorkbenchTab =
   | "canvas"
@@ -455,6 +461,10 @@ export type TopologyOperationPayload =
       op: "delete_container";
       id: string;
       cascade?: boolean;
+    }
+  | {
+      op: "delete_edge";
+      id: string;
     };
 
 export interface TopologyPatchRequestPayload {

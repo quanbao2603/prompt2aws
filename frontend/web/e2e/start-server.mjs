@@ -16,6 +16,7 @@ if (!fs.existsSync(path.join(distDir, "index.html"))) {
 
 const ext = process.platform === "win32" ? ".exe" : "";
 const candidates = [
+  ...(process.env.P2A_SERVER_BIN ? [process.env.P2A_SERVER_BIN] : []),
   path.join(repoRoot, "target", "debug", `prompt2aws-server${ext}`),
   path.join(repoRoot, "target", "release", `prompt2aws-server${ext}`)
 ];

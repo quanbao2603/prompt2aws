@@ -44,8 +44,9 @@ use crate::state::{CachedProposal, ServerState};
 use crate::workbench_routes::{
     ai_generate_handler, apply_topology_patch_handler, create_from_sample_handler,
     decide_mcp_proposal_handler, discovery_preview_handler, get_byok_status_handler,
-    import_yaml_handler, list_mcp_proposals_handler, set_byok_session_handler, sse_events_handler,
-    workbench_pricing_handler, workbench_simulate_handler, workbench_terraform_handler,
+    import_yaml_handler, list_mcp_proposals_handler, reset_sample_handler, save_copy_handler,
+    set_byok_session_handler, sse_events_handler, workbench_pricing_handler,
+    workbench_simulate_handler, workbench_terraform_handler,
 };
 
 mod embedded_web {
@@ -68,6 +69,8 @@ pub fn build_router(state: Arc<ServerState>) -> Router {
         .route("/documents/import-yaml", post(import_yaml_handler))
         .route("/documents/from-sample", post(create_from_sample_handler))
         .route("/documents/{id}", get(get_document_handler))
+        .route("/documents/{id}/reset-sample", post(reset_sample_handler))
+        .route("/documents/{id}/save-copy", post(save_copy_handler))
         .route("/documents/{id}/layout", get(layout_document_handler))
         .route(
             "/documents/{id}/layout-patch",

@@ -19,6 +19,7 @@ import type {
 import {
   buildAddCatalogNodeTopologyPatch,
   buildAddContainerTopologyPatch,
+  buildBatchDeleteElementsTopologyPatch,
   buildBatchPinLayoutPatch,
   buildDeleteElementTopologyPatch,
   buildUnpinLayoutPatch,
@@ -26,6 +27,7 @@ import {
   buildUpdateNodeTopologyPatch,
   mapGroupSlugToContainerKind,
   resolveValidParentForContainer,
+  type DeleteElementTarget,
   type PinElementTarget
 } from "./canvas/layoutAdapter";
 import { AiAssistantDrawer, type AiMode } from "./components/AiAssistantDrawer";
@@ -61,6 +63,46 @@ const DriftWorkbenchView = lazy(() =>
 
 interface AppProps {
   client?: LocalCanvasApiClient;
+}
+
+function isExampleDocument(doc: ArchitectureDocument | null): boolean {
+  if (!doc) return false;
+  const tags = doc.meta.tags ?? [];
+  if (tags.includes("user-project")) return false;
+  if (tags.some((t) => t === "p2a-example" || t.startsWith("sample:"))) {
+    return true;
+  }
+  const id = doc.meta.id;
+  return (
+    id.startsWith("golden_aws_workload_discovery") ||
+    id.startsWith("golden_logical_architecture") ||
+    id.startsWith("golden_shorthand") ||
+    id.startsWith("sample_ha_three_tier") ||
+    id.startsWith("sample_event_driven_eda")
+  );
+}
+
+function readDocIdFromHash(): string {
+  if (typeof window === "undefined") return "";
+  const match = window.location.hash.match(/(?:^#|&)doc=([^&]+)/);
+  if (!match) return "";
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return "";
+  }
+}
+
+function writeDocIdToHash(docId: string): void {
+  if (typeof window === "undefined") return;
+  const target = docId ? `#doc=${encodeURIComponent(docId)}` : "";
+  if (window.location.hash !== target) {
+    try {
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${target}`);
+    } catch {
+      // Ignore history errors in restricted test sandboxes.
+    }
+  }
 }
 
 export const App: React.FC<AppProps> = ({ client }) => {
@@ -112,18 +154,39 @@ export const App: React.FC<AppProps> = ({ client }) => {
   );
 
   const loadDocument = useCallback(
-    async (docId: string) => {
+    async (docId: string, opts?: { autoResetExample?: boolean }) => {
       if (!docId) {
         setActiveDoc(null);
         setLayout(null);
         setVersions([]);
+        writeDocIdToHash("");
         return;
       }
-      const [layoutRes, vers] = await Promise.all([
-        api.getLayout(docId),
-        api.listVersions(docId)
-      ]);
+      const layoutRes = await api.getLayout(docId);
+      if (opts?.autoResetExample && isExampleDocument(layoutRes.document)) {
+        const resetRes = await api.resetSample(docId);
+        const [docs, vers] = await Promise.all([
+          api.listDocuments(),
+          api.listVersions(docId)
+        ]);
+        setDocuments(docs);
+        setActiveDocId(docId);
+        writeDocIdToHash(docId);
+        setActiveDoc(resetRes.document);
+        setRevision(resetRes.summary.document_revision);
+        setTopoFp(resetRes.topology_fingerprint || resetRes.layouts[0]?.topology_fingerprint || "");
+        setFullFp(resetRes.full_fingerprint || resetRes.layouts[0]?.full_fingerprint || "");
+        setLayout(resetRes.layouts[0] ?? null);
+        setVersions(vers);
+        setSelected(null);
+        setRedoStack([]);
+        setFitSignal((s) => s + 1);
+        showInfo(`Reset AWS example "${resetRes.summary.title}" to its original layout.`);
+        return;
+      }
+      const vers = await api.listVersions(docId);
       setActiveDocId(docId);
+      writeDocIdToHash(docId);
       setActiveDoc(layoutRes.document);
       setRevision(layoutRes.document_revision);
       setTopoFp(layoutRes.topology_fingerprint || layoutRes.layouts[0]?.topology_fingerprint || "");
@@ -133,11 +196,11 @@ export const App: React.FC<AppProps> = ({ client }) => {
       setSelected(null);
       setFitSignal((s) => s + 1);
     },
-    [api]
+    [api, showInfo]
   );
 
   const refreshAll = useCallback(
-    async (preferredDocId?: string) => {
+    async (preferredDocId?: string, opts?: { autoResetExample?: boolean }) => {
       try {
         const [health, docs, byok, catalog] = await Promise.all([
           api.getHealth(),
@@ -169,11 +232,19 @@ export const App: React.FC<AppProps> = ({ client }) => {
           setIconAssetBySlug(map);
         }
 
-        const targetId = preferredDocId ?? (activeDocId && docs.some((d) => d.id === activeDocId) ? activeDocId : docs[0]?.id ?? "");
+        const hashDocId = readDocIdFromHash();
+        const targetId =
+          preferredDocId ??
+          (activeDocId && docs.some((d) => d.id === activeDocId)
+            ? activeDocId
+            : hashDocId && docs.some((d) => d.id === hashDocId)
+              ? hashDocId
+              : docs[0]?.id ?? "");
         if (targetId) {
-          await loadDocument(targetId);
+          await loadDocument(targetId, { autoResetExample: opts?.autoResetExample });
         } else {
           setActiveDocId("");
+          writeDocIdToHash("");
           setActiveDoc(null);
           setLayout(null);
           setVersions([]);
@@ -187,7 +258,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
 
   // Initial bootstrap + SSE live subscription + offline detection.
   useEffect(() => {
-    void refreshAll();
+    void refreshAll(undefined, { autoResetExample: true });
     const unsub = api.subscribeEvents((env) => {
       if (env.event !== "connected") {
         void api.listDocuments().then(setDocuments).catch(() => undefined);
@@ -229,6 +300,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
         const res = await api.createFromSample(sampleId);
         setRedoStack([]);
         setActiveDocId(res.summary.id);
+        writeDocIdToHash(res.summary.id);
         setActiveDoc(res.document);
         setRevision(res.summary.document_revision);
         setTopoFp(res.topology_fingerprint);
@@ -243,7 +315,13 @@ export const App: React.FC<AppProps> = ({ client }) => {
         ]);
         setDocuments(docs);
         setVersions(vers);
-        showInfo(`Loaded sample "${res.summary.title}" (rev ${res.summary.document_revision}).`);
+        if (sampleId === "blank") {
+          showInfo(`Created blank project "${res.summary.title}" — all edits are saved across reload.`);
+        } else {
+          showInfo(
+            `Loaded AWS example "${res.summary.title}" (auto-resets on reload; click Save Copy to keep edits).`
+          );
+        }
       } catch (err) {
         showError(err);
       } finally {
@@ -252,6 +330,36 @@ export const App: React.FC<AppProps> = ({ client }) => {
     },
     [api, showInfo, showError]
   );
+
+  const handleSaveCopy = useCallback(async () => {
+    if (!activeDocId) return;
+    setBusy(true);
+    try {
+      const res = await api.saveCopy(activeDocId);
+      setRedoStack([]);
+      setActiveDocId(res.summary.id);
+      writeDocIdToHash(res.summary.id);
+      setActiveDoc(res.document);
+      setRevision(res.summary.document_revision);
+      setTopoFp(res.topology_fingerprint);
+      setFullFp(res.full_fingerprint);
+      setLayout(res.layouts[0] ?? null);
+      setActiveTab("canvas");
+      setSelected(null);
+      setFitSignal((s) => s + 1);
+      const [docs, vers] = await Promise.all([
+        api.listDocuments(),
+        api.listVersions(res.summary.id)
+      ]);
+      setDocuments(docs);
+      setVersions(vers);
+      showInfo(`Saved persistent copy "${res.summary.title}" — all edits survive reload.`);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy(false);
+    }
+  }, [api, activeDocId, showInfo, showError]);
 
   const handleFileImport = useCallback(
     async (file: File) => {
@@ -489,6 +597,34 @@ export const App: React.FC<AppProps> = ({ client }) => {
     [layout, revision, topoFp, applyTopologyUpdate]
   );
 
+  const handleDeleteElements = useCallback(
+    (items: DeleteElementTarget[]) => {
+      if (!activeDoc || !layout || items.length === 0) return;
+      const page = activeDoc.pages[0];
+      if (!page) return;
+      const payload = buildBatchDeleteElementsTopologyPatch(
+        layout.page_id,
+        revision,
+        topoFp || layout.topology_fingerprint,
+        items,
+        page.topology.containers,
+        page.topology.nodes,
+        page.topology.edges,
+        true
+      );
+      const ops = payload.patch.operations;
+      if (ops.length === 0) return;
+      setSelected(null);
+      const firstOp = ops[0];
+      const label =
+        ops.length === 1 && "id" in firstOp
+          ? `Deleted ${firstOp.op.replace("delete_", "")} "${firstOp.id}" (saved).`
+          : `Deleted ${ops.length} elements (saved).`;
+      void applyTopologyUpdate(payload, label);
+    },
+    [activeDoc, layout, revision, topoFp, applyTopologyUpdate]
+  );
+
   const handleRestoreVersion = useCallback(
     async (versionId: string, pushCurrentToRedo = false) => {
       if (!activeDocId) return;
@@ -658,8 +794,10 @@ export const App: React.FC<AppProps> = ({ client }) => {
         canUndo={canUndo}
         canRedo={canRedo}
         busy={busy}
+        isExampleDoc={isExampleDocument(activeDoc)}
         onSelectDocument={(id) => void loadDocument(id)}
         onCreateSample={(s) => void handleCreateSample(s)}
+        onSaveCopy={() => void handleSaveCopy()}
         onTriggerImport={() => fileInputRef.current?.click()}
         onOpenAiGenerate={() => {
           setAiMode("generate");
@@ -763,6 +901,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
               fitSignal={fitSignal}
               onSelect={setSelected}
               onPinElements={(items) => void handlePinElements(items)}
+              onDeleteElements={handleDeleteElements}
               onLoadSample={() => void handleCreateSample("aws_workload_discovery")}
               onImportFile={() => fileInputRef.current?.click()}
               onOpenAiGenerate={() => {

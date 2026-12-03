@@ -45,6 +45,269 @@ const SAMPLE_LOGICAL_ARCH: &str =
 const SAMPLE_SHORTHAND: &str =
     include_str!("../../../fixtures/schema/shorthand-single-page.p2a.yaml");
 
+const SAMPLE_BLANK: &str = r#"schema_version: 1
+spec_revision: "1.2"
+meta:
+  id: "my_aws_architecture"
+  title: "My AWS Architecture"
+  default_region: "us-east-1"
+  tags: ["aws", "user-project"]
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+      nodes: []
+      edges: []
+"#;
+
+const SAMPLE_HA_THREE_TIER: &str = r#"schema_version: 1
+spec_revision: "1.2"
+meta:
+  id: "sample_ha_three_tier"
+  title: "3-Tier HA Web App (ALB + ECS + RDS)"
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:ha_three_tier"]
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "vpc_prod"
+          kind: "vpc"
+          label: "Production VPC"
+          subtitle: "10.0.0.0/16"
+          parent: "aws_cloud"
+        - id: "pub_subnet"
+          kind: "public_subnet"
+          label: "Public Subnet"
+          subtitle: "10.0.1.0/24"
+          parent: "vpc_prod"
+        - id: "priv_app_subnet"
+          kind: "private_subnet"
+          label: "App Private Subnet"
+          subtitle: "10.0.10.0/24"
+          parent: "vpc_prod"
+        - id: "priv_data_subnet"
+          kind: "private_subnet"
+          label: "Data Private Subnet"
+          subtitle: "10.0.20.0/24"
+          parent: "vpc_prod"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "Users"
+          kind: "actor"
+        - id: "cloudfront"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-cloudfront", kind: "service", category: "networking-content-delivery", slug: "amazon-cloudfront", asset: "icons/services/networking-content-delivery/amazon-cloudfront.svg" }
+          label: "Amazon CloudFront"
+          parent: "aws_cloud"
+        - id: "waf"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:aws-waf", kind: "service", category: "security-identity", slug: "aws-waf", asset: "icons/services/security-identity/aws-waf.svg" }
+          label: "AWS WAF"
+          parent: "aws_cloud"
+        - id: "alb"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:elastic-load-balancing", kind: "service", category: "networking-content-delivery", slug: "elastic-load-balancing", asset: "icons/services/networking-content-delivery/elastic-load-balancing.svg" }
+          label: "Application Load Balancer"
+          parent: "pub_subnet"
+        - id: "ecs_app"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:amazon-elastic-container-service", kind: "service", category: "containers", slug: "amazon-elastic-container-service", asset: "icons/services/containers/amazon-elastic-container-service.svg" }
+          label: "Amazon ECS"
+          subtitle: "Fargate Service"
+          parent: "priv_app_subnet"
+        - id: "rds_primary"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-rds", kind: "service", category: "databases", slug: "amazon-rds", asset: "icons/services/databases/amazon-rds.svg" }
+          label: "Amazon RDS"
+          subtitle: "Multi-AZ PostgreSQL"
+          parent: "priv_data_subnet"
+        - id: "redis_cache"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-elasticache", kind: "service", category: "databases", slug: "amazon-elasticache", asset: "icons/services/databases/amazon-elasticache.svg" }
+          label: "Amazon ElastiCache"
+          subtitle: "Redis Cluster"
+          parent: "priv_data_subnet"
+        - id: "s3_assets"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Static Assets"
+          parent: "aws_cloud"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "cloudfront"
+          label: "HTTPS"
+        - id: "e2"
+          from: "cloudfront"
+          to: "waf"
+        - id: "e3"
+          from: "waf"
+          to: "alb"
+        - id: "e4"
+          from: "cloudfront"
+          to: "s3_assets"
+        - id: "e5"
+          from: "alb"
+          to: "ecs_app"
+        - id: "e6"
+          from: "ecs_app"
+          to: "rds_primary"
+        - id: "e7"
+          from: "ecs_app"
+          to: "redis_cache"
+"#;
+
+const SAMPLE_EVENT_DRIVEN: &str = r#"schema_version: 1
+spec_revision: "1.2"
+meta:
+  id: "sample_event_driven_eda"
+  title: "Event-Driven Microservices (EventBridge + SQS + Lambda)"
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:event_driven_eda"]
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "ingest_group"
+          kind: "component_group"
+          label: "Ingestion & Routing"
+          parent: "aws_cloud"
+        - id: "workers_group"
+          kind: "component_group"
+          label: "Async Workers & Storage"
+          parent: "aws_cloud"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "Clients"
+          kind: "actor"
+        - id: "apigw"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-api-gateway", kind: "service", category: "networking-content-delivery", slug: "amazon-api-gateway", asset: "icons/services/networking-content-delivery/amazon-api-gateway.svg" }
+          label: "Amazon API Gateway"
+          parent: "ingest_group"
+        - id: "eventbridge"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-eventbridge", kind: "service", category: "application-integration", slug: "amazon-eventbridge", asset: "icons/services/application-integration/amazon-eventbridge.svg" }
+          label: "Amazon EventBridge"
+          parent: "ingest_group"
+        - id: "sqs_orders"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-simple-queue-service", kind: "service", category: "application-integration", slug: "amazon-simple-queue-service", asset: "icons/services/application-integration/amazon-simple-queue-service.svg" }
+          label: "Amazon SQS"
+          subtitle: "Orders Queue"
+          parent: "workers_group"
+        - id: "sns_notify"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-simple-notification-service", kind: "service", category: "application-integration", slug: "amazon-simple-notification-service", asset: "icons/services/application-integration/amazon-simple-notification-service.svg" }
+          label: "Amazon SNS"
+          subtitle: "Alerts Topic"
+          parent: "workers_group"
+        - id: "lambda_orders"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Order Processor"
+          parent: "workers_group"
+        - id: "ddb_orders"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-dynamodb", kind: "service", category: "databases", slug: "amazon-dynamodb", asset: "icons/services/databases/amazon-dynamodb.svg" }
+          label: "Amazon DynamoDB"
+          subtitle: "Orders Table"
+          parent: "workers_group"
+        - id: "s3_audit"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Event Archive"
+          parent: "workers_group"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "apigw"
+        - id: "e2"
+          from: "apigw"
+          to: "eventbridge"
+        - id: "e3"
+          from: "eventbridge"
+          to: "sqs_orders"
+        - id: "e4"
+          from: "eventbridge"
+          to: "sns_notify"
+        - id: "e5"
+          from: "eventbridge"
+          to: "s3_audit"
+        - id: "e6"
+          from: "sqs_orders"
+          to: "lambda_orders"
+        - id: "e7"
+          from: "lambda_orders"
+          to: "ddb_orders"
+"#;
+
+fn resolve_sample_template(sample_id: &str) -> Option<(&'static str, &'static str, bool)> {
+    match sample_id.trim().to_ascii_lowercase().as_str() {
+        "blank" | "new" | "empty" => Some(("blank", SAMPLE_BLANK, false)),
+        "aws_workload_discovery" | "golden1" | "aws" => {
+            Some(("aws_workload_discovery", SAMPLE_AWS_WORKLOAD, true))
+        }
+        "logical_architecture" | "golden2" | "logical" => {
+            Some(("logical_architecture", SAMPLE_LOGICAL_ARCH, true))
+        }
+        "shorthand_single_page" | "golden3" | "shorthand" => {
+            Some(("shorthand_single_page", SAMPLE_SHORTHAND, true))
+        }
+        "ha_three_tier" | "three_tier" => Some(("ha_three_tier", SAMPLE_HA_THREE_TIER, true)),
+        "event_driven_eda" | "eda" | "event_driven" => {
+            Some(("event_driven_eda", SAMPLE_EVENT_DRIVEN, true))
+        }
+        _ => None,
+    }
+}
+
+fn infer_sample_key_from_doc(doc: &ArchitectureDocument) -> Option<String> {
+    for tag in &doc.meta.tags {
+        if let Some(key) = tag.strip_prefix("sample:") {
+            if resolve_sample_template(key).is_some() {
+                return Some(key.to_string());
+            }
+        }
+    }
+    if doc.meta.id.starts_with("golden_aws_workload_discovery") {
+        return Some("aws_workload_discovery".to_string());
+    }
+    if doc.meta.id.starts_with("golden_logical_architecture") {
+        return Some("logical_architecture".to_string());
+    }
+    if doc.meta.id.starts_with("golden_shorthand") {
+        return Some("shorthand_single_page".to_string());
+    }
+    if doc.meta.id.starts_with("sample_ha_three_tier") {
+        return Some("ha_three_tier".to_string());
+    }
+    if doc.meta.id.starts_with("sample_event_driven_eda") {
+        return Some("event_driven_eda".to_string());
+    }
+    None
+}
+
+fn ensure_example_tags(doc: &mut ArchitectureDocument, sample_key: &str) {
+    if !doc.meta.tags.iter().any(|t| t == "p2a-example") {
+        doc.meta.tags.push("p2a-example".to_string());
+    }
+    let sample_tag = format!("sample:{sample_key}");
+    if !doc.meta.tags.iter().any(|t| t == &sample_tag) {
+        doc.meta.tags.push(sample_tag);
+    }
+}
+
 fn unix_now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -52,28 +315,25 @@ fn unix_now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// `POST /api/v1/documents/from-sample` — Creates a local SQLite document from a built-in Golden Fixture.
+/// `POST /api/v1/documents/from-sample` — Creates or resets a local SQLite document from a built-in AWS template or Blank Canvas.
 pub async fn create_from_sample_handler(
     State(state): State<Arc<ServerState>>,
     Json(req): Json<CreateFromSampleRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let raw_yaml = match req.sample_id.trim().to_ascii_lowercase().as_str() {
-        "aws_workload_discovery" | "golden1" | "aws" => SAMPLE_AWS_WORKLOAD,
-        "logical_architecture" | "golden2" | "logical" => SAMPLE_LOGICAL_ARCH,
-        "shorthand_single_page" | "golden3" | "shorthand" => SAMPLE_SHORTHAND,
-        other => {
-            return Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "UNKNOWN_SAMPLE",
-                format!(
-                    "unknown sample_id '{other}'; expected aws_workload_discovery | logical_architecture | shorthand_single_page"
-                ),
-                false,
-            ));
-        }
+    let Some((sample_key, raw_yaml, is_example)) = resolve_sample_template(&req.sample_id) else {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "UNKNOWN_SAMPLE",
+            format!(
+                "unknown sample_id '{}'; expected blank | aws_workload_discovery | ha_three_tier | event_driven_eda | logical_architecture | shorthand_single_page",
+                req.sample_id
+            ),
+            false,
+        ));
     };
 
     let wiring = Arc::clone(&state.wiring);
+    let catalog = state.catalog();
     let now = unix_now_secs();
     let custom_id = req.document_id;
     let custom_title = req.title;
@@ -92,29 +352,253 @@ pub async fn create_from_sample_handler(
             wiring.repo.as_ref(),
             &wiring.policy,
         );
+
+        let mut expected_rev: Option<u64> = None;
         if let Some(id) = custom_id.filter(|s| !s.trim().is_empty()) {
             doc.meta.id = id;
-        } else if ws.open_document(&doc.meta.id).ok().flatten().is_some() {
-            doc.meta.id = format!("{}_{}", doc.meta.id, now % 100_000);
+            if let Some(existing) = ws.open_document(&doc.meta.id).ok().flatten() {
+                expected_rev = Some(existing.document_revision);
+                doc.document_revision = existing.document_revision.saturating_add(1);
+            } else {
+                doc.document_revision = 0;
+            }
+        } else if is_example {
+            // Examples reuse their canonical ID and cleanly reset from scratch instead of duplicating entries.
+            if let Some(existing) = ws.open_document(&doc.meta.id).ok().flatten() {
+                expected_rev = Some(existing.document_revision);
+                doc.document_revision = existing.document_revision.saturating_add(1);
+            } else {
+                doc.document_revision = 0;
+            }
+        } else {
+            // Blank user project always gets a fresh persistent ID.
+            let base = doc.meta.id.clone();
+            if ws.open_document(&doc.meta.id).ok().flatten().is_some() {
+                let mut candidate = format!("{}_{}", base, now % 100_000);
+                let mut suffix = 2u32;
+                while ws.open_document(&candidate).ok().flatten().is_some() {
+                    candidate = format!("{}_{}_{}", base, now % 100_000, suffix);
+                    suffix = suffix.saturating_add(1);
+                }
+                doc.meta.id = candidate;
+            }
+            doc.document_revision = 0;
         }
+
         if let Some(title) = custom_title.filter(|s| !s.trim().is_empty()) {
             doc.meta.title = title;
         }
-        doc.document_revision = 0;
+        if is_example {
+            ensure_example_tags(&mut doc, sample_key);
+        }
+
         let doc = canonicalize_document(&doc);
+        let save_summary = if is_example {
+            format!("Loaded/reset AWS example ({sample_key})")
+        } else {
+            "Created new blank AWS project".to_string()
+        };
         let (summary, version) = ws
             .save_document(
-                None,
+                expected_rev,
                 &doc,
                 &ApprovalActor::WebUser,
-                "Loaded AWS sample",
+                &save_summary,
                 now,
             )
             .map_err(ApiError::from_app)?;
-        let layout = LayoutService::new(&wiring.catalog)
+        let layout = LayoutService::new(&catalog)
             .render_architecture(&doc, &RenderArchitectureRequest::default())
             .map_err(ApiError::from_app)?;
         Ok::<_, ApiError>((doc, summary, version, layout))
+    })
+    .await
+    .map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SERVER_JOIN",
+            err.to_string(),
+            false,
+        )
+    })??;
+
+    let topo_fp = fingerprint_topology(&doc).unwrap_or_default();
+    let full_fp = fingerprint_full(&doc).unwrap_or_default();
+    state.emit_event(
+        "document_created",
+        serde_json::json!({ "document_id": summary.id, "revision": summary.document_revision }),
+    );
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "document": doc,
+        "topology_fingerprint": topo_fp,
+        "full_fingerprint": full_fp,
+        "summary": summary,
+        "version": version,
+        "validation": rendered.validation,
+        "layouts": rendered.layouts,
+        "is_example": is_example
+    })))
+}
+
+/// `POST /api/v1/documents/{id}/reset-sample` — Resets an example document cleanly back to its original pristine template.
+pub async fn reset_sample_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(doc_id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let wiring = Arc::clone(&state.wiring);
+    let catalog = state.catalog();
+    let now = unix_now_secs();
+    let (doc, summary, version, rendered) = tokio::task::spawn_blocking(move || {
+        let ws = WorkspaceDocumentService::new(
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            &wiring.policy,
+        );
+        let Some(existing) = ws.open_document(&doc_id).map_err(ApiError::from_app)? else {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "DOC_NOT_FOUND",
+                format!("document '{doc_id}' not found"),
+                false,
+            ));
+        };
+        let is_example_doc = existing.meta.tags.iter().any(|t| t == "p2a-example")
+            || infer_sample_key_from_doc(&existing).is_some();
+        if !is_example_doc {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "NOT_AN_EXAMPLE",
+                "only built-in example documents can be auto-reset; user projects remain persistent",
+                false,
+            ));
+        }
+        let Some(sample_key) = infer_sample_key_from_doc(&existing) else {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "UNKNOWN_SAMPLE",
+                "could not determine source example template for document",
+                false,
+            ));
+        };
+        let Some((_, raw_yaml, _)) = resolve_sample_template(&sample_key) else {
+            return Err(ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "UNKNOWN_SAMPLE",
+                "example template missing",
+                false,
+            ));
+        };
+        let (mut fresh, _) = parse_yaml_with_report(raw_yaml).map_err(|err| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                err.code(),
+                err.to_string(),
+                false,
+            )
+        })?;
+        fresh.meta.id = existing.meta.id.clone();
+        ensure_example_tags(&mut fresh, &sample_key);
+        fresh.document_revision = existing.document_revision.saturating_add(1);
+        let fresh = canonicalize_document(&fresh);
+        let (summary, version) = ws
+            .save_document(
+                Some(existing.document_revision),
+                &fresh,
+                &ApprovalActor::WebUser,
+                &format!("Auto-reset AWS example ({sample_key}) on reload"),
+                now,
+            )
+            .map_err(ApiError::from_app)?;
+        let layout = LayoutService::new(&catalog)
+            .render_architecture(&fresh, &RenderArchitectureRequest::default())
+            .map_err(ApiError::from_app)?;
+        Ok::<_, ApiError>((fresh, summary, version, layout))
+    })
+    .await
+    .map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SERVER_JOIN",
+            err.to_string(),
+            false,
+        )
+    })??;
+
+    let topo_fp = fingerprint_topology(&doc).unwrap_or_default();
+    let full_fp = fingerprint_full(&doc).unwrap_or_default();
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "document": doc,
+        "topology_fingerprint": topo_fp,
+        "full_fingerprint": full_fp,
+        "summary": summary,
+        "version": version,
+        "validation": rendered.validation,
+        "layouts": rendered.layouts,
+        "reset": true
+    })))
+}
+
+/// `POST /api/v1/documents/{id}/save-copy` — Clones an example or project into a new persistent user project.
+pub async fn save_copy_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(doc_id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let wiring = Arc::clone(&state.wiring);
+    let catalog = state.catalog();
+    let now = unix_now_secs();
+    let (doc, summary, version, rendered) = tokio::task::spawn_blocking(move || {
+        let ws = WorkspaceDocumentService::new(
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            &wiring.policy,
+        );
+        let Some(existing) = ws.open_document(&doc_id).map_err(ApiError::from_app)? else {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "DOC_NOT_FOUND",
+                format!("document '{doc_id}' not found"),
+                false,
+            ));
+        };
+        let mut copy = existing.clone();
+        let base_copy_id = format!(
+            "my_{}_{}",
+            doc_id.trim_start_matches("sample_"),
+            now % 100_000
+        );
+        let mut candidate = base_copy_id.clone();
+        let mut suffix = 2u32;
+        while ws.open_document(&candidate).ok().flatten().is_some() {
+            candidate = format!("{base_copy_id}_{suffix}");
+            suffix = suffix.saturating_add(1);
+        }
+        copy.meta.id = candidate;
+        copy.meta.title = format!("{} (My Copy)", existing.meta.title);
+        copy.meta
+            .tags
+            .retain(|t| t != "p2a-example" && !t.starts_with("sample:"));
+        if !copy.meta.tags.iter().any(|t| t == "user-project") {
+            copy.meta.tags.push("user-project".to_string());
+        }
+        copy.document_revision = 0;
+        let copy = canonicalize_document(&copy);
+        let (summary, version) = ws
+            .save_document(
+                None,
+                &copy,
+                &ApprovalActor::WebUser,
+                &format!("Saved persistent user copy from '{doc_id}'"),
+                now,
+            )
+            .map_err(ApiError::from_app)?;
+        let layout = LayoutService::new(&catalog)
+            .render_architecture(&copy, &RenderArchitectureRequest::default())
+            .map_err(ApiError::from_app)?;
+        Ok::<_, ApiError>((copy, summary, version, layout))
     })
     .await
     .map_err(|err| {

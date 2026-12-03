@@ -273,11 +273,13 @@ describe("App Workbench UI (Sprint 1)", () => {
     render(<App client={client} />);
     await screen.findByTestId("architecture-canvas");
 
-    fireEvent.click(screen.getByText("Terraform"));
+    fireEvent.click(screen.getByTestId("workbench-tools-trigger"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Terraform/i }));
     expect(await screen.findByText(/requires_approval: true/)).toBeTruthy();
     expect(screen.getByText(/resource "aws_vpc" "vpc_1"/)).toBeTruthy();
 
-    fireEvent.click(screen.getByText("Pricing"));
+    fireEvent.click(screen.getByTestId("workbench-tools-trigger"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Pricing/i }));
     expect(await screen.findByText("Offline Monthly AWS Cost Estimate")).toBeTruthy();
     expect(screen.getAllByText("$24.00").length).toBeGreaterThanOrEqual(1);
   });
@@ -300,5 +302,62 @@ describe("App Workbench UI (Sprint 1)", () => {
     fireEvent.click(screen.getByText("Set RAM Key"));
 
     await waitFor(() => expect(byokSpy).toHaveBeenCalledWith("openai", "sk-test-ram-key"));
+  });
+
+  it("auto-resets built-in AWS examples on initial mount/reload and shows Save Copy button", async () => {
+    const exampleDoc: ArchitectureDocument = {
+      ...MOCK_DOC,
+      meta: {
+        id: "sample_ha_three_tier",
+        title: "High-Availability 3-Tier Web App",
+        tags: ["p2a-example", "sample:ha_three_tier"]
+      }
+    };
+    const client = createStubClient(false);
+    vi.spyOn(client, "listDocuments").mockResolvedValue([
+      {
+        id: "sample_ha_three_tier",
+        title: "High-Availability 3-Tier Web App",
+        document_revision: 1,
+        topology_fingerprint: "sha256:topo-1",
+        full_fingerprint: "sha256:full-1"
+      }
+    ]);
+    vi.spyOn(client, "getLayout").mockResolvedValue({
+      api_version: "1",
+      document_revision: 1,
+      topology_fingerprint: "sha256:topo-1",
+      full_fingerprint: "sha256:full-1",
+      document: exampleDoc,
+      validation: { issues: [] },
+      layouts: [MOCK_LAYOUT]
+    });
+    const resetSpy = vi.spyOn(client, "resetSample").mockResolvedValue({
+      document: { ...exampleDoc, document_revision: 2 },
+      topology_fingerprint: "sha256:topo-1",
+      full_fingerprint: "sha256:full-1",
+      summary: {
+        id: "sample_ha_three_tier",
+        title: "High-Availability 3-Tier Web App",
+        document_revision: 2,
+        topology_fingerprint: "sha256:topo-1",
+        full_fingerprint: "sha256:full-1"
+      },
+      version: {
+        version_id: "ver_reset",
+        document_revision: 2,
+        actor: "web-user",
+        summary: "Auto-reset AWS example",
+        created_at_epoch_secs: 1700000200
+      },
+      validation: { issues: [] },
+      layouts: [MOCK_LAYOUT],
+      reset: true
+    });
+
+    render(<App client={client} />);
+    await waitFor(() => expect(resetSpy).toHaveBeenCalledWith("sample_ha_three_tier"));
+    expect(await screen.findByText(/Reset AWS example/i)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Save Copy/i })).toBeTruthy();
   });
 });

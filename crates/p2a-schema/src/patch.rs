@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -496,6 +496,20 @@ pub fn apply_topology_patch(
                         },
                     });
                 }
+                let removed_node_ids: BTreeSet<String> = page
+                    .topology
+                    .nodes
+                    .iter()
+                    .filter(|n| descendants.contains(&n.id))
+                    .map(|n| n.id.clone())
+                    .collect();
+                let removed_edge_ids: BTreeSet<String> = page
+                    .topology
+                    .edges
+                    .iter()
+                    .filter(|e| descendants.contains(&e.from) || descendants.contains(&e.to))
+                    .map(|e| e.id.clone())
+                    .collect();
                 page.topology
                     .containers
                     .retain(|c| !descendants.contains(&c.id));
@@ -510,6 +524,15 @@ pub fn apply_topology_patch(
                             .as_ref()
                             .is_some_and(|t| descendants.contains(t))
                 });
+                page.layout_overrides
+                    .containers
+                    .retain(|cid, _| !descendants.contains(cid));
+                page.layout_overrides
+                    .nodes
+                    .retain(|nid, _| !removed_node_ids.contains(nid));
+                page.layout_overrides
+                    .edges
+                    .retain(|eid, _| !removed_edge_ids.contains(eid));
             }
             TopologyOperation::AddNode { node } => {
                 if page.topology.nodes.iter().any(|n| n.id == node.id) {
@@ -595,11 +618,22 @@ pub fn apply_topology_patch(
                         },
                     });
                 }
+                let removed_edge_ids: BTreeSet<String> = page
+                    .topology
+                    .edges
+                    .iter()
+                    .filter(|e| e.from == *id || e.to == *id)
+                    .map(|e| e.id.clone())
+                    .collect();
                 page.topology.nodes.retain(|n| n.id != *id);
                 page.topology.edges.retain(|e| e.from != *id && e.to != *id);
                 page.topology
                     .annotations
                     .retain(|a| a.attach_to.as_deref() != Some(id.as_str()));
+                page.layout_overrides.nodes.remove(id);
+                page.layout_overrides
+                    .edges
+                    .retain(|eid, _| !removed_edge_ids.contains(eid));
             }
             TopologyOperation::MoveNodeParent { id, parent } => {
                 let target = page

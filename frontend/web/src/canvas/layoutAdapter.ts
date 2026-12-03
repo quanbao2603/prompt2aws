@@ -588,6 +588,97 @@ export function buildUpdateContainerTopologyPatch(
   };
 }
 
+export interface DeleteElementTarget {
+  type: "node" | "container" | "edge";
+  id: string;
+}
+
+/**
+ * Builds a single atomic `TopologyPatch` deleting one or multiple nodes/containers/edges
+ * (deduplicating children/edges already removed by cascade).
+ */
+export function buildBatchDeleteElementsTopologyPatch(
+  pageId: string,
+  expectedRevision: number,
+  baseTopologyFingerprint: string,
+  items: DeleteElementTarget[],
+  pageContainers: TopologyContainer[],
+  pageNodes: TopologyNode[],
+  pageEdges: TopologyEdge[],
+  cascade = true,
+  requestId = `web-del-batch-${Date.now()}`
+): TopologyPatchRequestPayload {
+  const deletedContainerIds = new Set(
+    items.filter((i) => i.type === "container").map((i) => i.id)
+  );
+  const containerParentById = new Map(pageContainers.map((c) => [c.id, c.parent ?? null]));
+  const nodeParentById = new Map(pageNodes.map((n) => [n.id, n.parent ?? null]));
+
+  const hasDeletedAncestor = (parentId: string | null | undefined): boolean => {
+    const visited = new Set<string>();
+    let cur = parentId ?? null;
+    while (cur && !visited.has(cur)) {
+      if (deletedContainerIds.has(cur)) return true;
+      visited.add(cur);
+      cur = containerParentById.get(cur) ?? null;
+    }
+    return false;
+  };
+
+  // Track every node/container that will be removed (directly or via container cascade)
+  // so attached edges don't emit redundant `delete_edge` ops after cascade deletes them.
+  const removedElementIds = new Set<string>(deletedContainerIds);
+  for (const c of pageContainers) {
+    if (hasDeletedAncestor(c.parent)) removedElementIds.add(c.id);
+  }
+  for (const item of items) {
+    if (item.type === "node") removedElementIds.add(item.id);
+  }
+  for (const n of pageNodes) {
+    if (hasDeletedAncestor(n.parent)) removedElementIds.add(n.id);
+  }
+  const edgeById = new Map(pageEdges.map((e) => [e.id, e]));
+
+  const seen = new Set<string>();
+  const operations: TopologyPatchRequestPayload["patch"]["operations"] = [];
+
+  for (const item of items) {
+    const key = `${item.type}:${item.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    if (item.type === "container") {
+      if (hasDeletedAncestor(containerParentById.get(item.id))) continue;
+      operations.push({ op: "delete_container", id: item.id, cascade });
+    } else if (item.type === "node") {
+      if (hasDeletedAncestor(nodeParentById.get(item.id))) continue;
+      operations.push({ op: "delete_node", id: item.id, cascade });
+    } else {
+      const edge = edgeById.get(item.id);
+      if (edge && (removedElementIds.has(edge.from) || removedElementIds.has(edge.to))) {
+        continue;
+      }
+      operations.push({ op: "delete_edge", id: item.id });
+    }
+  }
+
+  return {
+    expected_document_revision: expectedRevision,
+    patch: {
+      patch_kind: "topology",
+      patch_version: 1,
+      target_page_id: pageId,
+      base_topology_fingerprint: baseTopologyFingerprint,
+      summary:
+        operations.length === 1
+          ? `Delete ${items[0].type} ${items[0].id}`
+          : `Delete ${operations.length} elements`,
+      source: { actor: "canvas", request_id: requestId },
+      operations
+    }
+  };
+}
+
 /** Builds a semantic `TopologyPatch` deleting a node or container (with cascade option). */
 export function buildDeleteElementTopologyPatch(
   pageId: string,
