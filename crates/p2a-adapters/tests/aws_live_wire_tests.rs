@@ -1,0 +1,463 @@
+//! Offline loopback HTTP wire tests for `AwsLiveDiscoveryAdapter`, `AwsLiveLogsAdapter`,
+//! and `AwsOnlinePricingAdapter` (`T4.3` Automated CI DoD — zero real AWS credentials required).
+
+#![cfg(feature = "aws-live")]
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use p2a_adapters::{
+    AwsCredentials, AwsLiveConfig, AwsLiveDiscoveryAdapter, AwsLiveLogsAdapter,
+    AwsOnlinePricingAdapter,
+};
+use p2a_application::{compare_pricing_reports, estimate_architecture_cost_offline};
+use p2a_ports::{
+    CloudDiscoveryPort, CloudLogsPort, CloudPricingPort, DiscoveryRequest, LogQueryRequest,
+    NeverCancelled, PriceQuoteRequest, SecretString,
+};
+use p2a_schema::parse_yaml;
+use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+const GOLDEN_AWS: &str = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
+
+fn test_creds() -> AwsCredentials {
+    AwsCredentials {
+        access_key_id: "AKIAIOSFODNN7EXAMPLE".to_string(),
+        secret_access_key: SecretString::new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+        session_token: None,
+    }
+}
+
+async fn spawn_mock_aws_wire_server() -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr = listener.local_addr().ok().unwrap_or_else(|| unreachable!());
+    let s3_attempts = Arc::new(AtomicUsize::new(0));
+    let s3_attempts_clone = Arc::clone(&s3_attempts);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let s3_counter = Arc::clone(&s3_attempts_clone);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req_str.lines().next().unwrap_or_default();
+                let target = first_line.split_whitespace().nth(1).unwrap_or("/");
+
+                let (status, body) = if target.contains("Action=DescribeVpcs") {
+                    (
+                        "200 OK",
+                        json!({ "Vpcs": [{ "VpcId": "vpc-111", "Tags": [{ "Key": "Name", "Value": "Prod VPC" }] }] })
+                            .to_string(),
+                    )
+                } else if target.contains("Action=DescribeRouteTables") {
+                    (
+                        "200 OK",
+                        json!({
+                            "RouteTables": [{
+                                "Routes": [{ "DestinationCidrBlock": "0.0.0.0/0", "GatewayId": "igw-999" }],
+                                "Associations": [{ "SubnetId": "subnet-pub" }]
+                            }]
+                        })
+                        .to_string(),
+                    )
+                } else if target.contains("Action=DescribeSubnets") {
+                    // Two-page pagination test!
+                    if target.contains("NextToken=page2") {
+                        (
+                            "200 OK",
+                            json!({
+                                "Subnets": [{
+                                    "SubnetId": "subnet-priv",
+                                    "VpcId": "vpc-111",
+                                    "MapPublicIpOnLaunch": false,
+                                    "Tags": [{ "Key": "Name", "Value": "Private Subnet A" }]
+                                }]
+                            })
+                            .to_string(),
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            json!({
+                                "Subnets": [{
+                                    "SubnetId": "subnet-pub",
+                                    "VpcId": "vpc-111",
+                                    "MapPublicIpOnLaunch": false,
+                                    "Tags": [{ "Key": "Name", "Value": "Public Subnet A" }]
+                                }],
+                                "NextToken": "page2"
+                            })
+                            .to_string(),
+                        )
+                    }
+                } else if target.contains("Action=DescribeInstances") {
+                    (
+                        "200 OK",
+                        json!({
+                            "Instances": [{
+                                "InstanceId": "i-app01",
+                                "VpcId": "vpc-111",
+                                "SubnetId": "subnet-priv",
+                                "Tags": [{ "Key": "Name", "Value": "App EC2" }]
+                            }]
+                        })
+                        .to_string(),
+                    )
+                } else if target.contains("Action=DescribeLoadBalancers") {
+                    (
+                        "200 OK",
+                        json!({
+                            "LoadBalancers": [{
+                                "LoadBalancerArn": "arn:aws:elasticloadbalancing:us-east-1:123:loadbalancer/app/web/1",
+                                "LoadBalancerName": "web-alb",
+                                "VpcId": "vpc-111",
+                                "AvailabilityZones": [{ "SubnetId": "subnet-pub" }]
+                            }]
+                        })
+                        .to_string(),
+                    )
+                } else if target.contains("Action=DescribeTargetHealth") {
+                    (
+                        "200 OK",
+                        json!({
+                            "TargetHealthDescriptions": [{
+                                "LoadBalancerArn": "arn:aws:elasticloadbalancing:us-east-1:123:loadbalancer/app/web/1",
+                                "Target": { "Id": "i-app01" }
+                            }]
+                        })
+                        .to_string(),
+                    )
+                } else if target.contains("Action=DescribeDBInstances") {
+                    // Simulate AccessDeniedException on RDS to verify partial failure isolation!
+                    (
+                        "403 Forbidden",
+                        json!({ "message": "AccessDenied" }).to_string(),
+                    )
+                } else if target.contains("Action=ListBuckets") {
+                    // First attempt returns 429 ThrottlingException; retry succeeds!
+                    let attempt = s3_counter.fetch_add(1, Ordering::SeqCst);
+                    if attempt == 0 {
+                        (
+                            "429 Too Many Requests",
+                            json!({ "message": "ThrottlingException" }).to_string(),
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            json!({ "Buckets": [{ "Name": "prod-data-bucket" }] }).to_string(),
+                        )
+                    }
+                } else if target.contains("Action=ListFunctions") {
+                    (
+                        "200 OK",
+                        json!({
+                            "Functions": [{
+                                "FunctionName": "order-worker",
+                                "FunctionArn": "arn:aws:lambda:us-east-1:123:function:order-worker"
+                            }]
+                        })
+                        .to_string(),
+                    )
+                } else if target.contains("Action=ListEventSourceMappings") {
+                    (
+                        "200 OK",
+                        json!({
+                            "EventSourceMappings": [{
+                                "EventSourceArn": "https://sqs.us-east-1.amazonaws.com/123/orders",
+                                "FunctionArn": "arn:aws:lambda:us-east-1:123:function:order-worker"
+                            }]
+                        })
+                        .to_string(),
+                    )
+                } else if target.contains("Action=ListQueues") {
+                    (
+                        "200 OK",
+                        json!({ "QueueUrls": ["https://sqs.us-east-1.amazonaws.com/123/orders"] })
+                            .to_string(),
+                    )
+                } else if target.starts_with("/aws/logs") {
+                    (
+                        "200 OK",
+                        json!({
+                            "events": [
+                                {
+                                    "timestamp": 1700000001000u64,
+                                    "logStreamName": "app/1",
+                                    "message": "Request ok with leaked key AKIAIOSFODNN7EXAMPLE and Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc1234567890"
+                                }
+                            ]
+                        })
+                        .to_string(),
+                    )
+                } else if target.starts_with("/aws/pricing") {
+                    (
+                        "200 OK",
+                        json!({
+                            "EffectiveDate": "2026-12-03",
+                            "PriceList": [{ "hourly_usd": 0.05 }]
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    ("200 OK", "{}".to_string())
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    (format!("http://{addr}"), s3_attempts)
+}
+
+#[tokio::test]
+async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_retry_logs_and_pricing(
+) {
+    let (base_url, s3_attempts) = spawn_mock_aws_wire_server().await;
+    let cfg = AwsLiveConfig::new("us-east-1", Some("sandbox-ro".to_string()))
+        .with_endpoint_override(&base_url)
+        .with_test_credentials(test_creds());
+
+    // 1. Full discovery scan over mock HTTP wire server
+    let discovery = AwsLiveDiscoveryAdapter::new(cfg.clone());
+    let graph = discovery
+        .discover(
+            DiscoveryRequest {
+                region: "us-east-1".to_string(),
+                ..Default::default()
+            },
+            &NeverCancelled,
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    // Verify 2-page subnet pagination + RouteTable Public vs Private classification
+    let pub_sub = graph
+        .resources
+        .iter()
+        .find(|r| r.resource_id == "subnet-pub")
+        .unwrap_or_else(|| unreachable!());
+    let priv_sub = graph
+        .resources
+        .iter()
+        .find(|r| r.resource_id == "subnet-priv")
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(pub_sub.is_public_subnet, Some(true));
+    assert_eq!(priv_sub.is_public_subnet, Some(false));
+
+    // Verify ELBv2 TargetHealth & Lambda EventSourceMapping edge inference
+    assert!(graph
+        .relations
+        .iter()
+        .any(|e| e.from_resource_id.contains("web/1") && e.to_resource_id == "i-app01"));
+    assert!(graph.relations.iter().any(
+        |e| e.from_resource_id.contains("orders") && e.to_resource_id.contains("order-worker")
+    ));
+
+    // Verify AccessDenied on RDS became partial_failure without aborting S3/Lambda/SQS
+    assert!(graph
+        .partial_failures
+        .iter()
+        .any(|msg| msg.contains("AccessDenied") && msg.contains("rds")));
+    assert!(graph
+        .resources
+        .iter()
+        .any(|r| r.resource_id == "s3:prod-data-bucket"));
+    // Verify 429 ThrottlingException on S3 triggered retry (>= 2 attempts)
+    assert!(s3_attempts.load(Ordering::SeqCst) >= 2);
+
+    // 2. Verify max_resources truncation ceiling
+    let truncated = discovery
+        .discover(
+            DiscoveryRequest {
+                region: "us-east-1".to_string(),
+                max_resources: 2,
+                ..Default::default()
+            },
+            &NeverCancelled,
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(truncated.truncated_at_limit);
+    assert_eq!(truncated.resources.len(), 2);
+
+    // 3. Verify AwsLiveLogsAdapter redacts leaked AWS keys & Bearer tokens
+    let logs = AwsLiveLogsAdapter::new(cfg.clone());
+    let log_res = logs
+        .query_logs(
+            LogQueryRequest {
+                region: "us-east-1".to_string(),
+                log_group: "/aws/ecs/prod".to_string(),
+                filter_pattern: None,
+                max_events: 50,
+            },
+            &NeverCancelled,
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(log_res.events.len(), 1);
+    assert!(log_res.redactions_applied >= 2);
+    assert!(!log_res.events[0].message.contains("AKIAIOSFODNN7EXAMPLE"));
+    assert!(!log_res.events[0].message.contains("eyJhbGci"));
+
+    // 4. Verify AwsOnlinePricingAdapter + compare_pricing_reports discrepancy report
+    let pricing = AwsOnlinePricingAdapter::new(cfg);
+    let quote = pricing
+        .quote_service(
+            PriceQuoteRequest {
+                region: "us-east-1".to_string(),
+                service_code: "AmazonEC2".to_string(),
+                instance_type_hint: Some("t3.medium".to_string()),
+            },
+            &NeverCancelled,
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!())
+        .unwrap_or_else(|| unreachable!());
+    assert!((quote.monthly_usd_est - 36.5).abs() < 0.01);
+
+    let doc = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let offline = estimate_architecture_cost_offline(&doc, Some("us-east-1"))
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let mut online_sim = offline.clone();
+    online_sim.price_source = quote.source;
+    online_sim.total_monthly_usd_est += quote.monthly_usd_est;
+    let delta = compare_pricing_reports(&offline, &online_sim);
+    assert!((delta.delta_monthly_usd_est - 36.5).abs() < 0.01);
+}
+
+#[tokio::test]
+async fn aws_live_blocks_ssrf_redirects_and_rediscovery_preserves_user_pins() {
+    // 1. SSRF endpoint override targeting AWS IMDS metadata IP MUST be blocked before network I/O.
+    for hostile in [
+        "http://169.254.169.254/latest/meta-data/",
+        "https://169.254.169.254/",
+        "http://10.0.0.5:4566",
+        "http://127.0.0.1.evil.com:4566",
+        "http://user:pass@127.0.0.1:4566",
+    ] {
+        let cfg = AwsLiveConfig::new("us-east-1", None)
+            .with_endpoint_override(hostile)
+            .with_test_credentials(test_creds());
+        assert!(
+            cfg.validate_endpoint_override().is_err(),
+            "SSRF endpoint '{hostile}' must be rejected"
+        );
+    }
+
+    // 2. HTTP 302 redirect from loopback endpoint MUST NOT be followed (`redirect::Policy::none()`).
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr = listener.local_addr().ok().unwrap_or_else(|| unreachable!());
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let resp = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    let redir_cfg = AwsLiveConfig::new("us-east-1", None)
+        .with_endpoint_override(format!("http://{addr}"))
+        .with_test_credentials(test_creds());
+    let redir_adapter = AwsLiveDiscoveryAdapter::new(redir_cfg);
+    let redir_graph = redir_adapter
+        .discover(
+            DiscoveryRequest {
+                region: "us-east-1".to_string(),
+                ..Default::default()
+            },
+            &NeverCancelled,
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(
+        redir_graph.resources.is_empty(),
+        "302 redirects must never be followed to discover resources"
+    );
+
+    // 3. Re-discovery merge preserves user-pinned layout_overrides cleanly.
+    let (base_url, _) = spawn_mock_aws_wire_server().await;
+    let cfg = AwsLiveConfig::new("us-east-1", Some("sandbox-ro".to_string()))
+        .with_endpoint_override(&base_url)
+        .with_test_credentials(test_creds());
+    let discovery = AwsLiveDiscoveryAdapter::new(cfg);
+    let catalog = p2a_catalog::CatalogRegistry::from_embedded()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let svc = p2a_application::CloudDiscoveryService::new(&catalog);
+
+    let first = svc
+        .discover_preview(
+            &discovery,
+            DiscoveryRequest {
+                region: "us-east-1".to_string(),
+                ..Default::default()
+            },
+            None,
+            "cli-user",
+            &NeverCancelled,
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let mut existing = first.proposed_document;
+    let pinned_node_id = existing.pages[0].topology.nodes[0].id.clone();
+    existing.pages[0].layout_overrides.nodes.insert(
+        pinned_node_id.clone(),
+        p2a_schema::layout::NodeLayoutOverride {
+            x: Some(512.0),
+            y: Some(256.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+
+    let second = svc
+        .discover_preview(
+            &discovery,
+            DiscoveryRequest {
+                region: "us-east-1".to_string(),
+                ..Default::default()
+            },
+            Some(&existing),
+            "cli-user",
+            &NeverCancelled,
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let preserved = second.proposed_document.pages[0]
+        .layout_overrides
+        .nodes
+        .get(&pinned_node_id)
+        .unwrap_or_else(|| unreachable!());
+    assert!(preserved.pinned);
+    assert_eq!(preserved.x, Some(512.0));
+    assert_eq!(preserved.y, Some(256.0));
+}

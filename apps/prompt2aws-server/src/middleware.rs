@@ -16,7 +16,7 @@ pub const TOKEN_HEADER_NAME: &str = "x-p2a-token";
 /// Generates a 256-bit cryptographically random session token encoded as lowercase hex.
 pub fn generate_session_token() -> String {
     let mut bytes = [0u8; 32];
-    if getrandom::getrandom(&mut bytes).is_err() {
+    if getrandom::fill(&mut bytes).is_err() {
         // Fallback entropy using process ID and timestamp only if OS RNG unexpectedly fails.
         let pid = std::process::id().to_le_bytes();
         bytes[0..4].copy_from_slice(&pid);

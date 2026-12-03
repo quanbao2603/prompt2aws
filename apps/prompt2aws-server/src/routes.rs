@@ -24,6 +24,7 @@ use p2a_infrastructure::{build_ai_provider_by_name, DEFAULT_MAX_BODY_BYTES};
 use p2a_layout::LayoutOptions;
 use p2a_ports::{ApprovalActor, NetworkState, NeverCancelled};
 use p2a_schema::layout::ThemePreset;
+use p2a_schema::{fingerprint_full, fingerprint_topology};
 use p2a_validator::ValidatorOptions;
 
 use crate::dto::{
@@ -33,19 +34,41 @@ use crate::dto::{
 };
 use crate::middleware::security_guard;
 use crate::state::{CachedProposal, ServerState};
+use crate::workbench_routes::{
+    ai_generate_handler, apply_topology_patch_handler, create_from_sample_handler,
+    decide_mcp_proposal_handler, discovery_preview_handler, get_byok_status_handler,
+    import_yaml_handler, list_mcp_proposals_handler, set_byok_session_handler, sse_events_handler,
+    workbench_pricing_handler, workbench_simulate_handler, workbench_terraform_handler,
+};
+
+mod embedded_web {
+    include!(concat!(env!("OUT_DIR"), "/embedded_web.rs"));
+}
 
 pub fn build_router(state: Arc<ServerState>) -> Router {
     let api_routes = Router::new()
         .route("/health", get(health_handler))
+        .route("/events", get(sse_events_handler))
+        .route(
+            "/session/byok",
+            get(get_byok_status_handler).post(set_byok_session_handler),
+        )
         .route(
             "/documents",
             get(list_documents_handler).post(save_document_handler),
         )
+        .route("/documents/generate", post(ai_generate_handler))
+        .route("/documents/import-yaml", post(import_yaml_handler))
+        .route("/documents/from-sample", post(create_from_sample_handler))
         .route("/documents/{id}", get(get_document_handler))
         .route("/documents/{id}/layout", get(layout_document_handler))
         .route(
             "/documents/{id}/layout-patch",
             post(apply_layout_patch_handler),
+        )
+        .route(
+            "/documents/{id}/topology-patch",
+            post(apply_topology_patch_handler),
         )
         .route("/documents/{id}/versions", get(list_versions_handler))
         .route(
@@ -54,7 +77,28 @@ pub fn build_router(state: Arc<ServerState>) -> Router {
         )
         .route("/documents/{id}/ai/propose", post(ai_propose_handler))
         .route("/documents/{id}/ai/commit", post(ai_commit_handler))
+        .route(
+            "/documents/{id}/mcp-proposals",
+            get(list_mcp_proposals_handler),
+        )
+        .route(
+            "/documents/{id}/mcp-proposals/{pid}/decide",
+            post(decide_mcp_proposal_handler),
+        )
         .route("/documents/{id}/export", post(export_document_handler))
+        .route(
+            "/documents/{id}/workbench/terraform",
+            get(workbench_terraform_handler),
+        )
+        .route(
+            "/documents/{id}/workbench/pricing",
+            get(workbench_pricing_handler),
+        )
+        .route(
+            "/documents/{id}/workbench/simulate",
+            post(workbench_simulate_handler),
+        )
+        .route("/discovery/preview", post(discovery_preview_handler))
         .route("/import/drawio", post(import_drawio_handler))
         .route("/catalog/search", get(catalog_search_handler))
         .route("/catalog/icons/{*asset_path}", get(catalog_icon_handler))
@@ -75,26 +119,9 @@ async fn static_asset_handler(
     State(state): State<Arc<ServerState>>,
     AxumPath(asset_path): AxumPath<String>,
 ) -> Response {
-    let Some(web_dir) = state.static_web_dir.clone() else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
     let rel = format!("assets/{asset_path}");
     let Ok(safe_rel) = validate_archive_entry_path(&rel) else {
         return StatusCode::FORBIDDEN.into_response();
-    };
-
-    let read_res = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
-        let canon_root = std::fs::canonicalize(&web_dir).ok()?;
-        let candidate = std::fs::canonicalize(canon_root.join(&safe_rel)).ok()?;
-        if !candidate.starts_with(&canon_root) || !candidate.is_file() {
-            return None;
-        }
-        std::fs::read(&candidate).ok()
-    })
-    .await;
-
-    let Ok(Some(bytes)) = read_res else {
-        return StatusCode::NOT_FOUND.into_response();
     };
 
     let content_type = match asset_path
@@ -114,15 +141,43 @@ async fn static_asset_handler(
         _ => "application/octet-stream",
     };
 
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, content_type),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        bytes,
-    )
-        .into_response()
+    if let Some(web_dir) = state.static_web_dir.clone() {
+        let safe_clone = safe_rel.clone();
+        let read_res = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
+            let canon_root = std::fs::canonicalize(&web_dir).ok()?;
+            let candidate = std::fs::canonicalize(canon_root.join(&safe_clone)).ok()?;
+            if !candidate.starts_with(&canon_root) || !candidate.is_file() {
+                return None;
+            }
+            std::fs::read(&candidate).ok()
+        })
+        .await;
+        if let Ok(Some(bytes)) = read_res {
+            return (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, content_type),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                bytes,
+            )
+                .into_response();
+        }
+    }
+
+    if let Some(bytes) = embedded_web::embedded_asset(safe_rel.as_str()) {
+        return (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            bytes,
+        )
+            .into_response();
+    }
+
+    StatusCode::NOT_FOUND.into_response()
 }
 
 fn unix_now_secs() -> u64 {
@@ -150,6 +205,14 @@ async fn index_bootstrap_handler(State(state): State<Arc<ServerState>>) -> Respo
             };
             return Html(injected).into_response();
         }
+    }
+    if let Some(raw) = embedded_web::embedded_index_html() {
+        let injected = if raw.contains("</head>") {
+            raw.replacen("</head>", &format!("{bootstrap_script}</head>"), 1)
+        } else {
+            format!("{bootstrap_script}{raw}")
+        };
+        return Html(injected).into_response();
     }
     Html(format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>prompt2aws Local Canvas</title>{bootstrap_script}</head><body><div id=\"root\">prompt2aws local server running (build frontend/web to load full canvas UI).</div></body></html>"
@@ -296,7 +359,7 @@ async fn layout_document_handler(
         };
         let layout_svc = LayoutService::new(&wiring.catalog);
         let res = layout_svc.render_architecture(&doc, &RenderArchitectureRequest::default())?;
-        Ok(Some((doc.document_revision, res)))
+        Ok(Some((doc, res)))
     })
     .await
     .map_err(|err| {
@@ -309,7 +372,7 @@ async fn layout_document_handler(
     })?
     .map_err(ApiError::from_app)?;
 
-    let Some((rev, res)) = rendered else {
+    let Some((doc, res)) = rendered else {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "DOC_NOT_FOUND",
@@ -318,9 +381,15 @@ async fn layout_document_handler(
         ));
     };
 
+    let topo_fp = fingerprint_topology(&doc).unwrap_or_default();
+    let full_fp = fingerprint_full(&doc).unwrap_or_default();
+
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
-        "document_revision": rev,
+        "document_revision": doc.document_revision,
+        "topology_fingerprint": topo_fp,
+        "full_fingerprint": full_fp,
+        "document": doc,
         "validation": res.validation,
         "layouts": res.layouts
     })))
@@ -368,8 +437,20 @@ async fn apply_layout_patch_handler(
     })?
     .map_err(ApiError::from_app)?;
 
+    let topo_fp = fingerprint_topology(&applied.document).unwrap_or_default();
+    let full_fp = fingerprint_full(&applied.document).unwrap_or_default();
+    state.emit_event(
+        "layout_updated",
+        serde_json::json!({
+            "document_id": applied.summary.id,
+            "revision": applied.summary.document_revision
+        }),
+    );
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
+        "document": applied.document,
+        "topology_fingerprint": topo_fp,
+        "full_fingerprint": full_fp,
         "summary": applied.summary,
         "version": applied.version,
         "layouts": layout.layouts
@@ -441,6 +522,13 @@ async fn restore_version_handler(
     })?
     .map_err(ApiError::from_app)?;
 
+    state.emit_event(
+        "version_restored",
+        serde_json::json!({
+            "document_id": restored.document.meta.id,
+            "revision": restored.document.document_revision
+        }),
+    );
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
         "document": restored.document,
@@ -493,7 +581,7 @@ async fn ai_propose_handler(
     let provider = build_ai_provider_by_name(
         req.provider.as_deref().unwrap_or("mock"),
         req.model.clone(),
-        Arc::clone(&state.wiring.secret_store),
+        state.effective_secret_store(),
     )
     .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.code, e.message, e.retryable))?;
 
@@ -523,19 +611,24 @@ async fn ai_propose_handler(
         .await
         .map_err(ApiError::from_app)?;
 
-    let token = if preview.status == SemanticHealStatus::ReadyForApproval {
+    let mut token = if preview.status == SemanticHealStatus::ReadyForApproval {
         AiArchitectureService::issue_approval_token(&preview, ApprovalActor::WebUser).ok()
     } else {
         None
     };
+    if let Some(ref mut tok) = token {
+        state.wiring.token_guard.sign(tok);
+    }
 
     let proposal_id = preview.provenance.proposal_id.clone();
     let resp = serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
         "proposal_id": proposal_id,
+        "document_id": preview.provenance.document_id,
         "status": preview.status,
         "provenance": preview.provenance,
         "rounds_used": preview.rounds_used,
+        "traces": preview.traces,
         "diff": preview.diff,
         "validation": preview.validation,
         "requires_approval": preview.requires_approval,
@@ -617,6 +710,13 @@ async fn ai_commit_handler(
     })?
     .map_err(ApiError::from_app)?;
 
+    state.emit_event(
+        "ai_committed",
+        serde_json::json!({
+            "document_id": committed.document.meta.id,
+            "revision": committed.document.document_revision
+        }),
+    );
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
         "document": committed.document,

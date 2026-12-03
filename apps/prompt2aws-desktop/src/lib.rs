@@ -78,6 +78,36 @@ impl DesktopIpcBridge {
         )
     }
 
+    pub fn cmd_list_documents(&self) -> DesktopIpcResponse {
+        match self.ws().list_documents() {
+            Ok(docs) => DesktopIpcResponse::ok(json!({ "documents": docs })),
+            Err(err) => DesktopIpcResponse::err(err.error_code(), err.to_string()),
+        }
+    }
+
+    pub fn cmd_restore_version(
+        &self,
+        document_id: &str,
+        version_id: &str,
+        expected_revision: u64,
+        approved: bool,
+    ) -> DesktopIpcResponse {
+        match self.ws().restore_version(
+            document_id,
+            version_id,
+            expected_revision,
+            &ApprovalActor::WebUser,
+            approved,
+            unix_now(),
+        ) {
+            Ok(restored) => DesktopIpcResponse::ok(json!({
+                "document": restored.document,
+                "version": restored.version
+            })),
+            Err(err) => DesktopIpcResponse::err(err.error_code(), err.to_string()),
+        }
+    }
+
     pub fn cmd_save_document(
         &self,
         expected_revision: Option<u64>,

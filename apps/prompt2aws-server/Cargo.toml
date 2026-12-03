@@ -16,6 +16,11 @@ path = "src/lib.rs"
 name = "prompt2aws-server"
 path = "src/main.rs"
 
+[features]
+default = []
+# Opt-in single-binary packaging embedding built `frontend/web/dist` assets (`v1.0-to-100-percent` T1.1).
+embed-web = []
+
 [lints]
 workspace = true
 
@@ -23,18 +28,21 @@ workspace = true
 axum.workspace = true
 base64.workspace = true
 clap.workspace = true
+futures-core.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 p2a-ai.workspace = true
 p2a-application = { workspace = true, features = ["png"] }
 p2a-catalog.workspace = true
 p2a-export = { workspace = true, features = ["png"] }
+p2a-iac.workspace = true
 p2a-infrastructure.workspace = true
 p2a-layout.workspace = true
 p2a-persistence.workspace = true
 p2a-ports.workspace = true
 p2a-schema.workspace = true
 p2a-security.workspace = true
+p2a-simulation.workspace = true
 p2a-validator.workspace = true
 serde.workspace = true
 serde_json.workspace = true

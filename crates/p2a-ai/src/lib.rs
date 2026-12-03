@@ -22,4 +22,7 @@ pub use healer::{
     SemanticHealOutcome, SemanticHealStatus, MAX_ALLOWED_HEAL_ROUNDS,
 };
 pub use parser::{extract_and_parse_wire_patch, MAX_AI_RESPONSE_BYTES};
-pub use prompt::{build_completion_request, PromptBuildInput, SYSTEM_PROMPT_VERSION};
+pub use prompt::{
+    build_completion_request, PromptBuildInput, FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE,
+    LARGE_TOPOLOGY_NODE_THRESHOLD, SYSTEM_PROMPT_VERSION,
+};

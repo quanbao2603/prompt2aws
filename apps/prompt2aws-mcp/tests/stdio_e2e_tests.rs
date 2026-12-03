@@ -1,0 +1,397 @@
+//! Real child-process `stdio` E2E test harness for `prompt2aws-mcp` (`T3.3`).
+//!
+//! Spawns the compiled `prompt2aws-mcp` binary over `stdin`/`stdout` pipes to verify:
+//! 1. Strict newline-delimited JSON-RPC 2.0 framing (`stdout` has ZERO stray logs).
+//! 2. All 15 versioned tools (`x-p2a-schema-version = 1`) including all 6 Workbench tools.
+//! 3. Persistent SQLite proposals survive MCP process restarts and block token replay across restarts.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use serde_json::{json, Value};
+
+fn run_mcp_session_script(
+    workspace: &Path,
+    db_path: &Path,
+    requests: &[Value],
+) -> (Vec<Value>, String) {
+    let bin = env!("CARGO_BIN_EXE_prompt2aws-mcp");
+    let mut child = Command::new(bin)
+        .arg("--workspace")
+        .arg(workspace)
+        .arg("--db")
+        .arg(db_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    {
+        let mut stdin = child.stdin.take().unwrap_or_else(|| unreachable!());
+        for req in requests {
+            let line = req.to_string();
+            assert!(writeln!(stdin, "{line}").is_ok());
+        }
+        assert!(stdin.flush().is_ok());
+    }
+
+    let stdout = child.stdout.take().unwrap_or_else(|| unreachable!());
+    let stderr = child.stderr.take().unwrap_or_else(|| unreachable!());
+
+    let mut responses = Vec::new();
+    for line_res in BufReader::new(stdout).lines() {
+        let line = line_res.ok().unwrap_or_else(|| unreachable!());
+        if line.trim().is_empty() {
+            continue;
+        }
+        // Every single line on stdout MUST be valid JSON-RPC 2.0.
+        let parsed: Value = serde_json::from_str(&line)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(parsed["jsonrpc"], "2.0");
+        responses.push(parsed);
+    }
+
+    let mut stderr_text = String::new();
+    for l in BufReader::new(stderr).lines().map_while(Result::ok) {
+        stderr_text.push_str(&l);
+        stderr_text.push('\n');
+    }
+
+    let status = child.wait().ok().unwrap_or_else(|| unreachable!());
+    assert!(
+        status.success(),
+        "prompt2aws-mcp exited with {status}; stderr={stderr_text}"
+    );
+    (responses, stderr_text)
+}
+
+#[test]
+fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
+    let root = std::env::temp_dir().join(format!("p2a_mcp_stdio_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let ws_dir = root.join("workspace");
+    let db_path = root.join("state.sqlite");
+    let _ = std::fs::create_dir_all(&ws_dir);
+
+    // ── Process #1: initialize, list 15 tools, create sample, run all 6 workbench tools, propose patch ──
+    let proc1_reqs = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-03-26", "clientInfo": { "name": "cursor-e2e" } }
+        }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_create_document",
+                "arguments": {
+                    "document_id": "e2e_aws_doc",
+                    "sample_id": "aws_workload_discovery"
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_render_layout_summary",
+                "arguments": { "document_id": "e2e_aws_doc" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_generate_terraform",
+                "arguments": { "document_id": "e2e_aws_doc" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_estimate_pricing",
+                "arguments": { "document_id": "e2e_aws_doc" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_run_simulation",
+                "arguments": { "document_id": "e2e_aws_doc", "seed": 7, "initial_requests": 80, "max_events": 5000 }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_discover_preview",
+                "arguments": { "target": "mock", "region": "us-east-1" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": { "name": "p2a_get_topology", "arguments": { "document_id": "e2e_aws_doc" } }
+        }),
+    ];
+
+    let (resps1, stderr1) = run_mcp_session_script(&ws_dir, &db_path, &proc1_reqs);
+    assert_eq!(resps1.len(), proc1_reqs.len());
+    assert!(stderr1.contains("stdio transport ready"));
+
+    // Verify 15 tools registered
+    assert_eq!(
+        resps1[1]["result"]["tools"].as_array().map(Vec::len),
+        Some(15)
+    );
+    assert_eq!(
+        resps1[2]["result"]["structuredContent"]["status"],
+        "created"
+    );
+    assert_eq!(
+        resps1[3]["result"]["structuredContent"]["validation_errors"],
+        0
+    );
+    assert_eq!(
+        resps1[4]["result"]["structuredContent"]["requires_approval"],
+        true
+    );
+    assert!(
+        resps1[5]["result"]["structuredContent"]["pricing"]["total_monthly_usd_est"]
+            .as_f64()
+            .unwrap_or(0.0)
+            > 0.0
+    );
+    assert_eq!(
+        resps1[6]["result"]["structuredContent"]["simulation"]["metrics"]["seed"],
+        7
+    );
+    assert_eq!(
+        resps1[7]["result"]["structuredContent"]["requires_approval"],
+        true
+    );
+
+    let topo_fp = resps1[8]["result"]["structuredContent"]["topology_fingerprint"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(!topo_fp.is_empty());
+
+    // ── Process #2: Propose a topology patch & shut down cleanly ──
+    let patch_json = json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": topo_fp,
+        "summary": "Rename CloudFront via stdio E2E",
+        "source": { "actor": { "mcp_agent": "cursor-e2e" }, "request_id": "e2e-req-1" },
+        "operations": [{
+            "op": "update_node",
+            "id": "cloudfront",
+            "changes": { "label": "Global Edge CDN" }
+        }]
+    })
+    .to_string();
+
+    let (resps2, _) = run_mcp_session_script(
+        &ws_dir,
+        &db_path,
+        &[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "clientInfo": { "name": "cursor-e2e" } }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "p2a_propose_topology_patch",
+                    "arguments": { "document_id": "e2e_aws_doc", "patch_json": patch_json }
+                }
+            }),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "shutdown" }),
+        ],
+    );
+    let proposal_id = resps2[1]["result"]["structuredContent"]["proposal_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let token_id = resps2[1]["result"]["structuredContent"]["approval_token"]["token_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(!proposal_id.is_empty());
+    assert!(!token_id.is_empty());
+
+    // ── Process #3 (AFTER RESTART): Commit proposal from Process #2, then verify replay fails! ──
+    let (resps3, _) = run_mcp_session_script(
+        &ws_dir,
+        &db_path,
+        &[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "clientInfo": { "name": "cursor-e2e" } }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "p2a_commit_proposal",
+                    "arguments": {
+                        "document_id": "e2e_aws_doc",
+                        "proposal_id": proposal_id,
+                        "expected_document_revision": 0,
+                        "approval_token_id": token_id
+                    }
+                }
+            }),
+            // Replay same proposal_id + token_id -> MUST FAIL!
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "p2a_commit_proposal",
+                    "arguments": {
+                        "document_id": "e2e_aws_doc",
+                        "proposal_id": proposal_id,
+                        "expected_document_revision": 1,
+                        "approval_token_id": token_id
+                    }
+                }
+            }),
+        ],
+    );
+
+    assert_eq!(resps3[1]["result"]["structuredContent"]["committed"], true);
+    assert_eq!(
+        resps3[1]["result"]["structuredContent"]["document"]["document_revision"],
+        1
+    );
+    assert!(
+        resps3[2].get("error").is_some(),
+        "replaying an already-committed MCP proposal across restart MUST return an error"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
+    let root = std::env::temp_dir().join(format!("p2a_mcp_protocol_replay_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let ws_dir = root.join("workspace");
+    let db_path = root.join("replay.sqlite");
+    let _ = std::fs::create_dir_all(&ws_dir);
+
+    let fixture = include_str!("../../../fixtures/mcp/protocol-replay.jsonl");
+    let requests: Vec<Value> = fixture
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            serde_json::from_str(l)
+                .ok()
+                .unwrap_or_else(|| unreachable!())
+        })
+        .collect();
+
+    // Notifications produce no JSON-RPC response; 6 requests have `id` -> expect 6 responses.
+    let (resps, _) = run_mcp_session_script(&ws_dir, &db_path, &requests);
+    assert_eq!(resps.len(), 6);
+    assert_eq!(resps[0]["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(
+        resps[1]["result"]["tools"].as_array().map(Vec::len),
+        Some(15)
+    );
+    assert_eq!(resps[2]["result"]["structuredContent"]["status"], "created");
+    assert!(resps[3]["result"]["resources"].is_array());
+    assert!(resps[4]["result"]["contents"].is_array());
+    assert!(resps[5].get("result").is_some());
+
+    // Now test stale CAS conflict: propose at rev 0, then mutate doc externally to rev 1, then commit -> MUST fail!
+    let (topo_resps, _) = run_mcp_session_script(
+        &ws_dir,
+        &db_path,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"cline-compat"}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"p2a_get_topology","arguments":{"document_id":"replay_doc"}}}),
+        ],
+    );
+    let topo_fp = topo_resps[1]["result"]["structuredContent"]["topology_fingerprint"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let page_id = topo_resps[1]["result"]["structuredContent"]["pages"][0]["id"]
+        .as_str()
+        .unwrap_or("main")
+        .to_string();
+    let patch_json = json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": page_id,
+        "base_topology_fingerprint": topo_fp,
+        "summary": "Rename API node",
+        "source": { "actor": { "mcp_agent": "cline-compat" }, "request_id": "cas-1" },
+        "operations": [{
+            "op": "update_node",
+            "id": "apigw",
+            "changes": { "label": "Renamed API Gateway" }
+        }]
+    })
+    .to_string();
+
+    let (prop_resps, _) = run_mcp_session_script(
+        &ws_dir,
+        &db_path,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"cline-compat"}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"p2a_propose_topology_patch","arguments":{"document_id":"replay_doc","patch_json":patch_json}}}),
+        ],
+    );
+    let proposal_id = prop_resps[1]["result"]["structuredContent"]["proposal_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let token_id = prop_resps[1]["result"]["structuredContent"]["approval_token"]["token_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // Commit with wrong/stale expected_document_revision (99 != 0) MUST fail with error!
+    let (stale_resps, _) = run_mcp_session_script(
+        &ws_dir,
+        &db_path,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"cline-compat"}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"p2a_commit_proposal","arguments":{"document_id":"replay_doc","proposal_id":proposal_id,"expected_document_revision":99,"approval_token_id":token_id}}}),
+        ],
+    );
+    assert!(
+        stale_resps[1].get("error").is_some(),
+        "stale expected_document_revision on MCP commit MUST fail"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

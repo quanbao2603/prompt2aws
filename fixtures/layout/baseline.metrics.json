@@ -16,9 +16,9 @@
         "non_finite_or_overflow": 0
       },
       "soft": {
-        "edge_crossings": 18,
-        "total_bends": 66,
-        "total_edge_length": 12644,
+        "edge_crossings": 12,
+        "total_bends": 60,
+        "total_edge_length": 12708,
         "bounds_area": 3035392,
         "aspect_ratio_permille": 1701,
         "label_overlaps": 0,
@@ -37,9 +37,9 @@
         "non_finite_or_overflow": 0
       },
       "soft": {
-        "edge_crossings": 2,
-        "total_bends": 10,
-        "total_edge_length": 888,
+        "edge_crossings": 0,
+        "total_bends": 6,
+        "total_edge_length": 736,
         "bounds_area": 185920,
         "aspect_ratio_permille": 2371,
         "label_overlaps": 0,

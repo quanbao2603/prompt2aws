@@ -150,3 +150,34 @@ pub trait CloudLogsPort: Send + Sync {
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<LogQueryResponse, PortError>>;
 }
+
+/// Request for an online unit price quote for an AWS service (`T4.2`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PriceQuoteRequest {
+    pub region: String,
+    pub service_code: String,
+    pub instance_type_hint: Option<String>,
+}
+
+/// Online cloud price quote returned by `CloudPricingPort`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PriceQuote {
+    pub service_code: String,
+    pub region: String,
+    pub hourly_usd: f64,
+    pub monthly_usd_est: f64,
+    pub source: String,
+    pub effective_date: String,
+}
+
+/// Optional read-only online cloud pricing port (`AGENTS.md` §4 & §8).
+pub trait CloudPricingPort: Send + Sync {
+    fn provider_kind(&self) -> CloudTargetKind;
+    fn can_price(&self) -> bool;
+
+    fn quote_service<'a>(
+        &'a self,
+        request: PriceQuoteRequest,
+        cancel: &'a dyn CancellationCheck,
+    ) -> BoxFuture<'a, Result<Option<PriceQuote>, PortError>>;
+}

@@ -236,3 +236,135 @@ Normal AWS tag value";
     assert!(safe.contains("[NEUTRALIZED_UNTRUSTED_DIRECTIVE]"));
     assert!(safe.contains("Normal AWS tag value"));
 }
+
+#[test]
+fn approval_token_guard_rejects_mismatch_on_every_bound_field() {
+    let guard = ApprovalTokenGuard::new(SecretString::new("hardening-signing-secret"));
+    let web_actor = ApprovalActor::WebUser;
+    let mcp_actor = ApprovalActor::McpAgent {
+        client: "cursor".to_string(),
+    };
+    let mut token = ApprovalToken {
+        token_id: "tok_bind_1".to_string(),
+        proposal_id: "prop_bind_1".to_string(),
+        action: "commit_ai_proposal".to_string(),
+        actor: mcp_actor.clone(),
+        document_id: "doc_prod".to_string(),
+        expected_revision: 7,
+        topology_fingerprint: "sha256:fp_expected".to_string(),
+        expires_at_epoch_secs: 5_000,
+        nonce: "nonce_unique_1".to_string(),
+        signature: None,
+    };
+    guard.sign(&mut token);
+
+    // Wrong proposal_id
+    assert!(guard
+        .verify_and_consume(
+            &token,
+            "prop_other",
+            "commit_ai_proposal",
+            &mcp_actor,
+            "doc_prod",
+            7,
+            "sha256:fp_expected",
+            2_000
+        )
+        .is_err());
+
+    // Wrong action
+    assert!(guard
+        .verify_and_consume(
+            &token,
+            "prop_bind_1",
+            "delete_document",
+            &mcp_actor,
+            "doc_prod",
+            7,
+            "sha256:fp_expected",
+            2_000
+        )
+        .is_err());
+
+    // Wrong actor (cross-actor replay blocked)
+    assert!(guard
+        .verify_and_consume(
+            &token,
+            "prop_bind_1",
+            "commit_ai_proposal",
+            &web_actor,
+            "doc_prod",
+            7,
+            "sha256:fp_expected",
+            2_000
+        )
+        .is_err());
+
+    // Wrong document_id
+    assert!(guard
+        .verify_and_consume(
+            &token,
+            "prop_bind_1",
+            "commit_ai_proposal",
+            &mcp_actor,
+            "doc_other",
+            7,
+            "sha256:fp_expected",
+            2_000
+        )
+        .is_err());
+
+    // Stale revision after concurrent document edit
+    assert!(guard
+        .verify_and_consume(
+            &token,
+            "prop_bind_1",
+            "commit_ai_proposal",
+            &mcp_actor,
+            "doc_prod",
+            8,
+            "sha256:fp_expected",
+            2_000
+        )
+        .is_err());
+
+    // Stale topology fingerprint
+    assert!(guard
+        .verify_and_consume(
+            &token,
+            "prop_bind_1",
+            "commit_ai_proposal",
+            &mcp_actor,
+            "doc_prod",
+            7,
+            "sha256:fp_mutated",
+            2_000
+        )
+        .is_err());
+
+    // Exact match still succeeds once, then second attempt fails replay check.
+    assert!(guard
+        .verify_and_consume(
+            &token,
+            "prop_bind_1",
+            "commit_ai_proposal",
+            &mcp_actor,
+            "doc_prod",
+            7,
+            "sha256:fp_expected",
+            2_000
+        )
+        .is_ok());
+    assert!(guard
+        .verify_and_consume(
+            &token,
+            "prop_bind_1",
+            "commit_ai_proposal",
+            &mcp_actor,
+            "doc_prod",
+            7,
+            "sha256:fp_expected",
+            2_001
+        )
+        .is_err());
+}

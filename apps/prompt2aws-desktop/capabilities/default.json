@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Minimal least-privilege Tauri v2 capability profile for prompt2aws Desktop (no arbitrary shell exec; all file I/O confined to Rust WorkspaceProjectStore).",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}

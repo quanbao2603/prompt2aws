@@ -27,6 +27,16 @@ confidence-threshold = 0.8
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
+# Documented upstream-only transitive duplicates (see docs/DEPENDENCY_RISK_REGISTER.md):
+skip = [
+    { crate = "base64@0.22.1", reason = "Transitive via upstream reqwest 0.12 & usvg 0.45; workspace crates use base64 0.23" },
+    { crate = "bitflags@1.3.2", reason = "Transitive via upstream resvg 0.45 -> tiny-skia -> png 0.17 (opt-in PNG feature)" },
+    { crate = "getrandom@0.2.17", reason = "Transitive via upstream ring 0.17 (rustls); workspace crates use getrandom 0.4" },
+    { crate = "miniz_oxide@0.8.9", reason = "Transitive via upstream resvg 0.45 -> tiny-skia -> png 0.17" },
+    { crate = "syn@2.0.119", reason = "Compile-time proc-macro via schemars 0.8 & zeroize_derive" },
+    { crate = "windows-sys@0.52.0", reason = "Transitive Windows FFI via upstream ring 0.17" },
+    { crate = "windows-sys@0.60.2", reason = "Transitive Windows FFI via upstream keyring 3.6 / tokio" },
+]
 
 [sources]
 unknown-registry = "deny"

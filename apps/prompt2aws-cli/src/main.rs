@@ -1,3 +1,4 @@
+mod auth_cmd;
 mod cache_store;
 mod composition;
 mod net_guard;
@@ -110,6 +111,11 @@ enum Commands {
         #[arg(value_enum, default_value_t = SchemaTarget::Document)]
         target: SchemaTarget,
     },
+    /// Manage BYOK AI provider credentials in the OS Keyring (never writes keys to disk or logs).
+    Auth {
+        #[command(subcommand)]
+        command: auth_cmd::AuthCommands,
+    },
     /// Manage AWS Architecture Icons catalog (sync, update cache, search, inspect).
     Icons {
         #[command(subcommand)]
@@ -220,12 +226,15 @@ enum Commands {
     },
     /// Read-only AWS / MiniStack resource discovery preview (requires approval before write).
     Discover {
-        /// Discovery target: mock | ministack.
+        /// Discovery target: aws | mock | ministack | ministack-live.
         #[arg(long, default_value = "mock")]
         target: String,
         /// AWS region (e.g. us-east-1).
         #[arg(long, default_value = "us-east-1")]
         region: String,
+        /// Optional AWS CLI profile name from ~/.aws/credentials (never persisted).
+        #[arg(long)]
+        profile: Option<String>,
         /// Optional output file path (requires --yes to overwrite).
         #[arg(long)]
         out: Option<PathBuf>,
@@ -567,6 +576,11 @@ fn run_icons_sync_to(
 
 fn run(cli: Cli) -> Result<(), CliFailure> {
     match cli.command {
+        Commands::Auth { command } => {
+            let store = p2a_infrastructure::build_default_secret_store();
+            auth_cmd::run_auth_cli(command, store.as_ref()).map_err(CliFailure::runtime)?;
+            Ok(())
+        }
         Commands::Layout {
             file,
             page,
@@ -1190,6 +1204,7 @@ fn run(cli: Cli) -> Result<(), CliFailure> {
         Commands::Discover {
             target,
             region,
+            profile,
             out,
             dry_run,
             yes,
@@ -1197,7 +1212,7 @@ fn run(cli: Cli) -> Result<(), CliFailure> {
         } => {
             let (registry, _origin) = load_catalog_registry(None)?;
             let svc = p2a_application::CloudDiscoveryService::new(&registry);
-            let adapter = composition::build_cloud_discovery(&target, &region)
+            let adapter = composition::build_cloud_discovery(&target, &region, profile)
                 .map_err(|err| CliFailure::runtime(err.to_string()))?;
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()

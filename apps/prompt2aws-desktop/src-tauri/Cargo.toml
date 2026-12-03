@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "prompt2aws-tauri-app"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Tauri v2 native desktop bundler wrapping prompt2aws-desktop in-process IPC bridge (built on GitHub Actions windows-latest / linux / macos)"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+p2a-application = { path = "../../../crates/p2a-application", features = ["png"] }
+p2a-infrastructure = { path = "../../../crates/p2a-infrastructure" }
+p2a-schema = { path = "../../../crates/p2a-schema" }
+prompt2aws-desktop = { path = ".." }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }

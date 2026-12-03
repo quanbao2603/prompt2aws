@@ -16,5 +16,11 @@ pub use cloud::{
     MockCloudDiscoveryAdapter, MockCloudLogsAdapter,
 };
 
+#[cfg(feature = "aws-live")]
+pub use cloud::{
+    resolve_aws_credentials, AwsCredentials, AwsLiveConfig, AwsLiveDiscoveryAdapter,
+    AwsLiveLogsAdapter, AwsOnlinePricingAdapter,
+};
+
 #[cfg(feature = "bedrock")]
 pub use ai::BedrockAdapter;

@@ -238,7 +238,12 @@ pub fn generate_terraform_bundle(
                     ResolvedRule::Curated(rule) => rule.terraform_resource.clone(),
                     ResolvedRule::Fallback(_) => None,
                 });
-        if let Some(tf_type) = explicit.or(curated) {
+        let inferred = node
+            .catalog_ref
+            .as_ref()
+            .and_then(|cref| infer_terraform_resource_by_slug(&cref.slug))
+            .map(str::to_string);
+        if let Some(tf_type) = explicit.or(curated).or(inferred) {
             let ident = node
                 .iac
                 .as_ref()
@@ -301,6 +306,36 @@ pub fn generate_terraform_bundle(
             escape_hcl(&node.id),
             escape_hcl(&node.label)
         );
+        let vpc_ref = find_ancestor_vpc(&node.parent, &page.topology.containers)
+            .map(|vid| format!("aws_vpc.{}.id", hcl_ident(vid)));
+        let subnet_refs: Vec<String> = page
+            .topology
+            .containers
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.kind,
+                    ContainerKind::PublicSubnet | ContainerKind::PrivateSubnet
+                )
+            })
+            .map(|c| format!("aws_subnet.{}.id", hcl_ident(&c.id)))
+            .collect();
+        let public_subnet_refs: Vec<String> = page
+            .topology
+            .containers
+            .iter()
+            .filter(|c| c.kind == ContainerKind::PublicSubnet)
+            .map(|c| format!("aws_subnet.{}.id", hcl_ident(&c.id)))
+            .collect();
+        let private_subnet_refs: Vec<String> = page
+            .topology
+            .containers
+            .iter()
+            .filter(|c| c.kind == ContainerKind::PrivateSubnet)
+            .map(|c| format!("aws_subnet.{}.id", hcl_ident(&c.id)))
+            .collect();
+
+        let mut companion_hcl = String::new();
         match tf_type.as_str() {
             "aws_s3_bucket" => {
                 let _ = writeln!(
@@ -341,6 +376,173 @@ pub fn generate_terraform_bundle(
                 let _ = writeln!(main_tf, "  handler       = \"bootstrap\"");
                 let _ = writeln!(main_tf, "  role          = \"<attach-iam-role-arn>\"");
             }
+            "aws_lb" => {
+                let lb_type = if node.label.to_ascii_lowercase().contains("network")
+                    || node.id.to_ascii_lowercase().contains("nlb")
+                {
+                    "network"
+                } else {
+                    "application"
+                };
+                let lb_subnets = if !public_subnet_refs.is_empty() {
+                    format!("[{}]", public_subnet_refs.join(", "))
+                } else if !subnet_refs.is_empty() {
+                    format!("[{}]", subnet_refs.join(", "))
+                } else {
+                    "[]".to_string()
+                };
+                let _ = writeln!(
+                    main_tf,
+                    "  name               = \"${{var.project_name}}-{ident}\""
+                );
+                let _ = writeln!(main_tf, "  internal           = false");
+                let _ = writeln!(main_tf, "  load_balancer_type = \"{lb_type}\"");
+                let _ = writeln!(main_tf, "  subnets            = {lb_subnets}");
+                let tg_vpc = vpc_ref
+                    .clone()
+                    .unwrap_or_else(|| "\"<attach-vpc-id>\"".to_string());
+                let tg_proto = if lb_type == "network" { "TCP" } else { "HTTP" };
+                let _ = writeln!(
+                    companion_hcl,
+                    "resource \"aws_lb_target_group\" \"{ident}_tg\" {{\n  name     = \"${{var.project_name}}-{ident}-tg\"\n  port     = 80\n  protocol = \"{tg_proto}\"\n  vpc_id   = {tg_vpc}\n  tags = {{\n    Name      = \"{} Target Group\"\n    ManagedBy = \"prompt2aws\"\n  }}\n}}\n",
+                    escape_hcl(&node.label)
+                );
+                mapped_resources.push(format!("aws_lb_target_group.{ident}_tg"));
+            }
+            "aws_cloudfront_distribution" => {
+                let _ = writeln!(main_tf, "  enabled = true");
+                let _ = writeln!(main_tf, "  comment = \"{}\"", escape_hcl(&node.label));
+                let _ = writeln!(
+                    main_tf,
+                    "  origin {{\n    domain_name = \"origin.example.internal\"\n    origin_id   = \"{ident}-origin\"\n  }}"
+                );
+                let _ = writeln!(
+                    main_tf,
+                    "  default_cache_behavior {{\n    allowed_methods        = [\"GET\", \"HEAD\"]\n    cached_methods         = [\"GET\", \"HEAD\"]\n    target_origin_id       = \"{ident}-origin\"\n    viewer_protocol_policy = \"redirect-to-https\"\n    forwarded_values {{\n      query_string = false\n      cookies {{\n        forward = \"none\"\n      }}\n    }}\n  }}"
+                );
+                let _ = writeln!(
+                    main_tf,
+                    "  restrictions {{\n    geo_restriction {{\n      restriction_type = \"none\"\n    }}\n  }}"
+                );
+                let _ = writeln!(
+                    main_tf,
+                    "  viewer_certificate {{\n    cloudfront_default_certificate = true\n  }}"
+                );
+            }
+            "aws_apigatewayv2_api" => {
+                let _ = writeln!(
+                    main_tf,
+                    "  name          = \"${{var.project_name}}-{ident}\""
+                );
+                let _ = writeln!(main_tf, "  protocol_type = \"HTTP\"");
+            }
+            "aws_db_instance" => {
+                let db_subnets = if !private_subnet_refs.is_empty() {
+                    format!("[{}]", private_subnet_refs.join(", "))
+                } else if !subnet_refs.is_empty() {
+                    format!("[{}]", subnet_refs.join(", "))
+                } else {
+                    "[]".to_string()
+                };
+                let _ = writeln!(
+                    main_tf,
+                    "  identifier                  = \"${{var.project_name}}-{ident}\""
+                );
+                let _ = writeln!(main_tf, "  engine                      = \"postgres\"");
+                let _ = writeln!(main_tf, "  instance_class              = \"db.t4g.medium\"");
+                let _ = writeln!(main_tf, "  allocated_storage           = 20");
+                let _ = writeln!(main_tf, "  manage_master_user_password = true");
+                let _ = writeln!(main_tf, "  username                    = \"dbadmin\"");
+                let _ = writeln!(
+                    main_tf,
+                    "  db_subnet_group_name        = aws_db_subnet_group.{ident}_subnets.name"
+                );
+                let _ = writeln!(main_tf, "  skip_final_snapshot         = true");
+                let _ = writeln!(
+                    companion_hcl,
+                    "resource \"aws_db_subnet_group\" \"{ident}_subnets\" {{\n  name       = \"${{var.project_name}}-{ident}-subnets\"\n  subnet_ids = {db_subnets}\n  tags = {{\n    Name      = \"{} DB Subnets\"\n    ManagedBy = \"prompt2aws\"\n  }}\n}}\n",
+                    escape_hcl(&node.label)
+                );
+                mapped_resources.push(format!("aws_db_subnet_group.{ident}_subnets"));
+            }
+            "aws_elasticache_replication_group" => {
+                let _ = writeln!(
+                    main_tf,
+                    "  replication_group_id = \"${{var.project_name}}-{ident}\""
+                );
+                let _ = writeln!(
+                    main_tf,
+                    "  description          = \"{}\"",
+                    escape_hcl(&node.label)
+                );
+                let _ = writeln!(main_tf, "  engine               = \"redis\"");
+                let _ = writeln!(main_tf, "  node_type            = \"cache.t4g.micro\"");
+                let _ = writeln!(main_tf, "  num_cache_clusters   = 2");
+            }
+            "aws_internet_gateway" => {
+                let igw_vpc = vpc_ref
+                    .clone()
+                    .unwrap_or_else(|| "\"<attach-vpc-id>\"".to_string());
+                let _ = writeln!(main_tf, "  vpc_id = {igw_vpc}");
+            }
+            "aws_nat_gateway" => {
+                let nat_subnet = public_subnet_refs
+                    .first()
+                    .or(subnet_refs.first())
+                    .cloned()
+                    .unwrap_or_else(|| "\"<attach-public-subnet-id>\"".to_string());
+                let _ = writeln!(main_tf, "  allocation_id = \"<attach-eip-allocation-id>\"");
+                let _ = writeln!(main_tf, "  subnet_id     = {nat_subnet}");
+            }
+            "aws_iam_role" => {
+                let _ = writeln!(main_tf, "  name = \"${{var.project_name}}-{ident}\"");
+                let _ = writeln!(
+                    main_tf,
+                    "  assume_role_policy = jsonencode({{\n    Version = \"2012-10-17\"\n    Statement = [{{\n      Effect    = \"Allow\"\n      Action    = \"sts:AssumeRole\"\n      Principal = {{ Service = \"ec2.amazonaws.com\" }}\n    }}]\n  }})"
+                );
+            }
+            "aws_route53_zone" => {
+                let _ = writeln!(main_tf, "  name = \"example.internal\"");
+            }
+            "aws_wafv2_web_acl" => {
+                let _ = writeln!(main_tf, "  name  = \"${{var.project_name}}-{ident}\"");
+                let _ = writeln!(main_tf, "  scope = \"CLOUDFRONT\"");
+                let _ = writeln!(main_tf, "  default_action {{\n    allow {{}}\n  }}");
+                let _ = writeln!(
+                    main_tf,
+                    "  visibility_config {{\n    cloudwatch_metrics_enabled = true\n    metric_name                = \"{ident}\"\n    sampled_requests_enabled   = true\n  }}"
+                );
+            }
+            "aws_cloudwatch_log_group" => {
+                let _ = writeln!(
+                    main_tf,
+                    "  name              = \"/prompt2aws/${{var.project_name}}/{ident}\""
+                );
+                let _ = writeln!(main_tf, "  retention_in_days = 30");
+            }
+            "aws_cognito_user_pool" => {
+                let _ = writeln!(main_tf, "  name = \"${{var.project_name}}-{ident}\"");
+            }
+            "aws_cloudwatch_event_bus" => {
+                let _ = writeln!(main_tf, "  name = \"${{var.project_name}}-{ident}\"");
+            }
+            "aws_eks_cluster" => {
+                let _ = writeln!(main_tf, "  name     = \"${{var.project_name}}-{ident}\"");
+                let _ = writeln!(main_tf, "  role_arn = \"<attach-eks-role-arn>\"");
+                let eks_subnets = if !private_subnet_refs.is_empty() {
+                    format!("[{}]", private_subnet_refs.join(", "))
+                } else {
+                    "[]".to_string()
+                };
+                let _ = writeln!(
+                    main_tf,
+                    "  vpc_config {{\n    subnet_ids = {eks_subnets}\n  }}"
+                );
+            }
+            "aws_instance" => {
+                let _ = writeln!(main_tf, "  ami           = \"<attach-ami-id>\"");
+                let _ = writeln!(main_tf, "  instance_type = \"t3.medium\"");
+            }
             _ => {
                 let _ = writeln!(
                     main_tf,
@@ -364,6 +566,9 @@ pub fn generate_terraform_bundle(
             "  tags = {{\n    Name      = \"{}\"\n    ManagedBy = \"prompt2aws\"\n  }}\n}}\n",
             escape_hcl(&node.label)
         );
+        if !companion_hcl.is_empty() {
+            main_tf.push_str(&companion_hcl);
+        }
     }
 
     let mut files = BTreeMap::new();
@@ -436,6 +641,76 @@ fn dfs_cycle<'a>(
     stack.pop();
     state.insert(node, 2);
     None
+}
+
+fn infer_terraform_resource_by_slug(raw_slug: &str) -> Option<&'static str> {
+    let s = raw_slug.to_ascii_lowercase();
+    if s.contains("cloudfront") {
+        Some("aws_cloudfront_distribution")
+    } else if s.contains("load-balancer")
+        || s.contains("load_balancer")
+        || s.contains("alb")
+        || s.contains("nlb")
+        || s.contains("elb")
+    {
+        Some("aws_lb")
+    } else if s.contains("api-gateway") || s.contains("api_gateway") {
+        Some("aws_apigatewayv2_api")
+    } else if s.contains("rds") || s.contains("aurora") || s.contains("relational-database") {
+        Some("aws_db_instance")
+    } else if s.contains("elasticache") || s.contains("redis") || s.contains("memcached") {
+        Some("aws_elasticache_replication_group")
+    } else if s.contains("internet-gateway") || s.contains("internet_gateway") || s == "igw" {
+        Some("aws_internet_gateway")
+    } else if s.contains("nat-gateway") || s.contains("nat_gateway") || s == "nat" {
+        Some("aws_nat_gateway")
+    } else if s.contains("identity-and-access-management") || s.contains("iam") {
+        Some("aws_iam_role")
+    } else if s.contains("simple-storage-service") || s == "s3" {
+        Some("aws_s3_bucket")
+    } else if s.contains("dynamodb") {
+        Some("aws_dynamodb_table")
+    } else if s.contains("simple-queue-service") || s == "sqs" {
+        Some("aws_sqs_queue")
+    } else if s.contains("simple-notification-service") || s == "sns" {
+        Some("aws_sns_topic")
+    } else if s.contains("lambda") {
+        Some("aws_lambda_function")
+    } else if s.contains("elastic-container-service") || s == "ecs" || s.contains("fargate") {
+        Some("aws_ecs_cluster")
+    } else if s.contains("elastic-kubernetes-service") || s == "eks" {
+        Some("aws_eks_cluster")
+    } else if s.contains("elastic-container-registry") || s == "ecr" {
+        Some("aws_ecr_repository")
+    } else if s.contains("ec2") {
+        Some("aws_instance")
+    } else if s.contains("route-53") || s.contains("route_53") {
+        Some("aws_route53_zone")
+    } else if s.contains("waf") {
+        Some("aws_wafv2_web_acl")
+    } else if s.contains("cognito") {
+        Some("aws_cognito_user_pool")
+    } else if s.contains("eventbridge") {
+        Some("aws_cloudwatch_event_bus")
+    } else if s.contains("step-functions") || s.contains("step_functions") {
+        Some("aws_sfn_state_machine")
+    } else if s.contains("cloudwatch") {
+        Some("aws_cloudwatch_log_group")
+    } else if s.contains("kms") || s.contains("key-management") {
+        Some("aws_kms_key")
+    } else if s.contains("secrets-manager") || s.contains("secrets_manager") {
+        Some("aws_secretsmanager_secret")
+    } else if s.contains("kinesis") {
+        Some("aws_kinesis_stream")
+    } else if s.contains("efs") {
+        Some("aws_efs_file_system")
+    } else if s.contains("athena") {
+        Some("aws_athena_workgroup")
+    } else if s.contains("glue") {
+        Some("aws_glue_catalog_database")
+    } else {
+        None
+    }
 }
 
 fn find_ancestor_vpc<'a>(

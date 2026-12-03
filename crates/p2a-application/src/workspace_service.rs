@@ -3,15 +3,21 @@
 //! Zero SQLite/HTTP/Tokio dependencies: interacts strictly through `p2a-ports` traits
 //! (`DocumentRepository`, `VersionRepository`, `AuditLogPort`, `PolicyPort`).
 
+use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
     ApprovalActor, ApprovalToken, AuditEventRecord, AuditLogPort, DocumentRepository,
     DocumentSummary, DocumentVersionSummary, PolicyPort, PortError, ProposedAction,
     VersionRepository,
 };
+use p2a_schema::layout::LayoutOverrides;
+use p2a_schema::profiles::DocumentProfiles;
 use p2a_schema::{
-    apply_layout_patch, canonicalize_document, fingerprint_full, fingerprint_topology,
-    ArchitectureDocument, LayoutPatch, PatchApplyOutcome,
+    apply_layout_patch, apply_topology_patch, canonicalize_document, fingerprint_full,
+    fingerprint_topology, ArchitectureDocument, ArchitecturePage, DocumentMeta, FlowDirection,
+    LayoutPatch, PatchApplyOutcome, Topology, TopologyPatch, CURRENT_SCHEMA_VERSION,
+    CURRENT_SPEC_REVISION,
 };
+use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -25,6 +31,15 @@ pub struct ApplyLayoutCommandResult {
     pub document: ArchitectureDocument,
     pub summary: DocumentSummary,
     pub version: DocumentVersionSummary,
+}
+
+/// Result of applying a manual semantic `TopologyPatch` (validates via `p2a-validator` + preserves pins).
+#[derive(Debug, Clone)]
+pub struct ApplyTopologyCommandResult {
+    pub document: ArchitectureDocument,
+    pub summary: DocumentSummary,
+    pub version: DocumentVersionSummary,
+    pub validation: p2a_schema::ValidationReport,
 }
 
 /// Result of restoring a historical snapshot (always creates a new revision without deleting history).
@@ -192,6 +207,83 @@ impl<'a> WorkspaceDocumentService<'a> {
         })
     }
 
+    /// Applies a manual semantic `TopologyPatch` (e.g., from Web Properties Panel or Catalog Palette)
+    /// enforcing optimistic CAS `expected_revision`, full 4-layer `p2a-validator`, and preservation
+    /// of unrelated pinned `layout_overrides` (`AGENTS.md` §3.3 & §5).
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_topology_command(
+        &self,
+        document_id: &str,
+        expected_revision: u64,
+        patch: &TopologyPatch,
+        catalog: &CatalogRegistry,
+        actor: &ApprovalActor,
+        now_epoch_secs: u64,
+    ) -> Result<ApplyTopologyCommandResult, ApplicationError> {
+        let Some(current) = self
+            .docs
+            .get_document(document_id)
+            .map_err(ApplicationError::Port)?
+        else {
+            return Err(ApplicationError::Port(PortError::not_found(format!(
+                "document '{document_id}' not found"
+            ))));
+        };
+
+        let current_topo_fp = fingerprint_topology(&current)
+            .map_err(|e| ApplicationError::Port(PortError::conflict(e.to_string())))?;
+        if current.document_revision != expected_revision {
+            return Err(ApplicationError::EditGateConflict {
+                expected_revision,
+                actual_revision: current.document_revision,
+                expected_fingerprint: current_topo_fp.clone(),
+                actual_fingerprint: current_topo_fp,
+            });
+        }
+
+        let mut next_doc = match apply_topology_patch(&current, patch) {
+            Ok(PatchApplyOutcome::Applied { document, .. }) => *document,
+            Ok(PatchApplyOutcome::Conflict { conflict }) => {
+                return Err(ApplicationError::EditGateConflict {
+                    expected_revision,
+                    actual_revision: current.document_revision,
+                    expected_fingerprint: patch.base_topology_fingerprint.clone(),
+                    actual_fingerprint: format!("{current_topo_fp} ({})", conflict.message),
+                });
+            }
+            Err(err) => {
+                return Err(ApplicationError::Port(PortError::conflict(err.to_string())));
+            }
+        };
+
+        let validator = ArchitectureValidator::new(catalog);
+        let validation = validator.validate(&next_doc, ValidatorOptions::default());
+        if validation.has_errors() {
+            return Err(ApplicationError::ValidationBlocked { report: validation });
+        }
+
+        next_doc.document_revision = current.document_revision.saturating_add(1);
+        let next_doc = canonicalize_document(&next_doc);
+        let summary_text = if patch.summary.trim().is_empty() {
+            "Topology update"
+        } else {
+            patch.summary.as_str()
+        };
+        let (summary, version) = self.save_document(
+            Some(expected_revision),
+            &next_doc,
+            actor,
+            summary_text,
+            now_epoch_secs,
+        )?;
+        Ok(ApplyTopologyCommandResult {
+            document: next_doc,
+            summary,
+            version,
+            validation,
+        })
+    }
+
     pub fn list_versions(
         &self,
         document_id: &str,
@@ -273,14 +365,54 @@ impl<'a> WorkspaceDocumentService<'a> {
         approval_token: Option<ApprovalToken>,
         now_epoch_secs: u64,
     ) -> Result<(CommitProposalResult, DocumentVersionSummary), ApplicationError> {
-        let Some(live_doc) = self
+        let (live_doc, is_new_doc) = match self
             .docs
             .get_document(document_id)
             .map_err(ApplicationError::Port)?
-        else {
-            return Err(ApplicationError::Port(PortError::not_found(format!(
-                "document '{document_id}' not found"
-            ))));
+        {
+            Some(existing) => (existing, false),
+            None if expected_revision == 0
+                && preview.provenance.base_document_revision == 0
+                && preview.provenance.document_id == document_id =>
+            {
+                let starter = canonicalize_document(&ArchitectureDocument {
+                    schema_version: CURRENT_SCHEMA_VERSION,
+                    spec_revision: CURRENT_SPEC_REVISION.to_string(),
+                    document_revision: 0,
+                    meta: DocumentMeta {
+                        id: document_id.to_string(),
+                        title: preview
+                            .proposed_document
+                            .as_ref()
+                            .map(|d| d.meta.title.clone())
+                            .unwrap_or_else(|| "AI Generated Architecture".to_string()),
+                        description: Some(
+                            "Generated via prompt2aws semantic AI engine".to_string(),
+                        ),
+                        default_region: Some("us-east-1".to_string()),
+                        aws_account_alias: None,
+                        catalog_ref: None,
+                        tags: vec!["ai-generated".to_string()],
+                    },
+                    pages: vec![ArchitecturePage {
+                        id: preview.provenance.page_id.clone(),
+                        name: "Main Architecture".to_string(),
+                        direction: FlowDirection::Lr,
+                        profiles: vec!["aws".to_string()],
+                        topology: Topology::default(),
+                        layout_overrides: LayoutOverrides::default(),
+                        projections: Default::default(),
+                    }],
+                    profiles: DocumentProfiles::default(),
+                    extensions: Default::default(),
+                });
+                (starter, true)
+            }
+            None => {
+                return Err(ApplicationError::Port(PortError::not_found(format!(
+                    "document '{document_id}' not found"
+                ))));
+            }
         };
 
         let committed = ai_service.commit_proposal(
@@ -300,8 +432,13 @@ impl<'a> WorkspaceDocumentService<'a> {
             .as_ref()
             .map(|d| d.patch_summary.as_str())
             .unwrap_or("Committed AI proposal");
+        let cas_expected = if is_new_doc {
+            None
+        } else {
+            Some(expected_revision)
+        };
         let (_doc_sum, ver) = self.save_document(
-            Some(expected_revision),
+            cas_expected,
             &committed.document,
             &actor,
             summary_text,

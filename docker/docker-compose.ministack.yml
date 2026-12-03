@@ -1,0 +1,19 @@
+# Optional local MiniStack (AWS-compatible local emulator) for testing MiniStackDiscoveryAdapter.
+# Never required for core local-first usage of prompt2aws (`AGENTS.md` §9).
+# Usage: docker compose -f docker/docker-compose.ministack.yml up -d
+
+services:
+  ministack:
+    image: nahuelnucera/ministack:latest
+    container_name: prompt2aws-ministack
+    ports:
+      - "127.0.0.1:4566:4566"
+    environment:
+      - AWS_DEFAULT_REGION=us-east-1
+      - MINISTACK_SERVICES=s3,dynamodb,sqs,sns,lambda,ec2,rds
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:4566/_ministack/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped

@@ -16,3 +16,8 @@
 node_modules/
 frontend/*/dist/
 frontend/*/pkg/
+frontend/web/playwright-report/
+frontend/web/test-results/
+
+# Local verification evidence artifacts (never commit logs/secrets)
+/artifacts/

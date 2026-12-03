@@ -3,11 +3,11 @@
 //! Delegates all concrete outbound adapter instantiation to `p2a-infrastructure`
 //! so `prompt2aws-cli` never depends directly on `p2a-adapters`.
 
-use std::sync::Arc;
-
-use p2a_infrastructure::{build_ai_provider_with_options, build_cloud_discovery_by_target};
+use p2a_infrastructure::{
+    build_ai_provider_with_options, build_cloud_discovery_by_target_with_profile,
+    build_default_secret_store,
+};
 use p2a_ports::{AiProviderPort, CloudDiscoveryPort, PortError};
-use p2a_security::EnvSecretStore;
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum AiProviderArg {
@@ -30,13 +30,13 @@ impl AiProviderArg {
     }
 }
 
-/// Constructs the requested `AiProviderPort` via `p2a-infrastructure`.
+/// Constructs the requested `AiProviderPort` via `p2a-infrastructure` using OS Keyring -> Env layering.
 pub fn build_ai_provider(
     provider: AiProviderArg,
     model: Option<String>,
     ollama_endpoint: Option<String>,
 ) -> Result<Box<dyn AiProviderPort>, PortError> {
-    let secrets = Arc::new(EnvSecretStore::default());
+    let secrets = build_default_secret_store();
     build_ai_provider_with_options(provider.as_str(), model, ollama_endpoint, None, secrets)
 }
 
@@ -44,6 +44,7 @@ pub fn build_ai_provider(
 pub fn build_cloud_discovery(
     target: &str,
     region: &str,
+    profile: Option<String>,
 ) -> Result<Box<dyn CloudDiscoveryPort>, PortError> {
-    build_cloud_discovery_by_target(target, region, None)
+    build_cloud_discovery_by_target_with_profile(target, region, profile, None)
 }

@@ -11,6 +11,8 @@ use crate::geometry::{snap_to_grid, snap_up_to_grid, IntPoint, IntSize};
 use crate::hierarchy::LiftedEdge;
 use crate::limits::{CancelGuard, LayoutLimits};
 use crate::metrics::LayoutMetrics;
+use crate::place::assign_balanced_cross_coords;
+use crate::rank::optimize_layer_ranks;
 
 #[derive(Debug, Clone)]
 pub struct ComponentPlacement {
@@ -234,6 +236,9 @@ fn layout_connected_component(
         }
     }
 
+    // 4.3b Layout 2F.2: deterministic minimum-edge-span rank tightening.
+    optimize_layer_ranks(n, &adj, &rev_adj, &mut layer);
+
     let num_layers = layer.iter().copied().max().unwrap_or(0) + 1;
 
     // 4.4 Insert dummy nodes for multi-layer edges (crossing reduction only).
@@ -375,50 +380,16 @@ fn layout_connected_component(
         }
     }
 
-    // Compute Y (cross-axis) coordinates: pack each layer cleanly then median-align across layers.
-    let mut cross_pos = vec![0i32; n];
-    for members in &real_layers {
-        let mut cursor = 0i32;
-        for &u in members {
-            cross_pos[u] = cursor;
-            cursor = snap_up_to_grid(
-                cursor
-                    .saturating_add(cross_extent(u))
-                    .saturating_add(metrics.node_spacing),
-                grid,
-            );
-        }
-    }
-
-    // Two gentle median alignment passes (forward + backward) enforcing strict non-overlap.
-    for _pass in 0..2 {
-        for layer_members in real_layers.iter().take(num_layers).skip(1) {
-            align_layer_cross_coords(
-                layer_members,
-                &rev_adj,
-                &cross_extent,
-                metrics.node_spacing,
-                grid,
-                &mut cross_pos,
-            );
-        }
-        for l in (0..num_layers.saturating_sub(1)).rev() {
-            align_layer_cross_coords(
-                &real_layers[l],
-                &adj,
-                &cross_extent,
-                metrics.node_spacing,
-                grid,
-                &mut cross_pos,
-            );
-        }
-    }
-
-    // Normalize cross_pos minimum to 0.
-    let min_cross = cross_pos.iter().copied().min().unwrap_or(0);
-    for c in &mut cross_pos {
-        *c = c.saturating_sub(min_cross);
-    }
+    // 4.7b Layout 2F.3: Brandes–Köpf 4-bias balanced cross-axis coordinate assignment.
+    let cross_pos = assign_balanced_cross_coords(
+        n,
+        &real_layers,
+        &adj,
+        &rev_adj,
+        &cross_extent,
+        metrics.node_spacing,
+        grid,
+    );
 
     // Center each node along its layer's thickness for visual balance.
     let mut layer_pos = vec![0i32; n];
@@ -485,50 +456,6 @@ fn layout_connected_component(
         },
         sweeps_run,
     ))
-}
-
-fn align_layer_cross_coords<F>(
-    members: &[usize],
-    neighbor_adj: &[Vec<(usize, usize)>],
-    cross_extent: &F,
-    spacing: i32,
-    grid: i32,
-    cross_pos: &mut [i32],
-) where
-    F: Fn(usize) -> i32,
-{
-    if members.is_empty() {
-        return;
-    }
-    let mut desired: Vec<i32> = Vec::with_capacity(members.len());
-    for &u in members {
-        let mut centers: Vec<i32> = neighbor_adj[u]
-            .iter()
-            .map(|&(nb, _)| cross_pos[nb].saturating_add(cross_extent(nb) / 2))
-            .collect();
-        if centers.is_empty() {
-            desired.push(cross_pos[u]);
-        } else {
-            centers.sort_unstable();
-            let mid = centers[centers.len() / 2];
-            let target = snap_to_grid(mid.saturating_sub(cross_extent(u) / 2), grid);
-            desired.push(target);
-        }
-    }
-
-    // Forward pass enforcing strict non-overlap.
-    let mut prev_end: Option<i32> = None;
-    for (idx, &u) in members.iter().enumerate() {
-        let mut pos = desired[idx];
-        if let Some(pe) = prev_end {
-            let min_pos = snap_up_to_grid(pe.saturating_add(spacing), grid);
-            if pos < min_pos {
-                pos = min_pos;
-            }
-        }
-        cross_pos[u] = pos;
-        prev_end = Some(pos.saturating_add(cross_extent(u)));
-    }
 }
 
 /// Deterministic Eades-Lin-Smyth greedy heuristic for minimum feedback arc set.

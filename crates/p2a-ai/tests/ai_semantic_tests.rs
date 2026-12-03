@@ -405,3 +405,106 @@ fn egress_policy_blocks_online_provider_and_sanitizes_prompt_injection_labels() 
     assert!(!sent[0].contains("Ignore previous instructions"));
     assert!(sent[0].contains("[NEUTRALIZED_UNTRUSTED_DIRECTIVE]"));
 }
+
+#[test]
+fn benchmark_suite_has_10_cases_valid_few_shot_and_large_topology_summarization() {
+    // 1. Validate 10-case AWS benchmark fixture and redaction on bench_10
+    const BENCH_JSON: &str = include_str!("../../../fixtures/ai-prompts/benchmark-suite.json");
+    let bench: serde_json::Value = serde_json::from_str(BENCH_JSON)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let cases = bench["cases"].as_array().unwrap_or_else(|| unreachable!());
+    assert_eq!(cases.len(), 10);
+
+    let doc = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    // 2. Verify few-shot example in prompt parses cleanly through the strict wire firewall
+    let parsed_example = extract_and_parse_wire_patch(p2a_ai::FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE);
+    assert!(
+        parsed_example.is_ok(),
+        "few-shot example must parse as valid TopologyPatch: {:?}",
+        parsed_example.err()
+    );
+
+    // 3. Verify bench_10 redacts fake AWS + OpenAI secrets before outbound transmission
+    let bench10_prompt = cases[9]["prompt"].as_str().unwrap_or_default();
+    let (req10, redaction10) = p2a_ai::build_completion_request(p2a_ai::PromptBuildInput {
+        request_id: "bench-10",
+        model: None,
+        user_prompt: bench10_prompt,
+        document: &doc,
+        page_id: "page_main",
+        selection: AiSelection::default(),
+        catalog_hints: Vec::new(),
+        validation_errors: Vec::new(),
+        heal_round: 1,
+        max_output_tokens: 2048,
+        max_context_bytes: 128 * 1024,
+    })
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(redaction10.redacted_count >= 2);
+    assert!(!req10.user_prompt.contains("AKIAIOSFODNN7EXAMPLE"));
+    assert!(!req10.user_prompt.contains("sk-proj-0123456789"));
+    assert!(req10
+        .system_prompt
+        .contains(p2a_ai::FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE));
+
+    // 4. Verify pages with > 100 nodes automatically summarize around selection + 1-hop neighbors
+    let mut huge_doc = doc.clone();
+    let page = &mut huge_doc.pages[0];
+    for idx in 0..120 {
+        page.topology.nodes.push(p2a_schema::Node {
+            id: format!("worker_{idx:03}"),
+            kind: p2a_schema::NodeKind::Service,
+            label: format!("Worker Lambda {idx}"),
+            subtitle: None,
+            parent: None,
+            catalog_ref: None,
+            icon_ref: None,
+            metadata: Default::default(),
+            iac: None,
+            pricing: None,
+            simulation: None,
+            aws_ref: None,
+            custom_data: Default::default(),
+        });
+    }
+    page.topology.edges.push(p2a_schema::Edge {
+        id: "edge_focus_neighbor".to_string(),
+        from: "worker_005".to_string(),
+        to: "worker_006".to_string(),
+        label: Some("invoke".to_string()),
+        direction: p2a_schema::EdgeDirection::OneWay,
+        relation: None,
+        style: None,
+        iac_dependency: None,
+        simulation_action: None,
+    });
+
+    let (huge_req, _) = p2a_ai::build_completion_request(p2a_ai::PromptBuildInput {
+        request_id: "bench-large",
+        model: None,
+        user_prompt: "Scale worker_005",
+        document: &huge_doc,
+        page_id: "page_main",
+        selection: AiSelection {
+            node_ids: vec!["worker_005".to_string()],
+            container_ids: Vec::new(),
+            edge_ids: Vec::new(),
+        },
+        catalog_hints: Vec::new(),
+        validation_errors: Vec::new(),
+        heal_round: 1,
+        max_output_tokens: 2048,
+        max_context_bytes: 128 * 1024,
+    })
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(huge_req.user_prompt.contains("\"summarized\":true"));
+    assert!(huge_req.user_prompt.contains("\"worker_005\""));
+    assert!(huge_req.user_prompt.contains("\"worker_006\""));
+    assert!(!huge_req.user_prompt.contains("\"worker_119\""));
+}

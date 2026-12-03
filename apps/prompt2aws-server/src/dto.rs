@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use p2a_application::ApplicationError;
 use p2a_ports::PortErrorCategory;
-use p2a_schema::{AiSelection, ArchitectureDocument, LayoutPatch};
+use p2a_schema::{AiSelection, ArchitectureDocument, LayoutPatch, TopologyPatch};
 use serde::{Deserialize, Serialize};
 
 pub const API_CONTRACT_VERSION: &str = "v1";
@@ -136,4 +136,71 @@ pub struct ImportDrawioRequestDto {
 pub struct CatalogSearchQuery {
     pub q: String,
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ApplyTopologyPatchRequestDto {
+    pub expected_document_revision: u64,
+    pub patch: TopologyPatch,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AiGenerateRequestDto {
+    pub prompt: String,
+    pub document_id: Option<String>,
+    pub document_title: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub max_heal_rounds: Option<u8>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ImportYamlRequestDto {
+    pub content: String,
+    /// `"yaml"` (default) or `"json"`.
+    pub format: Option<String>,
+    pub document_id_override: Option<String>,
+    #[serde(default)]
+    pub save: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateFromSampleRequestDto {
+    /// `"aws_workload_discovery"` | `"logical_architecture"` | `"shorthand_single_page"`
+    pub sample_id: String,
+    pub document_id: Option<String>,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SimulateRequestDto {
+    pub page_id: Option<String>,
+    pub seed: Option<u64>,
+    pub initial_requests: Option<u32>,
+    pub max_events: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DiscoveryPreviewRequestDto {
+    /// `"mock"` | `"ministack"` | `"ministack-live"`
+    pub target: Option<String>,
+    pub region: Option<String>,
+    pub document_id: Option<String>,
+    pub merge_into_document_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SessionByokRequestDto {
+    pub provider: String,
+    /// When omitted or empty, clears the volatile session key for `provider`.
+    pub api_key: Option<String>,
+}
+
+/// Request body for `POST /api/v1/documents/{id}/mcp-proposals/{pid}/decide` (`T3.2`).
+#[derive(Debug, Deserialize)]
+pub struct DecideMcpProposalRequestDto {
+    /// `"approve"` or `"reject"`.
+    pub decision: String,
+    #[serde(default)]
+    pub expected_document_revision: Option<u64>,
 }

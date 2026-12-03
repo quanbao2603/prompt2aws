@@ -12,8 +12,8 @@ use p2a_application::AiProposalPreview;
 use p2a_catalog::validate_archive_entry_path;
 use p2a_export::IconAssetProvider;
 use p2a_infrastructure::RuntimeWiring;
-use p2a_ports::ApprovalToken;
-use p2a_security::constant_time_eq;
+use p2a_ports::{ApprovalToken, SecretKey, SecretStore, SecretString};
+use p2a_security::{constant_time_eq, InMemorySecretStore, LayeredSecretStore};
 use tokio::sync::broadcast;
 
 pub const MAX_CONCURRENT_SSE_STREAMS: usize = 16;
@@ -68,6 +68,8 @@ pub struct ServerState {
     pub wiring: Arc<RuntimeWiring>,
     pub session_token: String,
     pub token_state: RwLock<SessionTokenState>,
+    /// Ephemeral RAM-only BYOK keys submitted during the local web session (never persisted to disk).
+    pub session_secrets: Arc<InMemorySecretStore>,
     pub static_web_dir: Option<PathBuf>,
     pub proposals: RwLock<BTreeMap<String, CachedProposal>>,
     pub events_tx: broadcast::Sender<String>,
@@ -86,6 +88,26 @@ impl std::fmt::Debug for ServerState {
     }
 }
 
+struct SharedSecretStore(Arc<dyn SecretStore>);
+
+impl SecretStore for SharedSecretStore {
+    fn get_secret(&self, key: &SecretKey) -> Result<Option<SecretString>, p2a_ports::PortError> {
+        self.0.get_secret(key)
+    }
+
+    fn set_secret(
+        &self,
+        key: &SecretKey,
+        value: &SecretString,
+    ) -> Result<(), p2a_ports::PortError> {
+        self.0.set_secret(key, value)
+    }
+
+    fn delete_secret(&self, key: &SecretKey) -> Result<(), p2a_ports::PortError> {
+        self.0.delete_secret(key)
+    }
+}
+
 impl ServerState {
     pub fn new(
         wiring: Arc<RuntimeWiring>,
@@ -99,11 +121,74 @@ impl ServerState {
             wiring,
             session_token,
             token_state: RwLock::new(token_state),
+            session_secrets: Arc::new(InMemorySecretStore::new()),
             static_web_dir,
             proposals: RwLock::new(BTreeMap::new()),
             events_tx,
             active_sse_streams: AtomicUsize::new(0),
         })
+    }
+
+    /// Returns a layered `SecretStore` checking volatile RAM session keys first,
+    /// then falling back to `wiring.secret_store` (environment / keyring).
+    pub fn effective_secret_store(&self) -> Arc<dyn SecretStore> {
+        Arc::new(LayeredSecretStore::new(vec![
+            Box::new(SharedSecretStore(
+                Arc::clone(&self.session_secrets) as Arc<dyn SecretStore>
+            )),
+            Box::new(SharedSecretStore(Arc::clone(&self.wiring.secret_store))),
+        ]))
+    }
+
+    /// Reports boolean configuration status per provider without EVER exposing secret material.
+    pub fn byok_status(&self) -> serde_json::Value {
+        let store = self.effective_secret_store();
+        let openai = store
+            .get_secret(&SecretKey::openai_api_key())
+            .ok()
+            .flatten()
+            .is_some();
+        let gemini = store
+            .get_secret(&SecretKey::gemini_api_key())
+            .ok()
+            .flatten()
+            .is_some();
+        let bedrock = store
+            .get_secret(&SecretKey::bedrock_api_key())
+            .ok()
+            .flatten()
+            .is_some();
+        serde_json::json!({
+            "openai": openai,
+            "gemini": gemini,
+            "bedrock": bedrock,
+            "ollama": true,
+            "mock": true
+        })
+    }
+
+    /// Stores or clears a temporary BYOK secret in volatile RAM for the active server process only.
+    pub fn set_session_secret(&self, provider: &str, api_key: Option<&str>) -> Result<(), String> {
+        let key = match provider.trim().to_ascii_lowercase().as_str() {
+            "openai" => SecretKey::openai_api_key(),
+            "gemini" => SecretKey::gemini_api_key(),
+            "bedrock" => SecretKey::bedrock_api_key(),
+            other => {
+                return Err(format!(
+                    "unsupported BYOK provider '{other}'; expected openai | gemini | bedrock"
+                ))
+            }
+        };
+        match api_key.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(val) => self
+                .session_secrets
+                .set_secret(&key, &SecretString::new(val))
+                .map_err(|e| e.to_string()),
+            None => self
+                .session_secrets
+                .delete_secret(&key)
+                .map_err(|e| e.to_string()),
+        }
     }
 
     /// Rotates the active session token with a fresh TTL while keeping the previous token

@@ -127,3 +127,133 @@ fn terraform_generator_rejects_dependency_cycles_and_escapes_hcl_interpolation()
     let cycle_err = generate_terraform_bundle(&doc, &registry, None, ValidatorOptions::default());
     assert!(matches!(cycle_err, Err(IacError::DependencyCycle { .. })));
 }
+
+#[test]
+fn sprint2_templates_cover_all_common_aws_services_with_valid_hcl_and_no_plaintext_passwords() {
+    let yaml = r#"
+schema_version: 1
+spec_revision: "1.1"
+meta:
+  id: sprint2_full_aws_stack
+  title: Full Production AWS Stack
+  default_region: us-east-1
+pages:
+  - id: page_main
+    name: Main
+    direction: LR
+    profiles: [aws]
+    topology:
+      containers:
+        - id: vpc_main
+          kind: vpc
+          label: Production VPC
+        - id: pub_sub
+          kind: public_subnet
+          label: Public Subnet A
+          parent: vpc_main
+        - id: priv_sub
+          kind: private_subnet
+          label: Private Subnet A
+          parent: vpc_main
+      nodes:
+        - id: cf
+          kind: service
+          label: Edge CloudFront
+          catalog_ref: { catalog_id: "aws-official", entry_id: "service:networking-content-delivery:amazon-cloudfront", kind: service, slug: "amazon-cloudfront" }
+        - id: api
+          kind: service
+          label: Public API Gateway
+          catalog_ref: { catalog_id: "aws-official", entry_id: "service:networking-content-delivery:amazon-api-gateway", kind: service, slug: "amazon-api-gateway" }
+        - id: role_app
+          kind: service
+          label: App IAM Role
+          catalog_ref: { catalog_id: "aws-official", entry_id: "service:security-identity:aws-identity-and-access-management", kind: service, slug: "aws-identity-and-access-management" }
+        - id: igw
+          kind: service
+          label: Internet Gateway
+          parent: vpc_main
+          catalog_ref: { catalog_id: "aws-official", entry_id: "resource:networking:internet-gateway", kind: resource, slug: "internet-gateway" }
+        - id: nat
+          kind: service
+          label: NAT Gateway
+          parent: pub_sub
+          catalog_ref: { catalog_id: "aws-official", entry_id: "resource:networking:nat-gateway", kind: resource, slug: "nat-gateway" }
+        - id: alb
+          kind: service
+          label: Public ALB
+          parent: pub_sub
+          catalog_ref: { catalog_id: "aws-official", entry_id: "resource:networking:application-load-balancer", kind: resource, slug: "elb-application-load-balancer" }
+        - id: rds
+          kind: service
+          label: Primary Postgres RDS
+          parent: priv_sub
+          catalog_ref: { catalog_id: "aws-official", entry_id: "service:databases:amazon-rds", kind: service, slug: "amazon-rds" }
+        - id: redis
+          kind: service
+          label: Session ElastiCache Redis
+          parent: priv_sub
+          catalog_ref: { catalog_id: "aws-official", entry_id: "service:databases:amazon-elasticache", kind: service, slug: "amazon-elasticache" }
+        - id: s3_logs
+          kind: service
+          label: Audit S3 Bucket
+          catalog_ref: { catalog_id: "aws-official", entry_id: "service:storage:amazon-simple-storage-service", kind: service, slug: "amazon-simple-storage-service" }
+        - id: fn_worker
+          kind: service
+          label: Async Lambda Worker
+          catalog_ref: { catalog_id: "aws-official", entry_id: "service:compute:aws-lambda", kind: service, slug: "aws-lambda" }
+      edges:
+        - id: e1
+          from: cf
+          to: alb
+          direction: one_way
+        - id: e2
+          from: alb
+          to: rds
+          direction: one_way
+        - id: e3
+          from: alb
+          to: redis
+          direction: one_way
+"#;
+
+    let doc = parse_yaml(yaml).ok().unwrap_or_else(|| unreachable!());
+    let registry = CatalogRegistry::from_embedded()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let bundle = generate_terraform_bundle(&doc, &registry, None, ValidatorOptions::default())
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    assert!(bundle.requires_approval);
+    // 10/10 common AWS services mapped (100% >= 90% DoD target)
+    assert!(
+        bundle.unmapped_ids.is_empty(),
+        "expected 100% mapping of common AWS services, unmapped: {:?}",
+        bundle.unmapped_ids
+    );
+
+    let main_tf = bundle
+        .files
+        .get("main.tf")
+        .map(String::as_str)
+        .unwrap_or_default();
+    for required_block in [
+        "resource \"aws_lb\" \"alb\"",
+        "resource \"aws_lb_target_group\" \"alb_tg\"",
+        "resource \"aws_cloudfront_distribution\" \"cf\"",
+        "resource \"aws_apigatewayv2_api\" \"api\"",
+        "resource \"aws_db_instance\" \"rds\"",
+        "resource \"aws_db_subnet_group\" \"rds_subnets\"",
+        "resource \"aws_elasticache_replication_group\" \"redis\"",
+        "resource \"aws_internet_gateway\" \"igw\"",
+        "resource \"aws_nat_gateway\" \"nat\"",
+        "resource \"aws_iam_role\" \"role_app\"",
+    ] {
+        assert!(
+            main_tf.contains(required_block),
+            "expected main.tf to contain `{required_block}`"
+        );
+    }
+    assert!(main_tf.contains("manage_master_user_password = true"));
+    assert!(!main_tf.contains("password = \""));
+}

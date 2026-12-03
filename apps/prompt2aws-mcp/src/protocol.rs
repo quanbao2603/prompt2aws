@@ -8,39 +8,58 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use p2a_ai::{extract_and_parse_wire_patch, summarize_topology_patch, TopologyDiffSummary};
 use p2a_application::{
-    ExportArchitectureRequest, ExportArchitectureService, ExportFormat, NoIconAssets,
-    WorkspaceDocumentService,
+    estimate_architecture_cost_offline, CloudDiscoveryService, ExportArchitectureRequest,
+    ExportArchitectureService, ExportFormat, LayoutService, NoIconAssets,
+    RenderArchitectureRequest, WorkspaceDocumentService,
 };
-use p2a_infrastructure::RuntimeWiring;
+use p2a_iac::generate_terraform_bundle;
+use p2a_infrastructure::{build_cloud_discovery_by_target, RuntimeWiring};
 use p2a_ports::{
-    ApprovalActor, ApprovalToken, AuditEventRecord, AuditLogPort, PolicyPort, ProposedAction,
+    ApprovalActor, ApprovalToken, AuditEventRecord, AuditLogPort, DiscoveryRequest, NeverCancelled,
+    PolicyPort, ProposedAction, RuntimeRunRecord, RuntimeRunRepository,
 };
+use p2a_schema::layout::LayoutOverrides;
+use p2a_schema::profiles::DocumentProfiles;
 use p2a_schema::{
-    apply_topology_patch, canonicalize_document, fingerprint_topology, ArchitectureDocument,
-    PatchApplyOutcome,
+    apply_topology_patch, canonicalize_document, fingerprint_topology, parse_yaml,
+    ArchitectureDocument, ArchitecturePage, DocumentMeta, FlowDirection, PatchApplyOutcome,
+    Topology, CURRENT_SCHEMA_VERSION, CURRENT_SPEC_REVISION,
 };
 use p2a_security::Redactor;
+use p2a_simulation::{simulate_architecture, SimulationConfig};
 use p2a_validator::{ArchitectureValidator, ValidatorOptions};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::tools::{
-    registered_tools, CommitProposalArgs, ExportArchitectureArgs, GetTopologyArgs,
-    ListDocumentsArgs, ListVersionsArgs, ProposeTopologyPatchArgs, RequestRestoreVersionArgs,
-    SearchCatalogArgs, ValidateArchitectureArgs,
+    registered_tools, CommitProposalArgs, CreateDocumentArgs, DiscoverPreviewArgs,
+    EstimatePricingArgs, ExportArchitectureArgs, GenerateTerraformArgs, GetTopologyArgs,
+    ListDocumentsArgs, ListVersionsArgs, ProposeTopologyPatchArgs, RenderLayoutSummaryArgs,
+    RequestRestoreVersionArgs, RunSimulationArgs, SearchCatalogArgs, ValidateArchitectureArgs,
 };
+
+const SAMPLE_AWS_WORKLOAD: &str =
+    include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
+const SAMPLE_LOGICAL_ARCH: &str =
+    include_str!("../../../fixtures/schema/logical-architecture.p2a.yaml");
+const SAMPLE_SHORTHAND: &str =
+    include_str!("../../../fixtures/schema/shorthand-single-page.p2a.yaml");
+
+pub const MCP_PROPOSAL_RUN_KIND: &str = "mcp_proposal";
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 pub use crate::tools::MCP_TOOL_SCHEMA_VERSION;
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingProposal {
     document_id: String,
     base_revision: u64,
     base_topology_fingerprint: String,
     proposed_doc: ArchitectureDocument,
     diff: TopologyDiffSummary,
+    #[serde(rename = "approval_binding")]
     token: ApprovalToken,
 }
 
@@ -165,7 +184,9 @@ impl McpSession {
         };
 
         match result {
-            Ok(val) => {
+            Ok(mut val) => {
+                let redactor = Redactor::new();
+                redact_mcp_response_strings(&redactor, &mut val);
                 let serialized = json!({
                     "jsonrpc": "2.0",
                     "id": req_id,
@@ -346,6 +367,30 @@ impl McpSession {
                 let parsed: RequestRestoreVersionArgs = parse_args(args)?;
                 self.tool_request_restore_version(parsed)?
             }
+            "p2a_create_document" => {
+                let parsed: CreateDocumentArgs = parse_args(args)?;
+                self.tool_create_document(parsed)?
+            }
+            "p2a_generate_terraform" => {
+                let parsed: GenerateTerraformArgs = parse_args(args)?;
+                self.tool_generate_terraform(parsed)?
+            }
+            "p2a_estimate_pricing" => {
+                let parsed: EstimatePricingArgs = parse_args(args)?;
+                self.tool_estimate_pricing(parsed)?
+            }
+            "p2a_run_simulation" => {
+                let parsed: RunSimulationArgs = parse_args(args)?;
+                self.tool_run_simulation(parsed)?
+            }
+            "p2a_discover_preview" => {
+                let parsed: DiscoverPreviewArgs = parse_args(args)?;
+                self.tool_discover_preview(parsed)?
+            }
+            "p2a_render_layout_summary" => {
+                let parsed: RenderLayoutSummaryArgs = parse_args(args)?;
+                self.tool_render_layout_summary(parsed)?
+            }
             unknown => return Err((-32601, format!("unknown MCP tool '{unknown}'"))),
         };
 
@@ -506,17 +551,34 @@ impl McpSession {
         };
         self.wiring.token_guard.sign(&mut token);
 
-        self.pending_proposals.insert(
-            proposal_id.clone(),
-            PendingProposal {
+        let pending = PendingProposal {
+            document_id: doc.meta.id.clone(),
+            base_revision: doc.document_revision,
+            base_topology_fingerprint: topo_fp.clone(),
+            proposed_doc: candidate,
+            diff: diff.clone(),
+            token: token.clone(),
+        };
+        self.pending_proposals
+            .insert(proposal_id.clone(), pending.clone());
+
+        // Persist pending proposal in SQLite `runtime_runs` (TTL 15m) so it survives MCP restarts
+        // and can be reviewed/approved directly in Web Canvas (`T3.2`).
+        let _ = self.wiring.repo.purge_expired_runs(now);
+        if let Ok(artifact) = serde_json::to_value(&pending) {
+            let _ = self.wiring.repo.save_run(&RuntimeRunRecord {
+                run_id: proposal_id.clone(),
                 document_id: doc.meta.id.clone(),
-                base_revision: doc.document_revision,
-                base_topology_fingerprint: topo_fp,
-                proposed_doc: candidate,
-                diff: diff.clone(),
-                token: token.clone(),
-            },
-        );
+                kind: MCP_PROPOSAL_RUN_KIND.to_string(),
+                document_revision: doc.document_revision,
+                fingerprint: topo_fp,
+                engine_version: format!("prompt2aws-mcp/{}", env!("CARGO_PKG_VERSION")),
+                status: "pending_approval".to_string(),
+                artifact,
+                created_at_epoch_secs: now,
+                expires_at_epoch_secs: Some(now.saturating_add(900)),
+            });
+        }
 
         self.audit(
             Some(&doc.meta.id),
@@ -540,15 +602,48 @@ impl McpSession {
     }
 
     fn tool_commit_proposal(&mut self, args: CommitProposalArgs) -> Result<Value, (i32, String)> {
-        let Some(pending) = self.pending_proposals.get(&args.proposal_id).cloned() else {
-            return Err((
-                -32004,
-                format!(
-                    "proposal '{}' not found or already consumed",
-                    args.proposal_id
-                ),
-            ));
-        };
+        let now = unix_now_secs();
+        let persisted_run = self
+            .wiring
+            .repo
+            .get_run(&args.proposal_id)
+            .map_err(|e| (-32000, e.to_string()))?;
+
+        // Cross-restart replay & expiry guard via SQLite `runtime_runs`.
+        if let Some(ref run) = persisted_run {
+            if run.kind != MCP_PROPOSAL_RUN_KIND {
+                return Err((-32004, format!("proposal '{}' not found", args.proposal_id)));
+            }
+            if run.status != "pending_approval" {
+                return Err((
+                    -32003,
+                    format!(
+                        "approval token already consumed or rejected (status='{}'; replay rejected)",
+                        run.status
+                    ),
+                ));
+            }
+            if run.expires_at_epoch_secs.is_some_and(|exp| now > exp) {
+                return Err((-32003, "proposal approval token has expired".to_string()));
+            }
+        }
+
+        let (pending, from_same_process) =
+            if let Some(p) = self.pending_proposals.get(&args.proposal_id).cloned() {
+                (p, true)
+            } else if let Some(ref run) = persisted_run {
+                let restored: PendingProposal = serde_json::from_value(run.artifact.clone())
+                    .map_err(|e| (-32000, format!("corrupt persisted proposal: {e}")))?;
+                (restored, false)
+            } else {
+                return Err((
+                    -32004,
+                    format!(
+                        "proposal '{}' not found or already consumed",
+                        args.proposal_id
+                    ),
+                ));
+            };
         if pending.document_id != args.document_id {
             return Err((
                 -32602,
@@ -594,7 +689,6 @@ impl McpSession {
             ));
         }
 
-        let now = unix_now_secs();
         let live_doc = self
             .ws_service()
             .open_document(&args.document_id)
@@ -602,19 +696,34 @@ impl McpSession {
             .ok_or_else(|| (-32004, "document not found".to_string()))?;
         let live_fp = fingerprint_topology(&live_doc).map_err(|e| (-32000, e.to_string()))?;
 
-        self.wiring
-            .token_guard
-            .verify_and_consume(
-                &pending.token,
-                &args.proposal_id,
-                "commit_ai_proposal",
-                &self.actor(),
-                &args.document_id,
-                args.expected_document_revision,
-                &live_fp,
-                now,
-            )
-            .map_err(|reason| (-32003, reason))?;
+        if from_same_process {
+            self.wiring
+                .token_guard
+                .verify_and_consume(
+                    &pending.token,
+                    &args.proposal_id,
+                    "commit_ai_proposal",
+                    &self.actor(),
+                    &args.document_id,
+                    args.expected_document_revision,
+                    &live_fp,
+                    now,
+                )
+                .map_err(|reason| (-32003, reason))?;
+        } else {
+            pending
+                .token
+                .verify_binding(
+                    &args.proposal_id,
+                    "commit_ai_proposal",
+                    &self.actor(),
+                    &args.document_id,
+                    args.expected_document_revision,
+                    &live_fp,
+                    now,
+                )
+                .map_err(|reason| (-32003, reason))?;
+        }
 
         if live_doc.document_revision != pending.base_revision
             || live_fp != pending.base_topology_fingerprint
@@ -625,10 +734,14 @@ impl McpSession {
             ));
         }
 
-        // Consume one-time token BEFORE writing so replay is impossible.
+        // Consume one-time token in BOTH RAM and SQLite BEFORE writing so replay across restarts is impossible.
         self.consumed_token_ids
             .insert(provided_token_id.to_string());
         self.pending_proposals.remove(&args.proposal_id);
+        if let Some(mut run) = persisted_run {
+            run.status = "committed".to_string();
+            let _ = self.wiring.repo.save_run(&run);
+        }
 
         let mut next = pending.proposed_doc;
         next.document_revision = live_doc.document_revision.saturating_add(1);
@@ -824,6 +937,238 @@ impl McpSession {
         }))
     }
 
+    fn tool_create_document(&self, args: CreateDocumentArgs) -> Result<Value, (i32, String)> {
+        let now = unix_now_secs();
+        let sample = args.sample_id.as_deref().unwrap_or("blank").trim();
+        let mut doc = match sample.to_ascii_lowercase().as_str() {
+            "aws_workload_discovery" | "aws" => {
+                parse_yaml(SAMPLE_AWS_WORKLOAD).map_err(|e| (-32000, e.to_string()))?
+            }
+            "logical_architecture" | "logical" => {
+                parse_yaml(SAMPLE_LOGICAL_ARCH).map_err(|e| (-32000, e.to_string()))?
+            }
+            "shorthand_single_page" | "shorthand" => {
+                parse_yaml(SAMPLE_SHORTHAND).map_err(|e| (-32000, e.to_string()))?
+            }
+            "blank" | "" => ArchitectureDocument {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                spec_revision: CURRENT_SPEC_REVISION.to_string(),
+                document_revision: 0,
+                meta: DocumentMeta {
+                    id: format!("mcp_doc_{}", now % 100_000),
+                    title: "New AWS Architecture".to_string(),
+                    description: None,
+                    default_region: Some("us-east-1".to_string()),
+                    aws_account_alias: None,
+                    catalog_ref: None,
+                    tags: vec!["mcp-created".to_string()],
+                },
+                pages: vec![ArchitecturePage {
+                    id: "page_main".to_string(),
+                    name: "Main Architecture".to_string(),
+                    direction: FlowDirection::Lr,
+                    profiles: vec!["aws".to_string()],
+                    topology: Topology::default(),
+                    layout_overrides: LayoutOverrides::default(),
+                    projections: Default::default(),
+                }],
+                profiles: DocumentProfiles::default(),
+                extensions: BTreeMap::new(),
+            },
+            other => {
+                return Err((
+                    -32602,
+                    format!(
+                        "unknown sample_id '{other}'; expected blank | aws_workload_discovery | logical_architecture | shorthand_single_page"
+                    ),
+                ));
+            }
+        };
+
+        if let Some(id) = args.document_id.filter(|s| !s.trim().is_empty()) {
+            doc.meta.id = id;
+        }
+        if let Some(title) = args.title.filter(|s| !s.trim().is_empty()) {
+            doc.meta.title = title;
+        }
+        doc.document_revision = 0;
+        let doc = canonicalize_document(&doc);
+
+        let (summary, version) = self
+            .ws_service()
+            .save_document(None, &doc, &self.actor(), "Created via MCP tool", now)
+            .map_err(|e| (-32000, e.to_string()))?;
+
+        Ok(json!({
+            "status": "created",
+            "document": summary,
+            "version": version,
+            "actor": self.actor().audit_label()
+        }))
+    }
+
+    fn tool_generate_terraform(&self, args: GenerateTerraformArgs) -> Result<Value, (i32, String)> {
+        let doc = self
+            .ws_service()
+            .open_document(&args.document_id)
+            .map_err(|e| (-32000, e.to_string()))?
+            .ok_or_else(|| (-32004, format!("document '{}' not found", args.document_id)))?;
+        let bundle = generate_terraform_bundle(
+            &doc,
+            &self.wiring.catalog,
+            args.page_id.as_deref(),
+            ValidatorOptions {
+                strict_aws: args.strict_aws,
+                ..Default::default()
+            },
+        )
+        .map_err(|e| (-32000, e.to_string()))?;
+        self.audit(
+            Some(&doc.meta.id),
+            "mcp_generate_terraform",
+            "preview_ready",
+            json!({ "mapped_count": bundle.mapped_resources.len() }),
+            unix_now_secs(),
+        );
+        Ok(json!({
+            "requires_approval": bundle.requires_approval,
+            "bundle": bundle
+        }))
+    }
+
+    fn tool_estimate_pricing(&self, args: EstimatePricingArgs) -> Result<Value, (i32, String)> {
+        let doc = self
+            .ws_service()
+            .open_document(&args.document_id)
+            .map_err(|e| (-32000, e.to_string()))?
+            .ok_or_else(|| (-32004, format!("document '{}' not found", args.document_id)))?;
+        let report = estimate_architecture_cost_offline(&doc, args.region.as_deref())
+            .map_err(|e| (-32000, e))?;
+        Ok(json!({ "pricing": report }))
+    }
+
+    fn tool_run_simulation(&self, args: RunSimulationArgs) -> Result<Value, (i32, String)> {
+        let doc = self
+            .ws_service()
+            .open_document(&args.document_id)
+            .map_err(|e| (-32000, e.to_string()))?
+            .ok_or_else(|| (-32004, format!("document '{}' not found", args.document_id)))?;
+        let cfg = SimulationConfig {
+            page_id: args.page_id,
+            seed: args.seed.unwrap_or(42),
+            initial_requests: args.initial_requests.unwrap_or(200).clamp(1, 50_000),
+            max_events: args.max_events.unwrap_or(50_000).clamp(1, 500_000),
+            ..Default::default()
+        };
+        let run = simulate_architecture(&doc, &cfg, &NeverCancelled)
+            .map_err(|e| (-32000, e.to_string()))?;
+        Ok(json!({ "simulation": run }))
+    }
+
+    fn tool_discover_preview(&self, args: DiscoverPreviewArgs) -> Result<Value, (i32, String)> {
+        let target = args.target.unwrap_or_else(|| "mock".to_string());
+        let region = args.region.unwrap_or_else(|| "us-east-1".to_string());
+        let doc_id = args
+            .document_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("mcp_discovered_{}", region.replace('-', "_")));
+
+        let adapter = build_cloud_discovery_by_target(&target, &region, None)
+            .map_err(|e| (-32602, e.to_string()))?;
+        let existing = match args.merge_into_document_id.as_deref() {
+            Some(mid) => self
+                .ws_service()
+                .open_document(mid)
+                .map_err(|e| (-32000, e.to_string()))?,
+            None => None,
+        };
+        let svc = CloudDiscoveryService::new(&self.wiring.catalog);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| (-32000, e.to_string()))?;
+        let preview = rt
+            .block_on(svc.discover_preview(
+                adapter.as_ref(),
+                DiscoveryRequest {
+                    region,
+                    ..Default::default()
+                },
+                existing.as_ref(),
+                &doc_id,
+                &NeverCancelled,
+            ))
+            .map_err(|e| (-32000, e.to_string()))?;
+
+        self.audit(
+            Some(&doc_id),
+            "mcp_discover_preview",
+            "requires_approval",
+            json!({ "target": target, "unknown_count": preview.unknown_resource_ids.len() }),
+            unix_now_secs(),
+        );
+        Ok(json!({
+            "requires_approval": preview.requires_approval,
+            "provenance": preview.provenance,
+            "merge_summary": preview.merge_summary,
+            "unknown_resource_ids": preview.unknown_resource_ids,
+            "partial_failures": preview.partial_failures,
+            "document_id": preview.proposed_document.meta.id,
+            "containers": preview.proposed_document.pages.first().map_or(0, |p| p.topology.containers.len()),
+            "nodes": preview.proposed_document.pages.first().map_or(0, |p| p.topology.nodes.len()),
+            "edges": preview.proposed_document.pages.first().map_or(0, |p| p.topology.edges.len())
+        }))
+    }
+
+    fn tool_render_layout_summary(
+        &self,
+        args: RenderLayoutSummaryArgs,
+    ) -> Result<Value, (i32, String)> {
+        let doc = self
+            .ws_service()
+            .open_document(&args.document_id)
+            .map_err(|e| (-32000, e.to_string()))?
+            .ok_or_else(|| (-32004, format!("document '{}' not found", args.document_id)))?;
+        let svc = LayoutService::new(&self.wiring.catalog);
+        let rendered = svc
+            .render_architecture(
+                &doc,
+                &RenderArchitectureRequest {
+                    page_id: args.page_id,
+                    validator_options: ValidatorOptions {
+                        strict_aws: args.strict_aws,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| (-32000, e.to_string()))?;
+
+        let pages: Vec<Value> = rendered
+            .layouts
+            .iter()
+            .map(|l| {
+                json!({
+                    "page_id": l.page_id,
+                    "bounds": l.bounds,
+                    "topology_fingerprint": l.topology_fingerprint,
+                    "stats": l.stats,
+                    "quality": l.quality,
+                    "container_count": l.containers.len(),
+                    "node_count": l.nodes.len(),
+                    "edge_count": l.edges.len()
+                })
+            })
+            .collect();
+        Ok(json!({
+            "document_id": doc.meta.id,
+            "document_revision": doc.document_revision,
+            "validation_errors": rendered.validation.errors().count(),
+            "validation_warnings": rendered.validation.warnings().count(),
+            "pages": pages
+        }))
+    }
+
     fn audit(&self, doc_id: Option<&str>, action: &str, status: &str, details: Value, now: u64) {
         let id = make_hash("mcpevt", &[doc_id.unwrap_or("-"), action, &now.to_string()]);
         let _ = self.wiring.repo.record_event(&AuditEventRecord {
@@ -835,6 +1180,32 @@ impl McpSession {
             details_redacted: details,
             created_at_epoch_secs: now,
         });
+    }
+}
+
+fn redact_mcp_response_strings(redactor: &Redactor, val: &mut Value) {
+    match val {
+        Value::String(s) => {
+            let (clean, _) = redactor.redact_text(s);
+            *s = clean;
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                redact_mcp_response_strings(redactor, item);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if matches!(
+                    k.as_str(),
+                    "approval_token" | "token_id" | "signature" | "nonce"
+                ) {
+                    continue;
+                }
+                redact_mcp_response_strings(redactor, v);
+            }
+        }
+        _ => {}
     }
 }
 

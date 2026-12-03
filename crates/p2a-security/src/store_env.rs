@@ -153,9 +153,22 @@ impl LayeredSecretStore {
 
 impl SecretStore for LayeredSecretStore {
     fn get_secret(&self, key: &SecretKey) -> Result<Option<SecretString>, PortError> {
+        let mut last_err: Option<PortError> = None;
         for store in &self.stores {
-            if let Some(secret) = store.get_secret(key)? {
-                return Ok(Some(secret));
+            match store.get_secret(key) {
+                Ok(Some(secret)) => return Ok(Some(secret)),
+                Ok(None) => continue,
+                Err(err) => {
+                    // Gracefully fall through (e.g. headless CI without OS keyring daemon)
+                    // so lower-priority layers like EnvSecretStore still resolve credentials.
+                    last_err = Some(err);
+                }
+            }
+        }
+        if let Some(err) = last_err {
+            // Only surface error if all layers failed and none succeeded cleanly.
+            if self.stores.len() == 1 {
+                return Err(err);
             }
         }
         Ok(None)

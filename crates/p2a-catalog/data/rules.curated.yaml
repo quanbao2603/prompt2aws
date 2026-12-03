@@ -296,7 +296,7 @@ services:
     allowed_parent_kinds: [vpc, availability_zone, private_subnet, public_subnet, security_group]
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.elasticache"
-    terraform_resource: "aws_elasticache_cluster"
+    terraform_resource: "aws_elasticache_replication_group"
 
   "service:networking-content-delivery:elastic-load-balancing":
     scope: vpc

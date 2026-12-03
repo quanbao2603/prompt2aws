@@ -1,0 +1,51 @@
+{
+  "claude_desktop_config.json": {
+    "mcpServers": {
+      "prompt2aws": {
+        "command": "prompt2aws-mcp",
+        "args": [
+          "--workspace",
+          "./workspace",
+          "--db",
+          "./workspace/.prompt2aws/state.sqlite"
+        ]
+      }
+    }
+  },
+  "cursor_mcp_settings.json": {
+    "mcpServers": {
+      "prompt2aws": {
+        "command": "prompt2aws-mcp",
+        "args": [
+          "--workspace",
+          "${workspaceFolder}",
+          "--db",
+          "${workspaceFolder}/.prompt2aws/state.sqlite"
+        ]
+      }
+    }
+  },
+  "cline_mcp_settings.json": {
+    "mcpServers": {
+      "prompt2aws": {
+        "command": "prompt2aws-mcp",
+        "args": [
+          "--workspace",
+          "./",
+          "--db",
+          "./.prompt2aws/state.sqlite"
+        ],
+        "disabled": false,
+        "alwaysAllow": [
+          "p2a_list_documents",
+          "p2a_get_topology",
+          "p2a_search_catalog",
+          "p2a_validate_architecture",
+          "p2a_estimate_pricing",
+          "p2a_run_simulation",
+          "p2a_render_layout_summary"
+        ]
+      }
+    }
+  }
+}

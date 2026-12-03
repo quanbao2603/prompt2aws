@@ -11,6 +11,7 @@ pub mod dto;
 pub mod middleware;
 pub mod routes;
 pub mod state;
+pub mod workbench_routes;
 
 pub use middleware::{
     constant_time_eq, generate_session_token, is_allowed_host, is_allowed_origin,

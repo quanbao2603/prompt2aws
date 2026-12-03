@@ -17,6 +17,22 @@ use serde_json::json;
 pub const MAX_WASM_INPUT_BYTES: usize = 1024 * 1024;
 pub const WASM_CONTRACT_VERSION: &str = "p2a-wasm/1";
 
+const SAMPLE_AWS_WORKLOAD: &str =
+    include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
+const SAMPLE_LOGICAL_ARCH: &str =
+    include_str!("../../../fixtures/schema/logical-architecture.p2a.yaml");
+const SAMPLE_SHORTHAND: &str =
+    include_str!("../../../fixtures/schema/shorthand-single-page.p2a.yaml");
+
+/// Returns one of the built-in Golden AWS `.p2a.yaml` fixtures for offline WASM demos.
+pub fn sample_yaml(sample_id: &str) -> &'static str {
+    match sample_id.trim().to_ascii_lowercase().as_str() {
+        "logical_architecture" | "logical" => SAMPLE_LOGICAL_ARCH,
+        "shorthand_single_page" | "shorthand" => SAMPLE_SHORTHAND,
+        _ => SAMPLE_AWS_WORKLOAD,
+    }
+}
+
 fn check_budget(yaml: &str) -> Result<(), String> {
     if yaml.len() > MAX_WASM_INPUT_BYTES {
         return Err(format!(
@@ -250,5 +266,10 @@ mod wasm_exports {
     #[wasm_bindgen]
     pub fn wasm_simulate_yaml(yaml: &str, seed: u64, max_events: u64) -> String {
         crate::simulate_yaml_json(yaml, seed, max_events)
+    }
+
+    #[wasm_bindgen]
+    pub fn wasm_sample_yaml(sample_id: &str) -> String {
+        crate::sample_yaml(sample_id).to_string()
     }
 }

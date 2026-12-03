@@ -448,3 +448,670 @@ async fn server_serves_static_web_assets_and_blocks_traversal() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn server_sprint1_from_sample_import_yaml_and_topology_patch_with_cas() {
+    let (app, token) = make_test_app();
+
+    // 1. POST /api/v1/documents/from-sample creates golden fixture
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/from-sample")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "sample_id": "aws_workload_discovery" }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_bytes = axum::body::to_bytes(resp.into_body(), 2 * 1024 * 1024)
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let sample_json: serde_json::Value = serde_json::from_slice(&body_bytes)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let doc_id = sample_json["summary"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let topo_fp = sample_json["topology_fingerprint"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(!doc_id.is_empty());
+    assert!(!topo_fp.is_empty());
+    assert!(sample_json["layouts"].is_array());
+
+    // 2. POST /api/v1/documents/{id}/topology-patch updates label + increments revision
+    let topo_patch = serde_json::json!({
+        "expected_document_revision": 0,
+        "patch": {
+            "patch_kind": "topology",
+            "patch_version": 1,
+            "target_page_id": "page_main",
+            "base_topology_fingerprint": topo_fp,
+            "summary": "Rename CloudFront node",
+            "source": { "actor": "canvas", "request_id": "web-upd-1" },
+            "operations": [{
+                "op": "update_node",
+                "id": "cloudfront",
+                "changes": { "label": "Edge CloudFront CDN" }
+            }]
+        }
+    });
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/documents/{doc_id}/topology-patch"))
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(topo_patch.to_string()))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(resp.status(), StatusCode::OK);
+    let patch_bytes = axum::body::to_bytes(resp.into_body(), 2 * 1024 * 1024)
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let patch_json: serde_json::Value = serde_json::from_slice(&patch_bytes)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(patch_json["summary"]["document_revision"], 1);
+
+    // 3. Stale revision on topology-patch -> 409 Conflict
+    let stale = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/documents/{doc_id}/topology-patch"))
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(topo_patch.to_string()))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+
+    // 4. POST /api/v1/documents/import-yaml validates and persists .p2a.yaml
+    let import_req = serde_json::json!({
+        "content": GOLDEN_AWS,
+        "format": "yaml",
+        "save": true,
+        "document_id_override": "imported_yaml_doc"
+    });
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/import-yaml")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(import_req.to_string()))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(resp.status(), StatusCode::OK);
+    let imp_bytes = axum::body::to_bytes(resp.into_body(), 2 * 1024 * 1024)
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let imp_json: serde_json::Value = serde_json::from_slice(&imp_bytes)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(imp_json["saved"], true);
+    assert_eq!(imp_json["summary"]["id"], "imported_yaml_doc");
+}
+
+#[tokio::test]
+async fn server_sprint1_ai_generate_preview_and_approve_commit_creates_new_doc() {
+    let (app, token) = make_test_app();
+
+    let gen_req = serde_json::json!({
+        "prompt": "Build a serverless AWS API with Lambda and DynamoDB",
+        "provider": "mock",
+        "document_id": "ai_generated_new",
+        "document_title": "AI Serverless Stack"
+    });
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/generate")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(gen_req.to_string()))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(resp.status(), StatusCode::OK);
+    let gen_bytes = axum::body::to_bytes(resp.into_body(), 2 * 1024 * 1024)
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let gen_json: serde_json::Value = serde_json::from_slice(&gen_bytes)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(gen_json["committed"], false);
+    let proposal_id = gen_json["proposal_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let base_fp = gen_json["provenance"]["base_topology_fingerprint"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(!proposal_id.is_empty());
+
+    // Approve & commit brand-new generated doc
+    let commit_req = serde_json::json!({
+        "proposal_id": proposal_id,
+        "expected_document_revision": 0,
+        "expected_topology_fingerprint": base_fp,
+        "approved": true
+    });
+    let commit_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/ai_generated_new/ai/commit")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(commit_req.to_string()))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(commit_resp.status(), StatusCode::OK);
+
+    // Verify new document now exists in GET /api/v1/documents/ai_generated_new
+    let get_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/ai_generated_new")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(get_resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn server_sprint1_workbench_terraform_pricing_simulate_and_discovery_preview() {
+    let (app, token) = make_test_app();
+
+    // Seed sample doc first
+    let seed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/from-sample")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "sample_id": "aws_workload_discovery",
+                        "document_id": "wb_doc"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(seed.status(), StatusCode::OK);
+
+    // 1. Terraform HCL baseline
+    let tf_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/wb_doc/workbench/terraform")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(tf_resp.status(), StatusCode::OK);
+    let tf_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(tf_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(tf_json["bundle"]["requires_approval"], true);
+    assert!(tf_json["bundle"]["files"]["main.tf"].is_string());
+
+    // 2. Offline Pricing
+    let pr_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/wb_doc/workbench/pricing")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(pr_resp.status(), StatusCode::OK);
+    let pr_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(pr_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(
+        pr_json["pricing"]["total_monthly_usd_est"]
+            .as_f64()
+            .unwrap_or(0.0)
+            > 0.0
+    );
+
+    // 3. Bounded Simulation
+    let sim_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wb_doc/workbench/simulate")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "seed": 42, "initial_requests": 100, "max_events": 10000 })
+                        .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(sim_resp.status(), StatusCode::OK);
+    let sim_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(sim_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(sim_json["simulation"]["metrics"]["seed"], 42);
+
+    // 4. Read-only Discovery Preview
+    let disc_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/discovery/preview")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "target": "mock", "region": "us-east-1" }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(disc_resp.status(), StatusCode::OK);
+    let disc_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(disc_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(disc_json["requires_approval"], true);
+}
+
+#[tokio::test]
+async fn server_sprint1_byok_ram_only_never_exposes_secrets_and_sse_events_connects() {
+    let (app, token) = make_test_app();
+
+    // Set volatile RAM-only OpenAI key
+    let secret_val = "sk-live-super-secret-value-9999";
+    let set_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/byok")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "provider": "openai", "api_key": secret_val }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(set_resp.status(), StatusCode::OK);
+    let set_raw = String::from_utf8_lossy(
+        &axum::body::to_bytes(set_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .to_string();
+    assert!(!set_raw.contains(secret_val));
+    assert!(set_raw.contains("\"openai\":true"));
+
+    // GET /api/v1/session/byok returns booleans only
+    let get_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/session/byok")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    let get_raw = String::from_utf8_lossy(
+        &axum::body::to_bytes(get_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .to_string();
+    assert!(!get_raw.contains(secret_val));
+    assert!(get_raw.contains("\"openai\":true"));
+
+    // GET /api/v1/events returns text/event-stream
+    let sse_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/events")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    assert!(sse_resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .contains("text/event-stream"));
+}
+
+#[tokio::test]
+async fn server_hardening_concurrent_web_and_external_writer_cas_and_error_envelopes() {
+    let dir = std::env::temp_dir().join("p2a_hardening_s2_two_writer_web_mcp");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let db_path = dir.join("shared.sqlite");
+
+    let cfg_web = p2a_infrastructure::P2aConfig {
+        workspace_dir: dir.clone(),
+        db_path: db_path.clone(),
+        ..Default::default()
+    };
+    let cfg_mcp = p2a_infrastructure::P2aConfig {
+        workspace_dir: dir.clone(),
+        db_path: db_path.clone(),
+        ..Default::default()
+    };
+
+    let wiring_web = Arc::new(
+        RuntimeWiring::initialize(cfg_web)
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    );
+    let wiring_mcp = Arc::new(
+        RuntimeWiring::initialize(cfg_mcp)
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    );
+
+    let token = generate_session_token();
+    let app = build_router(ServerState::new(wiring_web, token.clone(), None));
+
+    // 1. Web server creates sample document at rev 0.
+    let seed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/from-sample")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "sample_id": "shorthand_single_page",
+                        "document_id": "shared_cas_doc"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(seed.status(), StatusCode::OK);
+    let seed_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(seed.into_body(), 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let orig_full_fp = seed_json["full_fingerprint"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // 2. External writer (MCP/CLI sharing the same SQLite DB) updates document rev 0 -> rev 1.
+    let mut external_doc =
+        p2a_ports::DocumentRepository::get_document(wiring_mcp.repo.as_ref(), "shared_cas_doc")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| unreachable!());
+    external_doc.meta.title = "Updated by MCP Writer".to_string();
+    external_doc.document_revision = 1;
+    let ext_saved = p2a_ports::DocumentRepository::save_document(
+        wiring_mcp.repo.as_ref(),
+        Some(0),
+        &external_doc,
+        1_700_000_010,
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(ext_saved.document_revision, 1);
+
+    // 3. Web writer attempts stale rev 0 layout patch -> MUST get 409 Conflict with structured JSON error envelope!
+    let stale_patch = serde_json::json!({
+        "expected_document_revision": 0,
+        "patch": {
+            "patch_kind": "layout",
+            "patch_version": 1,
+            "target_page_id": "page_main",
+            "base_full_fingerprint": orig_full_fp,
+            "source": { "actor": "canvas", "request_id": "web-stale-1" },
+            "operations": [{
+                "op": "pin_node",
+                "id": "api_gw",
+                "position": { "x": 128.0, "y": 128.0 }
+            }]
+        }
+    });
+    let conflict = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/shared_cas_doc/layout-patch")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(stale_patch.to_string()))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    let conflict_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(conflict.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(conflict_json["code"].is_string());
+    assert!(conflict_json["message"].is_string());
+
+    // 4. Missing document returns structured 404 envelope; missing token on SSE returns 401 envelope.
+    let not_found = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/does_not_exist_doc")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
+    let nf_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(not_found.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(nf_json["code"].is_string());
+
+    let sse_unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/events")
+                .header("host", "127.0.0.1:47831")
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(sse_unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // 5. SSE subscriber connects and disconnects cleanly without blocking subsequent health calls.
+    {
+        let sse = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/events")
+                    .header("host", "127.0.0.1:47831")
+                    .header("x-p2a-token", &token)
+                    .body(Body::empty())
+                    .ok()
+                    .unwrap_or_else(|| unreachable!()),
+            )
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(sse.status(), StatusCode::OK);
+        drop(sse);
+    }
+    let health_after = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/health")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(health_after.status(), StatusCode::OK);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

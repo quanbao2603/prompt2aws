@@ -13,7 +13,9 @@ use p2a_persistence::{PersistenceError, SqliteRepository, WorkspaceProjectStore}
 use p2a_ports::{
     AiProviderPort, CloudDiscoveryPort, DefaultApprovalPolicy, PortError, SecretStore,
 };
-use p2a_security::{ApprovalTokenGuard, EnvSecretStore, SecretString};
+use p2a_security::{
+    ApprovalTokenGuard, EnvSecretStore, KeyringSecretStore, LayeredSecretStore, SecretString,
+};
 use thiserror::Error;
 
 use crate::config::P2aConfig;
@@ -51,12 +53,20 @@ impl std::fmt::Debug for RuntimeWiring {
     }
 }
 
+/// Builds the default production `SecretStore` layering OS Keyring -> Environment Variables.
+pub fn build_default_secret_store() -> Arc<dyn SecretStore> {
+    Arc::new(LayeredSecretStore::new(vec![
+        Box::new(KeyringSecretStore::new()),
+        Box::new(EnvSecretStore::default()),
+    ]))
+}
+
 impl RuntimeWiring {
     pub fn initialize(config: P2aConfig) -> Result<Self, InfraError> {
         let repo = Arc::new(SqliteRepository::open(&config.db_path)?);
         let workspace_fs = WorkspaceProjectStore::new(&config.workspace_dir)?;
         let (catalog, catalog_root) = load_catalog(config.catalog_dir.as_deref())?;
-        let secret_store: Arc<dyn SecretStore> = Arc::new(EnvSecretStore::default());
+        let secret_store: Arc<dyn SecretStore> = build_default_secret_store();
         let token_guard = Arc::new(ApprovalTokenGuard::new(SecretString::new(format!(
             "p2a-session-signing-key-{}",
             std::process::id()
@@ -169,7 +179,32 @@ pub fn build_cloud_discovery_by_target(
     region: &str,
     ministack_endpoint: Option<&str>,
 ) -> Result<Box<dyn CloudDiscoveryPort>, PortError> {
+    build_cloud_discovery_by_target_with_profile(target, region, None, ministack_endpoint)
+}
+
+/// Composition factory for `CloudDiscoveryPort` supporting optional AWS profile (`T4.1`).
+pub fn build_cloud_discovery_by_target_with_profile(
+    target: &str,
+    region: &str,
+    profile: Option<String>,
+    ministack_endpoint: Option<&str>,
+) -> Result<Box<dyn CloudDiscoveryPort>, PortError> {
     match target.trim().to_ascii_lowercase().as_str() {
+        "aws" | "aws-live" => {
+            #[cfg(feature = "aws-live")]
+            {
+                Ok(Box::new(p2a_adapters::AwsLiveDiscoveryAdapter::new(
+                    p2a_adapters::AwsLiveConfig::new(region, profile),
+                )))
+            }
+            #[cfg(not(feature = "aws-live"))]
+            {
+                let _ = profile;
+                Err(PortError::not_supported(
+                    "live AWS discovery requires compiling with `--features aws-live`",
+                ))
+            }
+        }
         "ministack" => Ok(Box::new(MockCloudDiscoveryAdapter::sample_ministack(
             region,
         ))),
@@ -179,7 +214,7 @@ pub fn build_cloud_discovery_by_target(
         }
         "mock" | "aws-mock" | "" => Ok(Box::new(MockCloudDiscoveryAdapter::sample_aws(region))),
         other => Err(PortError::not_supported(format!(
-            "unsupported discovery target '{other}'; expected mock | ministack | ministack-live"
+            "unsupported discovery target '{other}'; expected aws | mock | ministack | ministack-live"
         ))),
     }
 }

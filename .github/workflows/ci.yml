@@ -62,26 +62,36 @@ jobs:
           cargo audit
 
   frontend-web:
-    name: Frontend Web Canvas
+    name: Frontend Web Canvas & Playwright E2E
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: frontend/web
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: frontend/web/package-lock.json
-      - name: Install dependencies
+      - name: Install frontend dependencies
+        working-directory: frontend/web
         run: npm ci
       - name: TypeScript typecheck
+        working-directory: frontend/web
         run: npm run typecheck
-      - name: Unit tests
+      - name: Unit & component tests
+        working-directory: frontend/web
         run: npm test
-      - name: Production bundle build
+      - name: Production bundle build (code-split)
+        working-directory: frontend/web
         run: npm run build
+      - name: Build prompt2aws-server for browser E2E
+        run: cargo build -p prompt2aws-server
+      - name: Install Playwright Chromium & run browser E2E
+        working-directory: frontend/web
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e
 
   desktop-windows-msvc:
     name: Desktop Shell (Windows MSVC)

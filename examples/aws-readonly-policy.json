@@ -1,0 +1,37 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "Prompt2AwsReadOnlyDiscovery",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeVpcs",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeRouteTables",
+        "ec2:DescribeInstances",
+        "elasticloadbalancing:DescribeLoadBalancers",
+        "elasticloadbalancing:DescribeTargetHealth",
+        "rds:DescribeDBInstances",
+        "s3:ListAllMyBuckets",
+        "lambda:ListFunctions",
+        "lambda:ListEventSourceMappings",
+        "ecs:ListClusters",
+        "ecs:DescribeServices",
+        "dynamodb:ListTables",
+        "sqs:ListQueues",
+        "sns:ListTopics",
+        "cloudfront:ListDistributions"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "Prompt2AwsReadOnlyLogsAndPricing",
+      "Effect": "Allow",
+      "Action": [
+        "logs:FilterLogEvents",
+        "pricing:GetProducts"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

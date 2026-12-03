@@ -1,283 +1,781 @@
-import React, { useEffect, useMemo, useState } from "react";
-import {
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertCircle, CheckCircle2, RefreshCw, WifiOff, X } from "lucide-react";
+
+import { LocalCanvasApiClient, triggerArtifactDownload } from "./api/client";
+import type {
   AiProposalDto,
-  buildPinNodeLayoutPatch,
+  ArchitectureDocument,
+  ByokStatusMap,
+  CatalogIconEntry,
   DocumentSummary,
+  ExportFormat,
   LayoutResult,
-  LocalCanvasApiClient,
   NetworkState,
-  VersionSummary
-} from "./api";
+  SampleId,
+  ThemePreset,
+  VersionSummary,
+  WorkbenchTab
+} from "./api/types";
+import {
+  buildAddCatalogNodeTopologyPatch,
+  buildDeleteElementTopologyPatch,
+  buildPinContainerLayoutPatch,
+  buildPinNodeLayoutPatch,
+  buildUnpinLayoutPatch,
+  buildUpdateContainerTopologyPatch,
+  buildUpdateNodeTopologyPatch
+} from "./canvas/layoutAdapter";
+import { AiAssistantDrawer, type AiMode } from "./components/AiAssistantDrawer";
+import { ArchitectureCanvas, type SelectedElement } from "./components/ArchitectureCanvas";
+import { CatalogSidebar } from "./components/CatalogSidebar";
+import { TopToolbar } from "./components/TopToolbar";
 
-export function App(): React.ReactElement {
-  const api = useMemo(() => new LocalCanvasApiClient(), []);
+const PropertiesPanel = lazy(() =>
+  import("./components/PropertiesPanel").then((m) => ({ default: m.PropertiesPanel }))
+);
+
+const VersionHistoryModal = lazy(() =>
+  import("./components/VersionHistoryModal").then((m) => ({ default: m.VersionHistoryModal }))
+);
+const TerraformWorkbenchView = lazy(() =>
+  import("./components/WorkbenchViews").then((m) => ({ default: m.TerraformWorkbenchView }))
+);
+const PricingWorkbenchView = lazy(() =>
+  import("./components/WorkbenchViews").then((m) => ({ default: m.PricingWorkbenchView }))
+);
+const SimulationWorkbenchView = lazy(() =>
+  import("./components/WorkbenchViews").then((m) => ({ default: m.SimulationWorkbenchView }))
+);
+const DiscoveryWorkbenchView = lazy(() =>
+  import("./components/WorkbenchViews").then((m) => ({ default: m.DiscoveryWorkbenchView }))
+);
+
+interface AppProps {
+  client?: LocalCanvasApiClient;
+}
+
+export const App: React.FC<AppProps> = ({ client }) => {
+  const api = useMemo(() => client ?? new LocalCanvasApiClient(), [client]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [networkState, setNetworkState] = useState<NetworkState>("local-only");
-  const [docs, setDocs] = useState<DocumentSummary[]>([]);
+  const [catalogMode, setCatalogMode] = useState("metadata-only");
+  const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [activeDocId, setActiveDocId] = useState<string>("");
-  const [revision, setRevision] = useState<number>(0);
+  const [activeDoc, setActiveDoc] = useState<ArchitectureDocument | null>(null);
   const [layout, setLayout] = useState<LayoutResult | null>(null);
+  const [revision, setRevision] = useState<number>(0);
+  const [topoFp, setTopoFp] = useState<string>("");
+  const [fullFp, setFullFp] = useState<string>("");
   const [versions, setVersions] = useState<VersionSummary[]>([]);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [prompt, setPrompt] = useState<string>("");
-  const [proposal, setProposal] = useState<AiProposalDto | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string>("Ready (local-only)");
-  const [exportPreview, setExportPreview] = useState<string>("");
+  const [redoStack, setRedoStack] = useState<string[]>([]);
 
-  useEffect(() => {
-    void (async () => {
+  const [theme, setTheme] = useState<ThemePreset>("aws_official");
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>("canvas");
+  const [selected, setSelected] = useState<SelectedElement | null>(null);
+  const [bottleneckNodeIds, setBottleneckNodeIds] = useState<ReadonlySet<string>>(new Set());
+  const [iconAssetBySlug, setIconAssetBySlug] = useState<Record<string, string>>({});
+  const [fitSignal, setFitSignal] = useState(0);
+
+  const [aiMode, setAiMode] = useState<AiMode>("patch");
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(true);
+  const [proposal, setProposal] = useState<AiProposalDto | null>(null);
+  const [byokStatus, setByokStatus] = useState<ByokStatusMap>({
+    openai: false,
+    gemini: false,
+    ollama: true,
+    mock: true
+  });
+  const [versionsOpen, setVersionsOpen] = useState(false);
+
+  const [busy, setBusy] = useState(false);
+  const [browserOffline, setBrowserOffline] = useState(
+    typeof navigator !== "undefined" ? !navigator.onLine : false
+  );
+  const [banner, setBanner] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+
+  const showInfo = useCallback((text: string) => setBanner({ kind: "info", text }), []);
+  const showError = useCallback(
+    (err: unknown) =>
+      setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) }),
+    []
+  );
+
+  const loadDocument = useCallback(
+    async (docId: string) => {
+      if (!docId) {
+        setActiveDoc(null);
+        setLayout(null);
+        setVersions([]);
+        return;
+      }
+      const [layoutRes, vers] = await Promise.all([
+        api.getLayout(docId),
+        api.listVersions(docId)
+      ]);
+      setActiveDocId(docId);
+      setActiveDoc(layoutRes.document);
+      setRevision(layoutRes.document_revision);
+      setTopoFp(layoutRes.topology_fingerprint || layoutRes.layouts[0]?.topology_fingerprint || "");
+      setFullFp(layoutRes.full_fingerprint || layoutRes.layouts[0]?.full_fingerprint || "");
+      setLayout(layoutRes.layouts[0] ?? null);
+      setVersions(vers);
+      setSelected(null);
+      setFitSignal((s) => s + 1);
+    },
+    [api]
+  );
+
+  const refreshAll = useCallback(
+    async (preferredDocId?: string) => {
       try {
-        const h = await api.getHealth();
-        setNetworkState(h.network_state);
-        const list = await api.listDocuments();
-        setDocs(list);
-        if (list.length > 0) {
-          setActiveDocId(list[0].id);
+        const [health, docs, byok, catalog] = await Promise.all([
+          api.getHealth(),
+          api.listDocuments(),
+          api.getByokStatus().catch(() => ({
+            openai: false,
+            gemini: false,
+            ollama: true,
+            mock: true
+          })),
+          api.searchCatalog("", 100).catch(() => null)
+        ]);
+        setNetworkState(health.network_state);
+        setCatalogMode(health.catalog_asset_mode ?? "metadata-only");
+        setDocuments(docs);
+        setByokStatus(byok);
+
+        if (catalog && catalog.asset_mode === "with-assets") {
+          const map: Record<string, string> = {};
+          for (const item of catalog.results) {
+            if (item.asset) {
+              map[item.slug.toLowerCase()] = item.asset;
+            }
+          }
+          setIconAssetBySlug(map);
+        }
+
+        const targetId = preferredDocId ?? (activeDocId && docs.some((d) => d.id === activeDocId) ? activeDocId : docs[0]?.id ?? "");
+        if (targetId) {
+          await loadDocument(targetId);
+        } else {
+          setActiveDocId("");
+          setActiveDoc(null);
+          setLayout(null);
+          setVersions([]);
         }
       } catch (err) {
-        setStatusMessage(err instanceof Error ? err.message : String(err));
+        showError(err);
       }
-    })();
+    },
+    [api, activeDocId, loadDocument, showError]
+  );
+
+  // Initial bootstrap + SSE live subscription + offline detection.
+  useEffect(() => {
+    void refreshAll();
+    const unsub = api.subscribeEvents((env) => {
+      if (env.event !== "connected") {
+        void api.listDocuments().then(setDocuments).catch(() => undefined);
+      }
+    });
+    const onOffline = () => setBrowserOffline(true);
+    const onOnline = () => {
+      setBrowserOffline(false);
+      void refreshAll();
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    return () => {
+      unsub();
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
 
-  useEffect(() => {
-    if (!activeDocId) return;
-    void refreshActiveDoc(activeDocId);
-  }, [activeDocId]);
+  const handleCreateSample = useCallback(
+    async (sampleId: SampleId) => {
+      setBusy(true);
+      try {
+        const res = await api.createFromSample(sampleId);
+        setRedoStack([]);
+        setActiveDocId(res.summary.id);
+        setActiveDoc(res.document);
+        setRevision(res.summary.document_revision);
+        setTopoFp(res.topology_fingerprint);
+        setFullFp(res.full_fingerprint);
+        setLayout(res.layouts[0] ?? null);
+        setActiveTab("canvas");
+        setSelected(null);
+        setFitSignal((s) => s + 1);
+        const [docs, vers] = await Promise.all([
+          api.listDocuments(),
+          api.listVersions(res.summary.id)
+        ]);
+        setDocuments(docs);
+        setVersions(vers);
+        showInfo(`Loaded sample "${res.summary.title}" (rev ${res.summary.document_revision}).`);
+      } catch (err) {
+        showError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [api, showInfo, showError]
+  );
 
-  async function refreshActiveDoc(docId: string): Promise<void> {
-    try {
-      const [res, vers] = await Promise.all([api.getLayout(docId), api.listVersions(docId)]);
-      setRevision(res.document_revision);
-      setLayout(res.layouts[0] ?? null);
-      setVersions(vers);
-    } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : String(err));
-    }
-  }
+  const handleFileImport = useCallback(
+    async (file: File) => {
+      setBusy(true);
+      try {
+        const text = await file.text();
+        const lower = file.name.toLowerCase();
+        if (lower.endsWith(".drawio") || lower.endsWith(".xml")) {
+          const preview = await api.importDrawio(text, {
+            documentId: file.name.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_")
+          });
+          const saved = await api.saveDocument(
+            preview.document,
+            null,
+            `Imported ${file.name} (${preview.fidelity})`
+          );
+          await refreshAll(saved.document.id);
+          showInfo(
+            `Imported Draw.io "${file.name}" (${preview.fidelity}, ${preview.warnings.length} warning(s)).`
+          );
+        } else {
+          const fmt = lower.endsWith(".json") ? "json" : "yaml";
+          const res = await api.importYaml(text, { format: fmt, save: true });
+          const importedId = res.summary?.id ?? res.document.meta.id;
+          await refreshAll(importedId);
+          showInfo(`Imported "${file.name}" and validated with Rust schema + AWS rules.`);
+        }
+        setActiveTab("canvas");
+      } catch (err) {
+        showError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [api, refreshAll, showInfo, showError]
+  );
 
-  async function handleNudgeSelectedNode(dx: number, dy: number): Promise<void> {
-    if (!activeDocId || !layout || !selectedNodeId) return;
-    const nodeGeom = layout.nodes[selectedNodeId];
-    if (!nodeGeom) return;
-    const prevLayout = layout;
-    const nextX = nodeGeom.body_rect.x + dx;
-    const nextY = nodeGeom.body_rect.y + dy;
-    try {
-      const payload = buildPinNodeLayoutPatch(
+  const handlePinElement = useCallback(
+    async (type: "node" | "container", id: string, x: number, y: number) => {
+      if (!activeDocId || !layout) return;
+      setBusy(true);
+      try {
+        const reqId = `drag-${Date.now()}`;
+        const payload =
+          type === "node"
+            ? buildPinNodeLayoutPatch(layout.page_id, revision, fullFp || layout.full_fingerprint, id, x, y, reqId)
+            : buildPinContainerLayoutPatch(layout.page_id, revision, fullFp || layout.full_fingerprint, id, x, y, reqId);
+        const res = await api.applyLayoutPatch(activeDocId, payload);
+        setRedoStack([]);
+        setActiveDoc(res.document);
+        setRevision(res.summary.document_revision);
+        setTopoFp(res.topology_fingerprint);
+        setFullFp(res.full_fingerprint);
+        setLayout(res.layouts[0] ?? null);
+        const vers = await api.listVersions(activeDocId);
+        setVersions(vers);
+        showInfo(`Pinned ${type} "${id}" at (${Math.round(x)}, ${Math.round(y)}) — topology invariant preserved.`);
+      } catch (err) {
+        showError(err);
+        // Rollback canvas positions from authoritative server state on CAS conflict.
+        void loadDocument(activeDocId);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [api, activeDocId, layout, revision, fullFp, loadDocument, showInfo, showError]
+  );
+
+  const handleUnpin = useCallback(
+    async (type: "node" | "container", id: string) => {
+      if (!activeDocId || !layout) return;
+      setBusy(true);
+      try {
+        const payload = buildUnpinLayoutPatch(
+          layout.page_id,
+          revision,
+          fullFp || layout.full_fingerprint,
+          type,
+          id,
+          `unpin-${Date.now()}`
+        );
+        const res = await api.applyLayoutPatch(activeDocId, payload);
+        setActiveDoc(res.document);
+        setRevision(res.summary.document_revision);
+        setTopoFp(res.topology_fingerprint);
+        setFullFp(res.full_fingerprint);
+        setLayout(res.layouts[0] ?? null);
+        const vers = await api.listVersions(activeDocId);
+        setVersions(vers);
+        showInfo(`Unpinned "${id}" — Rust auto-layout restored.`);
+      } catch (err) {
+        showError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [api, activeDocId, layout, revision, fullFp, showInfo, showError]
+  );
+
+  const applyTopologyUpdate = useCallback(
+    async (payload: Parameters<LocalCanvasApiClient["applyTopologyPatch"]>[1], successMsg: string) => {
+      if (!activeDocId) return;
+      setBusy(true);
+      try {
+        const res = await api.applyTopologyPatch(activeDocId, payload);
+        setRedoStack([]);
+        setActiveDoc(res.document);
+        setRevision(res.summary.document_revision);
+        setTopoFp(res.topology_fingerprint);
+        setFullFp(res.full_fingerprint);
+        setLayout(res.layouts[0] ?? null);
+        const [docs, vers] = await Promise.all([
+          api.listDocuments(),
+          api.listVersions(activeDocId)
+        ]);
+        setDocuments(docs);
+        setVersions(vers);
+        showInfo(successMsg);
+      } catch (err) {
+        showError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [api, activeDocId, showInfo, showError]
+  );
+
+  const handleAddCatalogService = useCallback(
+    (entry: CatalogIconEntry) => {
+      if (!activeDoc || !layout) return;
+      const existing = new Set(activeDoc.pages[0]?.topology.nodes.map((n) => n.id) ?? []);
+      const parentId = selected?.type === "container" ? selected.id : null;
+      const payload = buildAddCatalogNodeTopologyPatch(
         layout.page_id,
         revision,
-        layout.full_fingerprint,
-        selectedNodeId,
-        nextX,
-        nextY,
-        `canvas-${Date.now()}`
+        topoFp || layout.topology_fingerprint,
+        entry,
+        existing,
+        parentId
       );
-      const updated = await api.applyLayoutPatch(activeDocId, payload);
-      setRevision(updated.summary.document_revision);
-      setLayout(updated.layouts[0] ?? prevLayout);
-      setStatusMessage(`Pinned '${selectedNodeId}' (topology fingerprint unchanged)`);
-    } catch (err) {
-      // Optimistic rollback on conflict
-      setLayout(prevLayout);
-      setStatusMessage(`Rolled back: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
+      void applyTopologyUpdate(payload, `Added AWS service "${entry.name}" via Rust TopologyPatch.`);
+    },
+    [activeDoc, layout, selected, revision, topoFp, applyTopologyUpdate]
+  );
 
-  async function handleAiPropose(): Promise<void> {
-    if (!activeDocId || !prompt.trim()) return;
-    try {
-      const prop = await api.proposeAiEdit(activeDocId, prompt, "mock");
-      setProposal(prop);
-      setStatusMessage(`Preview ready (${prop.proposal_id}) — awaiting human approval`);
-    } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : String(err));
-    }
-  }
+  const handleUpdateNode = useCallback(
+    (nodeId: string, changes: { label?: string; subtitle?: string | null; parent?: string | null }) => {
+      if (!layout) return;
+      const payload = buildUpdateNodeTopologyPatch(
+        layout.page_id,
+        revision,
+        topoFp || layout.topology_fingerprint,
+        nodeId,
+        changes
+      );
+      void applyTopologyUpdate(payload, `Updated node "${nodeId}".`);
+    },
+    [layout, revision, topoFp, applyTopologyUpdate]
+  );
 
-  async function handleAiApprove(): Promise<void> {
-    if (!activeDocId || !proposal) return;
+  const handleUpdateContainer = useCallback(
+    (containerId: string, changes: { label?: string; subtitle?: string | null }) => {
+      if (!layout) return;
+      const payload = buildUpdateContainerTopologyPatch(
+        layout.page_id,
+        revision,
+        topoFp || layout.topology_fingerprint,
+        containerId,
+        changes
+      );
+      void applyTopologyUpdate(payload, `Updated container "${containerId}".`);
+    },
+    [layout, revision, topoFp, applyTopologyUpdate]
+  );
+
+  const handleDeleteElement = useCallback(
+    (type: "node" | "container", id: string) => {
+      if (!layout) return;
+      const payload = buildDeleteElementTopologyPatch(
+        layout.page_id,
+        revision,
+        topoFp || layout.topology_fingerprint,
+        type,
+        id,
+        true
+      );
+      setSelected(null);
+      void applyTopologyUpdate(payload, `Deleted ${type} "${id}".`);
+    },
+    [layout, revision, topoFp, applyTopologyUpdate]
+  );
+
+  const handleRestoreVersion = useCallback(
+    async (versionId: string, pushCurrentToRedo = false) => {
+      if (!activeDocId) return;
+      setBusy(true);
+      try {
+        const currentTopVersion = versions[0]?.version_id;
+        await api.restoreVersion(activeDocId, versionId, revision);
+        if (pushCurrentToRedo && currentTopVersion) {
+          setRedoStack((prev) => [currentTopVersion, ...prev]);
+        }
+        await refreshAll(activeDocId);
+        showInfo(`Restored snapshot ${versionId} as a new non-destructive revision.`);
+      } catch (err) {
+        showError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [api, activeDocId, revision, versions, refreshAll, showInfo, showError]
+  );
+
+  const canUndo = versions.length >= 2;
+  const canRedo = redoStack.length > 0;
+
+  const handleUndo = useCallback(() => {
+    if (!canUndo) return;
+    const prevVersion = versions[1];
+    if (prevVersion) {
+      void handleRestoreVersion(prevVersion.version_id, true);
+    }
+  }, [canUndo, versions, handleRestoreVersion]);
+
+  const handleRedo = useCallback(() => {
+    if (!canRedo) return;
+    const [target, ...rest] = redoStack;
+    setRedoStack(rest);
+    if (target) {
+      void handleRestoreVersion(target, false);
+    }
+  }, [canRedo, redoStack, handleRestoreVersion]);
+
+  // Keyboard shortcuts: Ctrl+Z, Ctrl+Shift+Z, Ctrl+0 (fitView).
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "0") {
+        e.preventDefault();
+        setFitSignal((s) => s + 1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleUndo, handleRedo]);
+
+  const handleRunAiProposal = useCallback(
+    async (opts: { mode: AiMode; prompt: string; provider: string; model?: string; title?: string }) => {
+      setBusy(true);
+      try {
+        const res =
+          opts.mode === "generate" || !activeDocId
+            ? await api.generateAiArchitecture(opts.prompt, {
+                provider: opts.provider,
+                model: opts.model,
+                documentTitle: opts.title
+              })
+            : await api.proposeAiEdit(activeDocId, opts.prompt, opts.provider, opts.model);
+        setProposal(res);
+        showInfo(`AI proposal "${res.proposal_id}" ready (${res.status}). Review diff before committing.`);
+      } catch (err) {
+        showError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [api, activeDocId, showInfo, showError]
+  );
+
+  const handleApproveCommit = useCallback(async () => {
+    if (!proposal) return;
+    setBusy(true);
     try {
-      await api.commitAiProposal(activeDocId, proposal);
+      const targetId = proposal.document_id ?? proposal.provenance.document_id ?? activeDocId;
+      const res = await api.commitAiProposal(targetId, proposal);
       setProposal(null);
-      setPrompt("");
-      await refreshActiveDoc(activeDocId);
-      setStatusMessage("Approved AI proposal committed cleanly");
+      setRedoStack([]);
+      await refreshAll(res.document.meta.id);
+      setActiveTab("canvas");
+      showInfo(`Approved & committed AI proposal to "${res.document.meta.title}" (rev ${res.document.document_revision}).`);
     } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : String(err));
+      showError(err);
+    } finally {
+      setBusy(false);
     }
-  }
+  }, [api, activeDocId, proposal, refreshAll, showInfo, showError]);
 
-  async function handleExport(format: "svg" | "drawio" | "mermaid"): Promise<void> {
-    if (!activeDocId) return;
-    try {
-      const out = await api.exportArtifact(activeDocId, format);
-      setExportPreview(out.content.data.slice(0, 800));
-      setStatusMessage(`Exported ${format.toUpperCase()} (${out.content.data.length} chars)`);
-    } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : String(err));
-    }
-  }
+  const handleExport = useCallback(
+    async (format: ExportFormat, scale = 1.0) => {
+      if (!activeDocId) return;
+      setBusy(true);
+      try {
+        const artifact = await api.exportArtifact(activeDocId, format, { theme, scale });
+        triggerArtifactDownload(activeDocId, artifact);
+        showInfo(`Exported ${format.toUpperCase()} (${artifact.fidelity}) — downloaded file.`);
+      } catch (err) {
+        showError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [api, activeDocId, theme, showInfo, showError]
+  );
 
-  const viewBox = layout
-    ? `${layout.bounds.x - 24} ${layout.bounds.y - 24} ${layout.bounds.w + 48} ${layout.bounds.h + 48}`
-    : "0 0 800 500";
+  const handleApproveDiscoveredDoc = useCallback(
+    async (doc: ArchitectureDocument) => {
+      setBusy(true);
+      try {
+        const existing = documents.find((d) => d.id === doc.meta.id);
+        const saved = await api.saveDocument(
+          doc,
+          existing ? existing.document_revision : null,
+          "Approved AWS discovery preview"
+        );
+        await refreshAll(saved.document.id);
+        setActiveTab("canvas");
+        showInfo(`Saved discovered architecture "${saved.document.title}" (rev ${saved.document.document_revision}).`);
+      } catch (err) {
+        showError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [api, documents, refreshAll, showInfo, showError]
+  );
 
   return (
-    <div style={{ fontFamily: "system-ui, sans-serif", display: "grid", gridTemplateColumns: "260px 1fr 300px", height: "100vh" }}>
-      <aside style={{ borderRight: "1px solid #d0d7de", padding: 12, overflowY: "auto" }}>
-        <h3 style={{ marginTop: 0 }}>prompt2aws Canvas</h3>
-        <div data-testid="network-badge" style={{ fontSize: 12, padding: "4px 8px", background: "#eef6ff", borderRadius: 4, marginBottom: 12 }}>
-          Network: <strong>{networkState}</strong> | Rev: <strong>{revision}</strong>
-        </div>
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-50 text-slate-900">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".yaml,.yml,.json,.drawio,.xml"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleFileImport(f);
+          e.target.value = "";
+        }}
+      />
 
-        <label htmlFor="doc-select" style={{ fontSize: 12, fontWeight: 600 }}>Documents</label>
-        <select
-          id="doc-select"
-          value={activeDocId}
-          onChange={(e) => setActiveDocId(e.target.value)}
-          style={{ width: "100%", margin: "6px 0 14px" }}
+      <TopToolbar
+        documents={documents}
+        activeDocId={activeDocId}
+        revision={revision}
+        networkState={networkState}
+        catalogMode={catalogMode}
+        theme={theme}
+        activeTab={activeTab}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        busy={busy}
+        onSelectDocument={(id) => void loadDocument(id)}
+        onCreateSample={(s) => void handleCreateSample(s)}
+        onTriggerImport={() => fileInputRef.current?.click()}
+        onOpenAiGenerate={() => {
+          setAiMode("generate");
+          setAiDrawerOpen(true);
+        }}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onThemeChange={setTheme}
+        onTabChange={setActiveTab}
+        onExport={(fmt, scale) => void handleExport(fmt, scale)}
+        onOpenVersions={() => setVersionsOpen(true)}
+        onToggleAiDrawer={() => setAiDrawerOpen((v) => !v)}
+      />
+
+      {/* Offline Local-First Notice */}
+      {browserOffline ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center justify-between border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-xs text-amber-900"
         >
-          {docs.map((d) => (
-            <option key={d.id} value={d.id}>{d.title} (r{d.document_revision})</option>
-          ))}
-        </select>
-
-        <h4>Export</h4>
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 14 }}>
-          <button onClick={() => void handleExport("svg")}>SVG</button>
-          <button onClick={() => void handleExport("drawio")}>Draw.io</button>
-          <button onClick={() => void handleExport("mermaid")}>Mermaid</button>
+          <span className="flex items-center gap-1.5">
+            <WifiOff className="h-3.5 w-3.5 shrink-0" />
+            Browser offline — local Rust engine, canvas editing, validation and offline exports remain available.
+          </span>
         </div>
+      ) : null}
 
-        <h4>Version History ({versions.length})</h4>
-        <ul style={{ listStyle: "none", padding: 0, fontSize: 12 }}>
-          {versions.map((v) => (
-            <li key={v.version_id} style={{ borderBottom: "1px solid #eee", padding: "6px 0" }}>
-              <div><strong>r{v.document_revision}</strong> — {v.summary}</div>
-              <div style={{ color: "#666" }}>{v.actor}</div>
-              <button
-                style={{ marginTop: 4 }}
-                onClick={() => void api.restoreVersion(activeDocId, v.version_id, revision).then(() => refreshActiveDoc(activeDocId))}
-              >
-                Restore
-              </button>
-            </li>
-          ))}
-        </ul>
-      </aside>
-
-      <main style={{ display: "flex", flexDirection: "column", background: "#fafbfc" }}>
-        <div style={{ padding: "8px 12px", borderBottom: "1px solid #d0d7de", display: "flex", justifyContent: "space-between", fontSize: 13 }}>
-          <span>{statusMessage}</span>
-          {selectedNodeId && (
-            <span style={{ display: "flex", gap: 6 }}>
-              Selected: <strong>{selectedNodeId}</strong>
-              <button onClick={() => void handleNudgeSelectedNode(16, 0)}>Pin +16px X</button>
-              <button onClick={() => void handleNudgeSelectedNode(0, 16)}>Pin +16px Y</button>
-            </span>
-          )}
-        </div>
-        <svg viewBox={viewBox} style={{ flex: 1, width: "100%", height: "100%" }}>
-          {layout &&
-            Object.entries(layout.containers).map(([id, c]) => (
-              <g key={id} data-p2a-id={id}>
-                <rect
-                  x={c.outer_rect.x}
-                  y={c.outer_rect.y}
-                  width={c.outer_rect.w}
-                  height={c.outer_rect.h}
-                  fill="#ffffff"
-                  stroke="#545b64"
-                  strokeDasharray="6 4"
-                  rx={4}
-                />
-                <text x={c.header_rect.x + 8} y={c.header_rect.y + 18} fontSize={12} fontWeight={600}>
-                  {id}
-                </text>
-              </g>
-            ))}
-          {layout &&
-            Object.entries(layout.edges).map(([id, e]) => (
-              <polyline
-                key={id}
-                data-p2a-id={id}
-                fill="none"
-                stroke="#374151"
-                strokeWidth={1.6}
-                points={e.points.map((p) => `${p.x},${p.y}`).join(" ")}
-              />
-            ))}
-          {layout &&
-            Object.entries(layout.nodes).map(([id, n]) => (
-              <g
-                key={id}
-                data-p2a-id={id}
-                style={{ cursor: "pointer" }}
-                onClick={() => setSelectedNodeId(id)}
-              >
-                <rect
-                  x={n.body_rect.x}
-                  y={n.body_rect.y}
-                  width={n.body_rect.w}
-                  height={n.body_rect.h}
-                  fill={selectedNodeId === id ? "#dbeafe" : "#ffffff"}
-                  stroke={selectedNodeId === id ? "#1d4ed8" : "#232f3e"}
-                  strokeWidth={selectedNodeId === id ? 2 : 1.2}
-                  rx={6}
-                />
-                <text
-                  x={n.body_rect.x + n.body_rect.w / 2}
-                  y={n.label_rect.y + 14}
-                  textAnchor="middle"
-                  fontSize={11}
-                >
-                  {n.label_lines.join(" ")}
-                </text>
-              </g>
-            ))}
-        </svg>
-      </main>
-
-      <aside style={{ borderLeft: "1px solid #d0d7de", padding: 12, overflowY: "auto" }}>
-        <h4 style={{ marginTop: 0 }}>AI Semantic Assistant</h4>
-        <textarea
-          rows={3}
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-          placeholder="Describe a semantic architecture change..."
-          style={{ width: "100%", boxSizing: "border-box" }}
-        />
-        <button style={{ marginTop: 6, width: "100%" }} onClick={() => void handleAiPropose()}>
-          Preview AI Patch
-        </button>
-
-        {proposal && (
-          <div style={{ marginTop: 12, padding: 10, border: "1px solid #f59e0b", borderRadius: 6, background: "#fffbeb", fontSize: 12 }}>
-            <div><strong>Proposal:</strong> {proposal.proposal_id}</div>
-            <div><strong>Status:</strong> {proposal.status}</div>
-            {proposal.diff && (
-              <ul>
-                {proposal.diff.bullet_lines.map((line, i) => (
-                  <li key={i}>{line}</li>
-                ))}
-              </ul>
+      {/* Notification Banner */}
+      {banner ? (
+        <div
+          role={banner.kind === "error" ? "alert" : "status"}
+          aria-live={banner.kind === "error" ? "assertive" : "polite"}
+          data-testid="status-banner"
+          className={`flex items-center justify-between px-4 py-1.5 text-xs ${
+            banner.kind === "error"
+              ? "border-b border-red-200 bg-red-50 text-red-900"
+              : "border-b border-emerald-200 bg-emerald-50 text-emerald-900"
+          }`}
+        >
+          <div className="flex items-center gap-1.5">
+            {banner.kind === "error" ? (
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
             )}
-            <div style={{ display: "flex", gap: 6 }}>
-              <button onClick={() => void handleAiApprove()}>Approve & Commit</button>
-              <button onClick={() => setProposal(null)}>Discard</button>
-            </div>
+            <span>{banner.text}</span>
           </div>
-        )}
+          <div className="flex items-center gap-1.5">
+            {banner.kind === "error" ? (
+              <button
+                type="button"
+                onClick={() => void refreshAll(activeDocId || undefined)}
+                className="inline-flex items-center gap-1 rounded border border-red-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-red-800 hover:bg-red-100"
+              >
+                <RefreshCw className="h-3 w-3" /> Retry
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setBanner(null)}
+              aria-label="Dismiss notification"
+              className="rounded p-0.5 opacity-70 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      ) : null}
 
-        {exportPreview && (
-          <div style={{ marginTop: 14 }}>
-            <h4>Export Preview</h4>
-            <pre style={{ fontSize: 10, background: "#f3f4f6", padding: 8, overflowX: "auto" }}>
-              {exportPreview}
-            </pre>
-          </div>
-        )}
-      </aside>
+      {/* Main 3-pane Workspace */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {activeTab === "canvas" ? (
+          <CatalogSidebar
+            api={api}
+            document={activeDoc}
+            selected={selected}
+            busy={busy}
+            onAddCatalogService={handleAddCatalogService}
+            onSelect={setSelected}
+          />
+        ) : null}
+
+        <main
+          aria-label="Architecture Workspace"
+          data-topology-fingerprint={topoFp}
+          data-document-revision={revision}
+          className="relative min-w-0 flex-1 overflow-hidden"
+        >
+          {activeTab === "canvas" ? (
+            <ArchitectureCanvas
+              api={api}
+              document={activeDoc}
+              layout={layout}
+              theme={theme}
+              selected={selected}
+              bottleneckNodeIds={bottleneckNodeIds}
+              iconAssetBySlug={iconAssetBySlug}
+              fitSignal={fitSignal}
+              onSelect={setSelected}
+              onPinElement={(t, id, x, y) => void handlePinElement(t, id, x, y)}
+              onLoadSample={() => void handleCreateSample("aws_workload_discovery")}
+              onImportFile={() => fileInputRef.current?.click()}
+              onOpenAiGenerate={() => {
+                setAiMode("generate");
+                setAiDrawerOpen(true);
+              }}
+            />
+          ) : (
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center text-xs text-slate-500">
+                  Loading workbench panel...
+                </div>
+              }
+            >
+              {activeTab === "terraform" ? (
+                <TerraformWorkbenchView api={api} docId={activeDocId} />
+              ) : activeTab === "pricing" ? (
+                <PricingWorkbenchView api={api} docId={activeDocId} />
+              ) : activeTab === "simulation" ? (
+                <SimulationWorkbenchView
+                  api={api}
+                  docId={activeDocId}
+                  highlightedBottlenecks={bottleneckNodeIds}
+                  onHighlightBottlenecks={(ids) => setBottleneckNodeIds(new Set(ids))}
+                  onJumpToCanvas={() => setActiveTab("canvas")}
+                />
+              ) : (
+                <DiscoveryWorkbenchView
+                  api={api}
+                  activeDocId={activeDocId}
+                  onApproveDiscoveredDoc={handleApproveDiscoveredDoc}
+                />
+              )}
+            </Suspense>
+          )}
+        </main>
+
+        {aiDrawerOpen ? (
+          <aside className="flex w-80 shrink-0 flex-col border-l border-slate-200 bg-white">
+            {selected ? (
+              <Suspense fallback={null}>
+                <PropertiesPanel
+                  document={activeDoc}
+                  selected={selected}
+                  busy={busy}
+                  onClose={() => setSelected(null)}
+                  onUpdateNode={handleUpdateNode}
+                  onUpdateContainer={handleUpdateContainer}
+                  onUnpin={(t, id) => void handleUnpin(t, id)}
+                  onDelete={handleDeleteElement}
+                />
+              </Suspense>
+            ) : null}
+            <AiAssistantDrawer
+              hasActiveDoc={Boolean(activeDocId)}
+              mode={aiMode}
+              byokStatus={byokStatus}
+              proposal={proposal}
+              busy={busy}
+              onModeChange={setAiMode}
+              onRunProposal={(opts) => void handleRunAiProposal(opts)}
+              onApproveCommit={() => void handleApproveCommit()}
+              onDiscardProposal={() => setProposal(null)}
+              onSaveByok={async (provider, key) => {
+                const updated = await api.setByokKey(provider, key);
+                setByokStatus(updated);
+              }}
+            />
+          </aside>
+        ) : null}
+      </div>
+
+      {versionsOpen ? (
+        <Suspense fallback={null}>
+          <VersionHistoryModal
+            open={versionsOpen}
+            versions={versions}
+            currentRevision={revision}
+            busy={busy}
+            onClose={() => setVersionsOpen(false)}
+            onRestore={(vid) => {
+              setVersionsOpen(false);
+              void handleRestoreVersion(vid, false);
+            }}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
-}
+};

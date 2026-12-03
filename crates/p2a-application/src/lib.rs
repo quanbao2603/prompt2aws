@@ -22,7 +22,8 @@ pub use pricing_service::{
     PricingReport, OFFLINE_PRICE_SNAPSHOT_DATE, OFFLINE_PRICE_TTL_DAYS, PRICING_ENGINE_VERSION,
 };
 pub use workspace_service::{
-    ApplyLayoutCommandResult, RestoreVersionResult, WorkspaceDocumentService,
+    ApplyLayoutCommandResult, ApplyTopologyCommandResult, RestoreVersionResult,
+    WorkspaceDocumentService,
 };
 
 use p2a_ai::AiError;

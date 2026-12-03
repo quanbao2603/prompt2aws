@@ -22,9 +22,10 @@ pub use ai::{
 };
 pub use cancellation::{AtomicCancelFlag, CancellationCheck, NeverCancelled};
 pub use cloud::{
-    CloudDiscoveryPort, CloudLogsPort, CloudTargetKind, DiscoveredGraph, DiscoveredRelation,
-    DiscoveredResource, DiscoveryRequest, LogEvent, LogQueryRequest, LogQueryResponse,
-    MAX_DISCOVERED_RESOURCES, MAX_LOG_BYTES, MAX_LOG_EVENTS,
+    CloudDiscoveryPort, CloudLogsPort, CloudPricingPort, CloudTargetKind, DiscoveredGraph,
+    DiscoveredRelation, DiscoveredResource, DiscoveryRequest, LogEvent, LogQueryRequest,
+    LogQueryResponse, PriceQuote, PriceQuoteRequest, MAX_DISCOVERED_RESOURCES, MAX_LOG_BYTES,
+    MAX_LOG_EVENTS,
 };
 pub use error::{port_error_codes, PortError, PortErrorCategory};
 pub use network::NetworkState;
