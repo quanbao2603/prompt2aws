@@ -1,0 +1,23 @@
+[package]
+name = "p2a-persistence"
+description = "Local-first SQLite WAL repository, immutable version history, audit log, and safe workspace filesystem store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+p2a-schema.workspace = true
+p2a-ports.workspace = true
+p2a-security.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true

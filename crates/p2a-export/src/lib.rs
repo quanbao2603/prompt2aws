@@ -1,0 +1,63 @@
+//! Pure export engine for `prompt2aws` (`p2a-export`).
+//!
+//! Converts `ArchitectureDocument` + `LayoutResult` (plus catalog metadata and SVG
+//! icon bytes) into production SVG, PNG, Draw.io `mxfile` XML, and Mermaid markdown,
+//! and imports Draw.io XML back into canonical topology + layout overrides.
+//!
+//! Architectural invariants:
+//! - This crate NEVER lays out geometry, never mutates the canonical document, and
+//!   never performs filesystem, network, clock, or OS access. All geometry is read
+//!   verbatim from `p2a_layout::LayoutResult`.
+//! - `IconAssetProvider` is a pure bytes-in/bytes-out trait, so the crate stays
+//!   `wasm32-unknown-unknown` clean with `--no-default-features`.
+//! - The exported SVG never contains `<foreignObject>` (AGENTS.md §4 / §13.3).
+
+pub mod drawio_export;
+pub mod drawio_import;
+pub mod error;
+pub mod mermaid;
+#[cfg(feature = "png")]
+pub mod png;
+pub mod report;
+pub mod svg;
+pub mod svg_sanitize;
+pub mod theme;
+
+/// Contract version baked into every export/import artifact for diffing and audits.
+pub const EXPORTER_VERSION: &str = "p2a-export/1";
+
+pub use drawio_export::{export_drawio, DrawioExportOptions};
+pub use drawio_import::{import_drawio, DrawioImportOptions};
+pub use error::{export_error_codes, ExportError};
+pub use mermaid::{export_mermaid, MermaidExportOptions};
+#[cfg(feature = "png")]
+pub use png::{export_png, PngExportOptions};
+pub use report::{
+    AssetProvenance, ExportOutput, ExportWarning, ImportOutput, ImportSummary, WarningSeverity,
+};
+pub use svg::{export_svg, SvgExportOptions};
+pub use theme::Theme;
+
+pub use p2a_schema::layout::ThemePreset;
+
+/// Pure, zero-I/O provider of raw SVG icon bytes keyed by catalog-relative asset path.
+///
+/// Implementations MUST NOT touch the network. A filesystem-backed implementation
+/// lives in the CLI adapter; a browser implementation would use an in-memory map.
+pub trait IconAssetProvider {
+    /// Returns raw SVG bytes for a catalog-relative asset path (e.g. `icons/services/x.svg`).
+    ///
+    /// Returns `None` when running metadata-only or when the asset is missing; callers
+    /// then render a deterministic fallback badge and emit `EXPORT_ICON_FALLBACK_USED`.
+    fn load_svg_bytes(&self, relative_asset_path: &str) -> Option<Vec<u8>>;
+}
+
+/// Convenience provider for tests and metadata-only runs: always yields no asset.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoIconAssets;
+
+impl IconAssetProvider for NoIconAssets {
+    fn load_svg_bytes(&self, _relative_asset_path: &str) -> Option<Vec<u8>> {
+        None
+    }
+}

@@ -1,0 +1,755 @@
+//! Thin Axum `/api/v1` HTTP routes & bootstrap HTML shell (`AGENTS.md` §3.2 & §10).
+//!
+//! All business rules live in `p2a-application`; all blocking SQLite/layout/export work
+//! runs via `tokio::task::spawn_blocking` (`AGENTS.md` §12).
+
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
+use axum::http::{header, StatusCode};
+use axum::middleware;
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use p2a_ai::{SemanticHealConfig, SemanticHealStatus};
+use p2a_application::{
+    AiArchitectureService, ExportArchitectureRequest, ExportArchitectureService, ExportFormat,
+    ImportArchitectureService, LayoutService, PatchTopologyRequest, RenderArchitectureRequest,
+    WorkspaceDocumentService,
+};
+use p2a_catalog::validate_archive_entry_path;
+use p2a_export::DrawioImportOptions;
+use p2a_infrastructure::{build_ai_provider_by_name, DEFAULT_MAX_BODY_BYTES};
+use p2a_layout::LayoutOptions;
+use p2a_ports::{ApprovalActor, NetworkState, NeverCancelled};
+use p2a_schema::layout::ThemePreset;
+use p2a_validator::ValidatorOptions;
+
+use crate::dto::{
+    AiCommitRequestDto, AiProposeRequestDto, ApiError, ApplyLayoutPatchRequestDto,
+    CatalogSearchQuery, ExportRequestDto, ImportDrawioRequestDto, RestoreVersionRequestDto,
+    SaveDocumentRequestDto, API_CONTRACT_VERSION,
+};
+use crate::middleware::security_guard;
+use crate::state::{CachedProposal, ServerState};
+
+pub fn build_router(state: Arc<ServerState>) -> Router {
+    let api_routes = Router::new()
+        .route("/health", get(health_handler))
+        .route(
+            "/documents",
+            get(list_documents_handler).post(save_document_handler),
+        )
+        .route("/documents/{id}", get(get_document_handler))
+        .route("/documents/{id}/layout", get(layout_document_handler))
+        .route(
+            "/documents/{id}/layout-patch",
+            post(apply_layout_patch_handler),
+        )
+        .route("/documents/{id}/versions", get(list_versions_handler))
+        .route(
+            "/documents/{id}/versions/{vid}/restore",
+            post(restore_version_handler),
+        )
+        .route("/documents/{id}/ai/propose", post(ai_propose_handler))
+        .route("/documents/{id}/ai/commit", post(ai_commit_handler))
+        .route("/documents/{id}/export", post(export_document_handler))
+        .route("/import/drawio", post(import_drawio_handler))
+        .route("/catalog/search", get(catalog_search_handler))
+        .route("/catalog/icons/{*asset_path}", get(catalog_icon_handler))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            security_guard,
+        ))
+        .layer(DefaultBodyLimit::max(DEFAULT_MAX_BODY_BYTES));
+
+    Router::new()
+        .route("/", get(index_bootstrap_handler))
+        .nest("/api/v1", api_routes)
+        .with_state(state)
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+async fn index_bootstrap_handler(State(state): State<Arc<ServerState>>) -> Response {
+    // Inject ephemeral per-process session token ONLY into volatile JS memory (never localStorage).
+    let bootstrap_script = format!(
+        "<script>window.__P2A_BOOTSTRAP__={{apiVersion:\"{API_CONTRACT_VERSION}\",token:\"{}\"}};</script>",
+        state.session_token
+    );
+    if let Some(dir) = &state.static_web_dir {
+        let index_path = dir.join("index.html");
+        if let Ok(Ok(raw)) =
+            tokio::task::spawn_blocking(move || std::fs::read_to_string(&index_path)).await
+        {
+            let injected = if raw.contains("</head>") {
+                raw.replacen("</head>", &format!("{bootstrap_script}</head>"), 1)
+            } else {
+                format!("{bootstrap_script}{raw}")
+            };
+            return Html(injected).into_response();
+        }
+    }
+    Html(format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>prompt2aws Local Canvas</title>{bootstrap_script}</head><body><div id=\"root\">prompt2aws local server running (build frontend/web to load full canvas UI).</div></body></html>"
+    ))
+    .into_response()
+}
+
+async fn health_handler(State(state): State<Arc<ServerState>>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "status": "ok",
+        "network_state": NetworkState::LocalOnly,
+        "catalog_asset_mode": state.wiring.catalog.asset_mode().as_str(),
+    }))
+}
+
+async fn list_documents_handler(
+    State(state): State<Arc<ServerState>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let wiring = Arc::clone(&state.wiring);
+    let docs = tokio::task::spawn_blocking(move || {
+        let svc = WorkspaceDocumentService::new(
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            &wiring.policy,
+        );
+        svc.list_documents()
+    })
+    .await
+    .map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SERVER_JOIN",
+            err.to_string(),
+            false,
+        )
+    })?
+    .map_err(ApiError::from_app)?;
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "documents": docs
+    })))
+}
+
+async fn get_document_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let wiring = Arc::clone(&state.wiring);
+    let doc = tokio::task::spawn_blocking(move || {
+        let svc = WorkspaceDocumentService::new(
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            &wiring.policy,
+        );
+        svc.open_document(&id)
+    })
+    .await
+    .map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SERVER_JOIN",
+            err.to_string(),
+            false,
+        )
+    })?
+    .map_err(ApiError::from_app)?;
+
+    let Some(doc) = doc else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "DOC_NOT_FOUND",
+            "document not found",
+            false,
+        ));
+    };
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "document": doc
+    })))
+}
+
+async fn save_document_handler(
+    State(state): State<Arc<ServerState>>,
+    Json(req): Json<SaveDocumentRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let wiring = Arc::clone(&state.wiring);
+    let now = unix_now_secs();
+    let (summary, version) = tokio::task::spawn_blocking(move || {
+        let svc = WorkspaceDocumentService::new(
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            &wiring.policy,
+        );
+        svc.save_document(
+            req.expected_document_revision,
+            &req.document,
+            &ApprovalActor::WebUser,
+            req.summary.as_deref().unwrap_or("Saved from local canvas"),
+            now,
+        )
+    })
+    .await
+    .map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SERVER_JOIN",
+            err.to_string(),
+            false,
+        )
+    })?
+    .map_err(ApiError::from_app)?;
+
+    state.emit_event(
+        "document_saved",
+        serde_json::json!({ "document_id": summary.id, "revision": summary.document_revision }),
+    );
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "document": summary,
+        "version": version
+    })))
+}
+
+async fn layout_document_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let wiring = Arc::clone(&state.wiring);
+    let rendered = tokio::task::spawn_blocking(move || {
+        let ws = WorkspaceDocumentService::new(
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            &wiring.policy,
+        );
+        let Some(doc) = ws.open_document(&id)? else {
+            return Ok(None);
+        };
+        let layout_svc = LayoutService::new(&wiring.catalog);
+        let res = layout_svc.render_architecture(&doc, &RenderArchitectureRequest::default())?;
+        Ok(Some((doc.document_revision, res)))
+    })
+    .await
+    .map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SERVER_JOIN",
+            err.to_string(),
+            false,
+        )
+    })?
+    .map_err(ApiError::from_app)?;
+
+    let Some((rev, res)) = rendered else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "DOC_NOT_FOUND",
+            "document not found",
+            false,
+        ));
+    };
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "document_revision": rev,
+        "validation": res.validation,
+        "layouts": res.layouts
+    })))
+}
+
+async fn apply_layout_patch_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<ApplyLayoutPatchRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let wiring = Arc::clone(&state.wiring);
+    let now = unix_now_secs();
+    let (applied, layout) = tokio::task::spawn_blocking(move || {
+        let ws = WorkspaceDocumentService::new(
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            &wiring.policy,
+        );
+        let res = ws.apply_layout_command(
+            &id,
+            req.expected_document_revision,
+            &req.patch,
+            &ApprovalActor::WebUser,
+            now,
+        )?;
+        let layout_svc = LayoutService::new(&wiring.catalog);
+        let rendered = layout_svc.render_architecture(
+            &res.document,
+            &RenderArchitectureRequest {
+                page_id: Some(req.patch.target_page_id.clone()),
+                ..Default::default()
+            },
+        )?;
+        Ok((res, rendered))
+    })
+    .await
+    .map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SERVER_JOIN",
+            err.to_string(),
+            false,
+        )
+    })?
+    .map_err(ApiError::from_app)?;
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "summary": applied.summary,
+        "version": applied.version,
+        "layouts": layout.layouts
+    })))
+}
+
+async fn list_versions_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let wiring = Arc::clone(&state.wiring);
+    let versions = tokio::task::spawn_blocking(move || {
+        let ws = WorkspaceDocumentService::new(
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            &wiring.policy,
+        );
+        ws.list_versions(&id)
+    })
+    .await
+    .map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SERVER_JOIN",
+            err.to_string(),
+            false,
+        )
+    })?
+    .map_err(ApiError::from_app)?;
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "versions": versions
+    })))
+}
+
+async fn restore_version_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath((id, vid)): AxumPath<(String, String)>,
+    Json(req): Json<RestoreVersionRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let wiring = Arc::clone(&state.wiring);
+    let now = unix_now_secs();
+    let restored = tokio::task::spawn_blocking(move || {
+        let ws = WorkspaceDocumentService::new(
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            &wiring.policy,
+        );
+        ws.restore_version(
+            &id,
+            &vid,
+            req.expected_document_revision,
+            &ApprovalActor::WebUser,
+            req.approved,
+            now,
+        )
+    })
+    .await
+    .map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SERVER_JOIN",
+            err.to_string(),
+            false,
+        )
+    })?
+    .map_err(ApiError::from_app)?;
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "document": restored.document,
+        "version": restored.version
+    })))
+}
+
+async fn ai_propose_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<AiProposeRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let wiring = Arc::clone(&state.wiring);
+    let doc_id = id.clone();
+    let doc = tokio::task::spawn_blocking(move || {
+        let ws = WorkspaceDocumentService::new(
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            &wiring.policy,
+        );
+        ws.open_document(&doc_id)
+    })
+    .await
+    .map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SERVER_JOIN",
+            err.to_string(),
+            false,
+        )
+    })?
+    .map_err(ApiError::from_app)?
+    .ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "DOC_NOT_FOUND",
+            "document not found",
+            false,
+        )
+    })?;
+
+    let page_id = req.page_id.unwrap_or_else(|| {
+        doc.pages
+            .first()
+            .map(|p| p.id.clone())
+            .unwrap_or_else(|| "page_main".to_string())
+    });
+
+    let provider = build_ai_provider_by_name(
+        req.provider.as_deref().unwrap_or("mock"),
+        req.model.clone(),
+        Arc::clone(&state.wiring.secret_store),
+    )
+    .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.code, e.message, e.retryable))?;
+
+    let now = unix_now_secs();
+    let ai_svc = AiArchitectureService::new(&state.wiring.catalog, &state.wiring.policy);
+    let preview = ai_svc
+        .patch_topology(
+            provider.as_ref(),
+            &doc,
+            &PatchTopologyRequest {
+                page_id,
+                user_prompt: req.prompt,
+                selection: req.selection,
+                request_id: format!("srv-ai-{now}"),
+                actor: ApprovalActor::WebUser,
+                now_epoch_secs: now,
+                ttl_secs: 900,
+                heal_config: SemanticHealConfig {
+                    max_heal_rounds: req.max_heal_rounds.unwrap_or(3),
+                    model: req.model,
+                    ..Default::default()
+                },
+                layout_options: LayoutOptions::default(),
+            },
+            &NeverCancelled,
+        )
+        .await
+        .map_err(ApiError::from_app)?;
+
+    let token = if preview.status == SemanticHealStatus::ReadyForApproval {
+        AiArchitectureService::issue_approval_token(&preview, ApprovalActor::WebUser).ok()
+    } else {
+        None
+    };
+
+    let proposal_id = preview.provenance.proposal_id.clone();
+    let resp = serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "proposal_id": proposal_id,
+        "status": preview.status,
+        "provenance": preview.provenance,
+        "rounds_used": preview.rounds_used,
+        "diff": preview.diff,
+        "validation": preview.validation,
+        "requires_approval": preview.requires_approval,
+        "committed": false
+    });
+
+    if let Ok(mut map) = state.proposals.write() {
+        if map.len() >= 64 {
+            if let Some(oldest) = map.keys().next().cloned() {
+                map.remove(&oldest);
+            }
+        }
+        map.insert(
+            preview.provenance.proposal_id.clone(),
+            CachedProposal { preview, token },
+        );
+    }
+
+    Ok(Json(resp))
+}
+
+async fn ai_commit_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<AiCommitRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !req.approved {
+        return Err(ApiError::new(
+            StatusCode::PRECONDITION_REQUIRED,
+            "APP_APPROVAL_REQUIRED",
+            "explicit approved=true is required to commit AI proposal",
+            false,
+        ));
+    }
+
+    let cached = state
+        .proposals
+        .write()
+        .ok()
+        .and_then(|mut map| map.remove(&req.proposal_id))
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "PROPOSAL_NOT_FOUND",
+                "proposal not found or already consumed (tokens are one-time)",
+                false,
+            )
+        })?;
+
+    let wiring = Arc::clone(&state.wiring);
+    let now = unix_now_secs();
+    let (committed, version) = tokio::task::spawn_blocking(move || {
+        let ws = WorkspaceDocumentService::new(
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            &wiring.policy,
+        );
+        let ai_svc = AiArchitectureService::new(&wiring.catalog, &wiring.policy);
+        ws.commit_approved_proposal(
+            &ai_svc,
+            &id,
+            &cached.preview,
+            req.expected_document_revision,
+            req.expected_topology_fingerprint,
+            ApprovalActor::WebUser,
+            cached.token,
+            now,
+        )
+    })
+    .await
+    .map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SERVER_JOIN",
+            err.to_string(),
+            false,
+        )
+    })?
+    .map_err(ApiError::from_app)?;
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "document": committed.document,
+        "audit_event": committed.audit_event,
+        "version": version
+    })))
+}
+
+async fn export_document_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<ExportRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let format = match req.format.trim().to_ascii_lowercase().as_str() {
+        "svg" => ExportFormat::Svg,
+        "png" => ExportFormat::Png,
+        "drawio" => ExportFormat::Drawio,
+        "mermaid" => ExportFormat::Mermaid,
+        other => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "INVALID_FORMAT",
+                format!("unsupported export format '{other}'"),
+                false,
+            ));
+        }
+    };
+    let theme = match req.theme.as_deref().unwrap_or("aws_official") {
+        "minimal_bw" => ThemePreset::MinimalBw,
+        "dark" => ThemePreset::Dark,
+        _ => ThemePreset::AwsOfficial,
+    };
+
+    let wiring = Arc::clone(&state.wiring);
+    let assets = state.icon_provider();
+    let exported = tokio::task::spawn_blocking(move || {
+        let ws = WorkspaceDocumentService::new(
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            wiring.repo.as_ref(),
+            &wiring.policy,
+        );
+        let Some(doc) = ws.open_document(&id)? else {
+            return Ok(None);
+        };
+        let svc = ExportArchitectureService::new(&wiring.catalog);
+        let res = svc.export(
+            &doc,
+            &ExportArchitectureRequest {
+                format,
+                page_id: req.page_id,
+                validator_options: ValidatorOptions {
+                    strict_aws: req.strict_aws,
+                    ..Default::default()
+                },
+                theme,
+                png_scale: req.scale.unwrap_or(1.0),
+                ..Default::default()
+            },
+            &assets,
+        )?;
+        Ok(Some(res))
+    })
+    .await
+    .map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SERVER_JOIN",
+            err.to_string(),
+            false,
+        )
+    })?
+    .map_err(ApiError::from_app)?;
+
+    let Some(res) = exported else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "DOC_NOT_FOUND",
+            "document not found",
+            false,
+        ));
+    };
+
+    let content = match res.output.as_str() {
+        Ok(text) => serde_json::json!({ "encoding": "utf-8", "data": text }),
+        Err(_) => {
+            use base64::Engine as _;
+            serde_json::json!({
+                "encoding": "base64",
+                "data": base64::engine::general_purpose::STANDARD.encode(&res.output.bytes)
+            })
+        }
+    };
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "format": res.output.format,
+        "mime_type": res.output.mime_type,
+        "fidelity": res.output.fidelity,
+        "provenance": res.output.provenance,
+        "warnings": res.output.warnings,
+        "content": content
+    })))
+}
+
+async fn import_drawio_handler(
+    State(state): State<Arc<ServerState>>,
+    Json(req): Json<ImportDrawioRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let wiring = Arc::clone(&state.wiring);
+    let imported = tokio::task::spawn_blocking(move || {
+        let svc = ImportArchitectureService::new(&wiring.catalog);
+        svc.import_drawio(
+            req.xml.as_bytes(),
+            &DrawioImportOptions {
+                document_id: req
+                    .document_id
+                    .unwrap_or_else(|| "imported-drawio".to_string()),
+                page_name: req.page_name.unwrap_or_else(|| "Page-1".to_string()),
+            },
+            ValidatorOptions::default(),
+        )
+    })
+    .await
+    .map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SERVER_JOIN",
+            err.to_string(),
+            false,
+        )
+    })?
+    .map_err(ApiError::from_app)?;
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "requires_approval": imported.import.requires_approval,
+        "fidelity": imported.import.fidelity,
+        "summary": imported.import.summary,
+        "warnings": imported.import.warnings,
+        "validation": imported.validation,
+        "document": imported.import.document
+    })))
+}
+
+async fn catalog_search_handler(
+    State(state): State<Arc<ServerState>>,
+    Query(query): Query<CatalogSearchQuery>,
+) -> Json<serde_json::Value> {
+    let limit = query.limit.unwrap_or(20).clamp(1, 100);
+    let hits = state.wiring.catalog.search(&query.q, limit);
+    Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "asset_mode": state.wiring.catalog.asset_mode().as_str(),
+        "results": hits
+    }))
+}
+
+async fn catalog_icon_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(asset_path): AxumPath<String>,
+) -> Response {
+    let Ok(normalized) = validate_archive_entry_path(&asset_path) else {
+        return ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "SECURITY_PATH_TRAVERSAL",
+            "invalid icon asset path",
+            false,
+        )
+        .into_response();
+    };
+    let provider = state.icon_provider();
+    let bytes = tokio::task::spawn_blocking(move || {
+        use p2a_export::IconAssetProvider as _;
+        provider.load_svg_bytes(&normalized)
+    })
+    .await
+    .ok()
+    .flatten();
+
+    match bytes {
+        Some(svg) => ([(header::CONTENT_TYPE, "image/svg+xml")], svg).into_response(),
+        None => ApiError::new(
+            StatusCode::NOT_FOUND,
+            "ICON_NOT_FOUND",
+            "icon asset not found in local catalog cache",
+            false,
+        )
+        .into_response(),
+    }
+}

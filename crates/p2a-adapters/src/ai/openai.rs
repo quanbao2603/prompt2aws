@@ -1,0 +1,207 @@
+//! OpenAI Chat Completions structured JSON adapter (`AGENTS.md` §4 & §7.3).
+
+use std::sync::Arc;
+
+use p2a_ports::{
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
+    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, PortError, PortErrorCategory,
+    SecretKey, SecretStore, TokenUsage,
+};
+use p2a_security::OutboundNetPolicy;
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
+use serde_json::Value;
+
+use crate::ai::common::{build_http_client, post_json_bounded, AiHttpConfig};
+
+pub const DEFAULT_OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
+pub const DEFAULT_OPENAI_MODEL: &str = "gpt-4.1-mini";
+
+pub struct OpenAiAdapter {
+    endpoint: String,
+    default_model: String,
+    secret_store: Arc<dyn SecretStore>,
+    policy: OutboundNetPolicy,
+    http_cfg: AiHttpConfig,
+    client: reqwest::Client,
+}
+
+impl std::fmt::Debug for OpenAiAdapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAiAdapter")
+            .field("endpoint", &self.endpoint)
+            .field("default_model", &self.default_model)
+            .finish()
+    }
+}
+
+impl OpenAiAdapter {
+    pub fn new(
+        secret_store: Arc<dyn SecretStore>,
+        default_model: Option<String>,
+        http_cfg: AiHttpConfig,
+    ) -> Result<Self, PortError> {
+        let client = build_http_client(&http_cfg)?;
+        Ok(Self {
+            endpoint: DEFAULT_OPENAI_ENDPOINT.to_string(),
+            default_model: default_model.unwrap_or_else(|| DEFAULT_OPENAI_MODEL.to_string()),
+            secret_store,
+            policy: OutboundNetPolicy::cloud_ai_default(),
+            http_cfg,
+            client,
+        })
+    }
+
+    pub fn with_endpoint_and_policy(
+        mut self,
+        endpoint: impl Into<String>,
+        policy: OutboundNetPolicy,
+    ) -> Self {
+        self.endpoint = endpoint.into();
+        self.policy = policy;
+        self
+    }
+}
+
+/// Pure wire request builder (unit-testable offline).
+pub fn build_openai_request_body(request: &AiCompletionRequest, default_model: &str) -> Value {
+    let model = request.model.as_deref().unwrap_or(default_model);
+    let mut body = serde_json::json!({
+        "model": model,
+        "temperature": f64::from(request.temperature_tenths) / 10.0,
+        "max_tokens": request.max_output_tokens,
+        "messages": [
+            { "role": "system", "content": request.system_prompt },
+            { "role": "user", "content": request.user_prompt }
+        ]
+    });
+    if request.expect_json {
+        body["response_format"] = serde_json::json!({ "type": "json_object" });
+    }
+    body
+}
+
+/// Pure wire response parser (unit-testable offline).
+pub fn parse_openai_response_body(
+    raw_json: &str,
+    request_id: &str,
+    fallback_model: &str,
+) -> Result<AiCompletionResponse, PortError> {
+    let val: Value = serde_json::from_str(raw_json).map_err(|err| {
+        PortError::new(
+            port_error_codes::INVALID_RESPONSE,
+            PortErrorCategory::InvalidResponse,
+            format!("OpenAI returned malformed JSON: {err}"),
+            false,
+        )
+    })?;
+    let content = val
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|first| first.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|s| s.as_str())
+        .ok_or_else(|| {
+            PortError::new(
+                port_error_codes::INVALID_RESPONSE,
+                PortErrorCategory::InvalidResponse,
+                "OpenAI response missing choices[0].message.content",
+                false,
+            )
+        })?
+        .to_string();
+    let model_id = val
+        .get("model")
+        .and_then(|m| m.as_str())
+        .unwrap_or(fallback_model)
+        .to_string();
+    let usage = TokenUsage {
+        input_tokens: val
+            .get("usage")
+            .and_then(|u| u.get("prompt_tokens"))
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok()),
+        output_tokens: val
+            .get("usage")
+            .and_then(|u| u.get("completion_tokens"))
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok()),
+        total_tokens: val
+            .get("usage")
+            .and_then(|u| u.get("total_tokens"))
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok()),
+    };
+    Ok(AiCompletionResponse {
+        provider_id: "openai".to_string(),
+        model_id,
+        request_id: request_id.to_string(),
+        content,
+        usage,
+    })
+}
+
+impl AiProviderPort for OpenAiAdapter {
+    fn provider_id(&self) -> &str {
+        "openai"
+    }
+
+    fn capabilities(&self) -> AiProviderCapabilities {
+        AiProviderCapabilities {
+            provider_id: "openai".to_string(),
+            model_id: self.default_model.clone(),
+            supports_structured_json: true,
+            supports_vision: true,
+            supports_tool_calls: true,
+            max_context_bytes: 256 * 1024,
+            max_output_tokens: 16_384,
+            network_state: NetworkState::OnlineRequired,
+            data_residency: "openai-cloud".to_string(),
+        }
+    }
+
+    fn complete_structured<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        Box::pin(async move {
+            let api_key = self
+                .secret_store
+                .get_secret(&SecretKey::openai_api_key())?
+                .ok_or_else(|| {
+                    PortError::not_configured(
+                        "OpenAI API key missing; configure P2A_OPENAI_API_KEY or OS keyring",
+                    )
+                })?;
+
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            let auth_val = HeaderValue::from_str(&format!("Bearer {}", api_key.expose_secret()))
+                .map_err(|_| {
+                    PortError::new(
+                        port_error_codes::AUTH_FAILED,
+                        PortErrorCategory::Auth,
+                        "OpenAI API key contains invalid header characters",
+                        false,
+                    )
+                })?;
+            headers.insert(AUTHORIZATION, auth_val);
+
+            let body = build_openai_request_body(&request, &self.default_model);
+            let raw = post_json_bounded(
+                "openai",
+                &self.client,
+                &self.policy,
+                &self.http_cfg,
+                &self.endpoint,
+                headers,
+                &body,
+                cancel,
+            )
+            .await?;
+
+            parse_openai_response_body(&raw, &request.request_id, &self.default_model)
+        })
+    }
+}

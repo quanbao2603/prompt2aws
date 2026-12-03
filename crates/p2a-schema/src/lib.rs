@@ -1,4 +1,4 @@
-//! Canonical semantic architecture schema (`p2a-schema` v1, revision 1.1).
+//! Canonical semantic architecture schema (`p2a-schema` v1, revision 1.2).
 //!
 //! Domain-core crate with zero UI, network, database, or cloud SDK dependencies,
 //! suitable for native binaries and WebAssembly targets alike.
@@ -20,14 +20,18 @@ pub mod wire;
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 /// Current specification revision matching `documents/schema/schema-dsl-spec.md`.
-pub const CURRENT_SPEC_REVISION: &str = "1.1";
+pub const CURRENT_SPEC_REVISION: &str = "1.2";
 
 pub use canonical::{
     canonicalize_document, fingerprint_full, fingerprint_layout, fingerprint_topology,
     to_canonical_json, to_canonical_yaml,
 };
 pub use error::{error_codes, SchemaError, Severity, ValidationIssue, ValidationReport};
-pub use migration::{parse_and_validate_json, parse_and_validate_yaml, parse_json, parse_yaml};
+pub use migration::{
+    check_document_limits, parse_and_validate_json, parse_and_validate_yaml, parse_json,
+    parse_json_with_limits, parse_json_with_report, parse_yaml, parse_yaml_with_limits,
+    parse_yaml_with_report, DocumentLimits, MigrationReport,
+};
 pub use model::{
     Annotation, AnnotationKind, ArchitectureDocument, ArchitecturePage, AwsRefSource,
     AwsResourceRef, AwsScope, BorderStyle, CatalogEntryKind, CatalogRef, CatalogSnapshotRef,

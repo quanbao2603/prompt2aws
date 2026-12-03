@@ -1,0 +1,82 @@
+//! Canonical parity and input-budget tests for `p2a-wasm` (`phase-9` §1 & §4).
+
+use p2a_application::{LayoutService, RenderArchitectureRequest};
+use p2a_catalog::CatalogRegistry;
+use p2a_schema::parse_yaml;
+use p2a_wasm::{
+    estimate_cost_yaml_json, export_yaml_json, generate_terraform_yaml_json, layout_yaml_json,
+    simulate_yaml_json, validate_yaml_json, MAX_WASM_INPUT_BYTES,
+};
+
+const GOLDEN_AWS: &str = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
+
+#[test]
+fn wasm_facade_matches_native_canonical_layout_and_enforces_input_budget() {
+    let val: serde_json::Value = serde_json::from_str(&validate_yaml_json(GOLDEN_AWS, false))
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(val["ok"], true);
+
+    // Canonical output parity with native LayoutService
+    let wasm_layout_val: serde_json::Value =
+        serde_json::from_str(&layout_yaml_json(GOLDEN_AWS, Some("page_main")))
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+    assert_eq!(wasm_layout_val["ok"], true);
+
+    let doc = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let reg = CatalogRegistry::from_embedded()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let native = LayoutService::new(&reg)
+        .render_architecture(
+            &doc,
+            &RenderArchitectureRequest {
+                page_id: Some("page_main".to_string()),
+                ..Default::default()
+            },
+        )
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let native_json = serde_json::to_value(&native.layouts)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(wasm_layout_val["layouts"], native_json);
+
+    // Pure SVG export (zero <foreignObject>), Terraform, Pricing, Simulation all work offline.
+    let svg_val: serde_json::Value =
+        serde_json::from_str(&export_yaml_json(GOLDEN_AWS, "svg", Some("page_main")))
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+    assert_eq!(svg_val["ok"], true);
+    let svg_text = svg_val["data"].as_str().unwrap_or_default();
+    assert!(svg_text.contains("<svg "));
+    assert!(!svg_text.contains("foreignObject"));
+
+    let tf_val: serde_json::Value = serde_json::from_str(&generate_terraform_yaml_json(GOLDEN_AWS))
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(tf_val["ok"], true);
+
+    let price_val: serde_json::Value =
+        serde_json::from_str(&estimate_cost_yaml_json(GOLDEN_AWS, Some("us-east-1")))
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+    assert_eq!(price_val["ok"], true);
+
+    let sim_val: serde_json::Value =
+        serde_json::from_str(&simulate_yaml_json(GOLDEN_AWS, 42, 5_000))
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+    assert_eq!(sim_val["ok"], true);
+
+    // Oversized input rejected by WASM budget guard.
+    let huge = "a".repeat(MAX_WASM_INPUT_BYTES + 16);
+    let rej: serde_json::Value = serde_json::from_str(&validate_yaml_json(&huge, false))
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(rej["ok"], false);
+    assert_eq!(rej["code"], "WASM_INPUT_LIMIT");
+}

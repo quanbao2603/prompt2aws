@@ -1,0 +1,173 @@
+//! Local-first Ollama adapter (`http://127.0.0.1:11434/api/chat`, `NetworkState::LocalOnly`).
+
+use p2a_ports::{
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
+    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, PortError, PortErrorCategory,
+    TokenUsage,
+};
+use p2a_security::OutboundNetPolicy;
+use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
+use serde_json::Value;
+
+use crate::ai::common::{build_http_client, post_json_bounded, AiHttpConfig};
+
+pub const DEFAULT_OLLAMA_ENDPOINT: &str = "http://127.0.0.1:11434/api/chat";
+pub const DEFAULT_OLLAMA_MODEL: &str = "llama3.1:8b";
+
+pub struct OllamaAdapter {
+    endpoint: String,
+    default_model: String,
+    policy: OutboundNetPolicy,
+    http_cfg: AiHttpConfig,
+    client: reqwest::Client,
+}
+
+impl std::fmt::Debug for OllamaAdapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OllamaAdapter")
+            .field("endpoint", &self.endpoint)
+            .field("default_model", &self.default_model)
+            .finish()
+    }
+}
+
+impl OllamaAdapter {
+    pub fn new(
+        endpoint: Option<String>,
+        default_model: Option<String>,
+        http_cfg: AiHttpConfig,
+    ) -> Result<Self, PortError> {
+        let client = build_http_client(&http_cfg)?;
+        Ok(Self {
+            endpoint: endpoint.unwrap_or_else(|| DEFAULT_OLLAMA_ENDPOINT.to_string()),
+            default_model: default_model.unwrap_or_else(|| DEFAULT_OLLAMA_MODEL.to_string()),
+            policy: OutboundNetPolicy::for_local_ollama(),
+            http_cfg,
+            client,
+        })
+    }
+}
+
+/// Pure wire request builder (unit-testable offline).
+pub fn build_ollama_request_body(request: &AiCompletionRequest, default_model: &str) -> Value {
+    let model = request.model.as_deref().unwrap_or(default_model);
+    let mut body = serde_json::json!({
+        "model": model,
+        "stream": false,
+        "options": {
+            "temperature": f64::from(request.temperature_tenths) / 10.0,
+            "num_predict": request.max_output_tokens
+        },
+        "messages": [
+            { "role": "system", "content": request.system_prompt },
+            { "role": "user", "content": request.user_prompt }
+        ]
+    });
+    if request.expect_json {
+        body["format"] = Value::String("json".to_string());
+    }
+    body
+}
+
+/// Pure wire response parser (unit-testable offline).
+pub fn parse_ollama_response_body(
+    raw_json: &str,
+    request_id: &str,
+    fallback_model: &str,
+) -> Result<AiCompletionResponse, PortError> {
+    let val: Value = serde_json::from_str(raw_json).map_err(|err| {
+        PortError::new(
+            port_error_codes::INVALID_RESPONSE,
+            PortErrorCategory::InvalidResponse,
+            format!("Ollama returned malformed JSON: {err}"),
+            false,
+        )
+    })?;
+    let content = val
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(|s| s.as_str())
+        .ok_or_else(|| {
+            PortError::new(
+                port_error_codes::INVALID_RESPONSE,
+                PortErrorCategory::InvalidResponse,
+                "Ollama response missing message.content",
+                false,
+            )
+        })?
+        .to_string();
+    let model_id = val
+        .get("model")
+        .and_then(|m| m.as_str())
+        .unwrap_or(fallback_model)
+        .to_string();
+    let input_tokens = val
+        .get("prompt_eval_count")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+    let output_tokens = val
+        .get("eval_count")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+    let total_tokens = match (input_tokens, output_tokens) {
+        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+        _ => None,
+    };
+
+    Ok(AiCompletionResponse {
+        provider_id: "ollama".to_string(),
+        model_id,
+        request_id: request_id.to_string(),
+        content,
+        usage: TokenUsage {
+            input_tokens,
+            output_tokens,
+            total_tokens,
+        },
+    })
+}
+
+impl AiProviderPort for OllamaAdapter {
+    fn provider_id(&self) -> &str {
+        "ollama"
+    }
+
+    fn capabilities(&self) -> AiProviderCapabilities {
+        AiProviderCapabilities {
+            provider_id: "ollama".to_string(),
+            model_id: self.default_model.clone(),
+            supports_structured_json: true,
+            supports_vision: false,
+            supports_tool_calls: false,
+            max_context_bytes: 128 * 1024,
+            max_output_tokens: 4096,
+            network_state: NetworkState::LocalOnly,
+            data_residency: "local-loopback".to_string(),
+        }
+    }
+
+    fn complete_structured<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        Box::pin(async move {
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            let body = build_ollama_request_body(&request, &self.default_model);
+            let raw = post_json_bounded(
+                "ollama",
+                &self.client,
+                &self.policy,
+                &self.http_cfg,
+                &self.endpoint,
+                headers,
+                &body,
+                cancel,
+            )
+            .await?;
+
+            parse_ollama_response_body(&raw, &request.request_id, &self.default_model)
+        })
+    }
+}

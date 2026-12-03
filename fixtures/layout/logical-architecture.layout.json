@@ -1,0 +1,483 @@
+{
+  "generated_by": "P2A_BLESS=1 cargo test -p p2a-layout --test golden_layout",
+  "source_fixture": "fixtures/schema/logical-architecture.p2a.yaml",
+  "schema_version": 1,
+  "spec_revision": "1.2",
+  "layout_version": 1,
+  "topology_fingerprint": "sha256:cce7a9ade6a240e19668cf22dc4dd0c72c90a8472f9c1d3c19b74f160b8b64b0",
+  "full_fingerprint": "sha256:ac89f63dded67b5ae8e3478393c45569617abf4c81ec08e687ee7cdd6b3a0327",
+  "options_hash": "sha256:1ef179e86c1f1bf3baa568f7eb7cec36239df12ab93f74d21feb58745e490234",
+  "result": {
+    "page_id": "page_logical",
+    "layout_version": 1,
+    "options_hash": "sha256:1ef179e86c1f1bf3baa568f7eb7cec36239df12ab93f74d21feb58745e490234",
+    "topology_fingerprint": "sha256:cce7a9ade6a240e19668cf22dc4dd0c72c90a8472f9c1d3c19b74f160b8b64b0",
+    "full_fingerprint": "sha256:ac89f63dded67b5ae8e3478393c45569617abf4c81ec08e687ee7cdd6b3a0327",
+    "bounds": {
+      "x": 24,
+      "y": 24,
+      "w": 664,
+      "h": 280
+    },
+    "containers": {
+      "core_platform": {
+        "id": "core_platform",
+        "parent": null,
+        "depth": 0,
+        "outer_rect": {
+          "x": 168,
+          "y": 24,
+          "w": 280,
+          "h": 280
+        },
+        "header_rect": {
+          "x": 168,
+          "y": 24,
+          "w": 280,
+          "h": 24
+        },
+        "icon_rect": null,
+        "title_rect": {
+          "x": 178,
+          "y": 28,
+          "w": 146,
+          "h": 16
+        },
+        "content_rect": {
+          "x": 192,
+          "y": 72,
+          "w": 232,
+          "h": 208
+        },
+        "collapsed": false,
+        "pinned": false,
+        "ports": []
+      },
+      "partner_zone": {
+        "id": "partner_zone",
+        "parent": null,
+        "depth": 0,
+        "outer_rect": {
+          "x": 528,
+          "y": 88,
+          "w": 160,
+          "h": 144
+        },
+        "header_rect": {
+          "x": 528,
+          "y": 88,
+          "w": 160,
+          "h": 24
+        },
+        "icon_rect": null,
+        "title_rect": {
+          "x": 538,
+          "y": 92,
+          "w": 103,
+          "h": 16
+        },
+        "content_rect": {
+          "x": 552,
+          "y": 136,
+          "w": 112,
+          "h": 72
+        },
+        "collapsed": false,
+        "pinned": false,
+        "ports": []
+      }
+    },
+    "nodes": {
+      "customer": {
+        "id": "customer",
+        "parent": null,
+        "body_rect": {
+          "x": 32,
+          "y": 128,
+          "w": 48,
+          "h": 48
+        },
+        "label_rect": {
+          "x": 24,
+          "y": 184,
+          "w": 64,
+          "h": 16
+        },
+        "label_lines": [
+          "Customer"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e_cust_api",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 80,
+              "y": 152
+            }
+          }
+        ]
+      },
+      "event_queue": {
+        "id": "event_queue",
+        "parent": "core_platform",
+        "body_rect": {
+          "x": 352,
+          "y": 72,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 344,
+          "y": 144,
+          "w": 80,
+          "h": 16
+        },
+        "label_lines": [
+          "Order Events"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e_api_queue",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 352,
+              "y": 104
+            }
+          }
+        ]
+      },
+      "ledger_db": {
+        "id": "ledger_db",
+        "parent": "core_platform",
+        "body_rect": {
+          "x": 352,
+          "y": 192,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 344,
+          "y": 264,
+          "w": 80,
+          "h": 16
+        },
+        "label_lines": [
+          "Order Ledger"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e_api_db",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 352,
+              "y": 224
+            }
+          }
+        ]
+      },
+      "order_api": {
+        "id": "order_api",
+        "parent": "core_platform",
+        "body_rect": {
+          "x": 192,
+          "y": 192,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 192,
+          "y": 264,
+          "w": 64,
+          "h": 16
+        },
+        "label_lines": [
+          "Order API"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e_api_queue",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 250,
+            "point": {
+              "x": 256,
+              "y": 208
+            }
+          },
+          {
+            "edge_id": "e_api_pay",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 256,
+              "y": 224
+            }
+          },
+          {
+            "edge_id": "e_api_db",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 750,
+            "point": {
+              "x": 256,
+              "y": 240
+            }
+          },
+          {
+            "edge_id": "e_cust_api",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 192,
+              "y": 224
+            }
+          }
+        ]
+      },
+      "payment_gateway": {
+        "id": "payment_gateway",
+        "parent": "partner_zone",
+        "body_rect": {
+          "x": 584,
+          "y": 136,
+          "w": 48,
+          "h": 48
+        },
+        "label_rect": {
+          "x": 552,
+          "y": 192,
+          "w": 112,
+          "h": 16
+        },
+        "label_lines": [
+          "Payment Gateway"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e_api_pay",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 584,
+              "y": 160
+            }
+          }
+        ]
+      }
+    },
+    "edges": {
+      "e_api_db": {
+        "id": "e_api_db",
+        "from": "order_api",
+        "to": "ledger_db",
+        "effective_from": "order_api",
+        "effective_to": "ledger_db",
+        "points": [
+          {
+            "x": 256,
+            "y": 240
+          },
+          {
+            "x": 344,
+            "y": 240
+          },
+          {
+            "x": 344,
+            "y": 224
+          },
+          {
+            "x": 352,
+            "y": 224
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e_api_pay": {
+        "id": "e_api_pay",
+        "from": "order_api",
+        "to": "payment_gateway",
+        "effective_from": "order_api",
+        "effective_to": "payment_gateway",
+        "points": [
+          {
+            "x": 256,
+            "y": 224
+          },
+          {
+            "x": 328,
+            "y": 224
+          },
+          {
+            "x": 328,
+            "y": 176
+          },
+          {
+            "x": 576,
+            "y": 176
+          },
+          {
+            "x": 576,
+            "y": 160
+          },
+          {
+            "x": 584,
+            "y": 160
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e_api_queue": {
+        "id": "e_api_queue",
+        "from": "order_api",
+        "to": "event_queue",
+        "effective_from": "order_api",
+        "effective_to": "event_queue",
+        "points": [
+          {
+            "x": 256,
+            "y": 208
+          },
+          {
+            "x": 336,
+            "y": 208
+          },
+          {
+            "x": 336,
+            "y": 104
+          },
+          {
+            "x": 352,
+            "y": 104
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e_cust_api": {
+        "id": "e_cust_api",
+        "from": "customer",
+        "to": "order_api",
+        "effective_from": "customer",
+        "effective_to": "order_api",
+        "points": [
+          {
+            "x": 80,
+            "y": 152
+          },
+          {
+            "x": 184,
+            "y": 152
+          },
+          {
+            "x": 184,
+            "y": 224
+          },
+          {
+            "x": 192,
+            "y": 224
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": {
+          "x": 104,
+          "y": 122,
+          "w": 56,
+          "h": 24
+        },
+        "label_lines": [
+          "HTTPS"
+        ],
+        "color": null
+      }
+    },
+    "annotations": {
+      "note_sla": {
+        "id": "note_sla",
+        "parent": "core_platform",
+        "attach_to": "order_api",
+        "rect": {
+          "x": 192,
+          "y": 232,
+          "w": 160,
+          "h": 48
+        },
+        "lines": [
+          "Target checkout p99 <",
+          "250ms"
+        ],
+        "pinned": false
+      }
+    },
+    "hidden_ids": [],
+    "diagnostics": [],
+    "stats": {
+      "crossing_sweeps_run": 2,
+      "pin_push_iterations": 0,
+      "router_grid_step": 8,
+      "router_cells_expanded": 3587,
+      "fallback_route_count": 0,
+      "nudged_segments": 0
+    },
+    "quality": {
+      "hard": {
+        "node_overlaps": 0,
+        "containment_violations": 0,
+        "sibling_container_overlaps": 0,
+        "edge_node_intersections": 0,
+        "non_orthogonal_segments": 0,
+        "collinear_edge_overlaps": 0,
+        "non_finite_or_overflow": 0
+      },
+      "soft": {
+        "edge_crossings": 2,
+        "total_bends": 10,
+        "total_edge_length": 888,
+        "bounds_area": 185920,
+        "aspect_ratio_permille": 2371,
+        "label_overlaps": 0,
+        "fallback_routes": 0,
+        "unresolved_overlaps": 0
+      }
+    }
+  }
+}

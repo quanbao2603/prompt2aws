@@ -1,0 +1,39 @@
+//! Pure hexagonal ports and boundary contracts for `prompt2aws`.
+//!
+//! Architectural invariants (AGENTS.md §3, §4, §16.0):
+//! - Zero runtime/OS/network dependencies (`tokio`, `reqwest`, `rusqlite`, `aws-sdk-*`
+//!   are strictly forbidden here) so `p2a-ports` compiles cleanly to `wasm32-unknown-unknown`.
+//! - Small, single-purpose port traits: `AiProviderPort`, `SecretStore`, `PolicyPort`
+//!   (and persistence / cloud ports added in later phases).
+//! - Pure cancellation abstraction (`CancellationCheck`) independent of any async runtime.
+
+pub mod ai;
+pub mod cancellation;
+pub mod cloud;
+pub mod error;
+pub mod network;
+pub mod persistence;
+pub mod policy;
+pub mod secret;
+
+pub use ai::{
+    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort, BoxFuture,
+    TokenUsage,
+};
+pub use cancellation::{AtomicCancelFlag, CancellationCheck, NeverCancelled};
+pub use cloud::{
+    CloudDiscoveryPort, CloudLogsPort, CloudTargetKind, DiscoveredGraph, DiscoveredRelation,
+    DiscoveredResource, DiscoveryRequest, LogEvent, LogQueryRequest, LogQueryResponse,
+    MAX_DISCOVERED_RESOURCES, MAX_LOG_BYTES, MAX_LOG_EVENTS,
+};
+pub use error::{port_error_codes, PortError, PortErrorCategory};
+pub use network::NetworkState;
+pub use persistence::{
+    AuditEventRecord, AuditLogPort, DocumentRepository, DocumentSummary, DocumentVersionSnapshot,
+    DocumentVersionSummary, RuntimeRunRecord, RuntimeRunRepository, VersionRepository,
+};
+pub use policy::{
+    ApprovalActor, ApprovalDecision, ApprovalRequest, ApprovalToken, AuditCategory,
+    DefaultApprovalPolicy, PolicyPort, ProposalId, ProposedAction,
+};
+pub use secret::{SecretKey, SecretStore, SecretString};

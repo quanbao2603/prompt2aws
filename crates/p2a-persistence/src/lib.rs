@@ -1,0 +1,11 @@
+//! Local-first SQLite persistence (`SqliteRepository`) and path-safe workspace file store.
+
+pub mod error;
+pub mod lock;
+pub mod project_fs;
+pub mod sqlite_repo;
+
+pub use error::{persistence_error_codes, PersistenceError};
+pub use lock::{WorkspaceWriteLock, WriteLockLease};
+pub use project_fs::WorkspaceProjectStore;
+pub use sqlite_repo::{SqliteRepository, CURRENT_DB_MIGRATION_VERSION};

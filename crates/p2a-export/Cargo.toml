@@ -1,0 +1,36 @@
+[package]
+name = "p2a-export"
+description = "Pure SVG, PNG, Draw.io and Mermaid exporters plus Draw.io round-trip importer for prompt2aws"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# E1 APPROVED: PNG rasterization via `resvg` (MPL-2.0, allow-listed in deny.toml).
+png = ["dep:resvg", "dep:fontdb"]
+
+[dependencies]
+p2a-schema.workspace = true
+p2a-layout.workspace = true
+p2a-catalog.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+base64.workspace = true
+flate2.workspace = true
+resvg = { workspace = true, optional = true }
+fontdb = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_yaml_ng.workspace = true
+base64.workspace = true
+flate2.workspace = true

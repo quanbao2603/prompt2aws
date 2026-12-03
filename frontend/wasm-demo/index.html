@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline';" />
+    <title>prompt2aws — Zero-Backend WASM Web Demo</title>
+  </head>
+  <body style="font-family: system-ui, sans-serif; max-width: 960px; margin: 24px auto; padding: 0 16px;">
+    <h1>prompt2aws — 100% Client-Side WASM Demo</h1>
+    <p>Runs <code>p2a-wasm</code> (validate, compound layout, pure SVG/Draw.io export, Terraform HCL preview, offline cost estimator, and bounded simulation) locally in your browser with zero backend and zero <code>localStorage</code> secret storage.</p>
+    <p>Build the WASM artifact via: <code>cargo build -p p2a-wasm --target wasm32-unknown-unknown --release</code> (or <code>wasm-pack build crates/p2a-wasm --target web --out-dir ../../frontend/wasm-demo/pkg</code>).</p>
+  </body>
+</html>

@@ -1,0 +1,152 @@
+//! Pure read-only AWS Discovery & Cloud Logs port contracts (`AGENTS.md` §8 & §12).
+
+use std::collections::BTreeMap;
+
+use p2a_schema::catalog::CapabilityMatrix;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::ai::BoxFuture;
+use crate::cancellation::CancellationCheck;
+use crate::error::PortError;
+
+/// Hard upper bound on resources discovered per scan to prevent OOM (`phase-7` §1.5).
+pub const MAX_DISCOVERED_RESOURCES: usize = 2_000;
+/// Hard upper bound on log events returned per query (`phase-7` §2.2).
+pub const MAX_LOG_EVENTS: usize = 200;
+/// Hard upper bound on serialized log payload bytes (`256 KiB`).
+pub const MAX_LOG_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudTargetKind {
+    AwsLive,
+    MiniStack,
+    Mock,
+}
+
+impl CloudTargetKind {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::AwsLive => "aws_live",
+            Self::MiniStack => "ministack",
+            Self::Mock => "mock",
+        }
+    }
+}
+
+/// Bounded read-only discovery request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveryRequest {
+    pub region: String,
+    pub account_alias: Option<String>,
+    /// Requested AWS service slugs or catalog entry IDs (empty = all supported services).
+    pub requested_services: Vec<String>,
+    pub max_resources: usize,
+}
+
+impl Default for DiscoveryRequest {
+    fn default() -> Self {
+        Self {
+            region: "us-east-1".to_string(),
+            account_alias: None,
+            requested_services: Vec::new(),
+            max_resources: MAX_DISCOVERED_RESOURCES,
+        }
+    }
+}
+
+/// Normalized read-only cloud resource emitted by an AWS or MiniStack adapter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiscoveredResource {
+    pub resource_id: String,
+    pub arn: Option<String>,
+    /// Logical kind: `vpc | subnet | ec2 | alb | rds | lambda | s3 | dynamodb | sqs | sns | ecs | fargate | cloudfront | unknown`
+    pub resource_kind: String,
+    /// Optional catalog `entry_id` when known.
+    pub catalog_entry_id: Option<String>,
+    pub name: String,
+    pub region: String,
+    pub vpc_id: Option<String>,
+    pub subnet_id: Option<String>,
+    /// For `subnet` resources: true when route table has an IGW default route.
+    pub is_public_subnet: Option<bool>,
+    #[serde(default)]
+    pub tags: BTreeMap<String, String>,
+    #[serde(default)]
+    pub attributes: BTreeMap<String, Value>,
+}
+
+/// Inferred runtime relationship discovered from target groups, event sources, or routes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredRelation {
+    pub from_resource_id: String,
+    pub to_resource_id: String,
+    pub label: Option<String>,
+    pub protocol: Option<String>,
+}
+
+/// Raw bounded graph returned by a `CloudDiscoveryPort` adapter before canonical mapping.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiscoveredGraph {
+    pub scan_id: String,
+    pub target_kind: CloudTargetKind,
+    pub region: String,
+    pub account_alias: Option<String>,
+    pub scanned_at_epoch_secs: u64,
+    pub resources: Vec<DiscoveredResource>,
+    pub relations: Vec<DiscoveredRelation>,
+    pub partial_failures: Vec<String>,
+    pub truncated_at_limit: bool,
+}
+
+/// Read-only cloud discovery port shared by AWS Live, MiniStack, and Mock adapters.
+pub trait CloudDiscoveryPort: Send + Sync {
+    fn provider_kind(&self) -> CloudTargetKind;
+
+    /// Honest capability matrix keyed by catalog `entry_id` (or short service key).
+    fn capabilities(&self) -> BTreeMap<String, CapabilityMatrix>;
+
+    fn discover<'a>(
+        &'a self,
+        request: DiscoveryRequest,
+        cancel: &'a dyn CancellationCheck,
+    ) -> BoxFuture<'a, Result<DiscoveredGraph, PortError>>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogQueryRequest {
+    pub region: String,
+    pub log_group: String,
+    pub filter_pattern: Option<String>,
+    pub max_events: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogEvent {
+    pub timestamp_ms: u64,
+    pub stream_name: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogQueryResponse {
+    pub target_kind: CloudTargetKind,
+    pub region: String,
+    pub log_group: String,
+    pub events: Vec<LogEvent>,
+    pub truncated: bool,
+    pub redactions_applied: usize,
+}
+
+/// Bounded read-only cloud logs port (`AGENTS.md` §4 & §12).
+pub trait CloudLogsPort: Send + Sync {
+    fn provider_kind(&self) -> CloudTargetKind;
+    fn can_read_logs(&self) -> bool;
+
+    fn query_logs<'a>(
+        &'a self,
+        request: LogQueryRequest,
+        cancel: &'a dyn CancellationCheck,
+    ) -> BoxFuture<'a, Result<LogQueryResponse, PortError>>;
+}

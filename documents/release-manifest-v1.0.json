@@ -1,0 +1,55 @@
+{
+  "release_version": "0.1.0",
+  "target_milestone": "v1.0-foundation-refactored-r0-r10",
+  "schema_version": 1,
+  "spec_revision": "1.2",
+  "sqlite_migration_version": 1,
+  "compatibility_matrix": "documents/compatibility-matrix.md",
+  "evidence_dir": "documents/evidence",
+  "engines": {
+    "layout": "p2a-layout/1",
+    "export": "p2a-export/1",
+    "iac": "p2a-iac/1",
+    "pricing": "p2a-pricing/1",
+    "pricing_snapshot_date": "2026-12-01",
+    "pricing_ttl_days": 30,
+    "simulation": "p2a-simulation/1",
+    "wasm": "p2a-wasm/1",
+    "desktop_ipc": "v1",
+    "http_api": "v1",
+    "sse_schema_version": 1,
+    "mcp_protocol": "2025-03-26",
+    "mcp_tool_schema_version": 1
+  },
+  "verified_artifacts": {
+    "p2a_wasm_release": {
+      "path": "target/wasm32-unknown-unknown/release/p2a_wasm.wasm",
+      "bytes": 2361304,
+      "sha256": "3148febefff8147d50420a039075ad83901e2527b6813aa2f51c3c765b3c35d8"
+    },
+    "rust_tests_passed": 93,
+    "frontend_tests_passed": 2,
+    "architecture_gates": "PASS (6/6)"
+  },
+  "pure_wasm_crates": [
+    "p2a-schema",
+    "p2a-catalog",
+    "p2a-validator",
+    "p2a-layout",
+    "p2a-export",
+    "p2a-iac",
+    "p2a-simulation",
+    "p2a-ports",
+    "p2a-security",
+    "p2a-ai",
+    "p2a-application",
+    "p2a-wasm"
+  ],
+  "entrypoints": [
+    "apps/prompt2aws-cli",
+    "apps/prompt2aws-server",
+    "apps/prompt2aws-mcp",
+    "apps/prompt2aws-desktop",
+    "crates/p2a-wasm"
+  ]
+}

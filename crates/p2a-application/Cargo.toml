@@ -1,0 +1,31 @@
+[package]
+name = "p2a-application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Application use-case orchestration layer (Hexagonal Architecture) for prompt2aws."
+
+[dependencies]
+p2a-schema.workspace = true
+p2a-catalog.workspace = true
+p2a-validator.workspace = true
+p2a-layout.workspace = true
+p2a-export.workspace = true
+p2a-ports.workspace = true
+p2a-security.workspace = true
+p2a-ai.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+
+[features]
+default = []
+png = ["p2a-export/png"]
+
+[lints]
+workspace = true

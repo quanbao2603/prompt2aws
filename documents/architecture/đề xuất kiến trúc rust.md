@@ -1,4 +1,6 @@
-# Đề xuất kiến trúc dự án ArchFlow Rust
+# Đề xuất kiến trúc dự án `prompt2aws` Rust
+
+> **Ghi chú revision:** Tài liệu này là bản đề xuất kiến trúc ban đầu. Tên chính thức của repository là `prompt2aws`; các tên lịch sử còn sót trong phần nháp đã được đánh dấu để không được dùng làm crate, binary, path hoặc schema field mới.
 
 **Trạng thái:** Đề xuất kiến trúc đích
 
@@ -12,7 +14,7 @@
 
 ## 1. Tóm tắt quyết định
 
-Dự án đề xuất có tên tạm thời là **ArchFlow Rust**. Đây là một ứng dụng thiết kế, chỉnh sửa, phân tích và mô phỏng kiến trúc hệ thống bằng AI.
+Dự án đề xuất hiện được chuẩn hóa thành **`prompt2aws` Rust**. Đây là một ứng dụng thiết kế, chỉnh sửa, phân tích và mô phỏng kiến trúc hệ thống bằng AI. Các tên lịch sử trong tài liệu này chỉ là nhãn bản nháp; mã nguồn mới phải dùng tên `prompt2aws`/`p2a-*` theo `.agents/AGENTS.md`.
 
 Kiến trúc được chọn:
 
@@ -59,7 +61,7 @@ Frontend web / Desktop shell / MCP client
 
 ### 2.1 Điểm mạnh nên kế thừa từ OpenArchFlow
 
-| Khả năng | Cách kế thừa trong ArchFlow Rust |
+| Khả năng | Cách kế thừa trong prompt2aws |
 |---|---|
 | React Flow graph với nodes và edges | Chuyển thành projection tùy chọn của canonical model |
 | AI sinh kiến trúc cloud | Đưa vào `GenerateArchitectureUseCase` |
@@ -81,7 +83,7 @@ Bằng chứng tham khảo chính:
 
 ### 2.2 Điểm mạnh nên kế thừa từ next-ai-draw-io
 
-| Khả năng | Cách kế thừa trong ArchFlow Rust |
+| Khả năng | Cách kế thừa trong prompt2aws |
 |---|---|
 | Chat điều khiển diagram | AI trả về structured commands hoặc operations, không sửa XML tùy ý |
 | Draw.io iframe | Frontend bridge giao tiếp qua `postMessage` |
@@ -89,7 +91,7 @@ Bằng chứng tham khảo chính:
 | Version history | Lưu snapshot và operation metadata trong SQLite |
 | Undo/restore | Domain command và version repository |
 | Nhiều AI provider | `AiProviderPort` với adapter cho từng provider |
-| MCP server | `archflow-mcp` gọi các use case đã được bảo vệ |
+| MCP server | `prompt2aws-mcp` gọi các use case đã được bảo vệ |
 | Electron desktop | Dùng Rust server local, frontend web hoặc Tauri shell |
 | URL/file context | Tách thành fetcher có SSRF protection và giới hạn dữ liệu |
 | Screenshot validation | Tạo validation pipeline tùy chọn sau khi render diagram |
@@ -119,7 +121,7 @@ Bằng chứng tham khảo chính:
 
 ### 3.1 Mục tiêu
 
-ArchFlow Rust cần hỗ trợ các nhóm chức năng sau:
+prompt2aws cần hỗ trợ các nhóm chức năng sau:
 
 - Tạo architecture document từ prompt tự nhiên.
 - Chỉnh sửa diagram trực tiếp trong Draw.io.
@@ -278,19 +280,19 @@ Command có thể:
 flowchart TB
     user[Người dùng]
     agent[AI Agent qua MCP]
-    archflow[ArchFlow Rust]
+    prompt2aws[prompt2aws]
     ai[AI Provider hoặc Local Model]
     aws[AWS Account]
     ministack[MiniStack Local Emulator]
     drive[Cloud Sync tùy chọn]
     docker[Docker/Local Runtime]
 
-    user -->|Thiết kế, chat, approve| archflow
-    agent -->|Tool calls có kiểm soát| archflow
-    archflow -->|Sinh/chỉnh sửa bằng AI| ai
-    archflow -->|Discover/deploy/pricing/logs| aws
-    archflow -->|Emulate resources| ministack
-    archflow -->|Backup/sync tùy chọn| drive
+    user -->|Thiết kế, chat, approve| prompt2aws
+    agent -->|Tool calls có kiểm soát| prompt2aws
+    prompt2aws -->|Sinh/chỉnh sửa bằng AI| ai
+    prompt2aws -->|Discover/deploy/pricing/logs| aws
+    prompt2aws -->|Emulate resources| ministack
+    prompt2aws -->|Backup/sync tùy chọn| drive
     ministack --> docker
 ```
 
@@ -299,7 +301,7 @@ Các mối quan hệ trên là **target-state proposal**, không phải runtime 
 ### 5.2 Containers logic trong một modular monolith
 
 ```text
-ArchFlow Rust process
+prompt2aws process
 ├── HTTP/WebSocket API
 ├── MCP integration endpoint hoặc MCP companion client
 ├── Application use cases
@@ -477,17 +479,18 @@ Canonical model phải:
 
 ```text
 ArchitectureDocument
-├── metadata
+├── meta
 ├── pages[]
-│   ├── nodes[]
-│   ├── edges[]
-│   ├── groups[]
-│   └── raw_canvas_projection
-├── cloud_bindings[]
-├── simulation_profiles[]
-├── iac_mappings[]
-├── versions[]
-└── schema_version
+│   ├── topology
+│   │   ├── containers[]
+│   │   ├── nodes[]
+│   │   ├── edges[]
+│   │   └── annotations[]
+│   ├── layout_overrides
+│   └── projections.drawio (opaque/fidelity data)
+├── profiles (iac/pricing/simulation/ministack input only)
+├── extensions (namespaced)
+└── schema_version/spec_revision
 ```
 
 ### 7.3 Rust domain model minh họa
@@ -505,21 +508,22 @@ pub struct ArchitectureDocument {
 pub struct ArchitecturePage {
     pub id: PageId,
     pub name: String,
-    pub nodes: Vec<ArchitectureNode>,
-    pub edges: Vec<ArchitectureEdge>,
-    pub canvas_projection: CanvasProjection,
+    pub topology: Topology,
+    pub layout_overrides: LayoutOverrides,
+    pub projections: PageProjections,
 }
 
 pub struct ArchitectureNode {
     pub id: NodeId,
     pub kind: NodeKind,
     pub label: String,
-    pub position: Position,
-    pub style: NodeStyle,
     pub properties: PropertyBag,
     pub provider_binding: Option<ProviderResourceRef>,
     pub opaque_extensions: Vec<OpaqueExtension>,
 }
+
+// Position, size, waypoint and visual state belong only to LayoutOverrides.
+// Raw Draw.io data belongs to PageProjections; neither is canonical topology.
 
 pub struct ArchitectureEdge {
     pub id: EdgeId,
@@ -796,10 +800,12 @@ pub trait PolicyPort: Send + Sync {
 
 ## 10. Cấu trúc repository Rust đề xuất
 
+> **Chuẩn hóa tên:** Cây thư mục dưới đây là target cũ của bản nháp. Khi triển khai repository thật, dùng tên chính thức `prompt2aws-*` và `p2a-*` theo `.agents/AGENTS.md`; không tạo `prompt2aws-*`.
+
 Khuyến nghị dùng Cargo workspace. Đây vẫn là một modular monolith về mặt nghiệp vụ; việc tách crate giúp compiler hỗ trợ ranh giới module.
 
 ```text
-archflow/
+prompt2aws/
 ├── Cargo.toml
 ├── Cargo.lock
 ├── README.md
@@ -810,11 +816,11 @@ archflow/
 │   ├── api/
 │   └── threat-model.md
 ├── apps/
-│   ├── archflow-server/
+│   ├── prompt2aws-server/
 │   │   └── src/main.rs
-│   ├── archflow-mcp/
+│   ├── prompt2aws-mcp/
 │   │   └── src/main.rs
-│   └── archflow-cli/
+│   └── prompt2aws-cli/
 │       └── src/main.rs
 ├── crates/
 │   ├── domain/
@@ -904,7 +910,7 @@ archflow/
 Các crate trên không nhất thiết chạy thành các service riêng. Có thể build thành:
 
 ```text
-archflow-server
+prompt2aws-server
     ├── domain crate
     ├── application crate
     ├── ports crate
@@ -912,7 +918,7 @@ archflow-server
     └── infrastructure crate
 ```
 
-Chỉ có `archflow-mcp` là binary companion riêng vì MCP client thường khởi chạy process qua stdio. Hai binary dùng chung domain/application/ports.
+Chỉ có `prompt2aws-mcp` là binary companion riêng vì MCP client thường khởi chạy process qua stdio. Hai binary dùng chung domain/application/ports.
 
 ---
 
@@ -1099,7 +1105,7 @@ Khuyến nghị:
 Ví dụ layout:
 
 ```text
-~/.archflow/
+~/.prompt2aws/
 ├── config.toml
 ├── projects/
 │   └── {project-id}/
@@ -1122,7 +1128,7 @@ documents
 pages
 nodes
 edges
-canvas_projections
+projection_artifacts
 cloud_bindings
 simulation_profiles
 simulation_runs
@@ -1487,11 +1493,11 @@ terraform/
 ├── outputs.tf
 ├── versions.tf
 ├── README.md
-├── archflow-plan.json
+├── prompt2aws-plan.json
 └── warnings.json
 ```
 
-`archflow-plan.json` ghi rõ resource nào được sinh từ node nào để trace ngược.
+`prompt2aws-plan.json` ghi rõ resource nào được sinh từ node nào để trace ngược.
 
 ---
 
@@ -1504,17 +1510,17 @@ Claude/Cursor/Codex/VS Code
           |
           | stdio
           v
-     archflow-mcp
+     prompt2aws-mcp
           |
           | local HTTP/WebSocket + token
           v
-   archflow-server
+   prompt2aws-server
           |
           v
    Application use cases
 ```
 
-`archflow-mcp` không được tự ghi SQLite hoặc gọi AWS trực tiếp. Nó phải gọi application API hoặc dùng application service được chia sẻ.
+`prompt2aws-mcp` không được tự ghi SQLite hoặc gọi AWS trực tiếp. Nó phải gọi application API hoặc dùng application service được chia sẻ.
 
 ### 19.2 Tool tối thiểu
 
@@ -1636,7 +1642,7 @@ POST   /api/v1/cloud/deploy/apply
 ```text
 Browser
     ↓ http://127.0.0.1:8080
-Rust archflow-server
+Rust prompt2aws-server
     ├── static frontend
     ├── REST API
     ├── SSE/WebSocket
@@ -1651,7 +1657,7 @@ Port nên cấu hình được. Không nên hard-code 8080 trong domain hoặc f
 Docker Compose tùy chọn:
 
 ```text
-archflow-server
+prompt2aws-server
 ministack
 ollama (optional)
 ```
@@ -1821,7 +1827,7 @@ React UI <-> Draw.io iframe <-> Rust API <-> SQLite
 
 ### Phase 5 — MCP và desktop
 
-- `archflow-mcp` stdio.
+- `prompt2aws-mcp` stdio.
 - Local session/token.
 - Agent preview/commit.
 - Tauri hoặc desktop shell.

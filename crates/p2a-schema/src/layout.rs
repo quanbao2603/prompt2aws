@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
+
+use crate::model::FlowDirection;
 use serde::{Deserialize, Serialize};
 
 /// Manual geometry, layers, and visual overrides persisted separately from `topology`.
@@ -80,6 +82,10 @@ pub struct ContainerLayoutOverride {
 
     #[serde(default)]
     pub collapsed: bool,
+
+    /// Optional local flow direction. Parsed in schema 1.2; layout 2B may defer using it until 2F.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<FlowDirection>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer_id: Option<String>,

@@ -1,0 +1,200 @@
+{
+  "generated_by": "P2A_BLESS=1 cargo test -p p2a-layout --test golden_layout",
+  "source_fixture": "fixtures/schema/shorthand-single-page.p2a.yaml",
+  "schema_version": 1,
+  "spec_revision": "1.2",
+  "layout_version": 1,
+  "topology_fingerprint": "sha256:1112b0824fcceb88e087388391cceeaf77fbc2fc2fe4540ea024269d40137c6f",
+  "full_fingerprint": "sha256:f1b41a0459227a4c4daf30542e01ec478bfd7cb3937f7314b38bdd4167e7ac17",
+  "options_hash": "sha256:1ef179e86c1f1bf3baa568f7eb7cec36239df12ab93f74d21feb58745e490234",
+  "result": {
+    "page_id": "page_main",
+    "layout_version": 1,
+    "options_hash": "sha256:1ef179e86c1f1bf3baa568f7eb7cec36239df12ab93f74d21feb58745e490234",
+    "topology_fingerprint": "sha256:1112b0824fcceb88e087388391cceeaf77fbc2fc2fe4540ea024269d40137c6f",
+    "full_fingerprint": "sha256:f1b41a0459227a4c4daf30542e01ec478bfd7cb3937f7314b38bdd4167e7ac17",
+    "bounds": {
+      "x": 24,
+      "y": 24,
+      "w": 336,
+      "h": 184
+    },
+    "containers": {
+      "aws_cloud": {
+        "id": "aws_cloud",
+        "parent": null,
+        "depth": 0,
+        "outer_rect": {
+          "x": 24,
+          "y": 24,
+          "w": 336,
+          "h": 184
+        },
+        "header_rect": {
+          "x": 24,
+          "y": 24,
+          "w": 336,
+          "h": 32
+        },
+        "icon_rect": {
+          "x": 32,
+          "y": 28,
+          "w": 24,
+          "h": 24
+        },
+        "title_rect": {
+          "x": 64,
+          "y": 28,
+          "w": 63,
+          "h": 24
+        },
+        "content_rect": {
+          "x": 48,
+          "y": 80,
+          "w": 288,
+          "h": 104
+        },
+        "collapsed": false,
+        "pinned": false,
+        "ports": []
+      }
+    },
+    "nodes": {
+      "apigw": {
+        "id": "apigw",
+        "parent": "aws_cloud",
+        "body_rect": {
+          "x": 80,
+          "y": 88,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 48,
+          "y": 160,
+          "w": 128,
+          "h": 16
+        },
+        "label_lines": [
+          "Amazon API Gateway"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e_api_fn",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 144,
+              "y": 120
+            }
+          }
+        ]
+      },
+      "fn_orders": {
+        "id": "fn_orders",
+        "parent": "aws_cloud",
+        "body_rect": {
+          "x": 264,
+          "y": 80,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 256,
+          "y": 152,
+          "w": 80,
+          "h": 32
+        },
+        "label_lines": [
+          "AWS Lambda"
+        ],
+        "subtitle_lines": [
+          "OrdersHandler"
+        ],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e_api_fn",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 264,
+              "y": 112
+            }
+          }
+        ]
+      }
+    },
+    "edges": {
+      "e_api_fn": {
+        "id": "e_api_fn",
+        "from": "apigw",
+        "to": "fn_orders",
+        "effective_from": "apigw",
+        "effective_to": "fn_orders",
+        "points": [
+          {
+            "x": 144,
+            "y": 120
+          },
+          {
+            "x": 256,
+            "y": 120
+          },
+          {
+            "x": 256,
+            "y": 112
+          },
+          {
+            "x": 264,
+            "y": 112
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      }
+    },
+    "annotations": {},
+    "hidden_ids": [],
+    "diagnostics": [],
+    "stats": {
+      "crossing_sweeps_run": 1,
+      "pin_push_iterations": 0,
+      "router_grid_step": 8,
+      "router_cells_expanded": 114,
+      "fallback_route_count": 0,
+      "nudged_segments": 0
+    },
+    "quality": {
+      "hard": {
+        "node_overlaps": 0,
+        "containment_violations": 0,
+        "sibling_container_overlaps": 0,
+        "edge_node_intersections": 0,
+        "non_orthogonal_segments": 0,
+        "collinear_edge_overlaps": 0,
+        "non_finite_or_overflow": 0
+      },
+      "soft": {
+        "edge_crossings": 0,
+        "total_bends": 2,
+        "total_edge_length": 128,
+        "bounds_area": 61824,
+        "aspect_ratio_permille": 1826,
+        "label_overlaps": 0,
+        "fallback_routes": 0,
+        "unresolved_overlaps": 0
+      }
+    }
+  }
+}

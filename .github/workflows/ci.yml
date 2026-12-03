@@ -1,0 +1,65 @@
+name: prompt2aws CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust-workspace:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - name: Hexagonal dependency direction & static hygiene gate
+        shell: pwsh
+        run: ./scripts/check-architecture-gates.ps1
+      - name: Format check
+        run: cargo fmt --check
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Workspace tests
+        run: cargo test --workspace --all-features
+      - name: WASM pure-core bar (feature-scoped)
+        run: |
+          cargo check -p p2a-schema -p p2a-catalog -p p2a-validator -p p2a-layout -p p2a-application --target wasm32-unknown-unknown
+          cargo check -p p2a-export --no-default-features --target wasm32-unknown-unknown
+          cargo check -p p2a-iac -p p2a-simulation -p p2a-ports -p p2a-security -p p2a-ai -p p2a-wasm --target wasm32-unknown-unknown
+      - name: Build release p2a-wasm binary
+        run: cargo build -p p2a-wasm --target wasm32-unknown-unknown --release
+
+  security-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  frontend-web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci || npm install --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  desktop-windows-msvc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+      - run: cargo test -p prompt2aws-desktop --all-features

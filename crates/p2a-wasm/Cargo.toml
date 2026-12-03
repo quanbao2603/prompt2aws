@@ -1,0 +1,31 @@
+[package]
+name = "p2a-wasm"
+description = "Zero-backend WebAssembly bindings over pure prompt2aws Rust core (validate, layout, export, IaC, pricing, simulation)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+p2a-schema.workspace = true
+p2a-catalog.workspace = true
+p2a-validator.workspace = true
+p2a-layout.workspace = true
+p2a-export.workspace = true
+p2a-iac.workspace = true
+p2a-simulation.workspace = true
+p2a-ports.workspace = true
+p2a-application.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true

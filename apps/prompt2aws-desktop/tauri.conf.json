@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "prompt2aws",
+  "version": "0.1.0",
+  "identifier": "dev.prompt2aws.desktop",
+  "build": {
+    "frontendDist": "../../frontend/web/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "prompt2aws — Local-First AWS Architecture Studio",
+        "width": 1440,
+        "height": 900,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'"
+    }
+  }
+}

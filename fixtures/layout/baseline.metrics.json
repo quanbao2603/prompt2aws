@@ -1,0 +1,72 @@
+{
+  "generated_by": "P2A_BLESS=1 cargo test -p p2a-layout --test golden_layout",
+  "schema_version": 1,
+  "spec_revision": "1.2",
+  "layout_version": 1,
+  "engine_version": 1,
+  "fixtures": {
+    "aws-workload-discovery": {
+      "hard": {
+        "node_overlaps": 0,
+        "containment_violations": 0,
+        "sibling_container_overlaps": 0,
+        "edge_node_intersections": 0,
+        "non_orthogonal_segments": 0,
+        "collinear_edge_overlaps": 0,
+        "non_finite_or_overflow": 0
+      },
+      "soft": {
+        "edge_crossings": 18,
+        "total_bends": 66,
+        "total_edge_length": 12644,
+        "bounds_area": 3035392,
+        "aspect_ratio_permille": 1701,
+        "label_overlaps": 0,
+        "fallback_routes": 0,
+        "unresolved_overlaps": 0
+      }
+    },
+    "logical-architecture": {
+      "hard": {
+        "node_overlaps": 0,
+        "containment_violations": 0,
+        "sibling_container_overlaps": 0,
+        "edge_node_intersections": 0,
+        "non_orthogonal_segments": 0,
+        "collinear_edge_overlaps": 0,
+        "non_finite_or_overflow": 0
+      },
+      "soft": {
+        "edge_crossings": 2,
+        "total_bends": 10,
+        "total_edge_length": 888,
+        "bounds_area": 185920,
+        "aspect_ratio_permille": 2371,
+        "label_overlaps": 0,
+        "fallback_routes": 0,
+        "unresolved_overlaps": 0
+      }
+    },
+    "shorthand-single-page": {
+      "hard": {
+        "node_overlaps": 0,
+        "containment_violations": 0,
+        "sibling_container_overlaps": 0,
+        "edge_node_intersections": 0,
+        "non_orthogonal_segments": 0,
+        "collinear_edge_overlaps": 0,
+        "non_finite_or_overflow": 0
+      },
+      "soft": {
+        "edge_crossings": 0,
+        "total_bends": 2,
+        "total_edge_length": 128,
+        "bounds_area": 61824,
+        "aspect_ratio_permille": 1826,
+        "label_overlaps": 0,
+        "fallback_routes": 0,
+        "unresolved_overlaps": 0
+      }
+    }
+  }
+}

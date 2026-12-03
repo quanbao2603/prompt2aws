@@ -3,7 +3,7 @@
 - **Trạng thái:** Đã rà soát theo ba repo tham khảo; chờ duyệt trước khi viết mã nguồn.
 - **Phạm vi:** Triển khai `crates/p2a-catalog` (kho icon AWS tự đồng bộ 2 tầng + `rules.curated.yaml`), `crates/p2a-validator` (kiểm duyệt phạm vi AWS `Global / Regional / VPC / AZ / Subnet` và best practices), và tích hợp vào `apps/prompt2aws-cli`.
 - **Nền tảng phụ thuộc:** Xây dựng trực tiếp trên Bước 0 đã hoàn thành (`crates/p2a-schema`, các Golden Fixtures, `apps/prompt2aws-cli`). Cần bổ sung `p2a-catalog` và `p2a-validator` vào Cargo workspace trước khi triển khai logic.
-- **Tài liệu chuẩn bắt buộc tuân thủ:** `.agents/AGENTS.md`, `documents/schema/schema-dsl-spec.md` (revision 1.1), `documents/kiến trúc tổng thể.md`.
+- **Tài liệu chuẩn bắt buộc tuân thủ:** `.agents/AGENTS.md`, `documents/schema/schema-dsl-spec.md` (revision 1.2), `documents/kiến trúc tổng thể.md`.
 
 ## 0. Kết quả rà soát trước triển khai
 

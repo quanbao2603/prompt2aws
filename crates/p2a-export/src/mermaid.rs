@@ -1,0 +1,230 @@
+//! Best-effort Mermaid flowchart projection (read-only, never a lossless round-trip).
+//!
+//! Emits `flowchart <dir>` with nested `subgraph` blocks for containers, node shapes
+//! keyed by `NodeKind`, and semantic edges. Unsupported constructs are reported as
+//! warnings rather than silently dropped.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use p2a_layout::LayoutResult;
+use p2a_schema::projection::ExportFidelity;
+use p2a_schema::{ArchitectureDocument, FlowDirection, Node, NodeKind};
+
+use crate::error::ExportError;
+use crate::report::{verify_layout_matches_document, AssetProvenance, ExportOutput, ExportWarning};
+use crate::EXPORTER_VERSION;
+
+/// Options for Mermaid projection.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MermaidExportOptions {
+    /// Override the page flow direction (defaults to the page's declared direction).
+    pub direction: Option<FlowDirection>,
+}
+
+/// Computes container nesting depth from the parent chain.
+fn container_depth(containers: &[p2a_schema::Container], parent: Option<&str>) -> usize {
+    let mut depth = 0usize;
+    let mut cursor = parent;
+    while let Some(pid) = cursor {
+        depth += 1;
+        if depth > 64 {
+            break;
+        }
+        cursor = containers
+            .iter()
+            .find(|c| c.id == pid)
+            .and_then(|c| c.parent.as_deref());
+    }
+    depth
+}
+
+/// Sanitizes an ID for Mermaid (alphanumerics and underscore only).
+fn mermaid_id(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        out.push('n');
+    }
+    if out.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        out.insert(0, 'n');
+    }
+    out
+}
+
+/// Escapes Mermaid label text (quotes and pipes are structural).
+fn mermaid_label(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("#quot;"),
+            '<' => out.push_str("#lt;"),
+            '>' => out.push_str("#gt;"),
+            '|' => out.push_str("#124;"),
+            '\n' | '\r' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Returns the Mermaid shape open/close delimiters for a node kind.
+fn mermaid_shape(node: &Node) -> (&'static str, &'static str) {
+    match node.kind {
+        NodeKind::Database => ("[(", ")]"),
+        NodeKind::Queue => ("[[", "]]"),
+        NodeKind::Actor | NodeKind::TrafficSource => ("((", "))"),
+        NodeKind::ExternalSystem | NodeKind::System => ("{{", "}}"),
+        NodeKind::Custom(_) | NodeKind::Resource | NodeKind::Service => ("[", "]"),
+    }
+}
+
+/// Renders a page as a Mermaid `flowchart` document.
+///
+/// Mermaid cannot express opaque Draw.io cells, per-edge waypoints, or annotation
+/// geometry, so this projection is always best-effort and reported as `Lossy`.
+pub fn export_mermaid(
+    doc: &ArchitectureDocument,
+    layout: &LayoutResult,
+    options: &MermaidExportOptions,
+) -> Result<ExportOutput, ExportError> {
+    let page = doc
+        .pages
+        .iter()
+        .find(|p| p.id == layout.page_id)
+        .ok_or_else(|| ExportError::InvalidInput {
+            reason: format!("page '{}' not found in document", layout.page_id),
+        })?;
+
+    verify_layout_matches_document(doc, layout)?;
+
+    let direction = options.direction.unwrap_or(page.direction);
+    let dir_token = match direction {
+        FlowDirection::Lr => "LR",
+        FlowDirection::Tb => "TB",
+        FlowDirection::Rl => "RL",
+        FlowDirection::Bt => "BT",
+    };
+
+    let mut warnings: Vec<ExportWarning> = Vec::new();
+    let mut out = String::new();
+    let _ = writeln!(out, "%% prompt2aws {EXPORTER_VERSION}");
+    let _ = writeln!(out, "%% page: {}", page.id);
+    let _ = writeln!(out, "flowchart {dir_token}");
+
+    let container_by_id: BTreeMap<&str, &p2a_schema::Container> = page
+        .topology
+        .containers
+        .iter()
+        .map(|c| (c.id.as_str(), c))
+        .collect();
+
+    // Emit subgraphs outermost-first with depth-based closing.
+    let mut ordered: Vec<&p2a_schema::Container> = page.topology.containers.iter().collect();
+    ordered.sort_by_key(|c| {
+        let depth = container_depth(&page.topology.containers, c.parent.as_deref());
+        (depth, c.id.clone())
+    });
+
+    let mut open_stack: Vec<&str> = Vec::new();
+    for c in ordered {
+        let depth = container_depth(&page.topology.containers, c.parent.as_deref());
+        while open_stack.len() > depth {
+            open_stack.pop();
+            let _ = writeln!(out, "    end");
+        }
+        let indent = "    ".repeat(depth);
+        let _ = writeln!(
+            out,
+            "{indent}subgraph {id}[\"{label}\"]",
+            id = mermaid_id(&c.id),
+            label = mermaid_label(&c.label)
+        );
+        open_stack.push(c.id.as_str());
+    }
+    while open_stack.pop().is_some() {
+        let _ = writeln!(out, "    end");
+    }
+
+    // Nodes, indented inside their parent subgraph.
+    let mut nodes: Vec<&Node> = page.topology.nodes.iter().collect();
+    nodes.sort_by(|a, b| a.id.cmp(&b.id));
+    for node in nodes {
+        let depth = node
+            .parent
+            .as_deref()
+            .and_then(|p| container_by_id.get(p))
+            .map(|c| container_depth(&page.topology.containers, c.parent.as_deref()) + 1)
+            .unwrap_or(0);
+        let indent = "    ".repeat(depth);
+        let (open, close) = mermaid_shape(node);
+        let _ = writeln!(
+            out,
+            "{indent}{id}{open}\"{label}\"{close}",
+            id = mermaid_id(&node.id),
+            label = mermaid_label(&node.label)
+        );
+    }
+
+    for e in &page.topology.edges {
+        let arrow = match e.direction {
+            p2a_schema::EdgeDirection::OneWay => "-->",
+            p2a_schema::EdgeDirection::Bidirectional => "<-->",
+            p2a_schema::EdgeDirection::None => "---",
+        };
+        let label = e
+            .label
+            .as_deref()
+            .map(|l| format!("|{}|", mermaid_label(l)))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "    {from} {arrow}{label} {to}",
+            from = mermaid_id(&e.from),
+            to = mermaid_id(&e.to)
+        );
+    }
+
+    for a in &page.topology.annotations {
+        warnings.push(ExportWarning::warning(
+            "MERMAID_ANNOTATION_DROPPED",
+            Some(a.id.clone()),
+            "Mermaid cannot express annotation geometry; note text is omitted".to_string(),
+        ));
+    }
+
+    warnings.push(ExportWarning::warning(
+        "MERMAID_LOSSY_PROJECTION",
+        None,
+        "Mermaid is a best-effort read-only projection; geometry and opacity are not preserved"
+            .to_string(),
+    ));
+
+    Ok(ExportOutput {
+        format: "mermaid".to_string(),
+        mime_type: "text/vnd.mermaid".to_string(),
+        bytes: out.into_bytes(),
+        fidelity: ExportFidelity::Lossy,
+        provenance: AssetProvenance {
+            exporter_version: EXPORTER_VERSION.to_string(),
+            document_id: doc.meta.id.clone(),
+            document_revision: doc.document_revision,
+            page_id: layout.page_id.clone(),
+            topology_fingerprint: layout.topology_fingerprint.clone(),
+            full_fingerprint: layout.full_fingerprint.clone(),
+            layout_version: layout.layout_version,
+            options_hash: layout.options_hash.clone(),
+            catalog_content_hash: None,
+            asset_mode: "mermaid-projection".to_string(),
+            icons_embedded: 0,
+            icons_fallback: 0,
+        },
+        warnings,
+    })
+}

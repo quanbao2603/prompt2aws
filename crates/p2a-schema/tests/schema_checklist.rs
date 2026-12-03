@@ -5,7 +5,8 @@ use p2a_schema::catalog::{CuratedRulesDocument, GeneratedCatalog};
 use p2a_schema::json_schema::{
     document_json_schema, schema_to_pretty_json, topology_patch_json_schema,
 };
-use p2a_schema::layout::{Point2D, PortAnchor, PortSide};
+use p2a_schema::layout::{ContainerLayoutOverride, Point2D, PortAnchor, PortSide};
+use p2a_schema::model::FlowDirection;
 use p2a_schema::patch::{
     apply_layout_patch, apply_topology_patch, ConflictKind, LayoutOperation, LayoutPatch,
     NodeChanges, PatchActor, PatchApplyOutcome, PatchSource, Size2D, TopologyOperation,
@@ -353,6 +354,74 @@ fn topology_patch_preserves_layout_overrides_and_layout_patch_does_not_mutate_to
         } if conflict.kind == ConflictKind::RequiresApproval && !conflict.affected_ids.is_empty()
     ));
 
+    Ok(())
+}
+
+#[test]
+fn container_direction_is_layout_only_and_round_trips_as_revision_1_2() -> TestResult {
+    let mut doc = parse_yaml(
+        r#"
+ schema_version: 1
+ spec_revision: "1.1"
+ meta:
+   id: "direction_test"
+   title: "Direction"
+ pages:
+   - id: "page_main"
+     name: "Main"
+     direction: "LR"
+     topology:
+       containers:
+         - { id: "group", kind: "component_group", label: "Group" }
+       nodes: []
+       edges: []
+     layout_overrides:
+       containers:
+         group:
+           pinned: false
+ "#,
+    )?;
+
+    let topology_before = fingerprint_topology(&doc)?;
+    doc.pages[0].layout_overrides.containers.insert(
+        "group".to_string(),
+        ContainerLayoutOverride {
+            direction: Some(FlowDirection::Tb),
+            ..ContainerLayoutOverride::default()
+        },
+    );
+    assert_eq!(fingerprint_topology(&doc)?, topology_before);
+    assert_ne!(
+        fingerprint_layout(&doc)?,
+        fingerprint_layout(&parse_yaml(
+            r#"
+ schema_version: 1
+ meta: { id: "direction_test", title: "Direction" }
+ pages:
+   - id: "page_main"
+     name: "Main"
+     topology:
+       containers: [{ id: "group", kind: "component_group", label: "Group" }]
+ "#,
+        )?)?
+    );
+
+    let rendered = to_canonical_yaml(&doc)?;
+    let reparsed = parse_yaml(&rendered)?;
+    assert_eq!(reparsed.spec_revision, "1.1");
+    assert_eq!(
+        reparsed.pages[0]
+            .layout_overrides
+            .containers
+            .get("group")
+            .and_then(|ov| ov.direction),
+        Some(FlowDirection::Tb)
+    );
+    assert!(rendered.contains("direction: TB"));
+    assert_eq!(fingerprint_full(&reparsed)?, fingerprint_full(&doc)?);
+    let schema_json = schema_to_pretty_json(&document_json_schema())?;
+    assert!(schema_json.contains("\"ContainerLayoutOverride\""));
+    assert!(schema_json.contains("\"direction\""));
     Ok(())
 }
 

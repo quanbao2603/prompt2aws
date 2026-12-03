@@ -1,0 +1,216 @@
+//! Google Gemini `generateContent` structured JSON adapter (`AGENTS.md` §4 & §7.3).
+//!
+//! Passes the API key strictly via `x-goog-api-key` header (never in URL query params).
+
+use std::sync::Arc;
+
+use p2a_ports::{
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
+    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, PortError, PortErrorCategory,
+    SecretKey, SecretStore, TokenUsage,
+};
+use p2a_security::OutboundNetPolicy;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
+use serde_json::Value;
+
+use crate::ai::common::{build_http_client, post_json_bounded, AiHttpConfig};
+
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
+
+pub struct GeminiAdapter {
+    base_url: String,
+    default_model: String,
+    secret_store: Arc<dyn SecretStore>,
+    policy: OutboundNetPolicy,
+    http_cfg: AiHttpConfig,
+    client: reqwest::Client,
+}
+
+impl std::fmt::Debug for GeminiAdapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeminiAdapter")
+            .field("base_url", &self.base_url)
+            .field("default_model", &self.default_model)
+            .finish()
+    }
+}
+
+impl GeminiAdapter {
+    pub fn new(
+        secret_store: Arc<dyn SecretStore>,
+        default_model: Option<String>,
+        http_cfg: AiHttpConfig,
+    ) -> Result<Self, PortError> {
+        let client = build_http_client(&http_cfg)?;
+        Ok(Self {
+            base_url: "https://generativelanguage.googleapis.com/v1beta/models".to_string(),
+            default_model: default_model.unwrap_or_else(|| DEFAULT_GEMINI_MODEL.to_string()),
+            secret_store,
+            policy: OutboundNetPolicy::cloud_ai_default(),
+            http_cfg,
+            client,
+        })
+    }
+
+    pub fn with_base_url_and_policy(
+        mut self,
+        base_url: impl Into<String>,
+        policy: OutboundNetPolicy,
+    ) -> Self {
+        self.base_url = base_url.into();
+        self.policy = policy;
+        self
+    }
+}
+
+/// Pure wire request builder (unit-testable offline).
+pub fn build_gemini_request_body(request: &AiCompletionRequest) -> Value {
+    let mut gen_cfg = serde_json::json!({
+        "temperature": f64::from(request.temperature_tenths) / 10.0,
+        "maxOutputTokens": request.max_output_tokens
+    });
+    if request.expect_json {
+        gen_cfg["responseMimeType"] = Value::String("application/json".to_string());
+    }
+    serde_json::json!({
+        "systemInstruction": {
+            "parts": [{ "text": request.system_prompt }]
+        },
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{ "text": request.user_prompt }]
+            }
+        ],
+        "generationConfig": gen_cfg
+    })
+}
+
+/// Pure wire response parser (unit-testable offline).
+pub fn parse_gemini_response_body(
+    raw_json: &str,
+    request_id: &str,
+    model_id: &str,
+) -> Result<AiCompletionResponse, PortError> {
+    let val: Value = serde_json::from_str(raw_json).map_err(|err| {
+        PortError::new(
+            port_error_codes::INVALID_RESPONSE,
+            PortErrorCategory::InvalidResponse,
+            format!("Gemini returned malformed JSON: {err}"),
+            false,
+        )
+    })?;
+    let content = val
+        .get("candidates")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|cand| cand.get("content"))
+        .and_then(|c| c.get("parts"))
+        .and_then(|p| p.as_array())
+        .and_then(|parts| parts.first())
+        .and_then(|part| part.get("text"))
+        .and_then(|s| s.as_str())
+        .ok_or_else(|| {
+            PortError::new(
+                port_error_codes::INVALID_RESPONSE,
+                PortErrorCategory::InvalidResponse,
+                "Gemini response missing candidates[0].content.parts[0].text",
+                false,
+            )
+        })?
+        .to_string();
+
+    let usage_meta = val.get("usageMetadata");
+    let usage = TokenUsage {
+        input_tokens: usage_meta
+            .and_then(|u| u.get("promptTokenCount"))
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok()),
+        output_tokens: usage_meta
+            .and_then(|u| u.get("candidatesTokenCount"))
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok()),
+        total_tokens: usage_meta
+            .and_then(|u| u.get("totalTokenCount"))
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok()),
+    };
+
+    Ok(AiCompletionResponse {
+        provider_id: "gemini".to_string(),
+        model_id: model_id.to_string(),
+        request_id: request_id.to_string(),
+        content,
+        usage,
+    })
+}
+
+impl AiProviderPort for GeminiAdapter {
+    fn provider_id(&self) -> &str {
+        "gemini"
+    }
+
+    fn capabilities(&self) -> AiProviderCapabilities {
+        AiProviderCapabilities {
+            provider_id: "gemini".to_string(),
+            model_id: self.default_model.clone(),
+            supports_structured_json: true,
+            supports_vision: true,
+            supports_tool_calls: true,
+            max_context_bytes: 256 * 1024,
+            max_output_tokens: 8192,
+            network_state: NetworkState::OnlineRequired,
+            data_residency: "google-cloud".to_string(),
+        }
+    }
+
+    fn complete_structured<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        Box::pin(async move {
+            let api_key = self
+                .secret_store
+                .get_secret(&SecretKey::gemini_api_key())?
+                .ok_or_else(|| {
+                    PortError::not_configured(
+                        "Gemini API key missing; configure P2A_GEMINI_API_KEY or OS keyring",
+                    )
+                })?;
+
+            let model = request.model.as_deref().unwrap_or(&self.default_model);
+            let url = format!(
+                "{}/{model}:generateContent",
+                self.base_url.trim_end_matches('/')
+            );
+
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            let key_val = HeaderValue::from_str(api_key.expose_secret()).map_err(|_| {
+                PortError::new(
+                    port_error_codes::AUTH_FAILED,
+                    PortErrorCategory::Auth,
+                    "Gemini API key contains invalid header characters",
+                    false,
+                )
+            })?;
+            headers.insert(HeaderName::from_static("x-goog-api-key"), key_val);
+
+            let body = build_gemini_request_body(&request);
+            let raw = post_json_bounded(
+                "gemini",
+                &self.client,
+                &self.policy,
+                &self.http_cfg,
+                &url,
+                headers,
+                &body,
+                cancel,
+            )
+            .await?;
+
+            parse_gemini_response_body(&raw, &request.request_id, model)
+        })
+    }
+}

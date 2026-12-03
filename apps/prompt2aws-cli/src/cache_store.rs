@@ -26,6 +26,45 @@ impl CatalogOrigin {
             Self::EmbeddedSnapshot => "embedded metadata snapshot".to_string(),
         }
     }
+
+    pub fn root_dir(&self) -> Option<&Path> {
+        match self {
+            Self::ExplicitDir(p) | Self::LocalCache(p) => Some(p.as_path()),
+            Self::EmbeddedSnapshot => None,
+        }
+    }
+}
+
+/// Path-safe filesystem implementation of `IconAssetProvider` confined to a catalog directory.
+#[derive(Debug, Clone)]
+pub struct FilesystemIconAssetProvider {
+    root: Option<PathBuf>,
+}
+
+impl FilesystemIconAssetProvider {
+    pub fn from_origin(origin: &CatalogOrigin) -> Self {
+        Self {
+            root: origin.root_dir().map(Path::to_path_buf),
+        }
+    }
+}
+
+impl p2a_export::IconAssetProvider for FilesystemIconAssetProvider {
+    fn load_svg_bytes(&self, relative_asset_path: &str) -> Option<Vec<u8>> {
+        let root = self.root.as_ref()?;
+        // Strictly reject path traversal, drive letters, UNC paths, and control chars.
+        let safe_rel = validate_archive_entry_path(relative_asset_path).ok()?;
+        let mut full = root.clone();
+        for segment in safe_rel.split('/') {
+            full.push(segment);
+        }
+        let canonical_root = fs::canonicalize(root).ok()?;
+        let canonical_file = fs::canonicalize(&full).ok()?;
+        if !canonical_file.starts_with(&canonical_root) {
+            return None;
+        }
+        fs::read(canonical_file).ok()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,11 +280,54 @@ pub fn write_staged_catalog(
         ));
     }
 
+    // Keep previous active snapshot as `<target>.previous` for deterministic rollback (Refactor R3).
+    let previous_dir = previous_snapshot_dir(target_dir);
     if had_existing {
-        let _ = fs::remove_dir_all(&backup_dir);
+        let _ = fs::remove_dir_all(&previous_dir);
+        if fs::rename(&backup_dir, &previous_dir).is_err() {
+            let _ = fs::remove_dir_all(&backup_dir);
+        }
     }
 
     Ok(WriteOutcome::Written)
+}
+
+/// Returns the sibling directory retaining the previous active catalog snapshot for rollback.
+pub fn previous_snapshot_dir(target_dir: &Path) -> PathBuf {
+    let name = target_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("icons");
+    target_dir.with_file_name(format!("{name}.previous"))
+}
+
+/// Atomically rolls back `target_dir` to its retained `.previous` catalog snapshot if valid.
+#[allow(dead_code)]
+pub fn rollback_staged_catalog(target_dir: &Path) -> Result<String, String> {
+    let prev = previous_snapshot_dir(target_dir);
+    if !prev.join(GENERATED_CATALOG_FILENAME).is_file() {
+        return Err(format!(
+            "no previous catalog snapshot available at '{}'",
+            prev.display()
+        ));
+    }
+    let verified = load_registry_from_dir(&prev)?;
+    let hash = verified.catalog().content_hash.clone();
+    let failed_current =
+        target_dir.with_file_name(format!(".p2a-rolled-back-{}", std::process::id()));
+    if target_dir.exists() {
+        let _ = fs::remove_dir_all(&failed_current);
+        fs::rename(target_dir, &failed_current)
+            .map_err(|err| format!("failed moving current catalog aside: {err}"))?;
+    }
+    if let Err(err) = fs::rename(&prev, target_dir) {
+        if failed_current.exists() {
+            let _ = fs::rename(&failed_current, target_dir);
+        }
+        return Err(format!("failed restoring previous catalog snapshot: {err}"));
+    }
+    let _ = fs::remove_dir_all(&failed_current);
+    Ok(hash)
 }
 
 fn safe_join(base: &Path, normalized_rel: &str) -> PathBuf {
@@ -273,7 +355,9 @@ mod tests {
     };
     use p2a_schema::CatalogEntryKind;
 
-    use super::{load_registry_from_dir, write_staged_catalog, WriteOutcome};
+    use super::{
+        load_registry_from_dir, rollback_staged_catalog, write_staged_catalog, WriteOutcome,
+    };
 
     fn temp_test_dir(label: &str) -> std::path::PathBuf {
         let nanos = SystemTime::now()
@@ -360,6 +444,15 @@ mod tests {
             reloaded.catalog().content_hash,
             good_v1.catalog.content_hash
         );
+
+        // Promote valid v2, then verify deterministic rollback restores v1.
+        let good_v2 = make_valid_output(b"<svg>v2-good</svg>")?;
+        assert_eq!(
+            write_staged_catalog(&target, &good_v2)?,
+            WriteOutcome::Written
+        );
+        let rolled_back_hash = rollback_staged_catalog(&target)?;
+        assert_eq!(rolled_back_hash, good_v1.catalog.content_hash);
 
         let _ = fs::remove_dir_all(&root);
         Ok(())

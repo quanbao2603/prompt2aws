@@ -16,12 +16,17 @@ allow = [
     "ISC",
     "Unicode-3.0",
     "Zlib",
+    # Mozilla CA root certificate bundle (`webpki-roots`, via `ureq`/`rustls` in CLI).
+    "CDLA-Permissive-2.0",
+    # E1 APPROVED (owner decision): `resvg` 0.45.x uses MIT/Apache-2.0 (with `arrayref` under
+    # BSD-2-Clause above); MPL-2.0 is also approved by owner if a future update requires it.
 ]
 confidence-threshold = 0.8
 
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

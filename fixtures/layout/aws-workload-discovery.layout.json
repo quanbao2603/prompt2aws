@@ -1,0 +1,2471 @@
+{
+  "generated_by": "P2A_BLESS=1 cargo test -p p2a-layout --test golden_layout",
+  "source_fixture": "fixtures/schema/aws-workload-discovery.p2a.yaml",
+  "schema_version": 1,
+  "spec_revision": "1.2",
+  "layout_version": 1,
+  "topology_fingerprint": "sha256:1154c014a1072b085164ef355f29017849f91934a02b3217159f245dc083fb56",
+  "full_fingerprint": "sha256:e6751534da452f5deb03aa01e1a4bac0ac5659f689f9e5f4a06856a908978cd7",
+  "options_hash": "sha256:1ef179e86c1f1bf3baa568f7eb7cec36239df12ab93f74d21feb58745e490234",
+  "result": {
+    "page_id": "page_main",
+    "layout_version": 1,
+    "options_hash": "sha256:1ef179e86c1f1bf3baa568f7eb7cec36239df12ab93f74d21feb58745e490234",
+    "topology_fingerprint": "sha256:1154c014a1072b085164ef355f29017849f91934a02b3217159f245dc083fb56",
+    "full_fingerprint": "sha256:e6751534da452f5deb03aa01e1a4bac0ac5659f689f9e5f4a06856a908978cd7",
+    "bounds": {
+      "x": 24,
+      "y": 24,
+      "w": 2272,
+      "h": 1336
+    },
+    "containers": {
+      "aws_cloud": {
+        "id": "aws_cloud",
+        "parent": null,
+        "depth": 0,
+        "outer_rect": {
+          "x": 152,
+          "y": 24,
+          "w": 2144,
+          "h": 1336
+        },
+        "header_rect": {
+          "x": 152,
+          "y": 24,
+          "w": 2144,
+          "h": 32
+        },
+        "icon_rect": {
+          "x": 160,
+          "y": 28,
+          "w": 24,
+          "h": 24
+        },
+        "title_rect": {
+          "x": 192,
+          "y": 28,
+          "w": 63,
+          "h": 24
+        },
+        "content_rect": {
+          "x": 176,
+          "y": 80,
+          "w": 2096,
+          "h": 1256
+        },
+        "collapsed": false,
+        "pinned": false,
+        "ports": []
+      },
+      "cost_comp": {
+        "id": "cost_comp",
+        "parent": "aws_cloud",
+        "depth": 1,
+        "outer_rect": {
+          "x": 1384,
+          "y": 824,
+          "w": 728,
+          "h": 304
+        },
+        "header_rect": {
+          "x": 1384,
+          "y": 824,
+          "w": 728,
+          "h": 24
+        },
+        "icon_rect": null,
+        "title_rect": {
+          "x": 1394,
+          "y": 828,
+          "w": 93,
+          "h": 16
+        },
+        "content_rect": {
+          "x": 1408,
+          "y": 872,
+          "w": 680,
+          "h": 232
+        },
+        "collapsed": false,
+        "pinned": false,
+        "ports": []
+      },
+      "data_comp": {
+        "id": "data_comp",
+        "parent": "priv_subnet",
+        "depth": 3,
+        "outer_rect": {
+          "x": 1488,
+          "y": 192,
+          "w": 352,
+          "h": 328
+        },
+        "header_rect": {
+          "x": 1488,
+          "y": 192,
+          "w": 352,
+          "h": 24
+        },
+        "icon_rect": null,
+        "title_rect": {
+          "x": 1498,
+          "y": 196,
+          "w": 93,
+          "h": 16
+        },
+        "content_rect": {
+          "x": 1512,
+          "y": 240,
+          "w": 304,
+          "h": 256
+        },
+        "collapsed": false,
+        "pinned": false,
+        "ports": []
+      },
+      "discovery_comp": {
+        "id": "discovery_comp",
+        "parent": "priv_subnet",
+        "depth": 3,
+        "outer_rect": {
+          "x": 1488,
+          "y": 568,
+          "w": 520,
+          "h": 176
+        },
+        "header_rect": {
+          "x": 1488,
+          "y": 568,
+          "w": 520,
+          "h": 24
+        },
+        "icon_rect": null,
+        "title_rect": {
+          "x": 1498,
+          "y": 572,
+          "w": 124,
+          "h": 16
+        },
+        "content_rect": {
+          "x": 1512,
+          "y": 616,
+          "w": 472,
+          "h": 104
+        },
+        "collapsed": false,
+        "pinned": false,
+        "ports": []
+      },
+      "image_deploy": {
+        "id": "image_deploy",
+        "parent": "aws_cloud",
+        "depth": 1,
+        "outer_rect": {
+          "x": 464,
+          "y": 352,
+          "w": 520,
+          "h": 176
+        },
+        "header_rect": {
+          "x": 464,
+          "y": 352,
+          "w": 520,
+          "h": 24
+        },
+        "icon_rect": null,
+        "title_rect": {
+          "x": 474,
+          "y": 356,
+          "w": 171,
+          "h": 16
+        },
+        "content_rect": {
+          "x": 488,
+          "y": 400,
+          "w": 472,
+          "h": 104
+        },
+        "collapsed": false,
+        "pinned": false,
+        "ports": []
+      },
+      "priv_subnet": {
+        "id": "priv_subnet",
+        "parent": "vpc_main",
+        "depth": 2,
+        "outer_rect": {
+          "x": 1464,
+          "y": 136,
+          "w": 568,
+          "h": 632
+        },
+        "header_rect": {
+          "x": 1464,
+          "y": 136,
+          "w": 568,
+          "h": 32
+        },
+        "icon_rect": {
+          "x": 1472,
+          "y": 140,
+          "w": 24,
+          "h": 24
+        },
+        "title_rect": {
+          "x": 1504,
+          "y": 140,
+          "w": 85,
+          "h": 24
+        },
+        "content_rect": {
+          "x": 1488,
+          "y": 192,
+          "w": 520,
+          "h": 552
+        },
+        "collapsed": false,
+        "pinned": false,
+        "ports": []
+      },
+      "storage_mgmt": {
+        "id": "storage_mgmt",
+        "parent": "aws_cloud",
+        "depth": 1,
+        "outer_rect": {
+          "x": 1584,
+          "y": 1160,
+          "w": 336,
+          "h": 176
+        },
+        "header_rect": {
+          "x": 1584,
+          "y": 1160,
+          "w": 336,
+          "h": 24
+        },
+        "icon_rect": null,
+        "title_rect": {
+          "x": 1594,
+          "y": 1164,
+          "w": 188,
+          "h": 16
+        },
+        "content_rect": {
+          "x": 1608,
+          "y": 1208,
+          "w": 288,
+          "h": 104
+        },
+        "collapsed": false,
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e09",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 1584,
+              "y": 1256
+            }
+          }
+        ]
+      },
+      "vpc_main": {
+        "id": "vpc_main",
+        "parent": "aws_cloud",
+        "depth": 1,
+        "outer_rect": {
+          "x": 1440,
+          "y": 80,
+          "w": 616,
+          "h": 712
+        },
+        "header_rect": {
+          "x": 1440,
+          "y": 80,
+          "w": 616,
+          "h": 32
+        },
+        "icon_rect": {
+          "x": 1448,
+          "y": 84,
+          "w": 24,
+          "h": 24
+        },
+        "title_rect": {
+          "x": 1480,
+          "y": 84,
+          "w": 25,
+          "h": 24
+        },
+        "content_rect": {
+          "x": 1464,
+          "y": 136,
+          "w": 568,
+          "h": 632
+        },
+        "collapsed": false,
+        "pinned": false,
+        "ports": []
+      },
+      "web_ui": {
+        "id": "web_ui",
+        "parent": "aws_cloud",
+        "depth": 1,
+        "outer_rect": {
+          "x": 176,
+          "y": 824,
+          "w": 1088,
+          "h": 304
+        },
+        "header_rect": {
+          "x": 176,
+          "y": 824,
+          "w": 1088,
+          "h": 24
+        },
+        "icon_rect": null,
+        "title_rect": {
+          "x": 186,
+          "y": 828,
+          "w": 106,
+          "h": 16
+        },
+        "content_rect": {
+          "x": 200,
+          "y": 872,
+          "w": 1040,
+          "h": 232
+        },
+        "collapsed": false,
+        "pinned": false,
+        "ports": []
+      }
+    },
+    "nodes": {
+      "amplify": {
+        "id": "amplify",
+        "parent": "storage_mgmt",
+        "body_rect": {
+          "x": 1616,
+          "y": 1216,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 1608,
+          "y": 1288,
+          "w": 80,
+          "h": 16
+        },
+        "label_lines": [
+          "AWS Amplify"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e10",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 1680,
+              "y": 1248
+            }
+          }
+        ]
+      },
+      "appsync": {
+        "id": "appsync",
+        "parent": "web_ui",
+        "body_rect": {
+          "x": 764,
+          "y": 1008,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 752,
+          "y": 1080,
+          "w": 88,
+          "h": 16
+        },
+        "label_lines": [
+          "AWS AppSync"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e22",
+            "is_source": false,
+            "side": "top",
+            "offset_permille": 500,
+            "point": {
+              "x": 800,
+              "y": 1008
+            }
+          },
+          {
+            "edge_id": "e16",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 166,
+            "point": {
+              "x": 828,
+              "y": 1024
+            }
+          },
+          {
+            "edge_id": "e18",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 333,
+            "point": {
+              "x": 828,
+              "y": 1032
+            }
+          },
+          {
+            "edge_id": "e07",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 828,
+              "y": 1040
+            }
+          },
+          {
+            "edge_id": "e11",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 666,
+            "point": {
+              "x": 828,
+              "y": 1048
+            }
+          },
+          {
+            "edge_id": "e06",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 833,
+            "point": {
+              "x": 828,
+              "y": 1056
+            }
+          },
+          {
+            "edge_id": "e05",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 764,
+              "y": 1040
+            }
+          }
+        ]
+      },
+      "athena": {
+        "id": "athena",
+        "parent": "cost_comp",
+        "body_rect": {
+          "x": 1800,
+          "y": 880,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 1784,
+          "y": 952,
+          "w": 96,
+          "h": 16
+        },
+        "label_lines": [
+          "Amazon Athena"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e13",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 1864,
+              "y": 912
+            }
+          },
+          {
+            "edge_id": "e12",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 1800,
+              "y": 912
+            }
+          }
+        ]
+      },
+      "aws_config": {
+        "id": "aws_config",
+        "parent": "aws_cloud",
+        "body_rect": {
+          "x": 2204,
+          "y": 272,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 2200,
+          "y": 344,
+          "w": 72,
+          "h": 16
+        },
+        "label_lines": [
+          "AWS Config"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e24",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 2204,
+              "y": 304
+            }
+          }
+        ]
+      },
+      "aws_sdk": {
+        "id": "aws_sdk",
+        "parent": "aws_cloud",
+        "body_rect": {
+          "x": 2208,
+          "y": 392,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 2208,
+          "y": 464,
+          "w": 64,
+          "h": 16
+        },
+        "label_lines": [
+          "AWS SDK"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e23",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 2208,
+              "y": 424
+            }
+          }
+        ]
+      },
+      "cloudfront": {
+        "id": "cloudfront",
+        "parent": "web_ui",
+        "body_rect": {
+          "x": 228,
+          "y": 1008,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 200,
+          "y": 1080,
+          "w": 120,
+          "h": 16
+        },
+        "label_lines": [
+          "Amazon CloudFront"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e02",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 292,
+              "y": 1040
+            }
+          },
+          {
+            "edge_id": "e01",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 228,
+              "y": 1040
+            }
+          }
+        ]
+      },
+      "codebuild": {
+        "id": "codebuild",
+        "parent": "image_deploy",
+        "body_rect": {
+          "x": 696,
+          "y": 408,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 680,
+          "y": 480,
+          "w": 96,
+          "h": 16
+        },
+        "label_lines": [
+          "AWS CodeBuild"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e26",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 760,
+              "y": 440
+            }
+          },
+          {
+            "edge_id": "e25",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 696,
+              "y": 440
+            }
+          }
+        ]
+      },
+      "cognito": {
+        "id": "cognito",
+        "parent": "web_ui",
+        "body_rect": {
+          "x": 956,
+          "y": 1008,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 936,
+          "y": 1080,
+          "w": 104,
+          "h": 16
+        },
+        "label_lines": [
+          "Amazon Cognito"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e03",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 333,
+            "point": {
+              "x": 956,
+              "y": 1032
+            }
+          },
+          {
+            "edge_id": "e06",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 666,
+            "point": {
+              "x": 956,
+              "y": 1048
+            }
+          }
+        ]
+      },
+      "container_image": {
+        "id": "container_image",
+        "parent": "image_deploy",
+        "body_rect": {
+          "x": 884,
+          "y": 416,
+          "w": 48,
+          "h": 48
+        },
+        "label_rect": {
+          "x": 856,
+          "y": 472,
+          "w": 104,
+          "h": 16
+        },
+        "label_lines": [
+          "Container image"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e27",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 932,
+              "y": 440
+            }
+          },
+          {
+            "edge_id": "e26",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 884,
+              "y": 440
+            }
+          }
+        ]
+      },
+      "cur": {
+        "id": "cur",
+        "parent": "cost_comp",
+        "body_rect": {
+          "x": 1796,
+          "y": 1000,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 1768,
+          "y": 1072,
+          "w": 120,
+          "h": 32
+        },
+        "label_lines": [
+          "AWS Cost & Usage",
+          "Report (CUR)"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e14",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 1860,
+              "y": 1032
+            }
+          }
+        ]
+      },
+      "ddb_settings": {
+        "id": "ddb_settings",
+        "parent": "web_ui",
+        "body_rect": {
+          "x": 1148,
+          "y": 872,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 1120,
+          "y": 944,
+          "w": 120,
+          "h": 32
+        },
+        "label_lines": [
+          "Amazon DynamoDB"
+        ],
+        "subtitle_lines": [
+          "Settings table"
+        ],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e08",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 1148,
+              "y": 904
+            }
+          }
+        ]
+      },
+      "ecr": {
+        "id": "ecr",
+        "parent": "discovery_comp",
+        "body_rect": {
+          "x": 1892,
+          "y": 616,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 1864,
+          "y": 688,
+          "w": 120,
+          "h": 32
+        },
+        "label_lines": [
+          "Amazon Elastic",
+          "Container Registry"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e27",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 333,
+            "point": {
+              "x": 1892,
+              "y": 640
+            }
+          },
+          {
+            "edge_id": "e21",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 666,
+            "point": {
+              "x": 1892,
+              "y": 656
+            }
+          }
+        ]
+      },
+      "ecs": {
+        "id": "ecs",
+        "parent": "discovery_comp",
+        "body_rect": {
+          "x": 1696,
+          "y": 616,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 1672,
+          "y": 688,
+          "w": 112,
+          "h": 32
+        },
+        "label_lines": [
+          "Amazon Elastic",
+          "Container Service"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e21",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 1760,
+              "y": 648
+            }
+          },
+          {
+            "edge_id": "e20",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 1696,
+              "y": 648
+            }
+          }
+        ]
+      },
+      "fargate": {
+        "id": "fargate",
+        "parent": "discovery_comp",
+        "body_rect": {
+          "x": 1520,
+          "y": 624,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 1512,
+          "y": 696,
+          "w": 80,
+          "h": 16
+        },
+        "label_lines": [
+          "AWS Fargate"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e24",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 250,
+            "point": {
+              "x": 1584,
+              "y": 640
+            }
+          },
+          {
+            "edge_id": "e23",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 1584,
+              "y": 656
+            }
+          },
+          {
+            "edge_id": "e20",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 750,
+            "point": {
+              "x": 1584,
+              "y": 672
+            }
+          },
+          {
+            "edge_id": "e22",
+            "is_source": true,
+            "side": "bottom",
+            "offset_permille": 500,
+            "point": {
+              "x": 1552,
+              "y": 712
+            }
+          }
+        ]
+      },
+      "lambda_cost": {
+        "id": "lambda_cost",
+        "parent": "cost_comp",
+        "body_rect": {
+          "x": 1616,
+          "y": 872,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 1608,
+          "y": 944,
+          "w": 80,
+          "h": 32
+        },
+        "label_lines": [
+          "AWS Lambda"
+        ],
+        "subtitle_lines": [
+          "Cost function"
+        ],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e12",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 1680,
+              "y": 904
+            }
+          },
+          {
+            "edge_id": "e15",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 333,
+            "point": {
+              "x": 1616,
+              "y": 896
+            }
+          },
+          {
+            "edge_id": "e11",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 666,
+            "point": {
+              "x": 1616,
+              "y": 912
+            }
+          }
+        ]
+      },
+      "lambda_gremlin": {
+        "id": "lambda_gremlin",
+        "parent": "data_comp",
+        "body_rect": {
+          "x": 1528,
+          "y": 240,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 1512,
+          "y": 312,
+          "w": 96,
+          "h": 32
+        },
+        "label_lines": [
+          "AWS Lambda"
+        ],
+        "subtitle_lines": [
+          "Gremlin Resolver"
+        ],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e17",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 1592,
+              "y": 272
+            }
+          },
+          {
+            "edge_id": "e16",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 1528,
+              "y": 272
+            }
+          }
+        ]
+      },
+      "lambda_search": {
+        "id": "lambda_search",
+        "parent": "data_comp",
+        "body_rect": {
+          "x": 1528,
+          "y": 392,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 1512,
+          "y": 464,
+          "w": 96,
+          "h": 32
+        },
+        "label_lines": [
+          "AWS Lambda"
+        ],
+        "subtitle_lines": [
+          "Search Resolver"
+        ],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e19",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 1592,
+              "y": 424
+            }
+          },
+          {
+            "edge_id": "e18",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 1528,
+              "y": 424
+            }
+          }
+        ]
+      },
+      "lambda_settings": {
+        "id": "lambda_settings",
+        "parent": "web_ui",
+        "body_rect": {
+          "x": 960,
+          "y": 872,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 944,
+          "y": 944,
+          "w": 96,
+          "h": 32
+        },
+        "label_lines": [
+          "AWS Lambda"
+        ],
+        "subtitle_lines": [
+          "Settings function"
+        ],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e08",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 1024,
+              "y": 904
+            }
+          },
+          {
+            "edge_id": "e07",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 960,
+              "y": 904
+            }
+          }
+        ]
+      },
+      "neptune": {
+        "id": "neptune",
+        "parent": "data_comp",
+        "body_rect": {
+          "x": 1708,
+          "y": 248,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 1688,
+          "y": 320,
+          "w": 104,
+          "h": 16
+        },
+        "label_lines": [
+          "Amazon Neptune"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e17",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 1708,
+              "y": 280
+            }
+          }
+        ]
+      },
+      "opensearch": {
+        "id": "opensearch",
+        "parent": "data_comp",
+        "body_rect": {
+          "x": 1720,
+          "y": 392,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 1688,
+          "y": 464,
+          "w": 128,
+          "h": 32
+        },
+        "label_lines": [
+          "Amazon OpenSearch",
+          "Service"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e19",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 1720,
+              "y": 424
+            }
+          }
+        ]
+      },
+      "s3_amplify": {
+        "id": "s3_amplify",
+        "parent": "storage_mgmt",
+        "body_rect": {
+          "x": 1800,
+          "y": 1208,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 1768,
+          "y": 1280,
+          "w": 128,
+          "h": 32
+        },
+        "label_lines": [
+          "Amazon S3 bucket"
+        ],
+        "subtitle_lines": [
+          "AmplifyStorageBucket"
+        ],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e10",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 1800,
+              "y": 1240
+            }
+          }
+        ]
+      },
+      "s3_athena_results": {
+        "id": "s3_athena_results",
+        "parent": "cost_comp",
+        "body_rect": {
+          "x": 1436,
+          "y": 872,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 1408,
+          "y": 944,
+          "w": 120,
+          "h": 32
+        },
+        "label_lines": [
+          "Amazon S3 bucket"
+        ],
+        "subtitle_lines": [
+          "AthenaResultsBucket"
+        ],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e15",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 1500,
+              "y": 904
+            }
+          }
+        ]
+      },
+      "s3_cur": {
+        "id": "s3_cur",
+        "parent": "cost_comp",
+        "body_rect": {
+          "x": 2000,
+          "y": 872,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 1976,
+          "y": 944,
+          "w": 112,
+          "h": 32
+        },
+        "label_lines": [
+          "Amazon S3 bucket"
+        ],
+        "subtitle_lines": [
+          "CURBucket"
+        ],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e13",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 333,
+            "point": {
+              "x": 2000,
+              "y": 896
+            }
+          },
+          {
+            "edge_id": "e14",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 666,
+            "point": {
+              "x": 2000,
+              "y": 912
+            }
+          }
+        ]
+      },
+      "s3_discovery": {
+        "id": "s3_discovery",
+        "parent": "image_deploy",
+        "body_rect": {
+          "x": 512,
+          "y": 400,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 488,
+          "y": 472,
+          "w": 112,
+          "h": 32
+        },
+        "label_lines": [
+          "Amazon S3 bucket"
+        ],
+        "subtitle_lines": [
+          "DiscoveryBucket"
+        ],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e25",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 576,
+              "y": 432
+            }
+          }
+        ]
+      },
+      "s3_web_ui": {
+        "id": "s3_web_ui",
+        "parent": "web_ui",
+        "body_rect": {
+          "x": 424,
+          "y": 1000,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 400,
+          "y": 1072,
+          "w": 112,
+          "h": 32
+        },
+        "label_lines": [
+          "Amazon S3 bucket"
+        ],
+        "subtitle_lines": [
+          "WebUIBucket"
+        ],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e03",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 250,
+            "point": {
+              "x": 488,
+              "y": 1016
+            }
+          },
+          {
+            "edge_id": "e04",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 488,
+              "y": 1032
+            }
+          },
+          {
+            "edge_id": "e09",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 750,
+            "point": {
+              "x": 488,
+              "y": 1048
+            }
+          },
+          {
+            "edge_id": "e02",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 424,
+              "y": 1032
+            }
+          }
+        ]
+      },
+      "users": {
+        "id": "users",
+        "parent": null,
+        "body_rect": {
+          "x": 24,
+          "y": 656,
+          "w": 48,
+          "h": 48
+        },
+        "label_rect": {
+          "x": 28,
+          "y": 712,
+          "w": 40,
+          "h": 16
+        },
+        "label_lines": [
+          "Users"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e01",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 72,
+              "y": 680
+            }
+          }
+        ]
+      },
+      "waf": {
+        "id": "waf",
+        "parent": "web_ui",
+        "body_rect": {
+          "x": 600,
+          "y": 1008,
+          "w": 64,
+          "h": 64
+        },
+        "label_rect": {
+          "x": 600,
+          "y": 1080,
+          "w": 64,
+          "h": 16
+        },
+        "label_lines": [
+          "AWS WAF"
+        ],
+        "subtitle_lines": [],
+        "label_position": "bottom",
+        "pinned": false,
+        "ports": [
+          {
+            "edge_id": "e05",
+            "is_source": true,
+            "side": "right",
+            "offset_permille": 500,
+            "point": {
+              "x": 664,
+              "y": 1040
+            }
+          },
+          {
+            "edge_id": "e04",
+            "is_source": false,
+            "side": "left",
+            "offset_permille": 500,
+            "point": {
+              "x": 600,
+              "y": 1040
+            }
+          }
+        ]
+      }
+    },
+    "edges": {
+      "e01": {
+        "id": "e01",
+        "from": "users",
+        "to": "cloudfront",
+        "effective_from": "users",
+        "effective_to": "cloudfront",
+        "points": [
+          {
+            "x": 72,
+            "y": 680
+          },
+          {
+            "x": 168,
+            "y": 680
+          },
+          {
+            "x": 168,
+            "y": 1040
+          },
+          {
+            "x": 228,
+            "y": 1040
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e02": {
+        "id": "e02",
+        "from": "cloudfront",
+        "to": "s3_web_ui",
+        "effective_from": "cloudfront",
+        "effective_to": "s3_web_ui",
+        "points": [
+          {
+            "x": 292,
+            "y": 1040
+          },
+          {
+            "x": 416,
+            "y": 1040
+          },
+          {
+            "x": 416,
+            "y": 1032
+          },
+          {
+            "x": 424,
+            "y": 1032
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e03": {
+        "id": "e03",
+        "from": "s3_web_ui",
+        "to": "cognito",
+        "effective_from": "s3_web_ui",
+        "effective_to": "cognito",
+        "points": [
+          {
+            "x": 488,
+            "y": 1016
+          },
+          {
+            "x": 584,
+            "y": 1016
+          },
+          {
+            "x": 584,
+            "y": 992
+          },
+          {
+            "x": 952,
+            "y": 992
+          },
+          {
+            "x": 952,
+            "y": 1032
+          },
+          {
+            "x": 956,
+            "y": 1032
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e04": {
+        "id": "e04",
+        "from": "s3_web_ui",
+        "to": "waf",
+        "effective_from": "s3_web_ui",
+        "effective_to": "waf",
+        "points": [
+          {
+            "x": 488,
+            "y": 1032
+          },
+          {
+            "x": 592,
+            "y": 1032
+          },
+          {
+            "x": 592,
+            "y": 1040
+          },
+          {
+            "x": 600,
+            "y": 1040
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e05": {
+        "id": "e05",
+        "from": "waf",
+        "to": "appsync",
+        "effective_from": "waf",
+        "effective_to": "appsync",
+        "points": [
+          {
+            "x": 664,
+            "y": 1040
+          },
+          {
+            "x": 764,
+            "y": 1040
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e06": {
+        "id": "e06",
+        "from": "appsync",
+        "to": "cognito",
+        "effective_from": "appsync",
+        "effective_to": "cognito",
+        "points": [
+          {
+            "x": 828,
+            "y": 1056
+          },
+          {
+            "x": 952,
+            "y": 1056
+          },
+          {
+            "x": 952,
+            "y": 1048
+          },
+          {
+            "x": 956,
+            "y": 1048
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e07": {
+        "id": "e07",
+        "from": "appsync",
+        "to": "lambda_settings",
+        "effective_from": "appsync",
+        "effective_to": "lambda_settings",
+        "points": [
+          {
+            "x": 828,
+            "y": 1040
+          },
+          {
+            "x": 944,
+            "y": 1040
+          },
+          {
+            "x": 944,
+            "y": 904
+          },
+          {
+            "x": 960,
+            "y": 904
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e08": {
+        "id": "e08",
+        "from": "lambda_settings",
+        "to": "ddb_settings",
+        "effective_from": "lambda_settings",
+        "effective_to": "ddb_settings",
+        "points": [
+          {
+            "x": 1024,
+            "y": 904
+          },
+          {
+            "x": 1148,
+            "y": 904
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e09": {
+        "id": "e09",
+        "from": "s3_web_ui",
+        "to": "storage_mgmt",
+        "effective_from": "s3_web_ui",
+        "effective_to": "storage_mgmt",
+        "points": [
+          {
+            "x": 488,
+            "y": 1048
+          },
+          {
+            "x": 584,
+            "y": 1048
+          },
+          {
+            "x": 584,
+            "y": 1256
+          },
+          {
+            "x": 1584,
+            "y": 1256
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e10": {
+        "id": "e10",
+        "from": "amplify",
+        "to": "s3_amplify",
+        "effective_from": "amplify",
+        "effective_to": "s3_amplify",
+        "points": [
+          {
+            "x": 1680,
+            "y": 1248
+          },
+          {
+            "x": 1792,
+            "y": 1248
+          },
+          {
+            "x": 1792,
+            "y": 1240
+          },
+          {
+            "x": 1800,
+            "y": 1240
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e11": {
+        "id": "e11",
+        "from": "appsync",
+        "to": "lambda_cost",
+        "effective_from": "appsync",
+        "effective_to": "lambda_cost",
+        "points": [
+          {
+            "x": 828,
+            "y": 1048
+          },
+          {
+            "x": 920,
+            "y": 1048
+          },
+          {
+            "x": 920,
+            "y": 1112
+          },
+          {
+            "x": 1608,
+            "y": 1112
+          },
+          {
+            "x": 1608,
+            "y": 912
+          },
+          {
+            "x": 1616,
+            "y": 912
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e12": {
+        "id": "e12",
+        "from": "lambda_cost",
+        "to": "athena",
+        "effective_from": "lambda_cost",
+        "effective_to": "athena",
+        "points": [
+          {
+            "x": 1680,
+            "y": 904
+          },
+          {
+            "x": 1792,
+            "y": 904
+          },
+          {
+            "x": 1792,
+            "y": 912
+          },
+          {
+            "x": 1800,
+            "y": 912
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e13": {
+        "id": "e13",
+        "from": "athena",
+        "to": "s3_cur",
+        "effective_from": "athena",
+        "effective_to": "s3_cur",
+        "points": [
+          {
+            "x": 1864,
+            "y": 912
+          },
+          {
+            "x": 1992,
+            "y": 912
+          },
+          {
+            "x": 1992,
+            "y": 896
+          },
+          {
+            "x": 2000,
+            "y": 896
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e14": {
+        "id": "e14",
+        "from": "cur",
+        "to": "s3_cur",
+        "effective_from": "cur",
+        "effective_to": "s3_cur",
+        "points": [
+          {
+            "x": 1860,
+            "y": 1032
+          },
+          {
+            "x": 1976,
+            "y": 1032
+          },
+          {
+            "x": 1976,
+            "y": 920
+          },
+          {
+            "x": 1992,
+            "y": 920
+          },
+          {
+            "x": 1992,
+            "y": 912
+          },
+          {
+            "x": 2000,
+            "y": 912
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e15": {
+        "id": "e15",
+        "from": "s3_athena_results",
+        "to": "lambda_cost",
+        "effective_from": "s3_athena_results",
+        "effective_to": "lambda_cost",
+        "points": [
+          {
+            "x": 1500,
+            "y": 904
+          },
+          {
+            "x": 1608,
+            "y": 904
+          },
+          {
+            "x": 1608,
+            "y": 896
+          },
+          {
+            "x": 1616,
+            "y": 896
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e16": {
+        "id": "e16",
+        "from": "appsync",
+        "to": "lambda_gremlin",
+        "effective_from": "appsync",
+        "effective_to": "lambda_gremlin",
+        "points": [
+          {
+            "x": 828,
+            "y": 1024
+          },
+          {
+            "x": 936,
+            "y": 1024
+          },
+          {
+            "x": 936,
+            "y": 1000
+          },
+          {
+            "x": 960,
+            "y": 1000
+          },
+          {
+            "x": 960,
+            "y": 992
+          },
+          {
+            "x": 1368,
+            "y": 992
+          },
+          {
+            "x": 1368,
+            "y": 272
+          },
+          {
+            "x": 1528,
+            "y": 272
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e17": {
+        "id": "e17",
+        "from": "lambda_gremlin",
+        "to": "neptune",
+        "effective_from": "lambda_gremlin",
+        "effective_to": "neptune",
+        "points": [
+          {
+            "x": 1592,
+            "y": 272
+          },
+          {
+            "x": 1704,
+            "y": 272
+          },
+          {
+            "x": 1704,
+            "y": 280
+          },
+          {
+            "x": 1708,
+            "y": 280
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e18": {
+        "id": "e18",
+        "from": "appsync",
+        "to": "lambda_search",
+        "effective_from": "appsync",
+        "effective_to": "lambda_search",
+        "points": [
+          {
+            "x": 828,
+            "y": 1032
+          },
+          {
+            "x": 928,
+            "y": 1032
+          },
+          {
+            "x": 928,
+            "y": 848
+          },
+          {
+            "x": 1376,
+            "y": 848
+          },
+          {
+            "x": 1376,
+            "y": 424
+          },
+          {
+            "x": 1528,
+            "y": 424
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e19": {
+        "id": "e19",
+        "from": "lambda_search",
+        "to": "opensearch",
+        "effective_from": "lambda_search",
+        "effective_to": "opensearch",
+        "points": [
+          {
+            "x": 1592,
+            "y": 424
+          },
+          {
+            "x": 1720,
+            "y": 424
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e20": {
+        "id": "e20",
+        "from": "fargate",
+        "to": "ecs",
+        "effective_from": "fargate",
+        "effective_to": "ecs",
+        "points": [
+          {
+            "x": 1584,
+            "y": 672
+          },
+          {
+            "x": 1688,
+            "y": 672
+          },
+          {
+            "x": 1688,
+            "y": 648
+          },
+          {
+            "x": 1696,
+            "y": 648
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e21": {
+        "id": "e21",
+        "from": "ecs",
+        "to": "ecr",
+        "effective_from": "ecs",
+        "effective_to": "ecr",
+        "points": [
+          {
+            "x": 1760,
+            "y": 648
+          },
+          {
+            "x": 1888,
+            "y": 648
+          },
+          {
+            "x": 1888,
+            "y": 656
+          },
+          {
+            "x": 1892,
+            "y": 656
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e22": {
+        "id": "e22",
+        "from": "fargate",
+        "to": "appsync",
+        "effective_from": "fargate",
+        "effective_to": "appsync",
+        "points": [
+          {
+            "x": 1552,
+            "y": 712
+          },
+          {
+            "x": 1552,
+            "y": 816
+          },
+          {
+            "x": 1272,
+            "y": 816
+          },
+          {
+            "x": 1272,
+            "y": 856
+          },
+          {
+            "x": 800,
+            "y": 856
+          },
+          {
+            "x": 800,
+            "y": 1008
+          }
+        ],
+        "source_side": "bottom",
+        "target_side": "top",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e23": {
+        "id": "e23",
+        "from": "fargate",
+        "to": "aws_sdk",
+        "effective_from": "fargate",
+        "effective_to": "aws_sdk",
+        "points": [
+          {
+            "x": 1584,
+            "y": 656
+          },
+          {
+            "x": 1680,
+            "y": 656
+          },
+          {
+            "x": 1680,
+            "y": 592
+          },
+          {
+            "x": 2200,
+            "y": 592
+          },
+          {
+            "x": 2200,
+            "y": 424
+          },
+          {
+            "x": 2208,
+            "y": 424
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e24": {
+        "id": "e24",
+        "from": "fargate",
+        "to": "aws_config",
+        "effective_from": "fargate",
+        "effective_to": "aws_config",
+        "points": [
+          {
+            "x": 1584,
+            "y": 640
+          },
+          {
+            "x": 1672,
+            "y": 640
+          },
+          {
+            "x": 1672,
+            "y": 600
+          },
+          {
+            "x": 2192,
+            "y": 600
+          },
+          {
+            "x": 2192,
+            "y": 304
+          },
+          {
+            "x": 2204,
+            "y": 304
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e25": {
+        "id": "e25",
+        "from": "s3_discovery",
+        "to": "codebuild",
+        "effective_from": "s3_discovery",
+        "effective_to": "codebuild",
+        "points": [
+          {
+            "x": 576,
+            "y": 432
+          },
+          {
+            "x": 688,
+            "y": 432
+          },
+          {
+            "x": 688,
+            "y": 440
+          },
+          {
+            "x": 696,
+            "y": 440
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e26": {
+        "id": "e26",
+        "from": "codebuild",
+        "to": "container_image",
+        "effective_from": "codebuild",
+        "effective_to": "container_image",
+        "points": [
+          {
+            "x": 760,
+            "y": 440
+          },
+          {
+            "x": 884,
+            "y": 440
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      },
+      "e27": {
+        "id": "e27",
+        "from": "container_image",
+        "to": "ecr",
+        "effective_from": "container_image",
+        "effective_to": "ecr",
+        "points": [
+          {
+            "x": 932,
+            "y": 440
+          },
+          {
+            "x": 1512,
+            "y": 440
+          },
+          {
+            "x": 1512,
+            "y": 616
+          },
+          {
+            "x": 1888,
+            "y": 616
+          },
+          {
+            "x": 1888,
+            "y": 640
+          },
+          {
+            "x": 1892,
+            "y": 640
+          }
+        ],
+        "source_side": "right",
+        "target_side": "left",
+        "origin": "auto_orthogonal",
+        "label_rect": null,
+        "label_lines": [],
+        "color": null
+      }
+    },
+    "annotations": {},
+    "hidden_ids": [],
+    "diagnostics": [],
+    "stats": {
+      "crossing_sweeps_run": 11,
+      "pin_push_iterations": 0,
+      "router_grid_step": 8,
+      "router_cells_expanded": 159679,
+      "fallback_route_count": 0,
+      "nudged_segments": 0
+    },
+    "quality": {
+      "hard": {
+        "node_overlaps": 0,
+        "containment_violations": 0,
+        "sibling_container_overlaps": 0,
+        "edge_node_intersections": 0,
+        "non_orthogonal_segments": 0,
+        "collinear_edge_overlaps": 0,
+        "non_finite_or_overflow": 0
+      },
+      "soft": {
+        "edge_crossings": 18,
+        "total_bends": 66,
+        "total_edge_length": 12644,
+        "bounds_area": 3035392,
+        "aspect_ratio_permille": 1701,
+        "label_overlaps": 0,
+        "fallback_routes": 0,
+        "unresolved_overlaps": 0
+      }
+    }
+  }
+}

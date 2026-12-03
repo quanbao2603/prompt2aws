@@ -1,0 +1,24 @@
+[package]
+name = "p2a-simulation"
+description = "Pure deterministic, bounded discrete-event architecture simulator (WASM-compatible) for prompt2aws"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+p2a-schema.workspace = true
+p2a-ports.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_yaml_ng.workspace = true

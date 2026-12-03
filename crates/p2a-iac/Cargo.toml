@@ -1,0 +1,24 @@
+[package]
+name = "p2a-iac"
+description = "Pure deterministic offline Terraform HCL baseline generator with secret hygiene for prompt2aws"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+p2a-schema.workspace = true
+p2a-catalog.workspace = true
+p2a-validator.workspace = true
+p2a-security.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_yaml_ng.workspace = true

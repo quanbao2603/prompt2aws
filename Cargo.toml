@@ -4,7 +4,22 @@ members = [
     "crates/p2a-schema",
     "crates/p2a-catalog",
     "crates/p2a-validator",
+    "crates/p2a-layout",
+    "crates/p2a-export",
+    "crates/p2a-iac",
+    "crates/p2a-simulation",
+    "crates/p2a-ports",
+    "crates/p2a-security",
+    "crates/p2a-ai",
+    "crates/p2a-adapters",
+    "crates/p2a-persistence",
+    "crates/p2a-infrastructure",
+    "crates/p2a-application",
+    "crates/p2a-wasm",
     "apps/prompt2aws-cli",
+    "apps/prompt2aws-server",
+    "apps/prompt2aws-mcp",
+    "apps/prompt2aws-desktop",
 ]
 
 [workspace.package]
@@ -16,9 +31,29 @@ repository = "https://github.com/prompt2aws/prompt2aws"
 authors = ["prompt2aws contributors"]
 
 [workspace.dependencies]
-p2a-schema = { path = "crates/p2a-schema" }
-p2a-catalog = { path = "crates/p2a-catalog" }
-p2a-validator = { path = "crates/p2a-validator" }
+p2a-schema = { version = "0.1.0", path = "crates/p2a-schema" }
+p2a-catalog = { version = "0.1.0", path = "crates/p2a-catalog" }
+p2a-validator = { version = "0.1.0", path = "crates/p2a-validator" }
+p2a-layout = { version = "0.1.0", path = "crates/p2a-layout" }
+p2a-export = { version = "0.1.0", path = "crates/p2a-export", default-features = false }
+p2a-iac = { version = "0.1.0", path = "crates/p2a-iac" }
+p2a-simulation = { version = "0.1.0", path = "crates/p2a-simulation" }
+p2a-ports = { version = "0.1.0", path = "crates/p2a-ports" }
+p2a-security = { version = "0.1.0", path = "crates/p2a-security", default-features = false }
+p2a-ai = { version = "0.1.0", path = "crates/p2a-ai" }
+p2a-adapters = { version = "0.1.0", path = "crates/p2a-adapters", default-features = false }
+p2a-persistence = { version = "0.1.0", path = "crates/p2a-persistence" }
+p2a-infrastructure = { version = "0.1.0", path = "crates/p2a-infrastructure" }
+p2a-application = { version = "0.1.0", path = "crates/p2a-application" }
+zeroize = { version = "1.8", features = ["derive"] }
+tokio = { version = "1.43", default-features = false, features = ["rt", "rt-multi-thread", "macros", "time", "sync", "io-util", "io-std", "net"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "query", "matched-path"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tower-http = { version = "0.6", default-features = false, features = ["limit", "trace"] }
+getrandom = "0.2"
+wasm-bindgen = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml_ng = "0.10"
@@ -30,6 +65,9 @@ zip = { version = "9.9", default-features = false, features = ["deflate-flate2"]
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 ureq = { version = "3.5", default-features = false, features = ["rustls", "gzip"] }
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+base64 = "0.22"
+resvg = { version = "0.45", default-features = false, features = ["text", "raster-images"] }
+fontdb = "0.23"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

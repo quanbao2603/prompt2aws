@@ -1,0 +1,108 @@
+//! Minimal context & `CatalogHint` selector (`AGENTS.md` §7.1).
+
+use std::collections::BTreeSet;
+
+use p2a_catalog::{CatalogRegistry, ResolvedRule};
+use p2a_schema::{AiSelection, ArchitectureDocument, CatalogHint};
+
+pub const DEFAULT_MAX_CATALOG_HINTS: usize = 24;
+
+/// Selects a compact, deterministic set of `CatalogHint`s relevant to the user prompt,
+/// active selection, and current page topology (never dumps the full catalog or raw SVG).
+pub fn select_catalog_hints(
+    registry: &CatalogRegistry,
+    prompt: &str,
+    doc: &ArchitectureDocument,
+    page_id: &str,
+    selection: &AiSelection,
+    max_hints: usize,
+) -> Vec<CatalogHint> {
+    let limit = max_hints.clamp(1, 64);
+    let mut picked_ids: BTreeSet<String> = BTreeSet::new();
+    let mut hints: Vec<CatalogHint> = Vec::new();
+
+    let mut push_entry = |entry_id: &str| -> bool {
+        if hints.len() >= limit || !picked_ids.insert(entry_id.to_string()) {
+            return hints.len() >= limit;
+        }
+        if let Some(entry) = registry.get(entry_id) {
+            let scope = match registry.rule_for(entry_id) {
+                ResolvedRule::Curated(rule) => Some(format!("{:?}", rule.scope)),
+                ResolvedRule::Fallback(fb) => Some(format!("{:?}", fb.inferred_scope)),
+            };
+            let aliases = entry.aka.iter().cloned().collect();
+            hints.push(CatalogHint {
+                entry_id: entry.id.clone(),
+                name: entry.name.clone(),
+                slug: entry.slug.clone(),
+                aliases,
+                scope,
+            });
+        }
+        hints.len() >= limit
+    };
+
+    // 1. Prioritize entries referenced by selected nodes or current page topology.
+    if let Some(page) = doc.pages.iter().find(|p| p.id == page_id) {
+        let sel_nodes: BTreeSet<&str> = selection.node_ids.iter().map(String::as_str).collect();
+        for node in &page.topology.nodes {
+            if sel_nodes.contains(node.id.as_str()) {
+                if let Some(cref) = node.catalog_ref.as_ref() {
+                    if push_entry(&cref.entry_id) {
+                        return hints;
+                    }
+                }
+            }
+        }
+        for node in &page.topology.nodes {
+            if let Some(cref) = node.catalog_ref.as_ref() {
+                if push_entry(&cref.entry_id) {
+                    return hints;
+                }
+            }
+        }
+    }
+
+    // 2. Tokenize prompt into keywords and match catalog search (deterministic).
+    let tokens = extract_keywords(prompt);
+    for token in &tokens {
+        for hit in registry.search(token, 4) {
+            if push_entry(&hit.id) {
+                return hints;
+            }
+        }
+    }
+
+    // 3. Ensure core AWS building blocks are available when prompt is broad/new.
+    for core_query in [
+        "vpc",
+        "lambda",
+        "s3",
+        "rds",
+        "api gateway",
+        "cloudfront",
+        "ecs",
+        "dynamodb",
+        "sqs",
+    ] {
+        if let Some(first) = registry.search(core_query, 1).into_iter().next() {
+            if push_entry(&first.id) {
+                return hints;
+            }
+        }
+    }
+
+    hints
+}
+
+fn extract_keywords(prompt: &str) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for raw in prompt.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
+        let tok = raw.trim().to_ascii_lowercase();
+        if tok.len() >= 2 && seen.insert(tok.clone()) {
+            out.push(tok);
+        }
+    }
+    out
+}

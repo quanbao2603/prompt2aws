@@ -1,0 +1,19 @@
+//! Local-first Axum HTTP/SSE server for `prompt2aws` Web Canvas (`AGENTS.md` §10 & §15).
+//!
+//! Security invariants:
+//! - Default bind is strictly `127.0.0.1` (never `0.0.0.0` by default).
+//! - Every `/api/v1/*` route enforces `Host` allowlist, `Origin` CSRF guard, constant-time
+//!   `X-P2A-Token` verification, and a `4 MiB` body limit.
+//! - Zero business rules in HTTP handlers: routes only translate versioned DTOs and invoke
+//!   `p2a-application` use cases (with `spawn_blocking` for SQLite/export I/O).
+
+pub mod dto;
+pub mod middleware;
+pub mod routes;
+pub mod state;
+
+pub use middleware::{
+    constant_time_eq, generate_session_token, is_allowed_host, is_allowed_origin,
+};
+pub use routes::build_router;
+pub use state::ServerState;

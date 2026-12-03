@@ -1,6 +1,6 @@
-# Đặc tả bản nháp Schema / DSL chuẩn AWS (`p2a-schema` v1, revision 1.1)
+# Đặc tả bản nháp Schema / DSL chuẩn AWS (`p2a-schema` v1, revision 1.2)
 
-- **Phiên bản tương thích:** `schema_version: 1`; **revision đặc tả:** `1.1`.
+- **Phiên bản tương thích:** `schema_version: 1`; **revision đặc tả:** `1.2`.
 - **Định dạng lưu trữ khuyến nghị:** YAML (`.p2a.yaml` — ưu tiên cho người đọc và Git diff) và JSON (`.p2a.json` — tương đương 1-1 cho API, MCP, WASM và AI structured output).
 - **Crate sở hữu:** `crates/p2a-schema` (domain core thuần Rust, không phụ thuộc UI, mạng, SDK hay database).
 - **Phạm vi:** AWS-first nhưng có profile mở rộng cho logical/general architecture; các projection Draw.io, SVG, Mermaid, Terraform và simulation không được trở thành canonical model.
@@ -8,11 +8,11 @@
 
 ---
 
-## 0. Kết quả rà soát bản nháp và phạm vi revision 1.1
+## 0. Kết quả rà soát bản nháp và phạm vi revision 1.2
 
-Bản nháp ban đầu đã chọn đúng các bất biến quan trọng: tách topology/layout, stable ID, patch theo ID, fingerprint, opaque Draw.io và các optional slot cho cloud workbench. Revision này chỉ chỉnh các điểm có thể gây khóa kiến trúc hoặc gây mất dữ liệu khi triển khai:
+Bản nháp ban đầu và revision 1.1 đã chọn đúng các bất biến quan trọng: tách topology/layout, stable ID, patch theo ID, fingerprint, opaque Draw.io và các optional slot cho cloud workbench. Revision 1.2 bổ sung hướng chảy tùy chọn ở layout override, giữ tương thích với file schema 1.1 và không thay đổi `schema_version`:
 
-| Điểm cần chỉnh | Quyết định revision 1.1 |
+| Điểm cần chỉnh | Quyết định revision 1.2 |
 |---|---|
 | Schema bị mô tả quá hẹp là “100% ngữ nghĩa AWS” | Giữ AWS-first nhưng canonical model là **semantic architecture model**; AWS rules là profile/validator riêng |
 | `service` bắt buộc trên mọi node | Đổi thành `catalog_ref` tùy chọn; node logical/actor/external vẫn hợp lệ nếu có `icon_ref` hoặc `kind` phù hợp |
@@ -66,7 +66,7 @@ Một file dự án `.p2a.yaml` có cấu trúc 5 tầng rõ ràng. Tầng `proj
 
 ```yaml
 schema_version: 1
-spec_revision: "1.1"
+spec_revision: "1.2"
 
 meta:                          # Tầng 1: định danh, provenance và ngữ cảnh mặc định
   id: "proj_workload_discovery"
@@ -98,6 +98,8 @@ pages:                         # Hỗ trợ đa trang; sơ đồ đơn có 1 pag
       nodes: { ... }
       edges: { ... }
       theme: { ... }
+      # Optional local direction; parsed in revision 1.2, used by layout 2F.
+      # direction: "TB"
 
     projections:               # Tầng 4: cache/opaque data của format bên ngoài
       drawio: { ... }
@@ -122,7 +124,7 @@ extensions:                    # Namespace mở rộng, phải có owner/schema 
 - Writer phải sắp xếp entities/map key deterministic theo stable ID và không ghi các field mặc định nếu policy cho phép.
 - Parser phải kiểm tra runtime schema, không cast JSON/YAML trực tiếp. Lỗi phải có code ổn định, path tới field và severity (`error`/`warning`).
 - Reserved fields unknown phải bị reject hoặc warning tùy compatibility policy; extension chỉ được thêm dưới namespace `x-<owner>` và phải giữ nguyên khi round-trip.
-- `schema_version` tăng khi thay đổi meaning/shape không backward-compatible. `spec_revision` chỉ phản ánh revision đặc tả, không tự động thay đổi parser compatibility.
+- `schema_version` tăng khi thay đổi meaning/shape không backward-compatible. `spec_revision` phản ánh revision đặc tả; revision 1.2 bổ sung field layout optional và parser vẫn nhận file 1.1 với giá trị mặc định `None`.
 - Parser phải reject `schema_version` tương lai; migration từ version cũ phải là hàm tường minh, deterministic và có test fixture.
 - Numeric layout values phải finite; không chấp nhận `NaN`, `Infinity`, số âm bất hợp lệ hoặc offset ngoài range đã định nghĩa.
 - Schema không chứa credential, token, cookie, secret, runtime metric hay path tuyệt đối của máy người dùng.
@@ -273,6 +275,8 @@ Cho phép gắn sticky notes, tiêu đề chú thích hoặc bảng chú giải 
 
 Đây là tầng **chỉ do thao tác kéo thả của người dùng (hoặc lệnh bố cục tường minh) ghi vào**. Khi AI chỉnh sửa `topology`, tầng này được **giữ nguyên toàn bộ** với mọi ID còn tồn tại.
 
+Trong revision 1.2, `layout_overrides.containers[id].direction` là tùy chọn để chuẩn bị hướng cục bộ cho layout engine 2F. Layout engine 2B phải bỏ qua field này và dùng `pages[].direction`; parser/round-trip vẫn phải bảo toàn giá trị.
+
 ```yaml
 layout_overrides:
   layers:
@@ -290,6 +294,7 @@ layout_overrides:
       h: 420
       pinned: true             # true = auto-layout không được tự dịch chuyển
       locked: false            # khóa kéo thả trên Canvas (học từ FrameNode của OpenArchFlow)
+      direction: "TB"          # tùy chọn revision 1.2; layout 2B bỏ qua, 2F sử dụng
       layer_id: "layer_default"
 
   # Ghi đè tọa độ cho từng node đã ghim tay
@@ -318,6 +323,20 @@ layout_overrides:
     edge_routing: "orthogonal" # orthogonal | smooth_step | bezier | straight
     node_display: "icon"       # icon (chuẩn AWS) | card (kiểu OpenArchFlow)
 ```
+
+### 4.0. Hợp đồng hệ tọa độ, lượng tử hóa và ngữ nghĩa override (revision 1.2)
+
+- **Hệ tọa độ tuyệt đối của page:** Mọi `x, y` trong `layout_overrides` là tọa độ tuyệt đối trong không gian page (đơn vị px logic), không dịch gốc tọa độ tự động khi người dùng kéo phần tử sang giá trị âm.
+  - Với **node**: `(x, y)` là góc trên-trái của thân icon (`body_rect`) hoặc thân card; `label_rect` tính tương đối theo `body_rect` và `label_position`.
+  - Với **container**: `(x, y)` là góc trên-trái của viền ngoài (`outer_rect`).
+  - Với **edge**: `waypoints` là tọa độ tuyệt đối; `label_offset` là vector dịch `(dx, dy)` cộng thêm vào vị trí nhãn tự động.
+- **Lượng tử hóa tất định `f64 → i32`:** Layout engine tính toàn bộ hình học trên `i32`. Khi đọc `f64` từ `layout_overrides`, engine kiểm tra số hữu hạn (`LAYOUT_NON_FINITE_NUMBER`), kiểm tra miền `|v| ≤ coord_bound` (`LAYOUT_PIN_OUT_OF_RANGE`), và làm tròn bằng `f64::round_ties_even()` (chuẩn IEEE 754, tất định trên native và WASM). `PortAnchor.offset ∈ [0.0, 1.0]` được quy đổi sang phần nghìn `0..=1000`.
+- **Ngữ nghĩa trường container:**
+  - `w, h`: kích thước **tối thiểu** của `outer_rect`; container tự nới nếu nội dung cần lớn hơn và phát cảnh báo `LAYOUT_PINNED_SIZE_GROWN`.
+  - `locked`: trạng thái khóa thao tác kéo thả trên UI/Canvas; layout engine bỏ qua.
+  - `collapsed`: khi `true`, container co về khối thu gọn (`w = max(header_min_w, override_w, 160)`, `h = header_height + 16`), mọi hậu duệ đưa vào `hidden_ids`, các cạnh nối ra/vào hậu duệ được nâng lên container này.
+  - `layers[*].visible` và `*.layer_id`: chỉ phục vụ hiển thị/render, không làm thay đổi hình học.
+  - `direction`: trường tùy chọn revision 1.2; parser và round-trip bảo toàn, `fingerprint_topology` không đổi khi thay đổi field này.
 
 ### 4.1. Khối `projections` (Bảo toàn dữ liệu ngoài khi Import/Export)
 
@@ -738,7 +757,7 @@ pages:
 
 ## 8. Bảng kiểm chứng độ phủ nghiệp vụ (Dung nạp cả 2 repo + `aws-icons`)
 
-| Năng lực từ hệ sinh thái tham khảo | Được Schema v1/revision 1.1 hỗ trợ ở đâu? |
+| Năng lực từ hệ sinh thái tham khảo | Được Schema v1/revision 1.2 hỗ trợ ở đâu? |
 | :--- | :--- |
 | Khung lồng nhau 4+ cấp chuẩn AWS (`Cloud → VPC → Subnet → Component`) | `topology.containers[].parent` + AWS profile/`ContainerKind` |
 | Icon tự đồng bộ từ trang chủ AWS (`aws-icons`) | `meta.catalog_ref` + `nodes[].catalog_ref` + catalog `entry_id`/`content_hash` |
@@ -887,7 +906,7 @@ Tương tự, pricing result, CloudWatch logs, deployment result và AI token us
 
 ## 11. Bằng chứng tham khảo và giới hạn kết luận
 
-Các quyết định revision 1.1 được đối chiếu từ các file sau:
+Các quyết định revision 1.2 được đối chiếu từ các file sau; các quyết định semantic của revision 1.1 vẫn được giữ nguyên:
 
 ### `OpenArchFlow`
 
@@ -935,4 +954,4 @@ Các repo trên chứng minh các pattern/khả năng tham khảo; chúng không
 - [ ] Có test deterministic writer/hash.
 - [ ] Có JSON Schema/TypeScript projection generated từ Rust contract nếu frontend cần.
 
-**Kết luận revision 1.1:** Bản nháp ban đầu đã đúng hướng. Các chỉnh sửa chính là mở canonical model ra khỏi AWS-only, tách `CatalogRef` khỏi icon slug, tách `TopologyPatch`/`LayoutPatch`, làm rõ fingerprint/migration/opaque preservation và đẩy runtime result ra ngoài document. Những thay đổi này giữ nguyên mục tiêu AWS-first nhưng giúp schema dung nạp được toàn bộ điểm mạnh của OpenArchFlow, `aws-icons` và `next-ai-draw-io` mà không khóa đường mở rộng về sau.
+**Kết luận revision 1.2:** Bản nháp và revision 1.1 đã đúng hướng. Revision 1.2 bổ sung `ContainerLayoutOverride.direction` như một field layout optional, giữ `schema_version: 1`, tương thích file 1.1 và chuẩn bị cho layout engine 2F; layout engine 2B vẫn dùng hướng của page. Các bất biến về canonical model, AWS-first profile, topology/layout separation, patch, catalog, fingerprint, migration và opaque preservation không thay đổi.
