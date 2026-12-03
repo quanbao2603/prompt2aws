@@ -31,7 +31,7 @@ function getContainerStyle(kind: string): ContainerStyleSpec {
   if (k.includes("aws_cloud") || k === "cloud") {
     return {
       border: "border-[#232F3E] border-2 border-solid",
-      bg: "bg-slate-50/60",
+      bg: "bg-white/95",
       headerBg: "bg-[#232F3E]",
       headerText: "text-white",
       badge: "AWS Cloud"
@@ -39,63 +39,63 @@ function getContainerStyle(kind: string): ContainerStyleSpec {
   }
   if (k.includes("region")) {
     return {
-      border: "border-cyan-700 border-2 border-dashed",
-      bg: "bg-cyan-50/30",
-      headerBg: "bg-cyan-700/90",
-      headerText: "text-white",
+      border: "border-[#00A4A6] border-2 border-dashed",
+      bg: "bg-[#E6F6F7]/30",
+      headerBg: "bg-[#00A4A6]/15",
+      headerText: "text-[#006B6D]",
       badge: "Region"
     };
   }
   if (k.includes("vpc")) {
     return {
-      border: "border-emerald-700 border-2 border-solid",
-      bg: "bg-emerald-50/35",
-      headerBg: "bg-emerald-700",
-      headerText: "text-white",
+      border: "border-[#248814] border-2 border-solid",
+      bg: "bg-white/90",
+      headerBg: "bg-[#248814]/12",
+      headerText: "text-[#1E6E10]",
       badge: "VPC"
     };
   }
   if (k.includes("public_subnet")) {
     return {
-      border: "border-green-600 border border-solid",
-      bg: "bg-green-50/45",
-      headerBg: "bg-green-600/15",
-      headerText: "text-green-900",
+      border: "border-[#248814] border border-solid",
+      bg: "bg-[#F2F8F0]/75",
+      headerBg: "bg-[#248814]/12",
+      headerText: "text-[#1E6E10]",
       badge: "Public Subnet"
     };
   }
   if (k.includes("private_subnet") || k.includes("subnet")) {
     return {
-      border: "border-indigo-600 border border-solid",
-      bg: "bg-indigo-50/45",
-      headerBg: "bg-indigo-600/15",
-      headerText: "text-indigo-900",
+      border: "border-[#00A4A6] border border-solid",
+      bg: "bg-[#E6F6F7]/65",
+      headerBg: "bg-[#00A4A6]/14",
+      headerText: "text-[#006B6D]",
       badge: "Private Subnet"
     };
   }
   if (k.includes("availability_zone") || k === "az") {
     return {
-      border: "border-sky-500 border border-dashed",
-      bg: "bg-sky-50/25",
-      headerBg: "bg-sky-500/10",
-      headerText: "text-sky-900",
+      border: "border-[#147EBA] border border-dashed",
+      bg: "bg-[#EFF8FC]/40",
+      headerBg: "bg-[#147EBA]/10",
+      headerText: "text-[#147EBA]",
       badge: "AZ"
     };
   }
   if (k.includes("security_group")) {
     return {
-      border: "border-rose-500 border border-dashed",
-      bg: "bg-rose-50/25",
-      headerBg: "bg-rose-500/10",
-      headerText: "text-rose-900",
+      border: "border-[#DD344C] border border-dashed",
+      bg: "bg-[#FDF2F4]/40",
+      headerBg: "bg-[#DD344C]/10",
+      headerText: "text-[#B51D35]",
       badge: "Security Group"
     };
   }
   return {
-    border: "border-slate-400 border border-dashed",
-    bg: "bg-slate-100/35",
-    headerBg: "bg-slate-200/80",
-    headerText: "text-slate-800",
+    border: "border-[#7D8998] border border-dashed",
+    bg: "bg-white/60",
+    headerBg: "bg-slate-100/75",
+    headerText: "text-slate-700",
     badge: kind.replace(/_/g, " ")
   };
 }
@@ -112,18 +112,44 @@ function ContainerIcon({ kind }: { kind: string }) {
 export const AwsContainerNode: React.FC<NodeProps> = ({ data, selected }) => {
   const d = data as AwsContainerNodeData;
   const spec = getContainerStyle(d.kind);
+  const api = useContext(CanvasApiContext);
+  const [groupIconUrl, setGroupIconUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    if (api && d.iconAsset) {
+      void api.fetchIconDataUrl(d.iconAsset).then((url) => {
+        if (mounted) setGroupIconUrl(url);
+      });
+    } else {
+      setGroupIconUrl(null);
+    }
+    return () => {
+      mounted = false;
+    };
+  }, [api, d.iconAsset]);
+
   return (
     <div
-      className={`h-full w-full rounded-lg transition-shadow ${spec.border} ${spec.bg} ${
-        selected ? "ring-2 ring-[#FF9900] ring-offset-1 shadow-md" : "shadow-xs"
+      className={`pointer-events-none h-full w-full rounded-sm transition-shadow ${spec.border} ${spec.bg} ${
+        selected ? "ring-2 ring-[#FF9900] ring-offset-1 shadow-md" : "shadow-2xs"
       }`}
     >
       <div
-        className={`flex items-center justify-between gap-2 rounded-t-[6px] px-2.5 py-1 text-xs font-semibold ${spec.headerBg} ${spec.headerText}`}
+        className={`p2a-container-drag-handle pointer-events-auto flex cursor-grab items-center justify-between gap-2 px-2 py-1 text-xs font-semibold active:cursor-grabbing ${spec.headerBg} ${spec.headerText}`}
         style={{ minHeight: Math.max(24, Math.min(d.headerHeight || 28, 36)) }}
       >
         <div className="flex min-w-0 items-center gap-1.5">
-          <ContainerIcon kind={d.kind} />
+          {groupIconUrl ? (
+            <img
+              src={groupIconUrl}
+              alt={d.label}
+              className="h-5 w-5 shrink-0 object-contain"
+              draggable={false}
+            />
+          ) : (
+            <ContainerIcon kind={d.kind} />
+          )}
           <span className="truncate">{d.label}</span>
           {d.subtitle ? (
             <span className="truncate text-[10px] font-normal opacity-80">({d.subtitle})</span>
@@ -138,7 +164,7 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ data, selected }) => {
               <Pin className="h-2.5 w-2.5" /> PIN
             </span>
           ) : null}
-          <span className="rounded bg-black/15 px-1.5 py-0.5 text-[9px] uppercase tracking-wider">
+          <span className="rounded bg-black/10 px-1.5 py-0.5 text-[9px] uppercase tracking-wider">
             {spec.badge}
           </span>
         </div>
@@ -171,17 +197,19 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ data, selected }) => {
   const badgeText = d.slug
     .replace(/^aws[_-]/i, "")
     .replace(/[_-]/g, " ")
-    .slice(0, 12)
+    .slice(0, 14)
     .toUpperCase();
 
   return (
     <div
-      className={`group relative flex h-full w-full flex-col items-center justify-center rounded-lg border bg-white px-2 py-1.5 text-center transition-all ${
+      className={`group relative flex h-full w-full cursor-grab flex-col items-center justify-center rounded-md px-1.5 py-1 text-center transition-all active:cursor-grabbing ${
         d.bottleneck
-          ? "border-red-600 ring-2 ring-red-500/70 shadow-md"
+          ? "border border-red-600 bg-white ring-2 ring-red-500/70 shadow-md"
           : selected
-            ? "border-[#FF9900] ring-2 ring-[#FF9900]/60 shadow-md"
-            : "border-slate-300 shadow-xs hover:border-slate-400 hover:shadow-sm"
+            ? "border border-[#FF9900] bg-white ring-2 ring-[#FF9900]/60 shadow-md"
+            : iconUrl
+              ? "border border-transparent bg-white/85 hover:border-slate-300 hover:bg-white hover:shadow-xs"
+              : "border border-slate-300 bg-white shadow-xs hover:border-slate-400"
       }`}
     >
       {d.pinned ? (
@@ -202,25 +230,34 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ data, selected }) => {
         </span>
       ) : null}
 
-      <div className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-slate-100">
-        {iconUrl ? (
+      {iconUrl ? (
+        <div className="mb-1 flex h-12 w-12 shrink-0 items-center justify-center">
           <img
             src={iconUrl}
             alt={d.label}
-            className="h-7 w-7 object-contain"
+            data-aws-icon="official"
+            className="h-12 w-12 object-contain"
             draggable={false}
           />
-        ) : (
-          <Server className="h-4 w-4 text-[#232F3E]" />
-        )}
-      </div>
+        </div>
+      ) : (
+        <div className="mb-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-slate-100">
+          <Server className="h-5 w-5 text-[#232F3E]" />
+        </div>
+      )}
 
       <div className="w-full truncate text-[11px] font-semibold leading-tight text-slate-900">
         {d.label}
       </div>
-      <div className="w-full truncate text-[9px] font-medium tracking-tight text-slate-500">
-        {d.subtitle || badgeText}
-      </div>
+      {d.subtitle ? (
+        <div className="w-full truncate text-[9px] font-medium leading-tight text-slate-600">
+          {d.subtitle}
+        </div>
+      ) : !iconUrl ? (
+        <div className="w-full truncate text-[9px] font-medium tracking-tight text-slate-500">
+          {badgeText}
+        </div>
+      ) : null}
 
       <Handle type="target" position={Position.Left} className="!h-1 !w-1 !border-0 !bg-transparent" />
       <Handle type="source" position={Position.Right} className="!h-1 !w-1 !border-0 !bg-transparent" />

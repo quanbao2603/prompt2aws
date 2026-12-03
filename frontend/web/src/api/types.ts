@@ -68,6 +68,9 @@ export interface LayoutResult {
 export interface CatalogRef {
   slug: string;
   entry_id?: string | null;
+  asset?: string | null;
+  kind?: string | null;
+  category?: string | null;
 }
 
 export interface IconRef {
@@ -200,7 +203,24 @@ export interface CatalogIconEntry {
 export interface CatalogSearchResponse {
   api_version: string;
   asset_mode: string;
+  total_icons?: number;
+  release_date?: string | null;
+  content_hash?: string;
   results: CatalogIconEntry[];
+}
+
+export interface CatalogSyncResponse {
+  api_version: string;
+  sync: {
+    cache_dir: string;
+    asset_mode: string;
+    release_date?: string | null;
+    content_hash: string;
+    archive_sha256: string;
+    total_icons: number;
+    svg_assets_written: number;
+    unchanged: boolean;
+  };
 }
 
 export interface AiHealTrace {
@@ -376,6 +396,16 @@ export type PinNodePatchPayload = LayoutPatchRequestPayload;
 
 export type TopologyOperationPayload =
   | {
+      op: "add_container";
+      container: {
+        id: string;
+        kind: string;
+        label: string;
+        subtitle?: string;
+        parent?: string;
+      };
+    }
+  | {
       op: "add_node";
       node: {
         id: string;
@@ -388,6 +418,7 @@ export type TopologyOperationPayload =
           entry_id: string;
           kind: string;
           slug: string;
+          asset?: string;
         };
         icon_ref?: { asset?: string; slug?: string };
       };
@@ -402,6 +433,11 @@ export type TopologyOperationPayload =
       };
     }
   | {
+      op: "move_node_parent";
+      id: string;
+      parent: string | null;
+    }
+  | {
       op: "delete_node";
       id: string;
       cascade?: boolean;
@@ -412,6 +448,7 @@ export type TopologyOperationPayload =
       changes: {
         label?: string;
         subtitle?: string | null;
+        parent?: string | null;
       };
     }
   | {

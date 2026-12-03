@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -6,6 +6,7 @@ import {
   MiniMap,
   ReactFlow,
   ReactFlowProvider,
+  SelectionMode,
   useEdgesState,
   useNodesState,
   useReactFlow,
@@ -16,7 +17,7 @@ import { FileUp, Layers, Sparkles } from "lucide-react";
 
 import type { LocalCanvasApiClient } from "../api/client";
 import type { ArchitectureDocument, LayoutResult, ThemePreset } from "../api/types";
-import { layoutResultToReactFlow } from "../canvas/layoutAdapter";
+import { layoutResultToReactFlow, type PinElementTarget } from "../canvas/layoutAdapter";
 import {
   AwsContainerNode,
   AwsServiceNode,
@@ -39,7 +40,7 @@ interface ArchitectureCanvasProps {
   iconAssetBySlug: Readonly<Record<string, string>>;
   fitSignal: number;
   onSelect: (sel: SelectedElement | null) => void;
-  onPinElement: (type: "node" | "container", id: string, x: number, y: number) => void;
+  onPinElements: (items: PinElementTarget[]) => void;
   onLoadSample: () => void;
   onImportFile: () => void;
   onOpenAiGenerate: () => void;
@@ -54,22 +55,47 @@ const EDGE_TYPES = {
   orthogonalRust: OrthogonalRustEdge
 };
 
+function toPinTargets(draggedNodes: RfNode[]): PinElementTarget[] {
+  return draggedNodes.map((n) => ({
+    type: n.type === "awsContainer" ? "container" : "node",
+    id: n.id,
+    x: n.position.x,
+    y: n.position.y
+  }));
+}
+
 const CanvasViewportInner: React.FC<{
   rfNodes: RfNode[];
   rfEdges: RfEdge[];
   theme: ThemePreset;
   fitSignal: number;
+  selectedId: string | null;
   onSelect: (sel: SelectedElement | null) => void;
-  onPinElement: (type: "node" | "container", id: string, x: number, y: number) => void;
-}> = ({ rfNodes, rfEdges, theme, fitSignal, onSelect, onPinElement }) => {
+  onPinElements: (items: PinElementTarget[]) => void;
+}> = ({ rfNodes, rfEdges, theme, fitSignal, selectedId, onSelect, onPinElements }) => {
   const [nodes, setNodes, onNodesChange] = useNodesState<RfNode>(rfNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<RfEdge>(rfEdges);
-  const { fitView } = useReactFlow();
+  const [ctrlPanning, setCtrlPanning] = useState(false);
+  const panDragRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startVpX: number;
+    startVpY: number;
+    zoom: number;
+  } | null>(null);
+  const { fitView, getViewport, setViewport } = useReactFlow();
 
   useEffect(() => {
-    setNodes(rfNodes);
+    setNodes((prev) => {
+      const prevSelected = new Set(prev.filter((n) => n.selected).map((n) => n.id));
+      return rfNodes.map((n) => ({
+        ...n,
+        selected: selectedId ? n.id === selectedId || prevSelected.has(n.id) : prevSelected.has(n.id)
+      }));
+    });
     setEdges(rfEdges);
-  }, [rfNodes, rfEdges, setNodes, setEdges]);
+  }, [rfNodes, rfEdges, selectedId, setNodes, setEdges]);
 
   useEffect(() => {
     if (fitSignal > 0 && rfNodes.length > 0) {
@@ -81,22 +107,96 @@ const CanvasViewportInner: React.FC<{
     return undefined;
   }, [fitSignal, rfNodes.length, fitView]);
 
-  const bgClass =
-    theme === "dark"
-      ? "bg-slate-900"
-      : theme === "minimal_bw"
-        ? "bg-white"
-        : "bg-slate-50";
+  const handlePointerDownCapture = (ev: React.PointerEvent<HTMLDivElement>) => {
+    if (ev.button === 0 && ev.ctrlKey) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const vp = getViewport();
+      panDragRef.current = {
+        pointerId: ev.pointerId,
+        startClientX: ev.clientX,
+        startClientY: ev.clientY,
+        startVpX: vp.x,
+        startVpY: vp.y,
+        zoom: vp.zoom
+      };
+      try {
+        ev.currentTarget.setPointerCapture(ev.pointerId);
+      } catch {
+        // Ignore synthetic pointer events without active pointerId.
+      }
+      setCtrlPanning(true);
+    }
+  };
+
+  const handlePointerMoveCapture = (ev: React.PointerEvent<HTMLDivElement>) => {
+    const drag = panDragRef.current;
+    if (!drag) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const dx = ev.clientX - drag.startClientX;
+    const dy = ev.clientY - drag.startClientY;
+    void setViewport(
+      {
+        x: drag.startVpX + dx,
+        y: drag.startVpY + dy,
+        zoom: drag.zoom
+      },
+      { duration: 0 }
+    );
+  };
+
+  const endCtrlPan = (ev: React.PointerEvent<HTMLDivElement>) => {
+    const drag = panDragRef.current;
+    if (!drag) return;
+    ev.stopPropagation();
+    panDragRef.current = null;
+    try {
+      if (ev.currentTarget.hasPointerCapture(drag.pointerId)) {
+        ev.currentTarget.releasePointerCapture(drag.pointerId);
+      }
+    } catch {
+      // Ignore synthetic events.
+    }
+    setCtrlPanning(false);
+  };
+
+  const handleMouseDownCapture = (ev: React.MouseEvent<HTMLDivElement>) => {
+    if (ev.button === 0 && ev.ctrlKey) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+  };
+
+  const bgClass = theme === "dark" ? "bg-slate-900" : "bg-white";
+  const bgHex = theme === "dark" ? "#0f172a" : "#ffffff";
 
   return (
-    <div className={`h-full w-full ${bgClass}`} data-testid="architecture-canvas">
+    <div
+      className={`relative h-full w-full ${bgClass} ${ctrlPanning ? "cursor-grabbing" : ""}`}
+      style={{ backgroundColor: bgHex }}
+      data-testid="architecture-canvas"
+      onMouseDownCapture={handleMouseDownCapture}
+      onPointerDownCapture={handlePointerDownCapture}
+      onPointerMoveCapture={handlePointerMoveCapture}
+      onPointerUpCapture={endCtrlPan}
+      onPointerCancelCapture={endCtrlPan}
+    >
       <ReactFlow
+        style={{ backgroundColor: bgHex }}
         nodes={nodes}
         edges={edges}
         nodeTypes={NODE_TYPES}
         edgeTypes={EDGE_TYPES}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
+        selectionOnDrag={true}
+        selectionMode={SelectionMode.Partial}
+        panOnDrag={[1]}
+        panOnScroll={false}
+        zoomOnScroll={true}
+        multiSelectionKeyCode={["Shift"]}
+        selectionKeyCode={null}
         onNodeClick={(_ev, node) => {
           onSelect({
             type: node.type === "awsContainer" ? "container" : "node",
@@ -104,13 +204,14 @@ const CanvasViewportInner: React.FC<{
           });
         }}
         onPaneClick={() => onSelect(null)}
-        onNodeDragStop={(_ev, node) => {
-          onPinElement(
-            node.type === "awsContainer" ? "container" : "node",
-            node.id,
-            node.position.x,
-            node.position.y
-          );
+        onNodeDragStop={(_ev, node, draggedNodes) => {
+          const batch = draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node];
+          onPinElements(toPinTargets(batch));
+        }}
+        onSelectionDragStop={(_ev, draggedNodes) => {
+          if (draggedNodes.length > 0) {
+            onPinElements(toPinTargets(draggedNodes));
+          }
         }}
         fitView
         fitViewOptions={{ padding: 0.14 }}
@@ -147,25 +248,19 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   iconAssetBySlug,
   fitSignal,
   onSelect,
-  onPinElement,
+  onPinElements,
   onLoadSample,
   onImportFile,
   onOpenAiGenerate
 }) => {
-  const { nodes: rfNodes, edges: rfEdges } = useMemo(() => {
-    const converted = layoutResultToReactFlow(document, layout, {
-      bottleneckNodeIds,
-      iconAssetBySlug
-    });
-    if (!selected) return converted;
-    return {
-      nodes: converted.nodes.map((n) => ({
-        ...n,
-        selected: n.id === selected.id
-      })),
-      edges: converted.edges
-    };
-  }, [document, layout, bottleneckNodeIds, iconAssetBySlug, selected]);
+  const { nodes: rfNodes, edges: rfEdges } = useMemo(
+    () =>
+      layoutResultToReactFlow(document, layout, {
+        bottleneckNodeIds,
+        iconAssetBySlug
+      }),
+    [document, layout, bottleneckNodeIds, iconAssetBySlug]
+  );
 
   if (!document || !layout) {
     return (
@@ -241,8 +336,9 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
           rfEdges={rfEdges}
           theme={theme}
           fitSignal={fitSignal}
+          selectedId={selected?.id ?? null}
           onSelect={onSelect}
-          onPinElement={onPinElement}
+          onPinElements={onPinElements}
         />
       </ReactFlowProvider>
     </CanvasApiContext.Provider>

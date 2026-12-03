@@ -9,7 +9,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use p2a_application::AiProposalPreview;
-use p2a_catalog::validate_archive_entry_path;
+use p2a_catalog::{validate_archive_entry_path, CatalogRegistry};
 use p2a_export::IconAssetProvider;
 use p2a_infrastructure::RuntimeWiring;
 use p2a_ports::{ApprovalToken, SecretKey, SecretStore, SecretString};
@@ -66,6 +66,8 @@ pub struct CachedProposal {
 /// Thread-safe server application state shared across Axum routes.
 pub struct ServerState {
     pub wiring: Arc<RuntimeWiring>,
+    pub live_catalog: RwLock<Arc<CatalogRegistry>>,
+    pub live_catalog_root: RwLock<Option<PathBuf>>,
     pub session_token: String,
     pub token_state: RwLock<SessionTokenState>,
     /// Ephemeral RAM-only BYOK keys submitted during the local web session (never persisted to disk).
@@ -117,8 +119,12 @@ impl ServerState {
         let (events_tx, _) = broadcast::channel(64);
         let token_state =
             SessionTokenState::new(session_token.clone(), DEFAULT_SESSION_TOKEN_TTL_SECS);
+        let live_catalog = RwLock::new(Arc::clone(&wiring.catalog));
+        let live_catalog_root = RwLock::new(wiring.catalog_root.clone());
         Arc::new(Self {
             wiring,
+            live_catalog,
+            live_catalog_root,
             session_token,
             token_state: RwLock::new(token_state),
             session_secrets: Arc::new(InMemorySecretStore::new()),
@@ -225,10 +231,30 @@ impl ServerState {
         let _ = self.events_tx.send(envelope.to_string());
     }
 
-    pub fn icon_provider(&self) -> ServerIconAssetProvider {
-        ServerIconAssetProvider {
-            catalog_root: self.wiring.catalog_root.clone(),
+    pub fn catalog(&self) -> Arc<CatalogRegistry> {
+        self.live_catalog
+            .read()
+            .map(|g| Arc::clone(&g))
+            .unwrap_or_else(|_| Arc::clone(&self.wiring.catalog))
+    }
+
+    pub fn reload_catalog(&self, registry: CatalogRegistry, root: PathBuf) {
+        if let Ok(mut g) = self.live_catalog.write() {
+            *g = Arc::new(registry);
         }
+        if let Ok(mut r) = self.live_catalog_root.write() {
+            *r = Some(root);
+        }
+    }
+
+    pub fn icon_provider(&self) -> ServerIconAssetProvider {
+        let root = self
+            .live_catalog_root
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .or_else(|| self.wiring.catalog_root.clone());
+        ServerIconAssetProvider { catalog_root: root }
     }
 }
 

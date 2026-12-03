@@ -24,3 +24,4 @@ p2a-security = { workspace = true, features = ["os-keyring"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+ureq.workspace = true

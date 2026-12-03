@@ -13,6 +13,7 @@ import type {
   ArchitectureReviewBundle,
   ByokStatusMap,
   CatalogSearchResponse,
+  CatalogSyncResponse,
   DiscoveryPreviewResponse,
   DocumentLayoutResponse,
   DocumentSummary,
@@ -495,6 +496,19 @@ export class LocalCanvasApiClient {
     } catch {
       return null;
     }
+  }
+
+  clearIconCache(): void {
+    this.iconCache.clear();
+  }
+
+  async syncCatalog(): Promise<CatalogSyncResponse> {
+    const res = await fetch(`${this.baseUrl}/api/v1/catalog/sync`, {
+      method: "POST",
+      headers: this.headers()
+    });
+    this.iconCache.clear();
+    return this.parseOrThrow<CatalogSyncResponse>(res);
   }
 
   async getReview(

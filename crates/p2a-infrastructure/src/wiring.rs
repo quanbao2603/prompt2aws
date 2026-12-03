@@ -1,6 +1,5 @@
 //! Shared composition root wiring `SqliteRepository`, `CatalogRegistry`, `SecretStore`, and AI adapters.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,7 +7,7 @@ use p2a_adapters::{
     AiHttpConfig, BedrockAdapter, GeminiAdapter, MiniStackDiscoveryAdapter, MockAiAdapter,
     MockCloudDiscoveryAdapter, OllamaAdapter, OpenAiAdapter,
 };
-use p2a_catalog::{CatalogAssetMode, CatalogRegistry};
+use p2a_catalog::CatalogRegistry;
 use p2a_persistence::{PersistenceError, SqliteRepository, WorkspaceProjectStore};
 use p2a_ports::{
     AiProviderPort, CloudDiscoveryPort, DefaultApprovalPolicy, PortError, SecretStore,
@@ -19,6 +18,7 @@ use p2a_security::{
 use thiserror::Error;
 
 use crate::config::P2aConfig;
+use crate::icon_sync::{default_icon_cache_dir, load_catalog_from_dir, GENERATED_CATALOG_FILENAME};
 
 #[derive(Debug, Error)]
 pub enum InfraError {
@@ -113,23 +113,16 @@ fn load_catalog(
     explicit_dir: Option<&Path>,
 ) -> Result<(CatalogRegistry, Option<PathBuf>), InfraError> {
     if let Some(dir) = explicit_dir {
-        let generated_path = dir.join("catalog.generated.json");
-        if generated_path.exists() {
-            let json = fs::read_to_string(&generated_path)
-                .map_err(|e| InfraError::Catalog(format!("failed reading catalog: {e}")))?;
-            let generated = CatalogRegistry::parse_generated_catalog_json(&json)
-                .map_err(|e| InfraError::Catalog(e.to_string()))?;
-            let rules =
-                CatalogRegistry::parse_curated_rules_yaml(p2a_catalog::EMBEDDED_CURATED_RULES_YAML)
-                    .map_err(|e| InfraError::Catalog(e.to_string()))?;
-            let mode = if dir.join("icons").exists() {
-                CatalogAssetMode::WithAssets
-            } else {
-                CatalogAssetMode::MetadataOnly
-            };
-            let reg = CatalogRegistry::from_parts(generated, rules, mode)
-                .map_err(|e| InfraError::Catalog(e.to_string()))?;
+        if dir.join(GENERATED_CATALOG_FILENAME).is_file() {
+            let reg = load_catalog_from_dir(dir).map_err(InfraError::Catalog)?;
             return Ok((reg, Some(dir.to_path_buf())));
+        }
+    }
+    if let Some(cache_dir) = default_icon_cache_dir() {
+        if cache_dir.join(GENERATED_CATALOG_FILENAME).is_file() {
+            if let Ok(reg) = load_catalog_from_dir(&cache_dir) {
+                return Ok((reg, Some(cache_dir)));
+            }
         }
     }
     let embedded =

@@ -3,12 +3,14 @@ import { describe, expect, it } from "vitest";
 import type { ArchitectureDocument, CatalogIconEntry, LayoutResult } from "../api/types";
 import {
   buildAddCatalogNodeTopologyPatch,
+  buildAddContainerTopologyPatch,
   buildDeleteElementTopologyPatch,
   buildPinContainerLayoutPatch,
   buildPinNodeLayoutPatch,
   buildUnpinLayoutPatch,
   buildUpdateNodeTopologyPatch,
-  layoutResultToReactFlow
+  layoutResultToReactFlow,
+  resolveValidParentForContainer
 } from "./layoutAdapter";
 
 const SAMPLE_DOC: ArchitectureDocument = {
@@ -178,11 +180,48 @@ describe("layoutAdapter pure Rust-to-ReactFlow invariants", () => {
         label: "AWS Lambda",
         parent: "vpc_1",
         catalog_ref: {
-          catalog_id: "aws-official",
+          catalog_id: "aws-icons",
           entry_id: "aws:service:lambda",
           kind: "service",
-          slug: "lambda"
+          slug: "lambda",
+          asset: "icons/lambda.svg"
         }
+      }
+    });
+  });
+
+  it("builds add_container TopologyPatch and resolves valid AWS hierarchy parents", () => {
+    const containers = [
+      { id: "aws_cloud", kind: "aws_cloud", label: "AWS Cloud" },
+      { id: "vpc_1", kind: "vpc", label: "VPC", parent: "aws_cloud" }
+    ];
+    const resolved = resolveValidParentForContainer("private_subnet", containers, "aws_cloud");
+    expect(resolved.error).toBeUndefined();
+    expect(resolved.parentId).toBe("vpc_1");
+
+    const built = buildAddContainerTopologyPatch(
+      "page_main",
+      2,
+      "sha256:topo123",
+      {
+        id: "group:private-subnet",
+        kind: "group",
+        name: "Private Subnet",
+        slug: "private-subnet",
+        asset: "icons/groups/private-subnet.svg"
+      },
+      new Set(["aws_cloud", "vpc_1"]),
+      resolved.parentId,
+      "req-add-c"
+    );
+    expect(built.containerKind).toBe("private_subnet");
+    expect(built.payload.patch.operations[0]).toEqual({
+      op: "add_container",
+      container: {
+        id: "private_subnet_1",
+        kind: "private_subnet",
+        label: "Private Subnet",
+        parent: "vpc_1"
       }
     });
   });

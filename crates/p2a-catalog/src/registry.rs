@@ -163,6 +163,35 @@ impl CatalogRegistry {
         None
     }
 
+    /// Lists catalog entries deterministically for empty-query browsing (prioritizes curated
+    /// AWS services first, followed by services, groups, resources, and categories).
+    pub fn browse(&self, limit: usize) -> Vec<&CatalogIconEntry> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let mut ranked: Vec<(u8, &CatalogIconEntry)> = self
+            .catalog
+            .icons
+            .iter()
+            .map(|icon| {
+                let is_curated = self.rules.services.contains_key(&icon.id);
+                let rank = if is_curated {
+                    0
+                } else {
+                    match icon.kind {
+                        p2a_schema::model::CatalogEntryKind::Service => 1,
+                        p2a_schema::model::CatalogEntryKind::Group => 2,
+                        p2a_schema::model::CatalogEntryKind::Resource => 3,
+                        p2a_schema::model::CatalogEntryKind::Category => 4,
+                    }
+                };
+                (rank, icon)
+            })
+            .collect();
+        ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+        ranked.into_iter().take(limit).map(|(_, e)| e).collect()
+    }
+
     /// Substring search across canonical IDs, names, slugs, acronyms, curated aliases, and categories.
     pub fn search(&self, query: &str, limit: usize) -> Vec<&CatalogIconEntry> {
         let q = query.trim().to_ascii_lowercase();

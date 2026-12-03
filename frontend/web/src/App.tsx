@@ -18,12 +18,15 @@ import type {
 } from "./api/types";
 import {
   buildAddCatalogNodeTopologyPatch,
+  buildAddContainerTopologyPatch,
+  buildBatchPinLayoutPatch,
   buildDeleteElementTopologyPatch,
-  buildPinContainerLayoutPatch,
-  buildPinNodeLayoutPatch,
   buildUnpinLayoutPatch,
   buildUpdateContainerTopologyPatch,
-  buildUpdateNodeTopologyPatch
+  buildUpdateNodeTopologyPatch,
+  mapGroupSlugToContainerKind,
+  resolveValidParentForContainer,
+  type PinElementTarget
 } from "./canvas/layoutAdapter";
 import { AiAssistantDrawer, type AiMode } from "./components/AiAssistantDrawer";
 import { ArchitectureCanvas, type SelectedElement } from "./components/ArchitectureCanvas";
@@ -81,6 +84,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
   const [selected, setSelected] = useState<SelectedElement | null>(null);
   const [bottleneckNodeIds, setBottleneckNodeIds] = useState<ReadonlySet<string>>(new Set());
   const [iconAssetBySlug, setIconAssetBySlug] = useState<Record<string, string>>({});
+  const [catalogRevision, setCatalogRevision] = useState(0);
   const [fitSignal, setFitSignal] = useState(0);
 
   const [aiMode, setAiMode] = useState<AiMode>("patch");
@@ -144,7 +148,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
             ollama: true,
             mock: true
           })),
-          api.searchCatalog("", 100).catch(() => null)
+          api.searchCatalog("", 1000).catch(() => null)
         ]);
         setNetworkState(health.network_state);
         setCatalogMode(health.catalog_asset_mode ?? "metadata-only");
@@ -156,6 +160,10 @@ export const App: React.FC<AppProps> = ({ client }) => {
           for (const item of catalog.results) {
             if (item.asset) {
               map[item.slug.toLowerCase()] = item.asset;
+              map[item.id.toLowerCase()] = item.asset;
+              if (item.aka) {
+                map[item.aka.toLowerCase()] = item.asset;
+              }
             }
           }
           setIconAssetBySlug(map);
@@ -199,6 +207,20 @@ export const App: React.FC<AppProps> = ({ client }) => {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
+
+  const handleSyncCatalog = useCallback(async () => {
+    try {
+      const res = await api.syncCatalog();
+      setCatalogMode(res.sync.asset_mode);
+      setCatalogRevision((r) => r + 1);
+      await refreshAll();
+      showInfo(
+        `Synced official AWS Architecture Icons (${res.sync.total_icons} icons, release ${res.sync.release_date ?? "latest"}).`
+      );
+    } catch (err) {
+      showError(err);
+    }
+  }, [api, refreshAll, showError, showInfo]);
 
   const handleCreateSample = useCallback(
     async (sampleId: SampleId) => {
@@ -267,16 +289,19 @@ export const App: React.FC<AppProps> = ({ client }) => {
     [api, refreshAll, showInfo, showError]
   );
 
-  const handlePinElement = useCallback(
-    async (type: "node" | "container", id: string, x: number, y: number) => {
-      if (!activeDocId || !layout) return;
+  const handlePinElements = useCallback(
+    async (items: PinElementTarget[]) => {
+      if (!activeDocId || !layout || items.length === 0) return;
       setBusy(true);
       try {
         const reqId = `drag-${Date.now()}`;
-        const payload =
-          type === "node"
-            ? buildPinNodeLayoutPatch(layout.page_id, revision, fullFp || layout.full_fingerprint, id, x, y, reqId)
-            : buildPinContainerLayoutPatch(layout.page_id, revision, fullFp || layout.full_fingerprint, id, x, y, reqId);
+        const payload = buildBatchPinLayoutPatch(
+          layout.page_id,
+          revision,
+          fullFp || layout.full_fingerprint,
+          items,
+          reqId
+        );
         const res = await api.applyLayoutPatch(activeDocId, payload);
         setRedoStack([]);
         setActiveDoc(res.document);
@@ -286,7 +311,14 @@ export const App: React.FC<AppProps> = ({ client }) => {
         setLayout(res.layouts[0] ?? null);
         const vers = await api.listVersions(activeDocId);
         setVersions(vers);
-        showInfo(`Pinned ${type} "${id}" at (${Math.round(x)}, ${Math.round(y)}) — topology invariant preserved.`);
+        if (items.length === 1) {
+          const one = items[0];
+          showInfo(
+            `Pinned ${one.type} "${one.id}" at (${Math.round(one.x)}, ${Math.round(one.y)}) — topology invariant preserved.`
+          );
+        } else {
+          showInfo(`Pinned ${items.length} elements — topology invariant preserved.`);
+        }
       } catch (err) {
         showError(err);
         // Rollback canvas positions from authoritative server state on CAS conflict.
@@ -360,7 +392,39 @@ export const App: React.FC<AppProps> = ({ client }) => {
   const handleAddCatalogService = useCallback(
     (entry: CatalogIconEntry) => {
       if (!activeDoc || !layout) return;
-      const existing = new Set(activeDoc.pages[0]?.topology.nodes.map((n) => n.id) ?? []);
+      const page = activeDoc.pages[0];
+      if (!page) return;
+
+      if (entry.kind.toLowerCase() === "group") {
+        const containerKind = mapGroupSlugToContainerKind(entry.slug);
+        const existingContainers = new Set(page.topology.containers.map((c) => c.id));
+        const selectedContainerId = selected?.type === "container" ? selected.id : null;
+        const { parentId, error } = resolveValidParentForContainer(
+          containerKind,
+          page.topology.containers,
+          selectedContainerId
+        );
+        if (error) {
+          showError(error);
+          return;
+        }
+        const { payload, containerId } = buildAddContainerTopologyPatch(
+          layout.page_id,
+          revision,
+          topoFp || layout.topology_fingerprint,
+          entry,
+          existingContainers,
+          parentId
+        );
+        setSelected({ type: "container", id: containerId });
+        void applyTopologyUpdate(
+          payload,
+          `Added AWS container "${entry.name}" (${containerKind})${parentId ? ` inside "${parentId}"` : ""}.`
+        );
+        return;
+      }
+
+      const existing = new Set(page.topology.nodes.map((n) => n.id));
       const parentId = selected?.type === "container" ? selected.id : null;
       const payload = buildAddCatalogNodeTopologyPatch(
         layout.page_id,
@@ -372,7 +436,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
       );
       void applyTopologyUpdate(payload, `Added AWS service "${entry.name}" via Rust TopologyPatch.`);
     },
-    [activeDoc, layout, selected, revision, topoFp, applyTopologyUpdate]
+    [activeDoc, layout, selected, revision, topoFp, applyTopologyUpdate, showError]
   );
 
   const handleUpdateNode = useCallback(
@@ -391,7 +455,10 @@ export const App: React.FC<AppProps> = ({ client }) => {
   );
 
   const handleUpdateContainer = useCallback(
-    (containerId: string, changes: { label?: string; subtitle?: string | null }) => {
+    (
+      containerId: string,
+      changes: { label?: string; subtitle?: string | null; parent?: string | null }
+    ) => {
       if (!layout) return;
       const payload = buildUpdateContainerTopologyPatch(
         layout.page_id,
@@ -671,8 +738,10 @@ export const App: React.FC<AppProps> = ({ client }) => {
             document={activeDoc}
             selected={selected}
             busy={busy}
+            catalogRevision={catalogRevision}
             onAddCatalogService={handleAddCatalogService}
             onSelect={setSelected}
+            onSyncCatalog={handleSyncCatalog}
           />
         ) : null}
 
@@ -693,7 +762,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
               iconAssetBySlug={iconAssetBySlug}
               fitSignal={fitSignal}
               onSelect={setSelected}
-              onPinElement={(t, id, x, y) => void handlePinElement(t, id, x, y)}
+              onPinElements={(items) => void handlePinElements(items)}
               onLoadSample={() => void handleCreateSample("aws_workload_discovery")}
               onImportFile={() => fileInputRef.current?.click()}
               onOpenAiGenerate={() => {

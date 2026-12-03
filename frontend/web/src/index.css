@@ -25,7 +25,16 @@
 }
 
 .react-flow__node-awsContainer {
-  pointer-events: all;
+  pointer-events: none !important;
+}
+
+.react-flow__node-awsContainer .p2a-container-drag-handle {
+  pointer-events: auto;
+}
+
+.react-flow__selection {
+  background: rgba(255, 153, 0, 0.12) !important;
+  border: 1.5px dashed #ff9900 !important;
 }
 
 .react-flow__attribution {

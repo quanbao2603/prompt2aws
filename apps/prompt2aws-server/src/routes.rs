@@ -20,7 +20,10 @@ use p2a_application::{
 };
 use p2a_catalog::validate_archive_entry_path;
 use p2a_export::DrawioImportOptions;
-use p2a_infrastructure::{build_ai_provider_by_name, DEFAULT_MAX_BODY_BYTES};
+use p2a_infrastructure::{
+    build_ai_provider_by_name, default_icon_cache_dir, sync_official_aws_icons,
+    DEFAULT_MAX_BODY_BYTES,
+};
 use p2a_layout::LayoutOptions;
 use p2a_ports::{ApprovalActor, NetworkState, NeverCancelled};
 use p2a_schema::layout::ThemePreset;
@@ -112,6 +115,7 @@ pub fn build_router(state: Arc<ServerState>) -> Router {
         .route("/import/drawio", post(import_drawio_handler))
         .route("/import/iac-preview", post(import_iac_preview_handler))
         .route("/catalog/search", get(catalog_search_handler))
+        .route("/catalog/sync", post(catalog_sync_handler))
         .route("/catalog/icons/{*asset_path}", get(catalog_icon_handler))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -232,11 +236,14 @@ async fn index_bootstrap_handler(State(state): State<Arc<ServerState>>) -> Respo
 }
 
 async fn health_handler(State(state): State<Arc<ServerState>>) -> Json<serde_json::Value> {
+    let catalog = state.catalog();
     Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
         "status": "ok",
         "network_state": NetworkState::LocalOnly,
-        "catalog_asset_mode": state.wiring.catalog.asset_mode().as_str(),
+        "catalog_asset_mode": catalog.asset_mode().as_str(),
+        "catalog_total_icons": catalog.catalog().icons.len(),
+        "catalog_release_date": catalog.catalog().source.release_date,
     }))
 }
 
@@ -762,6 +769,7 @@ async fn export_document_handler(
     };
 
     let wiring = Arc::clone(&state.wiring);
+    let catalog = state.catalog();
     let assets = state.icon_provider();
     let exported = tokio::task::spawn_blocking(move || {
         let ws = WorkspaceDocumentService::new(
@@ -773,7 +781,7 @@ async fn export_document_handler(
         let Some(doc) = ws.open_document(&id)? else {
             return Ok(None);
         };
-        let svc = ExportArchitectureService::new(&wiring.catalog);
+        let svc = ExportArchitectureService::new(&catalog);
         let res = svc.export(
             &doc,
             &ExportArchitectureRequest {
@@ -877,13 +885,72 @@ async fn catalog_search_handler(
     State(state): State<Arc<ServerState>>,
     Query(query): Query<CatalogSearchQuery>,
 ) -> Json<serde_json::Value> {
-    let limit = query.limit.unwrap_or(20).clamp(1, 100);
-    let hits = state.wiring.catalog.search(&query.q, limit);
+    let limit = query.limit.unwrap_or(28).clamp(1, 1000);
+    let catalog = state.catalog();
+    let trimmed = query.q.trim();
+    let hits = if trimmed.is_empty() {
+        catalog.browse(limit)
+    } else {
+        catalog.search(trimmed, limit)
+    };
     Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
-        "asset_mode": state.wiring.catalog.asset_mode().as_str(),
+        "asset_mode": catalog.asset_mode().as_str(),
+        "total_icons": catalog.catalog().icons.len(),
+        "release_date": catalog.catalog().source.release_date,
+        "content_hash": catalog.catalog().content_hash,
         "results": hits
     }))
+}
+
+async fn catalog_sync_handler(
+    State(state): State<Arc<ServerState>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let target_dir = state
+        .live_catalog_root
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+        .or_else(default_icon_cache_dir)
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "CATALOG_CACHE_PATH",
+                "could not resolve local AWS icon cache directory",
+                false,
+            )
+        })?;
+
+    let target_clone = target_dir.clone();
+    let (reloaded, summary) =
+        tokio::task::spawn_blocking(move || sync_official_aws_icons(&target_clone))
+            .await
+            .map_err(|err| {
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "SERVER_JOIN",
+                    err.to_string(),
+                    false,
+                )
+            })?
+            .map_err(|msg| {
+                ApiError::new(StatusCode::BAD_GATEWAY, "CATALOG_SYNC_FAILED", msg, true)
+            })?;
+
+    state.reload_catalog(reloaded, target_dir);
+    state.emit_event(
+        "catalog_synced",
+        serde_json::json!({
+            "asset_mode": summary.asset_mode,
+            "total_icons": summary.total_icons,
+            "release_date": summary.release_date,
+        }),
+    );
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "sync": summary
+    })))
 }
 
 async fn catalog_icon_handler(

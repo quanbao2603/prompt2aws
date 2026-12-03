@@ -62,6 +62,22 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     expect(topoFpAfterDrag).toBe(initialTopoFp);
     expect(revAfterDrag).toBeGreaterThan(initialRev);
 
+    // 3b. Verify Ctrl + Left-drag pans the entire viewport smoothly without any floating toolbar.
+    const vpLocator = page.locator(".react-flow__viewport");
+    const transformBeforePan = await vpLocator.getAttribute("style");
+    const canvasBox = await page.getByTestId("architecture-canvas").boundingBox();
+    expect(canvasBox).not.toBeNull();
+    if (canvasBox) {
+      await page.keyboard.down("Control");
+      await page.mouse.move(canvasBox.x + 120, canvasBox.y + 120);
+      await page.mouse.down();
+      await page.mouse.move(canvasBox.x + 200, canvasBox.y + 170, { steps: 5 });
+      await page.mouse.up();
+      await page.keyboard.up("Control");
+    }
+    const transformAfterPan = await vpLocator.getAttribute("style");
+    expect(transformAfterPan).not.toBe(transformBeforePan);
+
     // 4. Reload browser and confirm pinned node remains persisted in canonical document layout_overrides.
     await page.reload();
     await expect(page.locator(".react-flow__node-awsService").first()).toBeVisible();
@@ -73,6 +89,14 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     // Click the dragged node via React Flow to confirm PropertiesPanel shows "Unpin" (proving pin survived reload).
     await page.locator(`.react-flow__node[data-id='${draggedNodeId}']`).click({ force: true });
     await expect(page.getByRole("button", { name: /Unpin/i })).toBeVisible();
+    await expect(page.getByLabel("Parent Container")).toBeVisible();
+
+    // 4b. Switch AWS Catalog to Groups filter and add a real Public Subnet Container (`op: add_container`).
+    const containerCountBefore = await page.locator(".react-flow__node-awsContainer").count();
+    await page.getByRole("button", { name: /^Groups$/ }).click();
+    await page.getByRole("button", { name: "Add Public Subnet to canvas" }).click();
+    await expect(page.getByTestId("status-banner")).toContainText('Added AWS container "Public Subnet" (public_subnet)');
+    await expect(page.locator(".react-flow__node-awsContainer")).toHaveCount(containerCountBefore + 1);
 
     // 5. AI Mock preview -> Approve & Commit.
     await page.getByRole("button", { name: /Propose Semantic Patch/i }).click();
