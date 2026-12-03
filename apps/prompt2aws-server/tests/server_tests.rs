@@ -389,3 +389,62 @@ async fn server_rejects_query_tokens_dns_rebinding_and_enforces_token_rotation_a
         .unwrap_or_else(|| unreachable!());
     assert_eq!(expired.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn server_serves_static_web_assets_and_blocks_traversal() {
+    let dir = std::env::temp_dir().join("p2a_server_static_assets_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    let assets_dir = dir.join("assets");
+    let _ = std::fs::create_dir_all(&assets_dir);
+    let _ = std::fs::write(
+        dir.join("index.html"),
+        "<!doctype html><html><head></head><body><div id=\"root\"></div></body></html>",
+    );
+    let _ = std::fs::write(assets_dir.join("app.js"), "console.log('ok');");
+
+    let wiring = Arc::new(
+        RuntimeWiring::initialize_in_memory(&dir)
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    );
+    let state = ServerState::new(wiring, generate_session_token(), Some(dir.clone()));
+    let app = build_router(state);
+
+    let ok_js = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/assets/app.js")
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(ok_js.status(), StatusCode::OK);
+    assert_eq!(
+        ok_js
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("application/javascript; charset=utf-8")
+    );
+
+    let traversal = app
+        .oneshot(
+            Request::builder()
+                .uri("/assets/../../Cargo.toml")
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(
+        traversal.status() == StatusCode::FORBIDDEN || traversal.status() == StatusCode::NOT_FOUND
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

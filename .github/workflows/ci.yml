@@ -57,7 +57,9 @@ jobs:
       - name: License, ban & source policy check (cargo-deny)
         run: cargo deny check
       - name: Vulnerability audit (cargo-audit)
-        run: cargo audit
+        run: |
+          rm -rf ~/.cargo/advisory-db
+          cargo audit
 
   frontend-web:
     name: Frontend Web Canvas

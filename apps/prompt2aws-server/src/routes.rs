@@ -66,8 +66,63 @@ pub fn build_router(state: Arc<ServerState>) -> Router {
 
     Router::new()
         .route("/", get(index_bootstrap_handler))
+        .route("/assets/{*asset_path}", get(static_asset_handler))
         .nest("/api/v1", api_routes)
         .with_state(state)
+}
+
+async fn static_asset_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(asset_path): AxumPath<String>,
+) -> Response {
+    let Some(web_dir) = state.static_web_dir.clone() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let rel = format!("assets/{asset_path}");
+    let Ok(safe_rel) = validate_archive_entry_path(&rel) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+
+    let read_res = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
+        let canon_root = std::fs::canonicalize(&web_dir).ok()?;
+        let candidate = std::fs::canonicalize(canon_root.join(&safe_rel)).ok()?;
+        if !candidate.starts_with(&canon_root) || !candidate.is_file() {
+            return None;
+        }
+        std::fs::read(&candidate).ok()
+    })
+    .await;
+
+    let Ok(Some(bytes)) = read_res else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+
+    let content_type = match asset_path
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "wasm" => "application/wasm",
+        "json" | "map" => "application/json; charset=utf-8",
+        "html" => "text/html; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 fn unix_now_secs() -> u64 {
