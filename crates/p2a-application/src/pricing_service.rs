@@ -19,6 +19,78 @@ pub struct PricingDiscrepancy {
     pub delta_pct: f64,
 }
 
+/// Before/after monthly cost delta for topology patch previews (§5 B1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CostDeltaReport {
+    pub before_estimate: PricingReport,
+    pub proposed_estimate: PricingReport,
+    pub delta_monthly_usd: f64,
+    pub percentage_delta: f64,
+    pub assumptions_changed: Vec<String>,
+}
+
+/// Computes before/after monthly cost delta between two canonical documents without mutating either.
+pub fn compute_cost_delta(
+    before_doc: &ArchitectureDocument,
+    proposed_doc: &ArchitectureDocument,
+    region_override: Option<&str>,
+) -> Result<CostDeltaReport, String> {
+    let before = estimate_architecture_cost_offline(before_doc, region_override)?;
+    let proposed = estimate_architecture_cost_offline(proposed_doc, region_override)?;
+    let delta =
+        ((proposed.total_monthly_usd_est - before.total_monthly_usd_est) * 100.0).round() / 100.0;
+    let pct = if before.total_monthly_usd_est > 0.0 {
+        ((delta / before.total_monthly_usd_est) * 1000.0).round() / 10.0
+    } else if delta > 0.0 {
+        100.0
+    } else {
+        0.0
+    };
+
+    let before_map: BTreeMap<&str, &NodeCostLine> = before
+        .line_items
+        .iter()
+        .map(|l| (l.node_id.as_str(), l))
+        .collect();
+    let mut assumptions_changed = Vec::new();
+    for line in &proposed.line_items {
+        match before_map.get(line.node_id.as_str()) {
+            None => assumptions_changed.push(format!(
+                "+ {} ({}) +${:.2}/mo",
+                line.node_id, line.service_key, line.monthly_usd_est
+            )),
+            Some(prev) if (prev.monthly_usd_est - line.monthly_usd_est).abs() > 0.01 => {
+                assumptions_changed.push(format!(
+                    "~ {} ({}): ${:.2} -> ${:.2}/mo",
+                    line.node_id, line.service_key, prev.monthly_usd_est, line.monthly_usd_est
+                ));
+            }
+            _ => {}
+        }
+    }
+    let proposed_map: BTreeMap<&str, &NodeCostLine> = proposed
+        .line_items
+        .iter()
+        .map(|l| (l.node_id.as_str(), l))
+        .collect();
+    for line in &before.line_items {
+        if !proposed_map.contains_key(line.node_id.as_str()) {
+            assumptions_changed.push(format!(
+                "- {} ({}) -${:.2}/mo",
+                line.node_id, line.service_key, line.monthly_usd_est
+            ));
+        }
+    }
+
+    Ok(CostDeltaReport {
+        before_estimate: before,
+        proposed_estimate: proposed,
+        delta_monthly_usd: delta,
+        percentage_delta: pct,
+        assumptions_changed,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeCostLine {
     pub node_id: String,

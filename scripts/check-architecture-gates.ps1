@@ -15,8 +15,9 @@ try {
 
     $pureCrates = @(
         "p2a-schema", "p2a-catalog", "p2a-validator", "p2a-layout",
-        "p2a-export", "p2a-iac", "p2a-simulation", "p2a-ports",
-        "p2a-security", "p2a-ai", "p2a-application", "p2a-wasm"
+        "p2a-export", "p2a-iac", "p2a-well-architected", "p2a-drift",
+        "p2a-simulation", "p2a-ports", "p2a-security", "p2a-ai",
+        "p2a-application", "p2a-wasm"
     )
     $forbiddenInPure = @("tokio", "axum", "rusqlite", "reqwest", "ureq", "p2a-adapters", "p2a-persistence", "p2a-infrastructure")
 
@@ -54,7 +55,7 @@ try {
             }
         }
     }
-    Write-Output "PASS: All 12 pure crates, p2a-layout isolation, and inbound app composition roots verified."
+    Write-Output "PASS: All $($pureCrates.Count) pure crates, p2a-layout isolation, and inbound app composition roots verified."
 
     Write-Output "=== [Gate 2/6] Production Panic/Unsafe Hygiene Check ==="
     $srcFiles = @(Get-ChildItem -Path crates, apps -Recurse -Filter *.rs | Where-Object {

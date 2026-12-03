@@ -155,10 +155,10 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
     assert_eq!(resps1.len(), proc1_reqs.len());
     assert!(stderr1.contains("stdio transport ready"));
 
-    // Verify 15 tools registered
+    // Verify 24 tools registered (15 core/workbench + 9 ECA tools)
     assert_eq!(
         resps1[1]["result"]["tools"].as_array().map(Vec::len),
-        Some(15)
+        Some(24)
     );
     assert_eq!(
         resps1[2]["result"]["structuredContent"]["status"],
@@ -323,7 +323,7 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
     assert_eq!(resps[0]["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(
         resps[1]["result"]["tools"].as_array().map(Vec::len),
-        Some(15)
+        Some(24)
     );
     assert_eq!(resps[2]["result"]["structuredContent"]["status"], "created");
     assert!(resps[3]["result"]["resources"].is_array());
@@ -391,6 +391,32 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
     assert!(
         stale_resps[1].get("error").is_some(),
         "stale expected_document_revision on MCP commit MUST fail"
+    );
+
+    // ECA-7 stdio E2E verification: review, validate_iac, import_iac_preview, compare_sources
+    let (eca_resps, _) = run_mcp_session_script(
+        &ws_dir,
+        &db_path,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"eca-e2e"}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"p2a_review_architecture","arguments":{"document_id":"replay_doc","monthly_budget_usd":100.0}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"p2a_validate_iac","arguments":{"document_id":"replay_doc"}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"p2a_import_iac_preview","arguments":{"source_kind":"terraform","content":"resource \"aws_s3_bucket\" \"logs\" { bucket = \"my-logs\" }"}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"p2a_compare_sources","arguments":{"document_id":"replay_doc","source_kind":"terraform","content":"resource \"aws_s3_bucket\" \"logs\" { bucket = \"my-logs\" }"}}}),
+        ],
+    );
+    assert!(eca_resps[1]["result"]["structuredContent"]["bundle"]["review"]["findings"].is_array());
+    assert_eq!(
+        eca_resps[2]["result"]["structuredContent"]["report"]["valid"],
+        true
+    );
+    assert_eq!(
+        eca_resps[3]["result"]["structuredContent"]["requires_approval"],
+        true
+    );
+    assert_eq!(
+        eca_resps[4]["result"]["structuredContent"]["requires_approval"],
+        true
     );
 
     let _ = std::fs::remove_dir_all(&root);

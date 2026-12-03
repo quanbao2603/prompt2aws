@@ -1,12 +1,16 @@
 //! Pure WebAssembly entrypoint (`crates/p2a-wasm`) exposing the single `prompt2aws` Rust core
 //! directly to browsers with zero backend, zero network by default, and strict input budgets.
 
+use std::collections::BTreeMap;
+
 use p2a_application::{
-    estimate_architecture_cost_offline, ExportArchitectureRequest, ExportArchitectureService,
-    ExportFormat, LayoutService, NoIconAssets, RenderArchitectureRequest,
+    estimate_architecture_cost_offline, ArchitectureGovernanceService, ExportArchitectureRequest,
+    ExportArchitectureService, ExportFormat, LayoutService, NoIconAssets,
+    RenderArchitectureRequest,
 };
 use p2a_catalog::CatalogRegistry;
-use p2a_iac::generate_terraform_bundle;
+use p2a_drift::SourceOfTruthPolicy;
+use p2a_iac::{generate_terraform_bundle, validate_hcl_files};
 use p2a_ports::NeverCancelled;
 use p2a_schema::parse_yaml;
 use p2a_simulation::{simulate_architecture, SimulationConfig};
@@ -234,6 +238,117 @@ pub fn simulate_yaml_json(yaml: &str, seed: u64, max_events: u64) -> String {
     }
 }
 
+/// Runs offline 6-pillar AWS Well-Architected + Security/Cost Guardrails review in WASM.
+pub fn review_yaml_json(
+    yaml: &str,
+    monthly_budget_usd: Option<f64>,
+    strict_guardrails: bool,
+) -> String {
+    if let Err(msg) = check_budget(yaml) {
+        return err_envelope("WASM_INPUT_LIMIT", &msg);
+    }
+    let doc = match parse_yaml(yaml) {
+        Ok(d) => d,
+        Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
+    };
+    let gov = ArchitectureGovernanceService::new();
+    match gov.review_document(
+        &doc,
+        monthly_budget_usd,
+        Vec::new(),
+        0,
+        strict_guardrails,
+        false,
+    ) {
+        Ok(bundle) => json!({
+            "ok": true,
+            "contract_version": WASM_CONTRACT_VERSION,
+            "bundle": bundle
+        })
+        .to_string(),
+        Err(msg) => err_envelope("WASM_REVIEW_ERROR", &msg),
+    }
+}
+
+/// Generates Terraform from `.p2a.yaml` and validates it offline with pure static HCL security checks.
+pub fn validate_iac_yaml_json(yaml: &str) -> String {
+    if let Err(msg) = check_budget(yaml) {
+        return err_envelope("WASM_INPUT_LIMIT", &msg);
+    }
+    let doc = match parse_yaml(yaml) {
+        Ok(d) => d,
+        Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
+    };
+    let registry = match CatalogRegistry::from_embedded() {
+        Ok(r) => r,
+        Err(err) => return err_envelope("WASM_CATALOG_ERROR", &err.to_string()),
+    };
+    let bundle = match generate_terraform_bundle(&doc, &registry, None, ValidatorOptions::default())
+    {
+        Ok(b) => b,
+        Err(err) => return err_envelope("WASM_IAC_ERROR", &err.to_string()),
+    };
+    let report = validate_hcl_files(&bundle.files);
+    json!({
+        "ok": report.valid,
+        "contract_version": WASM_CONTRACT_VERSION,
+        "report": report
+    })
+    .to_string()
+}
+
+/// Validates raw Terraform HCL source text offline in WASM (pure parser + static security rules).
+pub fn validate_hcl_text_json(hcl: &str) -> String {
+    if let Err(msg) = check_budget(hcl) {
+        return err_envelope("WASM_INPUT_LIMIT", &msg);
+    }
+    let mut files = BTreeMap::new();
+    files.insert("main.tf".to_string(), hcl.to_string());
+    let report = validate_hcl_files(&files);
+    json!({
+        "ok": report.valid,
+        "contract_version": WASM_CONTRACT_VERSION,
+        "report": report
+    })
+    .to_string()
+}
+
+/// Compares a `.p2a.yaml` architecture against Terraform HCL, `terraform show -json`, or CloudFormation/CDK offline in WASM.
+pub fn compare_iac_yaml_json(
+    yaml: &str,
+    source_kind: &str,
+    source_id: &str,
+    content: &str,
+) -> String {
+    if let Err(msg) = check_budget(yaml) {
+        return err_envelope("WASM_INPUT_LIMIT", &msg);
+    }
+    if let Err(msg) = check_budget(content) {
+        return err_envelope("WASM_INPUT_LIMIT", &msg);
+    }
+    let doc = match parse_yaml(yaml) {
+        Ok(d) => d,
+        Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
+    };
+    let gov = ArchitectureGovernanceService::new();
+    match gov.compare_diagram_against_iac(
+        &doc,
+        source_kind,
+        source_id,
+        content,
+        SourceOfTruthPolicy::ManualApprovalMerge,
+        "wasm-offline",
+    ) {
+        Ok(comparison) => json!({
+            "ok": true,
+            "contract_version": WASM_CONTRACT_VERSION,
+            "comparison": comparison
+        })
+        .to_string(),
+        Err(msg) => err_envelope("WASM_DRIFT_ERROR", &msg),
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod wasm_exports {
     use wasm_bindgen::prelude::*;
@@ -266,6 +381,35 @@ mod wasm_exports {
     #[wasm_bindgen]
     pub fn wasm_simulate_yaml(yaml: &str, seed: u64, max_events: u64) -> String {
         crate::simulate_yaml_json(yaml, seed, max_events)
+    }
+
+    #[wasm_bindgen]
+    pub fn wasm_review_yaml(
+        yaml: &str,
+        monthly_budget_usd: Option<f64>,
+        strict_guardrails: bool,
+    ) -> String {
+        crate::review_yaml_json(yaml, monthly_budget_usd, strict_guardrails)
+    }
+
+    #[wasm_bindgen]
+    pub fn wasm_validate_iac(yaml: &str) -> String {
+        crate::validate_iac_yaml_json(yaml)
+    }
+
+    #[wasm_bindgen]
+    pub fn wasm_validate_hcl(hcl: &str) -> String {
+        crate::validate_hcl_text_json(hcl)
+    }
+
+    #[wasm_bindgen]
+    pub fn wasm_compare_iac(
+        yaml: &str,
+        source_kind: &str,
+        source_id: &str,
+        content: &str,
+    ) -> String {
+        crate::compare_iac_yaml_json(yaml, source_kind, source_id, content)
     }
 
     #[wasm_bindgen]

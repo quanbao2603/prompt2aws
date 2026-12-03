@@ -34,6 +34,7 @@ hex.workspace = true
 p2a-ai.workspace = true
 p2a-application = { workspace = true, features = ["png"] }
 p2a-catalog.workspace = true
+p2a-drift.workspace = true
 p2a-export = { workspace = true, features = ["png"] }
 p2a-iac.workspace = true
 p2a-infrastructure.workspace = true
@@ -44,6 +45,7 @@ p2a-schema.workspace = true
 p2a-security.workspace = true
 p2a-simulation.workspace = true
 p2a-validator.workspace = true
+p2a-well-architected.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

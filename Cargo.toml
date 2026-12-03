@@ -7,6 +7,8 @@ members = [
     "crates/p2a-layout",
     "crates/p2a-export",
     "crates/p2a-iac",
+    "crates/p2a-well-architected",
+    "crates/p2a-drift",
     "crates/p2a-simulation",
     "crates/p2a-ports",
     "crates/p2a-security",
@@ -38,6 +40,8 @@ p2a-validator = { version = "0.1.0", path = "crates/p2a-validator" }
 p2a-layout = { version = "0.1.0", path = "crates/p2a-layout" }
 p2a-export = { version = "0.1.0", path = "crates/p2a-export", default-features = false }
 p2a-iac = { version = "0.1.0", path = "crates/p2a-iac" }
+p2a-well-architected = { version = "0.1.0", path = "crates/p2a-well-architected" }
+p2a-drift = { version = "0.1.0", path = "crates/p2a-drift" }
 p2a-simulation = { version = "0.1.0", path = "crates/p2a-simulation" }
 p2a-ports = { version = "0.1.0", path = "crates/p2a-ports" }
 p2a-security = { version = "0.1.0", path = "crates/p2a-security", default-features = false }

@@ -204,3 +204,40 @@ pub struct DecideMcpProposalRequestDto {
     #[serde(default)]
     pub expected_document_revision: Option<u64>,
 }
+
+/// Query parameters for `GET /api/v1/documents/{id}/review` (ECA-7).
+#[derive(Debug, Default, Deserialize)]
+pub struct ReviewQuery {
+    pub budget: Option<f64>,
+    #[serde(default)]
+    pub strict: bool,
+    #[serde(default)]
+    pub include_not_applicable: bool,
+}
+
+/// Request body for `POST /api/v1/documents/{id}/iac/validate` (ECA-7).
+#[derive(Debug, Default, Deserialize)]
+pub struct IacValidateRequestDto {
+    #[serde(default)]
+    pub files: Option<std::collections::BTreeMap<String, String>>,
+    pub page_id: Option<String>,
+}
+
+/// Request body for `POST /api/v1/documents/{id}/drift/compare` (ECA-7).
+#[derive(Debug, Deserialize)]
+pub struct DriftCompareRequestDto {
+    /// `"terraform"` | `"tfjson"` | `"cloudformation"`
+    pub source_kind: String,
+    pub source_id: Option<String>,
+    pub content: String,
+    /// `"manual_approval_merge"` | `"diagram_primary"` | `"iac_primary"` | `"live_readonly_audit"`
+    pub policy: Option<String>,
+}
+
+/// Request body for `POST /api/v1/import/iac-preview` (ECA-7).
+#[derive(Debug, Deserialize)]
+pub struct IacImportPreviewRequestDto {
+    pub source_kind: String,
+    pub source_id: Option<String>,
+    pub content: String,
+}

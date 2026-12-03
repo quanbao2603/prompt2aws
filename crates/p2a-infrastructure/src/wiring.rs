@@ -218,3 +218,12 @@ pub fn build_cloud_discovery_by_target_with_profile(
         ))),
     }
 }
+
+/// Composition factory for optional sandboxed `terraform validate -json` CLI validator (`ECA-3`).
+pub fn build_iac_cli_validator(
+    binary_path: &Path,
+) -> Result<Box<dyn p2a_ports::IacCliValidatorPort>, PortError> {
+    Ok(Box::new(p2a_adapters::SandboxedIacCliValidator::new(
+        binary_path,
+    )?))
+}

@@ -49,6 +49,12 @@ const SimulationWorkbenchView = lazy(() =>
 const DiscoveryWorkbenchView = lazy(() =>
   import("./components/WorkbenchViews").then((m) => ({ default: m.DiscoveryWorkbenchView }))
 );
+const FindingsWorkbenchView = lazy(() =>
+  import("./components/GovernanceViews").then((m) => ({ default: m.FindingsWorkbenchView }))
+);
+const DriftWorkbenchView = lazy(() =>
+  import("./components/GovernanceViews").then((m) => ({ default: m.DriftWorkbenchView }))
+);
 
 interface AppProps {
   client?: LocalCanvasApiClient;
@@ -703,7 +709,16 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 </div>
               }
             >
-              {activeTab === "terraform" ? (
+              {activeTab === "findings" ? (
+                <FindingsWorkbenchView
+                  api={api}
+                  docId={activeDocId}
+                  onHighlightAffected={(ids) => setBottleneckNodeIds(new Set(ids))}
+                  onJumpToCanvas={() => setActiveTab("canvas")}
+                />
+              ) : activeTab === "drift" ? (
+                <DriftWorkbenchView api={api} docId={activeDocId} />
+              ) : activeTab === "terraform" ? (
                 <TerraformWorkbenchView api={api} docId={activeDocId} />
               ) : activeTab === "pricing" ? (
                 <PricingWorkbenchView api={api} docId={activeDocId} />

@@ -72,13 +72,13 @@ try {
         -Action { cargo test --workspace --all-features -j 1 }
 
     $results += Invoke-Gate -Name "wasm-pure-core" -LogFile "wasm-check.log" `
-        -CommandDisplay "cargo check (12 pure crates) + cargo build -p p2a-wasm --target wasm32-unknown-unknown --release" `
+        -CommandDisplay "cargo check (14 pure crates) + cargo build -p p2a-wasm --target wasm32-unknown-unknown --release" `
         -Action {
-            cargo check -p p2a-schema -p p2a-catalog -p p2a-validator -p p2a-layout -p p2a-application --target wasm32-unknown-unknown
+            cargo check -j 1 -p p2a-schema -p p2a-catalog -p p2a-validator -p p2a-layout -p p2a-application --target wasm32-unknown-unknown
             if ($LASTEXITCODE -ne 0) { return }
-            cargo check -p p2a-export --no-default-features --target wasm32-unknown-unknown
+            cargo check -j 1 -p p2a-export --no-default-features --target wasm32-unknown-unknown
             if ($LASTEXITCODE -ne 0) { return }
-            cargo check -p p2a-iac -p p2a-simulation -p p2a-ports -p p2a-security -p p2a-ai -p p2a-wasm --target wasm32-unknown-unknown
+            cargo check -j 1 -p p2a-iac -p p2a-well-architected -p p2a-drift -p p2a-simulation -p p2a-ports -p p2a-security -p p2a-ai -p p2a-wasm --target wasm32-unknown-unknown
             if ($LASTEXITCODE -ne 0) { return }
             & (Join-Path $PSScriptRoot "build-wasm-demo.ps1")
         }

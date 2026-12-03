@@ -6,6 +6,7 @@
 
 pub mod ai_service;
 pub mod cloud_service;
+pub mod governance_service;
 pub mod pricing_service;
 pub mod workspace_service;
 
@@ -17,9 +18,14 @@ pub use cloud_service::{
     map_discovered_graph_to_document, merge_discovered_into_existing, CloudDiscoveryService,
     DiscoveryMergeSummary, DiscoveryPreview, DiscoveryProvenance,
 };
+pub use governance_service::{
+    ArchitectureGovernanceService, ArchitectureReviewBundle, PatchGuardrailPreview,
+    SourceComparisonBundle,
+};
 pub use pricing_service::{
-    compare_pricing_reports, estimate_architecture_cost_offline, NodeCostLine, PricingDiscrepancy,
-    PricingReport, OFFLINE_PRICE_SNAPSHOT_DATE, OFFLINE_PRICE_TTL_DAYS, PRICING_ENGINE_VERSION,
+    compare_pricing_reports, compute_cost_delta, estimate_architecture_cost_offline,
+    CostDeltaReport, NodeCostLine, PricingDiscrepancy, PricingReport, OFFLINE_PRICE_SNAPSHOT_DATE,
+    OFFLINE_PRICE_TTL_DAYS, PRICING_ENGINE_VERSION,
 };
 pub use workspace_service::{
     ApplyLayoutCommandResult, ApplyTopologyCommandResult, RestoreVersionResult,

@@ -1,0 +1,21 @@
+//! Pure SourceGraph normalization, multi-source drift diff, and approval-gated bi-directional sync (`p2a-drift`).
+//!
+//! Architectural invariants:
+//! - 100% pure Rust & `wasm32-unknown-unknown` compatible.
+//! - Default policy is `ManualApprovalMerge`; no source silently overwrites another.
+//! - Presentation-only edits (`LayoutPatch`) NEVER generate IaC diffs.
+//! - Resources missing from external scans are marked `stale_candidate`, NEVER auto-deleted.
+
+pub mod diff;
+pub mod model;
+pub mod normalize;
+pub mod sync;
+
+pub use diff::compare_diagram_with_source;
+pub use model::{
+    ArchitectureSourceKind, DiagramToIacProposal, DriftItem, DriftKind, DriftReport, FieldDiff,
+    IacPatchOperation, NormalizedRelation, NormalizedResource, SourceGraph, SourceOfTruthPolicy,
+    SourceProvenance, SourceToDiagramProposal,
+};
+pub use normalize::normalize_document_to_source_graph;
+pub use sync::{propose_diagram_to_iac_patch, propose_source_to_diagram_patch};

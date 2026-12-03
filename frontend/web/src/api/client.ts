@@ -10,6 +10,7 @@
 import type {
   AiProposalDto,
   ArchitectureDocument,
+  ArchitectureReviewBundle,
   ByokStatusMap,
   CatalogSearchResponse,
   DiscoveryPreviewResponse,
@@ -17,12 +18,14 @@ import type {
   DocumentSummary,
   ExportArtifactResponse,
   ExportFormat,
+  HclValidationReport,
   HealthResponse,
   LayoutPatchRequestPayload,
   LayoutResult,
   PricingReport,
   SampleId,
   SimulationRun,
+  SourceComparisonBundle,
   SseEnvelope,
   TerraformBundle,
   ThemePreset,
@@ -492,6 +495,60 @@ export class LocalCanvasApiClient {
     } catch {
       return null;
     }
+  }
+
+  async getReview(
+    docId: string,
+    options?: { budget?: number; strict?: boolean }
+  ): Promise<{ document_id: string; document_revision: number; bundle: ArchitectureReviewBundle }> {
+    const qs = new URLSearchParams();
+    if (options?.budget !== undefined && Number.isFinite(options.budget) && options.budget > 0) {
+      qs.set("budget", String(options.budget));
+    }
+    if (options?.strict) {
+      qs.set("strict", "true");
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/documents/${encodeURIComponent(docId)}/review${suffix}`,
+      { headers: this.headers() }
+    );
+    return this.parseOrThrow(res);
+  }
+
+  async validateIac(
+    docId: string,
+    files?: Record<string, string>
+  ): Promise<{ document_id: string; files_validated: number; report: HclValidationReport }> {
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/documents/${encodeURIComponent(docId)}/iac/validate`,
+      {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify(files ? { files } : {})
+      }
+    );
+    return this.parseOrThrow(res);
+  }
+
+  async compareDrift(
+    docId: string,
+    req: { source_kind: string; source_id?: string; content: string; policy?: string }
+  ): Promise<{
+    document_id: string;
+    document_revision: number;
+    requires_approval: boolean;
+    comparison: SourceComparisonBundle;
+  }> {
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/documents/${encodeURIComponent(docId)}/drift/compare`,
+      {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify(req)
+      }
+    );
+    return this.parseOrThrow(res);
   }
 
   /**

@@ -21,6 +21,8 @@ p2a-validator.workspace = true
 p2a-layout.workspace = true
 p2a-export = { workspace = true, default-features = false }
 p2a-iac.workspace = true
+p2a-drift.workspace = true
+p2a-well-architected.workspace = true
 p2a-simulation.workspace = true
 p2a-ports.workspace = true
 p2a-application.workspace = true

@@ -1,6 +1,7 @@
 mod auth_cmd;
 mod cache_store;
 mod composition;
+mod eca_cmd;
 mod net_guard;
 
 use std::fs;
@@ -292,6 +293,44 @@ enum Commands {
         /// Emit JSON SimulationRun report.
         #[arg(long)]
         json: bool,
+    },
+    /// Run a 6-pillar AWS Well-Architected & Security/Cost review on a canonical document.
+    Review {
+        /// Path to `.p2a.yaml` or `.p2a.json`.
+        file: PathBuf,
+        /// Optional monthly USD budget threshold.
+        #[arg(long)]
+        budget: Option<f64>,
+        /// Output format (markdown or json).
+        #[arg(long, value_enum, default_value_t = eca_cmd::ReviewFormat::Markdown)]
+        format: eca_cmd::ReviewFormat,
+        /// Include NotApplicable rules explicitly for full audit trail.
+        #[arg(long)]
+        include_na: bool,
+    },
+    /// Evaluate realtime security & cost guardrails (exits non-zero when blocked).
+    Guardrails {
+        /// Path to `.p2a.yaml` or `.p2a.json`.
+        file: PathBuf,
+        /// Enforce strict blocking on Critical and High findings.
+        #[arg(long)]
+        strict: bool,
+        /// Optional monthly USD budget threshold.
+        #[arg(long)]
+        budget: Option<f64>,
+        /// Emit JSON report.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Validate or import Terraform HCL, Terraform JSON state/plan, and CloudFormation/CDK templates.
+    Iac {
+        #[command(subcommand)]
+        command: eca_cmd::IacCommands,
+    },
+    /// Compare diagrams with external IaC sources and generate approval-gated bi-directional proposals.
+    Sync {
+        #[command(subcommand)]
+        command: eca_cmd::SyncCommands,
     },
 }
 
@@ -1363,6 +1402,38 @@ fn run(cli: Cli) -> Result<(), CliFailure> {
                 );
             }
             Ok(())
+        }
+        Commands::Review {
+            file,
+            budget,
+            format,
+            include_na,
+        } => eca_cmd::handle_review(&file, budget, format, include_na)
+            .map_err(CliFailure::validation),
+        Commands::Guardrails {
+            file,
+            strict,
+            budget,
+            json,
+        } => {
+            let passed = eca_cmd::handle_guardrails(&file, strict, budget, json)
+                .map_err(CliFailure::validation)?;
+            if !passed {
+                return Err(CliFailure::validation(
+                    "architecture guardrails check blocked due to open findings",
+                ));
+            }
+            Ok(())
+        }
+        Commands::Iac { command } => {
+            let passed = eca_cmd::handle_iac_command(command).map_err(CliFailure::validation)?;
+            if !passed {
+                return Err(CliFailure::validation("IaC validation failed"));
+            }
+            Ok(())
+        }
+        Commands::Sync { command } => {
+            eca_cmd::handle_sync_command(command).map_err(CliFailure::validation)
         }
     }
 }

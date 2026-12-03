@@ -1115,3 +1115,158 @@ async fn server_hardening_concurrent_web_and_external_writer_cas_and_error_envel
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn server_eca_review_iac_validate_drift_compare_and_import_preview() {
+    let (app, token) = make_test_app();
+
+    // 1. Seed Golden #1 document via /documents/from-sample
+    let sample_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/from-sample")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "sample_id": "aws_workload_discovery",
+                        "document_id": "eca_server_doc"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(sample_resp.status(), StatusCode::OK);
+
+    // 2. GET /api/v1/documents/eca_server_doc/review?budget=300
+    let rev_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/eca_server_doc/review?budget=300")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(rev_resp.status(), StatusCode::OK);
+    let rev_bytes = axum::body::to_bytes(rev_resp.into_body(), 2 * 1024 * 1024)
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let rev_json: serde_json::Value = serde_json::from_slice(&rev_bytes)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(rev_json["bundle"]["review"]["findings"].is_array());
+    assert!(rev_json["bundle"]["markdown_report"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("Well-Architected"));
+
+    // 3. POST /api/v1/documents/eca_server_doc/iac/validate (auto-generated Terraform)
+    let val_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/eca_server_doc/iac/validate")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from("{}"))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(val_resp.status(), StatusCode::OK);
+    let val_bytes = axum::body::to_bytes(val_resp.into_body(), 2 * 1024 * 1024)
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let val_json: serde_json::Value = serde_json::from_slice(&val_bytes)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(val_json["report"]["valid"], true);
+
+    // 4. POST /api/v1/documents/eca_server_doc/drift/compare
+    let drift_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/eca_server_doc/drift/compare")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "source_kind": "terraform",
+                        "source_id": "prod.tf",
+                        "content": "resource \"aws_s3_bucket\" \"analytics\" { bucket = \"analytics-data\" }"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(drift_resp.status(), StatusCode::OK);
+    let drift_bytes = axum::body::to_bytes(drift_resp.into_body(), 2 * 1024 * 1024)
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let drift_json: serde_json::Value = serde_json::from_slice(&drift_bytes)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(drift_json["requires_approval"], true);
+    assert!(drift_json["comparison"]["drift"]["items"].is_array());
+
+    // 5. POST /api/v1/import/iac-preview (CloudFormation)
+    let imp_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/import/iac-preview")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "source_kind": "cloudformation",
+                        "source_id": "stack.yaml",
+                        "content": "AWSTemplateFormatVersion: '2010-09-09'\nResources:\n  DataBucket:\n    Type: AWS::S3::Bucket\n"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(imp_resp.status(), StatusCode::OK);
+    let imp_bytes = axum::body::to_bytes(imp_resp.into_body(), 2 * 1024 * 1024)
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let imp_json: serde_json::Value = serde_json::from_slice(&imp_bytes)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(imp_json["requires_approval"], true);
+    assert_eq!(imp_json["preview"]["mapped_count"], 1);
+}

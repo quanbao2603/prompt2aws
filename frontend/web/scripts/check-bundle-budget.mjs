@@ -45,6 +45,7 @@ for (const file of files) {
     limit = BUDGETS_KIB_GZIP.appCoreMax;
   } else if (
     file.startsWith("WorkbenchViews-") ||
+    file.startsWith("GovernanceViews-") ||
     file.startsWith("VersionHistoryModal-") ||
     file.startsWith("PropertiesPanel-")
   ) {

@@ -7,11 +7,13 @@ import {
   DollarSign,
   Download,
   FileUp,
+  GitCompareArrows,
   History,
   KeyRound,
   Layers,
   Radar,
   Redo2,
+  ShieldCheck,
   Sparkles,
   Undo2
 } from "lucide-react";
@@ -51,6 +53,8 @@ interface TopToolbarProps {
 
 const WORKBENCH_TABS: Array<{ id: WorkbenchTab; label: string; icon: React.ReactNode }> = [
   { id: "canvas", label: "Canvas", icon: <Layers className="h-3.5 w-3.5" /> },
+  { id: "findings", label: "Findings", icon: <ShieldCheck className="h-3.5 w-3.5" /> },
+  { id: "drift", label: "Drift", icon: <GitCompareArrows className="h-3.5 w-3.5" /> },
   { id: "terraform", label: "Terraform", icon: <Code2 className="h-3.5 w-3.5" /> },
   { id: "pricing", label: "Pricing", icon: <DollarSign className="h-3.5 w-3.5" /> },
   { id: "simulation", label: "Simulation", icon: <Activity className="h-3.5 w-3.5" /> },

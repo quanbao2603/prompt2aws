@@ -11,6 +11,7 @@ pub mod ai;
 pub mod cancellation;
 pub mod cloud;
 pub mod error;
+pub mod iac;
 pub mod network;
 pub mod persistence;
 pub mod policy;
@@ -28,6 +29,10 @@ pub use cloud::{
     MAX_LOG_EVENTS,
 };
 pub use error::{port_error_codes, PortError, PortErrorCategory};
+pub use iac::{
+    IacCliValidationOutcome, IacCliValidationRequest, IacCliValidatorPort,
+    DEFAULT_IAC_CLI_TIMEOUT_SECS, MAX_IAC_CLI_OUTPUT_BYTES,
+};
 pub use network::NetworkState;
 pub use persistence::{
     AuditEventRecord, AuditLogPort, DocumentRepository, DocumentSummary, DocumentVersionSnapshot,

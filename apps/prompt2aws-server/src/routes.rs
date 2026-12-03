@@ -32,6 +32,10 @@ use crate::dto::{
     CatalogSearchQuery, ExportRequestDto, ImportDrawioRequestDto, RestoreVersionRequestDto,
     SaveDocumentRequestDto, API_CONTRACT_VERSION,
 };
+use crate::eca_routes::{
+    drift_compare_handler, import_iac_preview_handler, review_document_handler,
+    validate_document_iac_handler,
+};
 use crate::middleware::security_guard;
 use crate::state::{CachedProposal, ServerState};
 use crate::workbench_routes::{
@@ -98,8 +102,15 @@ pub fn build_router(state: Arc<ServerState>) -> Router {
             "/documents/{id}/workbench/simulate",
             post(workbench_simulate_handler),
         )
+        .route("/documents/{id}/review", get(review_document_handler))
+        .route(
+            "/documents/{id}/iac/validate",
+            post(validate_document_iac_handler),
+        )
+        .route("/documents/{id}/drift/compare", post(drift_compare_handler))
         .route("/discovery/preview", post(discovery_preview_handler))
         .route("/import/drawio", post(import_drawio_handler))
+        .route("/import/iac-preview", post(import_iac_preview_handler))
         .route("/catalog/search", get(catalog_search_handler))
         .route("/catalog/icons/{*asset_path}", get(catalog_icon_handler))
         .layer(middleware::from_fn_with_state(

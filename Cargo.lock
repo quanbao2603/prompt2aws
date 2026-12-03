@@ -977,6 +977,7 @@ dependencies = [
  "hex",
  "p2a-application",
  "p2a-catalog",
+ "p2a-iac",
  "p2a-ports",
  "p2a-schema",
  "p2a-security",
@@ -1012,12 +1013,15 @@ dependencies = [
  "hex",
  "p2a-ai",
  "p2a-catalog",
+ "p2a-drift",
  "p2a-export",
+ "p2a-iac",
  "p2a-layout",
  "p2a-ports",
  "p2a-schema",
  "p2a-security",
  "p2a-validator",
+ "p2a-well-architected",
  "serde",
  "serde_json",
  "sha2",
@@ -1037,6 +1041,19 @@ dependencies = [
  "sha2",
  "thiserror",
  "zip",
+]
+
+[[package]]
+name = "p2a-drift"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "p2a-iac",
+ "p2a-schema",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -1062,13 +1079,16 @@ dependencies = [
 name = "p2a-iac"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "p2a-catalog",
  "p2a-schema",
  "p2a-security",
  "p2a-validator",
+ "schemars",
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "sha2",
  "thiserror",
 ]
 
@@ -1179,6 +1199,7 @@ version = "0.1.0"
 dependencies = [
  "p2a-application",
  "p2a-catalog",
+ "p2a-drift",
  "p2a-export",
  "p2a-iac",
  "p2a-layout",
@@ -1186,9 +1207,23 @@ dependencies = [
  "p2a-schema",
  "p2a-simulation",
  "p2a-validator",
+ "p2a-well-architected",
  "serde",
  "serde_json",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "p2a-well-architected"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "p2a-schema",
+ "p2a-security",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -1254,6 +1289,7 @@ dependencies = [
  "p2a-ai",
  "p2a-application",
  "p2a-catalog",
+ "p2a-drift",
  "p2a-export",
  "p2a-iac",
  "p2a-infrastructure",
@@ -1263,6 +1299,7 @@ dependencies = [
  "p2a-security",
  "p2a-simulation",
  "p2a-validator",
+ "p2a-well-architected",
  "rpassword",
  "serde_json",
  "tokio",
@@ -1297,6 +1334,7 @@ dependencies = [
  "p2a-ai",
  "p2a-application",
  "p2a-catalog",
+ "p2a-drift",
  "p2a-export",
  "p2a-iac",
  "p2a-infrastructure",
@@ -1307,6 +1345,7 @@ dependencies = [
  "p2a-security",
  "p2a-simulation",
  "p2a-validator",
+ "p2a-well-architected",
  "schemars",
  "serde",
  "serde_json",
@@ -1327,6 +1366,7 @@ dependencies = [
  "p2a-ai",
  "p2a-application",
  "p2a-catalog",
+ "p2a-drift",
  "p2a-export",
  "p2a-iac",
  "p2a-infrastructure",
@@ -1337,6 +1377,7 @@ dependencies = [
  "p2a-security",
  "p2a-simulation",
  "p2a-validator",
+ "p2a-well-architected",
  "serde",
  "serde_json",
  "tokio",

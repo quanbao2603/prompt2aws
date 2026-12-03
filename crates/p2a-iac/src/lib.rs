@@ -7,6 +7,19 @@
 //! - Emits deterministic `providers.tf`, `variables.tf`, `main.tf`, `outputs.tf` with provenance
 //!   and explicit `requires_approval = true`.
 
+pub mod cfn_import;
+pub mod hcl_validate;
+pub mod tf_import;
+pub mod tf_json_import;
+
+pub use cfn_import::{import_cloudformation_template, MAX_CFN_RESOURCES};
+pub use hcl_validate::{
+    parse_hcl_blocks, validate_hcl_files, HclDiagnostic, HclSeverity, HclValidationReport,
+    ParsedHclBlock, MAX_HCL_BYTES, MAX_HCL_DEPTH,
+};
+pub use tf_import::{import_terraform_hcl, IacImportPreview, OpaqueIacResource};
+pub use tf_json_import::import_terraform_json;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -40,7 +53,7 @@ pub enum IacError {
     Internal { message: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IacWarning {
     pub code: String,
     pub element_id: String,

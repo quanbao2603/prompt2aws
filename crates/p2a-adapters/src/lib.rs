@@ -5,6 +5,7 @@
 
 pub mod ai;
 pub mod cloud;
+pub mod iac_sandbox;
 
 pub use ai::{
     classify_http_status, AiHttpConfig, GeminiAdapter, MockAiAdapter, OllamaAdapter, OpenAiAdapter,
@@ -15,6 +16,7 @@ pub use cloud::{
     aws_live_capabilities, ministack_capabilities, MiniStackDiscoveryAdapter,
     MockCloudDiscoveryAdapter, MockCloudLogsAdapter,
 };
+pub use iac_sandbox::SandboxedIacCliValidator;
 
 #[cfg(feature = "aws-live")]
 pub use cloud::{

@@ -1,7 +1,8 @@
 //! MCP tool definitions with JSON Schemas auto-generated from Rust types via `schemars`.
 //!
-//! Exposes 15 versioned tools (`x-p2a-schema-version = 1`): 9 core document/patch/export tools
-//! plus 6 Sprint 3 Workbench & Creation tools (`T3.1`).
+//! Exposes 24 versioned tools (`x-p2a-schema-version = 1`): 9 core document/patch/export tools,
+//! 6 Sprint 3 Workbench & Creation tools (`T3.1`), and 9 Executable Cloud Architecture (`ECA-7`)
+//! Well-Architected, IaC Verification/Import, and Drift/Bi-directional Sync tools.
 
 use schemars::{schema_for, JsonSchema};
 use serde::{Deserialize, Serialize};
@@ -163,11 +164,105 @@ pub struct RenderLayoutSummaryArgs {
     pub strict_aws: bool,
 }
 
+/// ECA-7 Tool #16: 6-pillar AWS Well-Architected & Guardrails review (read-only).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReviewArchitectureArgs {
+    pub document_id: String,
+    #[serde(default)]
+    pub monthly_budget_usd: Option<f64>,
+    #[serde(default)]
+    pub include_not_applicable: bool,
+}
+
+/// ECA-7 Tool #17: Strict Security & Cost Guardrails evaluation (read-only).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct EvaluateGuardrailsArgs {
+    pub document_id: String,
+    #[serde(default)]
+    pub monthly_budget_usd: Option<f64>,
+    #[serde(default)]
+    pub strict: Option<bool>,
+}
+
+/// ECA-7 Tool #18: Pure offline HCL static & security validator (never runs terraform apply).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ValidateIacArgs {
+    #[serde(default)]
+    pub document_id: Option<String>,
+    #[serde(default)]
+    pub hcl_content: Option<String>,
+    #[serde(default)]
+    pub page_id: Option<String>,
+}
+
+/// ECA-7 Tool #19: Preview Terraform HCL or `terraform show -json` import (`requires_approval: true`).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ImportIacPreviewArgs {
+    /// `"terraform"` or `"tfjson"`.
+    pub source_kind: String,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    pub content: String,
+}
+
+/// ECA-7 Tool #20: Preview CloudFormation or synthesized AWS CDK template import (`requires_approval: true`).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ImportCloudFormationPreviewArgs {
+    #[serde(default)]
+    pub source_id: Option<String>,
+    pub template_content: String,
+}
+
+/// ECA-7 Tool #21: Compare diagram against external IaC source and return drift + directional proposals.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CompareSourcesArgs {
+    pub document_id: String,
+    /// `"terraform"` | `"tfjson"` | `"cloudformation"`.
+    pub source_kind: String,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    pub content: String,
+    #[serde(default)]
+    pub policy: Option<String>,
+}
+
+/// ECA-7 Tool #22: Generate approval-gated Diagram -> IaC patch proposal.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ProposeDiagramToIacArgs {
+    pub document_id: String,
+    pub source_kind: String,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    pub content: String,
+}
+
+/// ECA-7 Tool #23: Generate approval-gated IaC -> Diagram TopologyPatch proposal (preserves pins & stale candidates).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ProposeIacToDiagramArgs {
+    pub document_id: String,
+    pub source_kind: String,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    pub content: String,
+}
+
+/// ECA-7 Tool #24: Compute read-only DriftReport between canonical diagram and an IaC source.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetDriftReportArgs {
+    pub document_id: String,
+    pub source_kind: String,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    pub content: String,
+    #[serde(default)]
+    pub policy: Option<String>,
+}
+
 fn schema_value<T: JsonSchema>() -> Value {
     serde_json::to_value(schema_for!(T)).unwrap_or_else(|_| serde_json::json!({ "type": "object" }))
 }
 
-/// Returns the complete versioned catalog of 15 MCP tools exposed by `prompt2aws-mcp`.
+/// Returns the complete versioned catalog of 24 MCP tools exposed by `prompt2aws-mcp`.
 pub fn registered_tools() -> Vec<McpToolDescriptor> {
     vec![
         McpToolDescriptor {
@@ -258,6 +353,60 @@ pub fn registered_tools() -> Vec<McpToolDescriptor> {
             name: "p2a_render_layout_summary".to_string(),
             description: "Compute deterministic compound layout and return bounds, hard/soft quality metrics, and validation summary.".to_string(),
             input_schema: schema_value::<RenderLayoutSummaryArgs>(),
+            schema_version: MCP_TOOL_SCHEMA_VERSION,
+        },
+        McpToolDescriptor {
+            name: "p2a_review_architecture".to_string(),
+            description: "Run deterministic 6-pillar AWS Well-Architected & Security/Cost Guardrails review (read-only; emits Unknown when metadata is missing).".to_string(),
+            input_schema: schema_value::<ReviewArchitectureArgs>(),
+            schema_version: MCP_TOOL_SCHEMA_VERSION,
+        },
+        McpToolDescriptor {
+            name: "p2a_evaluate_guardrails".to_string(),
+            description: "Evaluate strict Security & Cost Guardrails against a stored document and optional monthly USD budget.".to_string(),
+            input_schema: schema_value::<EvaluateGuardrailsArgs>(),
+            schema_version: MCP_TOOL_SCHEMA_VERSION,
+        },
+        McpToolDescriptor {
+            name: "p2a_validate_iac".to_string(),
+            description: "Validate Terraform HCL offline via pure static parser & security checks (blocks provisioners/remote backends/traversal; never runs terraform apply).".to_string(),
+            input_schema: schema_value::<ValidateIacArgs>(),
+            schema_version: MCP_TOOL_SCHEMA_VERSION,
+        },
+        McpToolDescriptor {
+            name: "p2a_import_iac_preview".to_string(),
+            description: "Preview importing Terraform HCL or `terraform show -json` state/plan with sensitive-value redaction (always requires_approval=true).".to_string(),
+            input_schema: schema_value::<ImportIacPreviewArgs>(),
+            schema_version: MCP_TOOL_SCHEMA_VERSION,
+        },
+        McpToolDescriptor {
+            name: "p2a_import_cloudformation_preview".to_string(),
+            description: "Preview importing CloudFormation YAML/JSON or synthesized AWS CDK templates (always requires_approval=true).".to_string(),
+            input_schema: schema_value::<ImportCloudFormationPreviewArgs>(),
+            schema_version: MCP_TOOL_SCHEMA_VERSION,
+        },
+        McpToolDescriptor {
+            name: "p2a_compare_sources".to_string(),
+            description: "Compare canonical diagram against Terraform/CloudFormation/CDK source returning DriftReport + bidirectional proposals (requires_approval=true).".to_string(),
+            input_schema: schema_value::<CompareSourcesArgs>(),
+            schema_version: MCP_TOOL_SCHEMA_VERSION,
+        },
+        McpToolDescriptor {
+            name: "p2a_propose_diagram_to_iac".to_string(),
+            description: "Propose a Diagram -> IaC HCL patch against an existing IaC source (always requires_approval=true; never writes files directly).".to_string(),
+            input_schema: schema_value::<ProposeDiagramToIacArgs>(),
+            schema_version: MCP_TOOL_SCHEMA_VERSION,
+        },
+        McpToolDescriptor {
+            name: "p2a_propose_iac_to_diagram".to_string(),
+            description: "Propose an IaC -> Diagram TopologyPatch preserving user layout pins and stale_candidates (never auto-deletes; requires_approval=true).".to_string(),
+            input_schema: schema_value::<ProposeIacToDiagramArgs>(),
+            schema_version: MCP_TOOL_SCHEMA_VERSION,
+        },
+        McpToolDescriptor {
+            name: "p2a_get_drift_report".to_string(),
+            description: "Compute a read-only DriftReport between a stored diagram and an external IaC source using stable identity matching.".to_string(),
+            input_schema: schema_value::<GetDriftReportArgs>(),
             schema_version: MCP_TOOL_SCHEMA_VERSION,
         },
     ]

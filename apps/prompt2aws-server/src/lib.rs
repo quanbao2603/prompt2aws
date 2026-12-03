@@ -8,6 +8,7 @@
 //!   `p2a-application` use cases (with `spawn_blocking` for SQLite/export I/O).
 
 pub mod dto;
+pub mod eca_routes;
 pub mod middleware;
 pub mod routes;
 pub mod state;

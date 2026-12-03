@@ -26,6 +26,8 @@ p2a-application = { workspace = true, features = ["png"] }
 p2a-catalog.workspace = true
 p2a-export = { workspace = true, features = ["png"] }
 p2a-iac.workspace = true
+p2a-well-architected.workspace = true
+p2a-drift.workspace = true
 p2a-infrastructure.workspace = true
 p2a-layout = { workspace = true, features = ["debug-svg", "json-schema"] }
 p2a-ports.workspace = true

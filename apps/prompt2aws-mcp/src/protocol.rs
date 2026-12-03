@@ -8,10 +8,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use p2a_ai::{extract_and_parse_wire_patch, summarize_topology_patch, TopologyDiffSummary};
 use p2a_application::{
-    estimate_architecture_cost_offline, CloudDiscoveryService, ExportArchitectureRequest,
-    ExportArchitectureService, ExportFormat, LayoutService, NoIconAssets,
-    RenderArchitectureRequest, WorkspaceDocumentService,
+    estimate_architecture_cost_offline, ArchitectureGovernanceService, CloudDiscoveryService,
+    ExportArchitectureRequest, ExportArchitectureService, ExportFormat, LayoutService,
+    NoIconAssets, RenderArchitectureRequest, WorkspaceDocumentService,
 };
+use p2a_drift::SourceOfTruthPolicy;
 use p2a_iac::generate_terraform_bundle;
 use p2a_infrastructure::{build_cloud_discovery_by_target, RuntimeWiring};
 use p2a_ports::{
@@ -33,10 +34,13 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::tools::{
-    registered_tools, CommitProposalArgs, CreateDocumentArgs, DiscoverPreviewArgs,
-    EstimatePricingArgs, ExportArchitectureArgs, GenerateTerraformArgs, GetTopologyArgs,
-    ListDocumentsArgs, ListVersionsArgs, ProposeTopologyPatchArgs, RenderLayoutSummaryArgs,
-    RequestRestoreVersionArgs, RunSimulationArgs, SearchCatalogArgs, ValidateArchitectureArgs,
+    registered_tools, CommitProposalArgs, CompareSourcesArgs, CreateDocumentArgs,
+    DiscoverPreviewArgs, EstimatePricingArgs, EvaluateGuardrailsArgs, ExportArchitectureArgs,
+    GenerateTerraformArgs, GetDriftReportArgs, GetTopologyArgs, ImportCloudFormationPreviewArgs,
+    ImportIacPreviewArgs, ListDocumentsArgs, ListVersionsArgs, ProposeDiagramToIacArgs,
+    ProposeIacToDiagramArgs, ProposeTopologyPatchArgs, RenderLayoutSummaryArgs,
+    RequestRestoreVersionArgs, ReviewArchitectureArgs, RunSimulationArgs, SearchCatalogArgs,
+    ValidateArchitectureArgs, ValidateIacArgs,
 };
 
 const SAMPLE_AWS_WORKLOAD: &str =
@@ -390,6 +394,42 @@ impl McpSession {
             "p2a_render_layout_summary" => {
                 let parsed: RenderLayoutSummaryArgs = parse_args(args)?;
                 self.tool_render_layout_summary(parsed)?
+            }
+            "p2a_review_architecture" => {
+                let parsed: ReviewArchitectureArgs = parse_args(args)?;
+                self.tool_review_architecture(parsed)?
+            }
+            "p2a_evaluate_guardrails" => {
+                let parsed: EvaluateGuardrailsArgs = parse_args(args)?;
+                self.tool_evaluate_guardrails(parsed)?
+            }
+            "p2a_validate_iac" => {
+                let parsed: ValidateIacArgs = parse_args(args)?;
+                self.tool_validate_iac(parsed)?
+            }
+            "p2a_import_iac_preview" => {
+                let parsed: ImportIacPreviewArgs = parse_args(args)?;
+                self.tool_import_iac_preview(parsed)?
+            }
+            "p2a_import_cloudformation_preview" => {
+                let parsed: ImportCloudFormationPreviewArgs = parse_args(args)?;
+                self.tool_import_cfn_preview(parsed)?
+            }
+            "p2a_compare_sources" => {
+                let parsed: CompareSourcesArgs = parse_args(args)?;
+                self.tool_compare_sources(parsed)?
+            }
+            "p2a_propose_diagram_to_iac" => {
+                let parsed: ProposeDiagramToIacArgs = parse_args(args)?;
+                self.tool_propose_diagram_to_iac(parsed)?
+            }
+            "p2a_propose_iac_to_diagram" => {
+                let parsed: ProposeIacToDiagramArgs = parse_args(args)?;
+                self.tool_propose_iac_to_diagram(parsed)?
+            }
+            "p2a_get_drift_report" => {
+                let parsed: GetDriftReportArgs = parse_args(args)?;
+                self.tool_get_drift_report(parsed)?
             }
             unknown => return Err((-32601, format!("unknown MCP tool '{unknown}'"))),
         };
@@ -1166,6 +1206,267 @@ impl McpSession {
             "validation_errors": rendered.validation.errors().count(),
             "validation_warnings": rendered.validation.warnings().count(),
             "pages": pages
+        }))
+    }
+
+    fn parse_policy(raw: Option<&str>) -> SourceOfTruthPolicy {
+        match raw
+            .unwrap_or("manual_approval_merge")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "diagram_first" | "diagram_primary" | "diagram" => SourceOfTruthPolicy::DiagramFirst,
+            "terraform_first" | "iac_primary" | "iac" => SourceOfTruthPolicy::TerraformFirst,
+            "cloud_account_first" | "live_readonly_audit" | "audit" => {
+                SourceOfTruthPolicy::CloudAccountFirst
+            }
+            _ => SourceOfTruthPolicy::ManualApprovalMerge,
+        }
+    }
+
+    fn tool_review_architecture(
+        &self,
+        args: ReviewArchitectureArgs,
+    ) -> Result<Value, (i32, String)> {
+        let doc = self
+            .ws_service()
+            .open_document(&args.document_id)
+            .map_err(|e| (-32000, e.to_string()))?
+            .ok_or_else(|| (-32004, format!("document '{}' not found", args.document_id)))?;
+        let now = unix_now_secs();
+        let bundle = ArchitectureGovernanceService::new()
+            .review_document(
+                &doc,
+                args.monthly_budget_usd,
+                Vec::new(),
+                now,
+                false,
+                args.include_not_applicable,
+            )
+            .map_err(|e| (-32000, e))?;
+        self.audit(
+            Some(&doc.meta.id),
+            "eca_review_architecture",
+            "completed",
+            json!({ "findings": bundle.review.findings.len(), "ruleset_hash": bundle.review.ruleset_hash }),
+            now,
+        );
+        Ok(json!({
+            "document_id": doc.meta.id,
+            "document_revision": doc.document_revision,
+            "bundle": bundle
+        }))
+    }
+
+    fn tool_evaluate_guardrails(
+        &self,
+        args: EvaluateGuardrailsArgs,
+    ) -> Result<Value, (i32, String)> {
+        let doc = self
+            .ws_service()
+            .open_document(&args.document_id)
+            .map_err(|e| (-32000, e.to_string()))?
+            .ok_or_else(|| (-32004, format!("document '{}' not found", args.document_id)))?;
+        let now = unix_now_secs();
+        let strict = args.strict.unwrap_or(true);
+        let bundle = ArchitectureGovernanceService::new()
+            .review_document(
+                &doc,
+                args.monthly_budget_usd,
+                Vec::new(),
+                now,
+                strict,
+                false,
+            )
+            .map_err(|e| (-32000, e))?;
+        Ok(json!({
+            "document_id": doc.meta.id,
+            "document_revision": doc.document_revision,
+            "strict": strict,
+            "guardrail_passed": bundle.review.guardrail_passed,
+            "summary": bundle.review.summary,
+            "findings": bundle.review.findings,
+            "estimated_monthly_usd": bundle.pricing.total_monthly_usd_est
+        }))
+    }
+
+    fn tool_validate_iac(&self, args: ValidateIacArgs) -> Result<Value, (i32, String)> {
+        let mut files = BTreeMap::new();
+        if let Some(hcl) = args.hcl_content {
+            files.insert("main.tf".to_string(), hcl);
+        } else if let Some(doc_id) = args.document_id {
+            let doc = self
+                .ws_service()
+                .open_document(&doc_id)
+                .map_err(|e| (-32000, e.to_string()))?
+                .ok_or_else(|| (-32004, format!("document '{doc_id}' not found")))?;
+            let bundle = generate_terraform_bundle(
+                &doc,
+                &self.wiring.catalog,
+                args.page_id.as_deref(),
+                ValidatorOptions::default(),
+            )
+            .map_err(|e| (-32000, e.to_string()))?;
+            files.extend(bundle.files);
+        } else {
+            return Err((
+                -32602,
+                "provide either 'hcl_content' or 'document_id' to p2a_validate_iac".to_string(),
+            ));
+        }
+        let report = ArchitectureGovernanceService::new().validate_iac_offline(&files);
+        Ok(json!({
+            "files_validated": files.len(),
+            "report": report
+        }))
+    }
+
+    fn tool_import_iac_preview(&self, args: ImportIacPreviewArgs) -> Result<Value, (i32, String)> {
+        let source_id = args
+            .source_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "mcp-iac".to_string());
+        let preview = ArchitectureGovernanceService::new()
+            .import_iac_preview(&args.source_kind, &source_id, &args.content)
+            .map_err(|e| (-32000, e))?;
+        Ok(json!({
+            "requires_approval": true,
+            "preview": preview
+        }))
+    }
+
+    fn tool_import_cfn_preview(
+        &self,
+        args: ImportCloudFormationPreviewArgs,
+    ) -> Result<Value, (i32, String)> {
+        let source_id = args
+            .source_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "mcp-cfn".to_string());
+        let preview = ArchitectureGovernanceService::new()
+            .import_iac_preview("cloudformation", &source_id, &args.template_content)
+            .map_err(|e| (-32000, e))?;
+        Ok(json!({
+            "requires_approval": true,
+            "preview": preview
+        }))
+    }
+
+    fn tool_compare_sources(&self, args: CompareSourcesArgs) -> Result<Value, (i32, String)> {
+        let doc = self
+            .ws_service()
+            .open_document(&args.document_id)
+            .map_err(|e| (-32000, e.to_string()))?
+            .ok_or_else(|| (-32004, format!("document '{}' not found", args.document_id)))?;
+        let source_id = args
+            .source_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "mcp-source".to_string());
+        let now = unix_now_secs();
+        let comparison = ArchitectureGovernanceService::new()
+            .compare_diagram_against_iac(
+                &doc,
+                &args.source_kind,
+                &source_id,
+                &args.content,
+                Self::parse_policy(args.policy.as_deref()),
+                &format!("epoch:{now}"),
+            )
+            .map_err(|e| (-32000, e))?;
+        Ok(json!({
+            "document_id": doc.meta.id,
+            "requires_approval": true,
+            "comparison": comparison
+        }))
+    }
+
+    fn tool_propose_diagram_to_iac(
+        &self,
+        args: ProposeDiagramToIacArgs,
+    ) -> Result<Value, (i32, String)> {
+        let doc = self
+            .ws_service()
+            .open_document(&args.document_id)
+            .map_err(|e| (-32000, e.to_string()))?
+            .ok_or_else(|| (-32004, format!("document '{}' not found", args.document_id)))?;
+        let source_id = args
+            .source_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "mcp-source".to_string());
+        let now = unix_now_secs();
+        let comparison = ArchitectureGovernanceService::new()
+            .compare_diagram_against_iac(
+                &doc,
+                &args.source_kind,
+                &source_id,
+                &args.content,
+                SourceOfTruthPolicy::ManualApprovalMerge,
+                &format!("epoch:{now}"),
+            )
+            .map_err(|e| (-32000, e))?;
+        Ok(json!({
+            "document_id": doc.meta.id,
+            "requires_approval": true,
+            "proposal": comparison.diagram_to_iac_proposal
+        }))
+    }
+
+    fn tool_propose_iac_to_diagram(
+        &self,
+        args: ProposeIacToDiagramArgs,
+    ) -> Result<Value, (i32, String)> {
+        let doc = self
+            .ws_service()
+            .open_document(&args.document_id)
+            .map_err(|e| (-32000, e.to_string()))?
+            .ok_or_else(|| (-32004, format!("document '{}' not found", args.document_id)))?;
+        let source_id = args
+            .source_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "mcp-source".to_string());
+        let now = unix_now_secs();
+        let comparison = ArchitectureGovernanceService::new()
+            .compare_diagram_against_iac(
+                &doc,
+                &args.source_kind,
+                &source_id,
+                &args.content,
+                SourceOfTruthPolicy::ManualApprovalMerge,
+                &format!("epoch:{now}"),
+            )
+            .map_err(|e| (-32000, e))?;
+        Ok(json!({
+            "document_id": doc.meta.id,
+            "requires_approval": true,
+            "proposal": comparison.source_to_diagram_proposal
+        }))
+    }
+
+    fn tool_get_drift_report(&self, args: GetDriftReportArgs) -> Result<Value, (i32, String)> {
+        let doc = self
+            .ws_service()
+            .open_document(&args.document_id)
+            .map_err(|e| (-32000, e.to_string()))?
+            .ok_or_else(|| (-32004, format!("document '{}' not found", args.document_id)))?;
+        let source_id = args
+            .source_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "mcp-source".to_string());
+        let now = unix_now_secs();
+        let comparison = ArchitectureGovernanceService::new()
+            .compare_diagram_against_iac(
+                &doc,
+                &args.source_kind,
+                &source_id,
+                &args.content,
+                Self::parse_policy(args.policy.as_deref()),
+                &format!("epoch:{now}"),
+            )
+            .map_err(|e| (-32000, e))?;
+        Ok(json!({
+            "document_id": doc.meta.id,
+            "drift": comparison.drift
         }))
     }
 

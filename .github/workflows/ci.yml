@@ -27,22 +27,38 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - name: Hexagonal dependency direction & static hygiene gate
+      - name: Hexagonal dependency direction & static hygiene gate (6/6)
         shell: pwsh
         run: ./scripts/check-architecture-gates.ps1
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy (-D warnings)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - name: Workspace tests
+      - name: Workspace tests (all features + ECA CLI/MCP/Server/WASM)
         run: cargo test --workspace --all-features
-      - name: WASM pure-core bar (feature-scoped)
+      - name: Feature matrix check (aws-live CLI + Tauri v2 metadata)
+        run: |
+          cargo check -p prompt2aws-cli --features aws-live
+          cargo metadata --format-version 1 --no-deps --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml >/dev/null
+      - name: WASM pure-core bar (14 pure crates)
         run: |
           cargo check -p p2a-schema -p p2a-catalog -p p2a-validator -p p2a-layout -p p2a-application --target wasm32-unknown-unknown
           cargo check -p p2a-export --no-default-features --target wasm32-unknown-unknown
-          cargo check -p p2a-iac -p p2a-simulation -p p2a-ports -p p2a-security -p p2a-ai -p p2a-wasm --target wasm32-unknown-unknown
-      - name: Build release p2a-wasm binary
-        run: cargo build -p p2a-wasm --target wasm32-unknown-unknown --release
+          cargo check -p p2a-iac -p p2a-well-architected -p p2a-drift -p p2a-simulation -p p2a-ports -p p2a-security -p p2a-ai -p p2a-wasm --target wasm32-unknown-unknown
+      - name: Build & optimize p2a-wasm browser package (wasm-pack + wasm-opt)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - name: Verify wasm-pack + wasm-opt release output
+        run: |
+          sudo apt-get update && sudo apt-get install -y binaryen
+          wasm-pack build crates/p2a-wasm --target web --release --out-dir ../../frontend/wasm-demo/pkg
+          wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int \
+            -o frontend/wasm-demo/pkg/p2a_wasm_bg.wasm \
+            frontend/wasm-demo/pkg/p2a_wasm_bg.wasm
+          test -s frontend/wasm-demo/pkg/p2a_wasm_bg.wasm
+          test -s frontend/wasm-demo/pkg/p2a_wasm.js
+          ls -lh frontend/wasm-demo/pkg/p2a_wasm_bg.wasm
 
   security-gates:
     name: Security & License Gates
@@ -62,7 +78,7 @@ jobs:
           cargo audit
 
   frontend-web:
-    name: Frontend Web Canvas & Playwright E2E
+    name: Frontend Web Canvas, embed-web & Playwright E2E
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -82,23 +98,25 @@ jobs:
       - name: Unit & component tests
         working-directory: frontend/web
         run: npm test
-      - name: Production bundle build (code-split)
+      - name: Production bundle build & gzip budget gate
         working-directory: frontend/web
         run: npm run build
+      - name: Verify single-binary embed-web feature compiles with built dist/
+        run: cargo check -p prompt2aws-server --features embed-web
       - name: Build prompt2aws-server for browser E2E
         run: cargo build -p prompt2aws-server
-      - name: Install Playwright Chromium & run browser E2E
+      - name: Install Playwright Chromium & run browser E2E (Canvas + Findings + Drift)
         working-directory: frontend/web
         run: |
           npx playwright install --with-deps chromium
           npm run test:e2e
 
-  desktop-windows-msvc:
-    name: Desktop Shell (Windows MSVC)
+  windows-cross-check:
+    name: Windows MSVC Cross-Check (Desktop + CLI + MCP + Adapters)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Test prompt2aws-desktop
-        run: cargo test -p prompt2aws-desktop --all-features
+      - name: Run Windows MSVC test suite
+        run: cargo test -p prompt2aws-desktop -p prompt2aws-cli -p prompt2aws-mcp -p p2a-adapters --all-features

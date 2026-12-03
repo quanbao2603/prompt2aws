@@ -24,17 +24,21 @@ jobs:
         with:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny,cargo-audit
       - name: Architecture Gates (6/6)
         shell: pwsh
         run: ./scripts/check-architecture-gates.ps1
-      - name: Format, Clippy & Tests
+      - name: Format, Clippy, Tests & 14-Crate WASM Check
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --all-features -- -D warnings
           cargo test --workspace --all-features
+          cargo check -p p2a-schema -p p2a-catalog -p p2a-validator -p p2a-layout -p p2a-application --target wasm32-unknown-unknown
+          cargo check -p p2a-export --no-default-features --target wasm32-unknown-unknown
+          cargo check -p p2a-iac -p p2a-well-architected -p p2a-drift -p p2a-simulation -p p2a-ports -p p2a-security -p p2a-ai -p p2a-wasm --target wasm32-unknown-unknown
       - name: Security & License Audit
         run: |
           cargo deny check
@@ -66,6 +70,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -81,7 +86,7 @@ jobs:
           cargo build --release --target ${{ matrix.target }} -p prompt2aws-cli --features aws-live
           cargo build --release --target ${{ matrix.target }} -p prompt2aws-server --features embed-web
           cargo build --release --target ${{ matrix.target }} -p prompt2aws-mcp
-      - name: Post-build native binary smoke test
+      - name: Post-build native binary smoke test (Core + ECA + MCP 24 tools)
         shell: pwsh
         run: |
           $binDir = "target/${{ matrix.target }}/release"
@@ -89,9 +94,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$binDir/prompt2aws${{ matrix.ext }}" validate fixtures/schema/aws-workload-discovery.p2a.yaml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $initReq = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"release-smoke"}}}'
-          $mcpOut = ($initReq | & "$binDir/prompt2aws-mcp${{ matrix.ext }}" --workspace .) | Out-String
-          if ($LASTEXITCODE -ne 0 -or ($mcpOut -notmatch '"protocolVersion"')) {
+          $revOut = (& "$binDir/prompt2aws${{ matrix.ext }}" review fixtures/schema/aws-workload-discovery.p2a.yaml --budget 300 --format json) | Out-String
+          if ($LASTEXITCODE -ne 0 -or ($revOut -notmatch '"ruleset_hash"')) {
+            throw "CLI review smoke test failed: $revOut"
+          }
+          $mcpScript = @(
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"release-smoke"}}}',
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+          ) -join "`n"
+          $mcpOut = ($mcpScript | & "$binDir/prompt2aws-mcp${{ matrix.ext }}" --workspace .) | Out-String
+          if ($LASTEXITCODE -ne 0 -or ($mcpOut -notmatch '"protocolVersion"') -or ($mcpOut -notmatch '"p2a_review_architecture"')) {
             throw "MCP stdio smoke test failed: $mcpOut"
           }
           Write-Host "Native binary smoke tests PASSED for ${{ matrix.target }}"
@@ -157,8 +169,8 @@ jobs:
       - name: Install tauri-cli, generate icons, and bundle installer
         env:
           NO_STRIP: "true"
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Code signing is opt-in: see docs/RELEASE_SECURITY_AND_RECOVERY.md to enable
+          # TAURI_SIGNING_PRIVATE_KEY / Windows Authenticode / Apple notarization secrets.
         shell: pwsh
         run: |
           cargo install tauri-cli --version "^2" --locked
@@ -272,14 +284,12 @@ jobs:
           Write-Host "Verified $($requiredPatterns.Count) core archives + $($installers.Count) desktop installer(s)."
       - name: Generate & self-verify SHA256SUMS.txt and release-manifest-v1.0.json
         id: manifest
-        env:
-          HAS_WIN_SIGN: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 != '' }}
-          HAS_TAURI_SIGN: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         shell: pwsh
         run: |
-          $isSigned = ($env:HAS_WIN_SIGN -eq 'true') -or ($env:HAS_TAURI_SIGN -eq 'true')
-          $signingStatus = if ($isSigned) { "signed-production" } else { "unsigned-preview" }
-          $prereleaseFlag = if ($isSigned) { "false" } else { "true" }
+          # Marked honestly as unsigned-preview until Authenticode/Notarization signing steps
+          # and repository signing secrets are configured (docs/RELEASE_SECURITY_AND_RECOVERY.md).
+          $signingStatus = "unsigned-preview"
+          $prereleaseFlag = "true"
           "signing_status=$signingStatus" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "prerelease=$prereleaseFlag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
@@ -312,6 +322,8 @@ jobs:
             db_migration_version = 1
             api_contract_version = "1"
             mcp_schema_version = 1
+            mcp_tools_count = 24
+            eca_ruleset_version = "aws-wa-guardrails/1.0"
             artifacts = $entries
           } | ConvertTo-Json -Depth 5 | Set-Content -Path release-artifacts/release-manifest-v1.0.json
       - uses: actions/upload-artifact@v4

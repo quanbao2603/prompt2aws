@@ -122,10 +122,22 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     const pricingDownload = await pricingDownloadPromise;
     expect(pricingDownload.suggestedFilename()).toMatch(/\.pricing\.json$/);
 
+    // 8b. ECA Workbench tabs: Findings (Well-Architected + Guardrails + Offline HCL) and Drift (Compare Sources).
+    await page.getByRole("button", { name: /^Findings$/ }).click();
+    await expect(page.getByText(/AWS Well-Architected & Security\/Cost Guardrails/i)).toBeVisible();
+    await expect(page.getByText(/Offline HCL Check/i)).toBeVisible();
+    await expect(page.getByText(/PASS \(\d+ res\)/)).toBeVisible();
+
+    await page.getByRole("button", { name: /^Drift$/ }).click();
+    await expect(page.getByText(/Drift Detection & Controlled Bi-Directional Sync/i)).toBeVisible();
+    await page.getByRole("button", { name: /Compare Sources/i }).click();
+    await expect(page.getByText(/requires_approval=true/i)).toBeVisible();
+    await expect(page.getByText(/Stale Candidates \(Protected\): \d+/)).toBeVisible();
+
     // 9. Accessibility: keyboard Tab focus reaches interactive controls & zero uncaught page errors.
     await page.keyboard.press("Tab");
     const activeTag = await page.evaluate(() => document.activeElement?.tagName ?? "");
-    expect(["BUTTON", "SELECT", "INPUT", "A", "DIV"]).toContain(activeTag);
+    expect(["BUTTON", "SELECT", "INPUT", "TEXTAREA", "A", "DIV"]).toContain(activeTag);
     expect(pageErrors).toEqual([]);
 
     // Re-confirm zero browser storage after the entire user journey.
