@@ -4,9 +4,21 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   rust-workspace:
+    name: Rust Workspace, Gates & WASM
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -14,11 +26,12 @@ jobs:
         with:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
       - name: Hexagonal dependency direction & static hygiene gate
         shell: pwsh
         run: ./scripts/check-architecture-gates.ps1
       - name: Format check
-        run: cargo fmt --check
+        run: cargo fmt --all -- --check
       - name: Clippy (-D warnings)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Workspace tests
@@ -32,15 +45,22 @@ jobs:
         run: cargo build -p p2a-wasm --target wasm32-unknown-unknown --release
 
   security-gates:
+    name: Security & License Gates
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
-      - uses: rustsec/audit-check@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-deny and cargo-audit
+        uses: taiki-e/install-action@v2
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          tool: cargo-deny,cargo-audit
+      - name: License, ban & source policy check (cargo-deny)
+        run: cargo deny check
+      - name: Vulnerability audit (cargo-audit)
+        run: cargo audit
 
   frontend-web:
+    name: Frontend Web Canvas
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -50,16 +70,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: npm ci || npm install --no-audit --no-fund
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
+          cache: "npm"
+          cache-dependency-path: frontend/web/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: TypeScript typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Production bundle build
+        run: npm run build
 
   desktop-windows-msvc:
+    name: Desktop Shell (Windows MSVC)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable-x86_64-pc-windows-msvc
-      - run: cargo test -p prompt2aws-desktop --all-features
+      - uses: Swatinem/rust-cache@v2
+      - name: Test prompt2aws-desktop
+        run: cargo test -p prompt2aws-desktop --all-features

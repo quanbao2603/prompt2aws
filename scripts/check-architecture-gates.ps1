@@ -1,5 +1,6 @@
 # Automated Hexagonal Dependency Direction & Static Security Gate (Refactor R2)
-# Fails with non-zero exit code if any architecture invariant in .agents/AGENTS.md is violated.
+# Cross-platform (Windows PowerShell 5.1+, PowerShell 7 / pwsh on Linux & macOS).
+# Fails with non-zero exit code if any architecture invariant is violated.
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -56,8 +57,11 @@ try {
     Write-Output "PASS: All 12 pure crates, p2a-layout isolation, and inbound app composition roots verified."
 
     Write-Output "=== [Gate 2/6] Production Panic/Unsafe Hygiene Check ==="
-    $srcFiles = Get-ChildItem -Path crates, apps -Recurse -Filter *.rs | Where-Object {
-        $_.FullName -match '\\src\\' -and $_.Name -notmatch '_test\.rs$'
+    $srcFiles = @(Get-ChildItem -Path crates, apps -Recurse -Filter *.rs | Where-Object {
+        $_.FullName -match '[/\\]src[/\\]' -and $_.Name -notmatch '_test\.rs$'
+    })
+    if ($srcFiles.Count -eq 0) {
+        throw "ARCHITECTURE GATE ERROR: No production Rust source files discovered under crates/ or apps/"
     }
     $forbiddenCalls = '\.unwrap\(\)|\.expect\(|panic!\(|unsafe\s*\{'
     $violations = @()
@@ -77,33 +81,40 @@ try {
     if ($violations.Count -gt 0) {
         throw ("FORBIDDEN PRODUCTION CALLS:`n" + ($violations -join "`n"))
     }
-    Write-Output "PASS: Zero .unwrap()/.expect()/panic!/unsafe in all production src files."
+    Write-Output "PASS: Zero .unwrap()/.expect()/panic!/unsafe in $($srcFiles.Count) production src files."
 
     Write-Output "=== [Gate 3/6] Zero Direct SQL in Inbound Apps ==="
-    $appSrc = Get-ChildItem -Path apps -Recurse -Filter *.rs | Where-Object { $_.FullName -match '\\src\\' }
-    $sqlHits = Select-String -Path $appSrc.FullName -Pattern 'rusqlite|SELECT\s+.*\s+FROM|INSERT\s+INTO|UPDATE\s+.*\s+SET' -CaseSensitive:$false
+    $appSrc = @(Get-ChildItem -Path apps -Recurse -Filter *.rs | Where-Object { $_.FullName -match '[/\\]src[/\\]' })
+    if ($appSrc.Count -eq 0) {
+        throw "ARCHITECTURE GATE ERROR: No inbound app source files discovered under apps/"
+    }
+    $sqlHits = Select-String -Path ($appSrc | ForEach-Object { $_.FullName }) -Pattern 'rusqlite|SELECT\s+.*\s+FROM|INSERT\s+INTO|UPDATE\s+.*\s+SET' -CaseSensitive:$false
     if ($sqlHits) {
         throw "DIRECT SQL VIOLATION in apps: $($sqlHits | Out-String)"
     }
-    Write-Output "PASS: Zero direct SQL queries in apps/*/src."
+    Write-Output "PASS: Zero direct SQL queries in $($appSrc.Count) files under apps/*/src."
 
     Write-Output "=== [Gate 4/6] Zero Terraform Shell Execution ==="
-    $tfExecHits = Select-String -Path $srcFiles.FullName -Pattern 'Command::new\("terraform"\)'
+    $srcPaths = @($srcFiles | ForEach-Object { $_.FullName })
+    $tfExecHits = Select-String -Path $srcPaths -Pattern 'Command::new\("terraform"\)'
     if ($tfExecHits) {
         throw "TERRAFORM EXEC VIOLATION: $($tfExecHits | Out-String)"
     }
     Write-Output "PASS: Zero terraform CLI shell executions."
 
     Write-Output "=== [Gate 5/6] Zero Legacy archflow Identifiers in Rust Code ==="
-    $legacyHits = Select-String -Path $srcFiles.FullName -Pattern 'archflow' -CaseSensitive:$false
+    $legacyHits = Select-String -Path $srcPaths -Pattern 'archflow' -CaseSensitive:$false
     if ($legacyHits) {
         throw "LEGACY NAMING VIOLATION: $($legacyHits | Out-String)"
     }
     Write-Output "PASS: Zero legacy archflow names in crates/*/src and apps/*/src."
 
     Write-Output "=== [Gate 6/6] Frontend Zero Browser Storage Secret/State Leak ==="
-    if (Test-Path "frontend\web\src") {
-        $feFiles = Get-ChildItem -Path frontend\web\src -Recurse -Include *.ts,*.tsx | Where-Object { $_.Name -notmatch '\.test\.ts$' }
+    $feSrcDir = Join-Path (Join-Path "frontend" "web") "src"
+    if (Test-Path $feSrcDir) {
+        $feFiles = @(Get-ChildItem -Path $feSrcDir -Recurse -File | Where-Object {
+            ($_.Extension -eq ".ts" -or $_.Extension -eq ".tsx") -and $_.Name -notmatch '\.test\.ts$'
+        })
         $feViolations = @()
         foreach ($f in $feFiles) {
             $lines = Get-Content $f.FullName
