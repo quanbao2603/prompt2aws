@@ -17,6 +17,7 @@ pub struct ValidatedEndpoint {
 pub struct OutboundNetPolicy {
     allowed_https_hosts: Vec<String>,
     allow_local_loopback_http: bool,
+    allow_any_public_https_host: bool,
 }
 
 impl OutboundNetPolicy {
@@ -28,6 +29,7 @@ impl OutboundNetPolicy {
                 "generativelanguage.googleapis.com".to_string(),
             ],
             allow_local_loopback_http: false,
+            allow_any_public_https_host: false,
         }
     }
 
@@ -36,6 +38,7 @@ impl OutboundNetPolicy {
         Self {
             allowed_https_hosts: Vec::new(),
             allow_local_loopback_http: true,
+            allow_any_public_https_host: false,
         }
     }
 
@@ -44,6 +47,20 @@ impl OutboundNetPolicy {
         Self {
             allowed_https_hosts: Vec::new(),
             allow_local_loopback_http: true,
+            allow_any_public_https_host: false,
+        }
+    }
+
+    /// SSRF-hardened policy for user-configured OpenAI-compatible gateways (OpenRouter, DeepSeek,
+    /// Groq, vLLM, LiteLLM, custom HTTPS endpoints):
+    /// - External hosts MUST use `https://` and have a valid public FQDN (no raw IP literals,
+    ///   no RFC1918/link-local/metadata IPs, no `.local`/`.internal` hostnames).
+    /// - `http://` is permitted ONLY for explicit loopback (`127.0.0.1`, `[::1]`, `localhost`).
+    pub fn for_openai_compatible() -> Self {
+        Self {
+            allowed_https_hosts: Vec::new(),
+            allow_local_loopback_http: true,
+            allow_any_public_https_host: true,
         }
     }
 
@@ -56,6 +73,7 @@ impl OutboundNetPolicy {
                 .filter(|h| !h.is_empty())
                 .collect(),
             allow_local_loopback_http,
+            allow_any_public_https_host: false,
         }
     }
 
@@ -142,6 +160,15 @@ impl OutboundNetPolicy {
             ));
         }
 
+        if self.allow_any_public_https_host {
+            validate_public_https_hostname(&host)?;
+            return Ok(ValidatedEndpoint {
+                url: trimmed.to_string(),
+                host,
+                is_local_loopback: false,
+            });
+        }
+
         let host_allowed = self.allowed_https_hosts.iter().any(|pattern| {
             if let Some(suffix) = pattern.strip_prefix("*.") {
                 host.ends_with(&format!(".{suffix}")) && host.len() > suffix.len() + 1
@@ -163,6 +190,78 @@ impl OutboundNetPolicy {
             is_local_loopback: false,
         })
     }
+}
+
+fn validate_public_https_hostname(host: &str) -> Result<(), SecurityError> {
+    if host.is_empty()
+        || !host.contains('.')
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+    {
+        return Err(SecurityError::new(
+            security_error_codes::SSRF_BLOCKED,
+            format!("external host '{host}' must be a valid public FQDN"),
+        ));
+    }
+
+    for suffix in [
+        ".local",
+        ".internal",
+        ".localhost",
+        ".localdomain",
+        ".lan",
+        ".home.arpa",
+        ".corp",
+        ".intranet",
+        ".nip.io",
+        ".sslip.io",
+        ".xip.io",
+    ] {
+        if host.ends_with(suffix) {
+            return Err(SecurityError::new(
+                security_error_codes::SSRF_BLOCKED,
+                format!("internal/local host '{host}' is blocked by SSRF policy"),
+            ));
+        }
+    }
+
+    if matches!(
+        host,
+        "metadata.google.internal" | "metadata.goog" | "instance-data"
+    ) {
+        return Err(SecurityError::new(
+            security_error_codes::SSRF_BLOCKED,
+            format!("cloud metadata host '{host}' is blocked by SSRF policy"),
+        ));
+    }
+
+    let labels: Vec<&str> = host.split('.').collect();
+    for label in &labels {
+        if label.is_empty()
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err(SecurityError::new(
+                security_error_codes::INVALID_URL,
+                format!("host '{host}' contains invalid DNS characters"),
+            ));
+        }
+    }
+
+    // Reject numeric/octal/hex IP-obfuscated TLDs (e.g. `0177.0.0.1` or `169.254.169.254`).
+    let tld = labels.last().copied().unwrap_or_default();
+    if tld.len() < 2 || !tld.bytes().all(|b| b.is_ascii_lowercase()) {
+        return Err(SecurityError::new(
+            security_error_codes::SSRF_BLOCKED,
+            format!("host '{host}' must end with an alphabetic public TLD"),
+        ));
+    }
+
+    Ok(())
 }
 
 fn extract_host(authority: &str) -> Result<&str, SecurityError> {

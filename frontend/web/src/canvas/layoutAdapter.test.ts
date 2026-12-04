@@ -428,4 +428,25 @@ describe("layoutAdapter pure Rust-to-ReactFlow invariants", () => {
       { nodeId: "amplify", candidates: ["web_ui", "aws_cloud", null] }
     ]);
   });
+
+  it("attaches previewStatus badges and animated flag when previewDiff sets are passed", () => {
+    const { nodes, edges } = layoutResultToReactFlow(SAMPLE_DOC, SAMPLE_LAYOUT, {
+      previewDiff: {
+        addedContainers: new Set(["subnet_pub"]),
+        updatedContainers: new Set(["vpc_1"]),
+        addedNodes: new Set(["alb"]),
+        deletedNodes: new Set(["ecs"]),
+        addedEdges: new Set(["e_1"])
+      }
+    });
+
+    expect(nodes.find((n) => n.id === "aws_cloud")?.data).toMatchObject({ previewStatus: null });
+    expect(nodes.find((n) => n.id === "vpc_1")?.data).toMatchObject({ previewStatus: "updated" });
+    expect(nodes.find((n) => n.id === "subnet_pub")?.data).toMatchObject({ previewStatus: "added" });
+    expect(nodes.find((n) => n.id === "alb")?.data).toMatchObject({ previewStatus: "added" });
+    expect(nodes.find((n) => n.id === "ecs")?.data).toMatchObject({ previewStatus: "deleted" });
+
+    expect(edges[0].animated).toBe(true);
+    expect(edges[0].data).toMatchObject({ previewStatus: "added" });
+  });
 });

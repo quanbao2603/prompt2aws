@@ -12,17 +12,22 @@ pub mod diff;
 pub mod error;
 pub mod healer;
 pub mod parser;
+pub mod progress;
 pub mod prompt;
 
 pub use context::{select_catalog_hints, DEFAULT_MAX_CATALOG_HINTS};
 pub use diff::{summarize_topology_patch, TopologyDiffSummary};
 pub use error::{ai_error_codes, AiError};
 pub use healer::{
-    run_semantic_healing, AiEgressPolicy, HealRoundOutcome, HealRoundTrace, SemanticHealConfig,
-    SemanticHealOutcome, SemanticHealStatus, MAX_ALLOWED_HEAL_ROUNDS,
+    run_semantic_healing, run_semantic_healing_with_progress, AiEgressPolicy, HealRoundOutcome,
+    HealRoundTrace, SemanticHealConfig, SemanticHealOutcome, SemanticHealStatus,
+    MAX_ALLOWED_HEAL_ROUNDS,
 };
 pub use parser::{extract_and_parse_wire_patch, MAX_AI_RESPONSE_BYTES};
+pub use progress::{
+    AiProgressEvent, AiProgressSink, AiProgressStage, FnProgressSink, NoopProgressSink,
+};
 pub use prompt::{
-    build_completion_request, PromptBuildInput, FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE,
-    LARGE_TOPOLOGY_NODE_THRESHOLD, SYSTEM_PROMPT_VERSION,
+    build_completion_request, PromptBuildInput, FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE,
+    FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE, LARGE_TOPOLOGY_NODE_THRESHOLD, SYSTEM_PROMPT_VERSION,
 };

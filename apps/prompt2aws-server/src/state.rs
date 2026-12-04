@@ -13,7 +13,7 @@ use p2a_catalog::{validate_archive_entry_path, CatalogRegistry};
 use p2a_export::IconAssetProvider;
 use p2a_infrastructure::RuntimeWiring;
 use p2a_ports::{ApprovalToken, SecretKey, SecretStore, SecretString};
-use p2a_security::{constant_time_eq, InMemorySecretStore, LayeredSecretStore};
+use p2a_security::{constant_time_eq, InMemorySecretStore, LayeredSecretStore, OutboundNetPolicy};
 use tokio::sync::broadcast;
 
 pub const MAX_CONCURRENT_SSE_STREAMS: usize = 16;
@@ -72,6 +72,8 @@ pub struct ServerState {
     pub token_state: RwLock<SessionTokenState>,
     /// Ephemeral RAM-only BYOK keys submitted during the local web session (never persisted to disk).
     pub session_secrets: Arc<InMemorySecretStore>,
+    /// Ephemeral RAM-only base URL for `openai_compatible` gateways (never persisted to disk).
+    pub openai_compatible_base_url: RwLock<Option<String>>,
     pub static_web_dir: Option<PathBuf>,
     pub proposals: RwLock<BTreeMap<String, CachedProposal>>,
     pub events_tx: broadcast::Sender<String>,
@@ -128,6 +130,7 @@ impl ServerState {
             session_token,
             token_state: RwLock::new(token_state),
             session_secrets: Arc::new(InMemorySecretStore::new()),
+            openai_compatible_base_url: RwLock::new(None),
             static_web_dir,
             proposals: RwLock::new(BTreeMap::new()),
             events_tx,
@@ -144,6 +147,32 @@ impl ServerState {
             )),
             Box::new(SharedSecretStore(Arc::clone(&self.wiring.secret_store))),
         ]))
+    }
+
+    /// Returns the ephemeral RAM-only OpenAI-compatible base URL, if configured in this session.
+    pub fn openai_compatible_base_url(&self) -> Option<String> {
+        self.openai_compatible_base_url
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+    }
+
+    /// Validates (via SSRF-hardened `OutboundNetPolicy`) and stores or clears the ephemeral
+    /// RAM-only OpenAI-compatible base URL.
+    pub fn set_openai_compatible_base_url(&self, base_url: Option<&str>) -> Result<(), String> {
+        let next = match base_url.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(url) => {
+                OutboundNetPolicy::for_openai_compatible()
+                    .validate_url(url)
+                    .map_err(|e| e.to_string())?;
+                Some(url.to_string())
+            }
+            None => None,
+        };
+        if let Ok(mut guard) = self.openai_compatible_base_url.write() {
+            *guard = next;
+        }
+        Ok(())
     }
 
     /// Reports boolean configuration status per provider without EVER exposing secret material.
@@ -164,10 +193,16 @@ impl ServerState {
             .ok()
             .flatten()
             .is_some();
+        let openai_compatible = store
+            .get_secret(&SecretKey::openai_compatible_api_key())
+            .ok()
+            .flatten()
+            .is_some();
         serde_json::json!({
             "openai": openai,
             "gemini": gemini,
             "bedrock": bedrock,
+            "openai_compatible": openai_compatible,
             "ollama": true,
             "mock": true
         })
@@ -179,9 +214,10 @@ impl ServerState {
             "openai" => SecretKey::openai_api_key(),
             "gemini" => SecretKey::gemini_api_key(),
             "bedrock" => SecretKey::bedrock_api_key(),
+            "openai_compatible" => SecretKey::openai_compatible_api_key(),
             other => {
                 return Err(format!(
-                    "unsupported BYOK provider '{other}'; expected openai | gemini | bedrock"
+                    "unsupported BYOK provider '{other}'; expected openai | gemini | bedrock | openai_compatible"
                 ))
             }
         };

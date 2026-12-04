@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use p2a_ports::AiCompletionRequest;
+use p2a_ports::{AiCompletionRequest, AiImageAttachment};
 use p2a_schema::{
     build_ai_wire_request, AiSelection, ArchitectureDocument, CatalogHint, ValidationIssue,
 };
@@ -10,7 +10,7 @@ use p2a_security::{sanitize_untrusted_context, RedactionReport, Redactor};
 
 use crate::error::{ai_error_codes, AiError};
 
-pub const SYSTEM_PROMPT_VERSION: &str = "p2a-ai-prompt/2";
+pub const SYSTEM_PROMPT_VERSION: &str = "p2a-ai-prompt/3";
 
 const MAX_CONTEXT_JSON_BYTES: usize = 256 * 1024;
 
@@ -18,8 +18,13 @@ const MAX_CONTEXT_JSON_BYTES: usize = 256 * 1024;
 /// so large architectures remain within `max_context_bytes` (`T2.2`).
 pub const LARGE_TOPOLOGY_NODE_THRESHOLD: usize = 100;
 
-/// Compact, schema-valid 1-shot `TopologyPatch` v1 example guiding smaller models (7B/8B/flash).
+/// Compact, schema-valid 1-shot `TopologyPatch` v1 example for surgical patches on existing pages.
 pub const FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE: &str = r#"{"patch_kind":"topology","patch_version":1,"target_page_id":"page_main","base_topology_fingerprint":"sha256:COPY_FROM_CONTEXT","summary":"Add S3 static bucket connected from CloudFront","source":{"actor":"ai","request_id":"req-1"},"operations":[{"op":"add_node","node":{"id":"static_assets_s3","kind":"service","label":"Static Assets Bucket","catalog_ref":{"catalog_id":"aws-official","entry_id":"service:storage:amazon-simple-storage-service","kind":"service","slug":"amazon-simple-storage-service"}}},{"op":"add_edge","edge":{"id":"edge_cf_to_s3","from":"cloudfront","to":"static_assets_s3","label":"Origin HTTPS","direction":"one_way"}}]}"#;
+
+/// Schema-valid multi-tier AWS `TopologyPatch` v1 few-shot example for generating onto empty pages.
+/// Demonstrates proper nesting (`aws_cloud -> vpc -> public_subnet / private_subnet -> component_group`),
+/// valid AWS scopes, canonical `aws-icons` catalog references, and directional edges.
+pub const FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE: &str = r#"{"patch_kind":"topology","patch_version":1,"target_page_id":"page_main","base_topology_fingerprint":"sha256:COPY_FROM_CONTEXT","summary":"Generate multi-tier HA AWS web architecture","source":{"actor":"ai","request_id":"gen-1"},"operations":[{"op":"add_container","container":{"id":"aws_cloud","kind":"aws_cloud","label":"AWS Cloud"}},{"op":"add_container","container":{"id":"vpc_prod","kind":"vpc","label":"Production VPC","subtitle":"10.0.0.0/16","parent":"aws_cloud"}},{"op":"add_container","container":{"id":"public_subnet","kind":"public_subnet","label":"Public Subnet","subtitle":"10.0.1.0/24","parent":"vpc_prod"}},{"op":"add_container","container":{"id":"private_subnet","kind":"private_subnet","label":"Private Subnet","subtitle":"10.0.10.0/24","parent":"vpc_prod"}},{"op":"add_container","container":{"id":"web_ui_group","kind":"component_group","label":"Web & API Tier","parent":"private_subnet"}},{"op":"add_container","container":{"id":"data_tier_group","kind":"component_group","label":"Data Tier","parent":"private_subnet"}},{"op":"add_node","node":{"id":"cloudfront","kind":"service","label":"Amazon CloudFront","parent":"aws_cloud","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:networking-content-delivery:amazon-cloudfront","kind":"service","category":"networking-content-delivery","slug":"amazon-cloudfront","asset":"icons/services/networking-content-delivery/amazon-cloudfront.svg"}}},{"op":"add_node","node":{"id":"s3_assets","kind":"service","label":"Amazon S3","subtitle":"Static Assets","parent":"aws_cloud","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:storage:amazon-simple-storage-service","kind":"service","category":"storage","slug":"amazon-simple-storage-service","asset":"icons/services/storage/amazon-simple-storage-service.svg"}}},{"op":"add_node","node":{"id":"alb","kind":"service","label":"Application Load Balancer","parent":"public_subnet","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:networking-content-delivery:elastic-load-balancing","kind":"service","category":"networking-content-delivery","slug":"elastic-load-balancing","asset":"icons/services/networking-content-delivery/elastic-load-balancing.svg"}}},{"op":"add_node","node":{"id":"ecs_app","kind":"service","label":"Amazon ECS","subtitle":"Fargate Web App","parent":"web_ui_group","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:containers:amazon-elastic-container-service","kind":"service","category":"containers","slug":"amazon-elastic-container-service","asset":"icons/services/containers/amazon-elastic-container-service.svg"}}},{"op":"add_node","node":{"id":"rds_primary","kind":"service","label":"Amazon RDS","subtitle":"Multi-AZ PostgreSQL","parent":"data_tier_group","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:databases:amazon-rds","kind":"service","category":"databases","slug":"amazon-rds","asset":"icons/services/databases/amazon-rds.svg"}}},{"op":"add_edge","edge":{"id":"edge_cf_s3","from":"cloudfront","to":"s3_assets","label":"Static Origin","direction":"one_way"}},{"op":"add_edge","edge":{"id":"edge_cf_alb","from":"cloudfront","to":"alb","label":"HTTPS","direction":"one_way"}},{"op":"add_edge","edge":{"id":"edge_alb_ecs","from":"alb","to":"ecs_app","label":"HTTP 8080","direction":"one_way"}},{"op":"add_edge","edge":{"id":"edge_ecs_rds","from":"ecs_app","to":"rds_primary","label":"PostgreSQL 5432","direction":"one_way"}}]}"#;
 
 #[derive(Debug, Clone)]
 pub struct PromptBuildInput<'a> {
@@ -34,6 +39,7 @@ pub struct PromptBuildInput<'a> {
     pub heal_round: u8,
     pub max_output_tokens: u32,
     pub max_context_bytes: usize,
+    pub image_attachments: Vec<AiImageAttachment>,
 }
 
 /// Builds a redacted, coordinate-free `AiCompletionRequest` strictly via `AiWireRequest`.
@@ -45,6 +51,15 @@ pub fn build_completion_request(
             code: ai_error_codes::EMPTY_PROMPT,
             message: "user prompt must not be empty".to_string(),
         });
+    }
+
+    let mut validated_images = Vec::with_capacity(input.image_attachments.len());
+    for img in &input.image_attachments {
+        let normalized = img.normalized().map_err(|reason| AiError::InvalidInput {
+            code: ai_error_codes::INVALID_IMAGE,
+            message: reason,
+        })?;
+        validated_images.push(normalized);
     }
 
     let redactor = Redactor::new();
@@ -62,6 +77,8 @@ pub fn build_completion_request(
         code: ai_error_codes::PAGE_NOT_FOUND,
         message: err.to_string(),
     })?;
+
+    let is_empty_generate = wire.topology.containers.is_empty() && wire.topology.nodes.is_empty();
 
     let mut wire_val = serde_json::to_value(&wire).map_err(|err| AiError::InvalidInput {
         code: ai_error_codes::SCHEMA_ERROR,
@@ -97,8 +114,27 @@ pub fn build_completion_request(
         });
     }
 
-    let system_prompt = format!(
-        "You are prompt2aws semantic architecture assistant ({SYSTEM_PROMPT_VERSION}).\n\
+    let mut system_prompt = if is_empty_generate {
+        format!(
+            "You are prompt2aws AWS Solutions Architect assistant ({SYSTEM_PROMPT_VERSION}).\n\
+The target page is currently empty. Generate a complete, well-structured, multi-tier AWS architecture.\n\
+Return ONLY a single valid JSON object conforming to `TopologyPatch` v1.\n\
+HARD RULES:\n\
+1. NEVER emit coordinates or layout fields (`x`, `y`, `w`, `h`, `width`, `height`, `waypoints`, `source_port`, `target_port`, `layout_overrides`, `raw_xml`, `<mxCell>`).\n\
+2. Use stable snake_case IDs (`[a-z][a-z0-9_-]{{0,63}}`). Emit `add_container` BEFORE any child `add_container` or `add_node`, and emit all nodes BEFORE `add_edge`.\n\
+3. Copy `target_page_id` and `base_topology_fingerprint` verbatim from the wire context.\n\
+4. Build proper nested AWS multi-tier hierarchy when VPC/network tiers apply: `aws_cloud` -> `vpc` -> `public_subnet` / `private_subnet` -> `component_group` (e.g. Web UI component, App/API component, Data component).\n\
+5. Strictly respect AWS scopes:\n\
+   - Global & Regional non-VPC services (CloudFront, Route 53, WAF, S3, DynamoDB, API Gateway, SQS, SNS, EventBridge, Cognito) MUST be placed in `aws_cloud` (or `region`) — NEVER inside `public_subnet` or `private_subnet`.\n\
+   - VPC/Subnet services (ALB/ELB in `public_subnet`; ECS/EKS/EC2/RDS/Aurora/ElastiCache in `private_subnet` or nested `component_group`).\n\
+6. Use canonical `catalog_ref` with `catalog_id: \"aws-icons\"` and matching `entry_id`/`slug` from `catalog_hints`.\n\
+7. Connect services with clean, directional `add_edge` operations with concise protocol/action labels.\n\
+MULTI-TIER GENERATE EXAMPLE OUTPUT:\n\
+{FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE}"
+        )
+    } else {
+        format!(
+            "You are prompt2aws semantic architecture assistant ({SYSTEM_PROMPT_VERSION}).\n\
 Return ONLY a single valid JSON object conforming to `TopologyPatch` v1.\n\
 HARD RULES:\n\
 1. NEVER emit coordinates or layout fields (`x`, `y`, `w`, `h`, `width`, `height`, `waypoints`, `source_port`, `target_port`, `layout_overrides`, `raw_xml`, `<mxCell>`).\n\
@@ -109,7 +145,27 @@ HARD RULES:\n\
 6. Keep patches minimal and surgical.\n\
 COMPACT EXAMPLE OUTPUT:\n\
 {FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE}"
-    );
+        )
+    };
+
+    if !validated_images.is_empty() {
+        system_prompt.push_str(
+            "\n\nVISION / DIAGRAM RECONSTRUCTION INSTRUCTIONS:\n\
+An architecture diagram image is attached. Faithfully reconstruct ALL visible AWS services, external actors, nested containers/boundaries (`aws_cloud`, `region`, `vpc`, `availability_zone`, `public_subnet`, `private_subnet`, `component_group`), labels, and directional edges shown in the image into a valid `TopologyPatch` v1 JSON.\n\
+NEVER invent coordinates, widths, heights, or waypoints — Rust computes deterministic layout automatically. Preserve valid AWS scope boundaries and use `catalog_id: \"aws-icons\"` entries from `catalog_hints`.",
+        );
+    }
+
+    let selection_note = build_selection_focus_note(&input.selection);
+
+    let vision_note = if !validated_images.is_empty() {
+        format!(
+            "\n\nATTACHED DIAGRAM IMAGE(S): {} image attachment(s) provided. Reconstruct the architecture visible in the image(s) according to the user request.",
+            validated_images.len()
+        )
+    } else {
+        String::new()
+    };
 
     let heal_note = if input.heal_round > 1 {
         format!(
@@ -120,8 +176,9 @@ COMPACT EXAMPLE OUTPUT:\n\
         String::new()
     };
 
-    let user_prompt =
-        format!("USER REQUEST:\n{clean_prompt}{heal_note}\n\nWIRE CONTEXT (JSON):\n{wire_json}");
+    let user_prompt = format!(
+        "USER REQUEST:\n{clean_prompt}{selection_note}{vision_note}{heal_note}\n\nWIRE CONTEXT (JSON):\n{wire_json}"
+    );
 
     Ok((
         AiCompletionRequest {
@@ -132,9 +189,42 @@ COMPACT EXAMPLE OUTPUT:\n\
             max_output_tokens: input.max_output_tokens,
             temperature_tenths: 1,
             expect_json: true,
+            image_attachments: validated_images,
         },
         redaction,
     ))
+}
+
+fn build_selection_focus_note(selection: &AiSelection) -> String {
+    if selection.node_ids.is_empty()
+        && selection.container_ids.is_empty()
+        && selection.edge_ids.is_empty()
+    {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    if !selection.container_ids.is_empty() {
+        parts.push(format!(
+            "selected_containers=[{}]",
+            selection.container_ids.join(", ")
+        ));
+    }
+    if !selection.node_ids.is_empty() {
+        parts.push(format!(
+            "selected_nodes=[{}]",
+            selection.node_ids.join(", ")
+        ));
+    }
+    if !selection.edge_ids.is_empty() {
+        parts.push(format!(
+            "selected_edges=[{}]",
+            selection.edge_ids.join(", ")
+        ));
+    }
+    format!(
+        "\n\nACTIVE SELECTION FOCUS: {} — prioritize targeting these elements/containers unless the request explicitly asks to modify other areas.",
+        parts.join("; ")
+    )
 }
 
 /// Filters large pages (> 100 nodes) around `selection` + 1-hop neighbors & ancestor containers

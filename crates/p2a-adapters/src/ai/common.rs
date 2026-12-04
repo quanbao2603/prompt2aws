@@ -227,3 +227,91 @@ pub async fn post_json_bounded(
         )
     }))
 }
+
+/// Executes a bounded HTTP GET enforcing SSRF allowlist, redirects disabled, cancellation, and byte cap.
+pub async fn get_bounded(
+    provider_id: &str,
+    client: &reqwest::Client,
+    policy: &OutboundNetPolicy,
+    cfg: &AiHttpConfig,
+    url: &str,
+    headers: HeaderMap,
+    cancel: &dyn CancellationCheck,
+) -> Result<String, PortError> {
+    if cancel.is_cancelled() {
+        return Err(PortError::cancelled());
+    }
+
+    policy.validate_url(url).map_err(|err| {
+        PortError::new(
+            port_error_codes::POLICY_DENIED,
+            PortErrorCategory::PolicyDenied,
+            err.to_string(),
+            false,
+        )
+    })?;
+
+    let send_res = client.get(url).headers(headers).send().await;
+    let mut resp = match send_res {
+        Ok(r) => r,
+        Err(err) => {
+            if err.is_timeout() {
+                return Err(PortError::new(
+                    port_error_codes::TIMEOUT,
+                    PortErrorCategory::Timeout,
+                    format!("{provider_id} probe timed out"),
+                    true,
+                ));
+            }
+            let redactor = Redactor::new();
+            let (msg, _) = redactor.redact_text(&err.to_string());
+            return Err(PortError::new(
+                port_error_codes::NETWORK_ERROR,
+                PortErrorCategory::Network,
+                format!("{provider_id} transport error: {msg}"),
+                err.is_connect(),
+            ));
+        }
+    };
+
+    let status = resp.status().as_u16();
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|err| {
+        PortError::new(
+            port_error_codes::NETWORK_ERROR,
+            PortErrorCategory::Network,
+            format!("{provider_id} failed reading response body: {err}"),
+            true,
+        )
+    })? {
+        if cancel.is_cancelled() {
+            return Err(PortError::cancelled());
+        }
+        if buf.len().saturating_add(chunk.len()) > cfg.max_response_bytes {
+            return Err(PortError::new(
+                port_error_codes::SIZE_LIMIT,
+                PortErrorCategory::SizeLimit,
+                format!(
+                    "{provider_id} response exceeded max budget of {} bytes",
+                    cfg.max_response_bytes
+                ),
+                false,
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+
+    let text = String::from_utf8(buf).map_err(|_| {
+        PortError::new(
+            port_error_codes::INVALID_RESPONSE,
+            PortErrorCategory::InvalidResponse,
+            format!("{provider_id} returned non-UTF-8 response body"),
+            false,
+        )
+    })?;
+
+    if (200..300).contains(&status) {
+        return Ok(text);
+    }
+    Err(classify_http_status(provider_id, status, &text))
+}

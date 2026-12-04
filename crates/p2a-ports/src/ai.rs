@@ -26,6 +26,65 @@ pub struct AiProviderCapabilities {
     pub data_residency: String,
 }
 
+/// Allowed MIME types for Vision / Image-to-Architecture uploads.
+pub const ALLOWED_IMAGE_MIME_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp"];
+
+/// Maximum base64 character length (~4 MiB raw image payload).
+pub const MAX_IMAGE_BASE64_BYTES: usize = 5_600_000;
+
+/// Validated inline image attachment for multimodal Vision-to-Architecture requests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiImageAttachment {
+    pub mime_type: String,
+    pub base64_data: String,
+}
+
+impl AiImageAttachment {
+    /// Validates MIME allowlist, base64 character hygiene, and ~4 MiB size budget.
+    pub fn validate(&self) -> Result<(), String> {
+        let mime = self.mime_type.trim().to_ascii_lowercase();
+        if !ALLOWED_IMAGE_MIME_TYPES.contains(&mime.as_str()) {
+            return Err(format!(
+                "unsupported image mime_type '{}'; expected image/png, image/jpeg, or image/webp",
+                self.mime_type
+            ));
+        }
+        let data = self.base64_data.trim();
+        if data.is_empty() {
+            return Err("image base64_data must not be empty".to_string());
+        }
+        if data.len() > MAX_IMAGE_BASE64_BYTES {
+            return Err(format!(
+                "image base64_data exceeds maximum budget ({} > {} bytes, ~4 MiB raw)",
+                data.len(),
+                MAX_IMAGE_BASE64_BYTES
+            ));
+        }
+        if data.starts_with("data:") {
+            return Err(
+                "image base64_data must be raw base64 without a 'data:...;base64,' URI prefix"
+                    .to_string(),
+            );
+        }
+        if !data
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_'))
+        {
+            return Err("image base64_data contains invalid non-base64 characters".to_string());
+        }
+        Ok(())
+    }
+
+    /// Returns a normalized copy (lowercased MIME, trimmed base64) after validating.
+    pub fn normalized(&self) -> Result<Self, String> {
+        self.validate()?;
+        Ok(Self {
+            mime_type: self.mime_type.trim().to_ascii_lowercase(),
+            base64_data: self.base64_data.trim().to_string(),
+        })
+    }
+}
+
 /// Redacted, bounded structured completion request sent to an AI provider adapter.
 ///
 /// Providers NEVER receive raw `ArchitectureDocument`, `layout_overrides`, Draw.io XML,
@@ -39,6 +98,8 @@ pub struct AiCompletionRequest {
     pub max_output_tokens: u32,
     pub temperature_tenths: u8,
     pub expect_json: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_attachments: Vec<AiImageAttachment>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

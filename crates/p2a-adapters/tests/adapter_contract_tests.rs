@@ -6,12 +6,13 @@ use std::time::Duration;
 use p2a_adapters::ai::gemini::{build_gemini_request_body, parse_gemini_response_body};
 use p2a_adapters::ai::ollama::{build_ollama_request_body, parse_ollama_response_body};
 use p2a_adapters::ai::openai::{build_openai_request_body, parse_openai_response_body};
+use p2a_adapters::ai::{probe_ai_provider, OpenAiCompatibleAdapter};
 use p2a_adapters::{
     classify_http_status, AiHttpConfig, MockAiAdapter, OllamaAdapter, OpenAiAdapter,
 };
 use p2a_ports::{
-    AiCompletionRequest, AiProviderPort, NeverCancelled, PortErrorCategory, SecretKey, SecretStore,
-    SecretString,
+    AiCompletionRequest, AiImageAttachment, AiProviderPort, NeverCancelled, PortErrorCategory,
+    SecretKey, SecretStore, SecretString,
 };
 use p2a_security::{InMemorySecretStore, OutboundNetPolicy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -26,6 +27,7 @@ fn sample_req() -> AiCompletionRequest {
         max_output_tokens: 1024,
         temperature_tenths: 1,
         expect_json: true,
+        image_attachments: Vec::new(),
     }
 }
 
@@ -192,4 +194,216 @@ async fn cloud_adapter_blocks_ssrf_and_ollama_enforces_size_limit_and_retries_50
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert!(mresp.content.contains("mock_lambda_api"));
+}
+
+#[tokio::test]
+async fn vision_multimodal_wire_payloads_and_mock_vision_architecture_conform_to_contract() {
+    let mut vis_req = sample_req();
+    vis_req.image_attachments.push(AiImageAttachment {
+        mime_type: "image/png".to_string(),
+        base64_data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_string(),
+    });
+
+    // 1. OpenAI & OpenAI-compatible multimodal wire payload
+    let oa_body = build_openai_request_body(&vis_req, "gpt-4.1-mini");
+    let user_content = oa_body["messages"][1]["content"]
+        .as_array()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(user_content.len(), 2);
+    assert_eq!(user_content[0]["type"], "text");
+    assert_eq!(user_content[1]["type"], "image_url");
+    assert!(user_content[1]["image_url"]["url"]
+        .as_str()
+        .unwrap_or_default()
+        .starts_with("data:image/png;base64,iVBORw0KGgo"));
+
+    // 2. Gemini inlineData multimodal wire payload
+    let gem_body = build_gemini_request_body(&vis_req);
+    let parts = gem_body["contents"][0]["parts"]
+        .as_array()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[1]["inlineData"]["mimeType"], "image/png");
+    assert!(parts[1]["inlineData"]["data"]
+        .as_str()
+        .unwrap_or_default()
+        .starts_with("iVBORw0KGgo"));
+
+    // 3. MockAiAdapter Vision mode emits deterministic multi-tier AWS stack (CloudFront+S3+ALB+ECS+RDS)
+    let mock = MockAiAdapter::deterministic_offline();
+    assert!(mock.capabilities().supports_vision);
+    let mresp = mock
+        .complete_structured(vis_req, &NeverCancelled)
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(mresp.content.contains("vision_cloudfront"));
+    assert!(mresp.content.contains("vision_s3"));
+    assert!(mresp.content.contains("vision_alb"));
+    assert!(mresp.content.contains("vision_ecs"));
+    assert!(mresp.content.contains("vision_rds"));
+    assert!(mresp.content.contains("vision_vpc"));
+}
+
+#[tokio::test]
+async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_safely() {
+    let store = Arc::new(InMemorySecretStore::new());
+
+    // 1. SSRF URLs blocked immediately on OpenAiCompatibleAdapter construction
+    for bad in [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://openrouter.ai/api/v1/chat/completions",
+        "https://10.0.0.5/v1/chat/completions",
+        "https://metadata.google.internal/v1/chat/completions",
+    ] {
+        let err = OpenAiCompatibleAdapter::new(
+            Arc::clone(&store) as Arc<dyn SecretStore>,
+            Some(bad.to_string()),
+            None,
+            AiHttpConfig::default(),
+        )
+        .err()
+        .unwrap_or_else(|| unreachable!());
+        assert_eq!(err.category, PortErrorCategory::PolicyDenied);
+    }
+
+    // 2. Probe mock (connected) & missing keys (missing_key) & invalid URL (invalid_url)
+    let mock_probe = probe_ai_provider(
+        "mock",
+        None,
+        None,
+        None,
+        None,
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+    )
+    .await
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(mock_probe.ok);
+    assert_eq!(mock_probe.status, "connected");
+
+    let missing_probe = probe_ai_provider(
+        "openai",
+        None,
+        None,
+        None,
+        None,
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+    )
+    .await
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(!missing_probe.ok);
+    assert_eq!(missing_probe.status, "missing_key");
+
+    let ssrf_probe = probe_ai_provider(
+        "openai_compatible",
+        None,
+        None,
+        Some("http://169.254.169.254/v1/chat/completions".to_string()),
+        None,
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+    )
+    .await
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(!ssrf_probe.ok);
+    assert_eq!(ssrf_probe.status, "invalid_url");
+
+    // 3. Local loopback HTTP mock server testing OpenAiCompatibleAdapter, 401 redaction, and Ollama /api/tags
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr = listener.local_addr().ok().unwrap_or_else(|| unreachable!());
+
+    let server = tokio::spawn(async move {
+        // Call 1: OpenAI-compatible 401 with leaked secret in error body (must be redacted!)
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"{"error":"bad key sk-proj-99998888777766665555"}"#;
+            let resp = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+        // Call 2: OpenAI-compatible 200 OK
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"{"model":"deepseek-chat","choices":[{"message":{"content":"OK"}}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+        // Call 3: Ollama GET /api/tags 200 OK
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"{"models":[{"name":"llama3.1:8b"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let _ = store.set_secret(
+        &SecretKey::openai_compatible_api_key(),
+        &SecretString::new("sk-proj-99998888777766665555"),
+    );
+
+    let auth_fail = probe_ai_provider(
+        "openai_compatible",
+        Some("deepseek-chat".to_string()),
+        None,
+        Some(format!("http://{addr}/v1")),
+        None,
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+    )
+    .await
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(!auth_fail.ok);
+    assert_eq!(auth_fail.status, "auth_failed");
+    assert!(!auth_fail.message.contains("sk-proj-99998888777766665555"));
+
+    let ok_compat = probe_ai_provider(
+        "openai_compatible",
+        Some("deepseek-chat".to_string()),
+        None,
+        Some(format!("http://{addr}/v1")),
+        None,
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+    )
+    .await
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(ok_compat.ok);
+    assert_eq!(ok_compat.status, "connected");
+
+    let ok_ollama = probe_ai_provider(
+        "ollama",
+        None,
+        Some(format!("http://{addr}/api/chat")),
+        None,
+        None,
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+    )
+    .await
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(ok_ollama.ok);
+    assert_eq!(ok_ollama.status, "connected");
+    assert!(ok_ollama.message.contains("1 model"));
+
+    let _ = server.await;
 }

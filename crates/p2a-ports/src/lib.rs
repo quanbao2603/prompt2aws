@@ -18,8 +18,8 @@ pub mod policy;
 pub mod secret;
 
 pub use ai::{
-    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort, BoxFuture,
-    TokenUsage,
+    AiCompletionRequest, AiCompletionResponse, AiImageAttachment, AiProviderCapabilities,
+    AiProviderPort, BoxFuture, TokenUsage, ALLOWED_IMAGE_MIME_TYPES, MAX_IMAGE_BASE64_BYTES,
 };
 pub use cancellation::{AtomicCancelFlag, CancellationCheck, NeverCancelled};
 pub use cloud::{

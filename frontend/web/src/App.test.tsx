@@ -1,8 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LocalCanvasApiClient } from "./api/client";
-import type { ArchitectureDocument, LayoutResult } from "./api/types";
+import type { ArchitectureDocument, LayoutResult, SseEnvelope } from "./api/types";
 import { App } from "./App";
 
 // Minimal ResizeObserver mock for @xyflow/react inside jsdom.
@@ -444,5 +444,274 @@ describe("App Workbench UI (Sprint 1)", () => {
       )
     );
     expect(await screen.findByText(/Core VPC Platform \(r2\)/i)).toBeTruthy();
+  });
+
+  it("renders visual diff preview overlay on canvas before commit and snaps back on toggle/Discard", async () => {
+    const client = createStubClient(true);
+    const previewDoc: ArchitectureDocument = {
+      ...MOCK_DOC,
+      pages: [
+        {
+          ...MOCK_DOC.pages[0],
+          topology: {
+            ...MOCK_DOC.pages[0].topology,
+            nodes: [
+              ...MOCK_DOC.pages[0].topology.nodes,
+              {
+                id: "cloudfront",
+                kind: "aws_service",
+                label: "Amazon CloudFront",
+                catalog_ref: { slug: "amazon-cloudfront" }
+              }
+            ],
+            edges: [{ id: "e_cf_alb", from: "cloudfront", to: "alb", label: "HTTPS" }]
+          }
+        }
+      ]
+    };
+    const previewLayout: LayoutResult = {
+      ...MOCK_LAYOUT,
+      nodes: {
+        ...MOCK_LAYOUT.nodes,
+        cloudfront: {
+          body_rect: { x: 20, y: 10, w: 96, h: 64 },
+          label_rect: { x: 20, y: 78, w: 96, h: 20 },
+          label_lines: ["Amazon CloudFront"]
+        }
+      },
+      edges: {
+        e_cf_alb: {
+          points: [
+            { x: 116, y: 42 },
+            { x: 100, y: 90 }
+          ]
+        }
+      }
+    };
+
+    vi.spyOn(client, "proposeAiEdit").mockResolvedValue({
+      proposal_id: "prop_visual",
+      document_id: "aws_sample",
+      status: "ready_for_approval",
+      rounds_used: 1,
+      requires_approval: true,
+      committed: false,
+      proposed_document: previewDoc,
+      preview_layout: previewLayout,
+      provenance: {
+        document_id: "aws_sample",
+        base_document_revision: 1,
+        base_topology_fingerprint: "sha256:topo-1",
+        provider_id: "mock",
+        model_id: "mock-v1"
+      },
+      diff: {
+        patch_summary: "Add CloudFront CDN",
+        bullet_lines: ["+ node 'cloudfront' (Amazon CloudFront)"],
+        added_nodes: ["cloudfront"],
+        added_edges: ["e_cf_alb"],
+        has_destructive_deletes: false
+      }
+    });
+    const commitSpy = vi.spyOn(client, "commitAiProposal");
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    fireEvent.click(await screen.findByText("Propose Semantic Patch"));
+
+    const previewBanner = await screen.findByTestId("canvas-preview-banner");
+    expect(previewBanner.textContent).toContain("AI Preview Mode — Not committed yet");
+    expect(commitSpy).not.toHaveBeenCalled();
+
+    // Toggle visual preview OFF -> banner disappears, canvas reverts to committed doc.
+    fireEvent.click(await screen.findByTestId("toggle-visual-preview"));
+    await waitFor(() => expect(screen.queryByTestId("canvas-preview-banner")).toBeNull());
+
+    // Toggle back ON -> banner reappears, then Discard clears proposal and overlay.
+    fireEvent.click(screen.getByTestId("toggle-visual-preview"));
+    const restoredBanner = await screen.findByTestId("canvas-preview-banner");
+    fireEvent.click(within(restoredBanner).getByRole("button", { name: /^Discard$/i }));
+
+    await waitFor(() => expect(screen.queryByTestId("canvas-preview-banner")).toBeNull());
+    expect(screen.queryByTestId("ai-proposal-card")).toBeNull();
+    expect(commitSpy).not.toHaveBeenCalled();
+  });
+
+  it("supports OpenAI-compatible BYOK base URL and Test Key connectivity check", async () => {
+    const client = createStubClient(true);
+    const setByokSpy = vi.spyOn(client, "setByokKey").mockResolvedValue({
+      openai: false,
+      gemini: false,
+      bedrock: false,
+      openai_compatible: true,
+      openai_compatible_base_url: "https://openrouter.ai/api/v1/chat/completions",
+      ollama: true,
+      mock: true
+    });
+    const testByokSpy = vi.spyOn(client, "testByokProvider").mockResolvedValue({
+      api_version: "1",
+      provider: "openai_compatible",
+      ok: true,
+      status: "connected",
+      message: "Endpoint reachable",
+      latency_ms: 42
+    });
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    fireEvent.click(await screen.findByText("BYOK"));
+    fireEvent.change(await screen.findByLabelText("BYOK Provider"), {
+      target: { value: "openai_compatible" }
+    });
+    fireEvent.click(await screen.findByRole("button", { name: /^OpenRouter$/i }));
+    fireEvent.change(screen.getByPlaceholderText("Paste API key (RAM only)"), {
+      target: { value: "sk-or-test-key" }
+    });
+    fireEvent.click(screen.getByText("Set RAM Key"));
+
+    await waitFor(() =>
+      expect(setByokSpy).toHaveBeenCalledWith(
+        "openai_compatible",
+        "sk-or-test-key",
+        "https://openrouter.ai/api/v1/chat/completions"
+      )
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Test Key/i }));
+    await waitFor(() =>
+      expect(testByokSpy).toHaveBeenCalledWith("openai_compatible", undefined)
+    );
+    const resultEl = await screen.findByTestId("byok-test-result");
+    expect(resultEl.textContent).toContain("connected");
+    expect(resultEl.textContent).toContain("42ms");
+  });
+
+  it("forwards active canvas selection to proposeAiEdit and renders live SSE ai_progress events", async () => {
+    const client = createStubClient(true);
+    let sseListener: ((env: SseEnvelope) => void) | null = null;
+    vi.spyOn(client, "subscribeEvents").mockImplementation((cb) => {
+      sseListener = cb;
+      return () => {
+        sseListener = null;
+      };
+    });
+
+    let resolveProposal: ((v: Awaited<ReturnType<LocalCanvasApiClient["proposeAiEdit"]>>) => void) | null =
+      null;
+    const proposeSpy = vi.spyOn(client, "proposeAiEdit").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveProposal = resolve;
+        })
+    );
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    // Select node "alb" via Outline sidebar so selection state is active in App.tsx.
+    fireEvent.click(screen.getByTestId("dock-outline"));
+    fireEvent.click(await screen.findByRole("button", { name: /Application LB/i }));
+
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    const selPill = await screen.findByTestId("ai-selection-pill");
+    expect(selPill.textContent).toContain("Targeting: node alb");
+
+    fireEvent.click(screen.getByText("Propose Semantic Patch"));
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+
+    const [, , , , callOpts] = proposeSpy.mock.calls[0];
+    expect(callOpts?.selection).toEqual({ selected_nodes: ["alb"] });
+    expect(callOpts?.requestId).toBeTruthy();
+
+    // Emit matching live SSE ai_progress event while proposal is in-flight.
+    act(() => {
+      sseListener?.({
+        schema_version: 1,
+        event: "ai_progress",
+        data: {
+          request_id: callOpts?.requestId,
+          provider: "mock",
+          stage: "self_healing",
+          round: 2,
+          max_rounds: 3,
+          message: "Self-healing AWS scope round 2/3"
+        }
+      });
+    });
+
+    const feed = await screen.findByTestId("ai-progress-feed");
+    expect(feed.textContent).toContain("Self-healing AWS scope round 2/3");
+
+    act(() => {
+      resolveProposal?.({
+        proposal_id: "prop_sel",
+        document_id: "aws_sample",
+        status: "ready_for_approval",
+        rounds_used: 2,
+        requires_approval: true,
+        committed: false,
+        provenance: {
+          document_id: "aws_sample",
+          base_document_revision: 1,
+          base_topology_fingerprint: "sha256:topo-1",
+          provider_id: "mock",
+          model_id: "mock-v1"
+        },
+        diff: { patch_summary: "Updated ALB", bullet_lines: [], has_destructive_deletes: false }
+      });
+    });
+    expect(await screen.findByTestId("ai-proposal-card")).toBeTruthy();
+  });
+
+  it("attaches diagram image in Vision flow and forwards base64 payload to generateAiArchitecture", async () => {
+    const client = createStubClient(true);
+    const generateSpy = vi.spyOn(client, "generateAiArchitecture").mockResolvedValue({
+      proposal_id: "prop_vision",
+      document_id: "vision_arch",
+      status: "ready_for_approval",
+      rounds_used: 1,
+      requires_approval: true,
+      committed: false,
+      provenance: {
+        document_id: "vision_arch",
+        base_document_revision: 0,
+        base_topology_fingerprint: "sha256:empty",
+        provider_id: "mock",
+        model_id: "mock-v1"
+      },
+      diff: {
+        patch_summary: "Reconstructed diagram from image",
+        bullet_lines: ["+ node 'vision_cloudfront'"],
+        added_nodes: ["vision_cloudfront"],
+        has_destructive_deletes: false
+      }
+    });
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    fireEvent.click(await screen.findByRole("button", { name: /^Generate New$/i }));
+
+    const fileInput = await screen.findByTestId("ai-image-input");
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const file = new File([pngBytes], "aws-board.png", { type: "image/png" });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    expect(await screen.findByText("aws-board.png")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Generate Preview/i }));
+
+    await waitFor(() => expect(generateSpy).toHaveBeenCalledTimes(1));
+    const [, opts] = generateSpy.mock.calls[0];
+    expect(opts?.requestId).toBeTruthy();
+    expect(opts?.image).toEqual({
+      mime_type: "image/png",
+      base64_data: expect.any(String)
+    });
+    expect(opts?.image?.base64_data.length).toBeGreaterThan(0);
   });
 });

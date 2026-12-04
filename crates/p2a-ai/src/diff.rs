@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopologyDiffSummary {
     pub patch_summary: String,
+    #[serde(default)]
+    pub summary: String,
     pub added_containers: Vec<String>,
     pub updated_containers: Vec<String>,
     pub deleted_containers: Vec<String>,
@@ -34,6 +36,7 @@ pub fn summarize_topology_patch(
 ) -> TopologyDiffSummary {
     let mut diff = TopologyDiffSummary {
         patch_summary: patch.summary.clone(),
+        summary: patch.summary.clone(),
         ..Default::default()
     };
 

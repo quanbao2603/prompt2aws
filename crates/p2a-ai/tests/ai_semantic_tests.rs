@@ -7,13 +7,15 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use p2a_ai::{
-    extract_and_parse_wire_patch, run_semantic_healing, summarize_topology_patch, HealRoundOutcome,
+    extract_and_parse_wire_patch, run_semantic_healing, run_semantic_healing_with_progress,
+    summarize_topology_patch, AiProgressEvent, AiProgressStage, FnProgressSink, HealRoundOutcome,
     SemanticHealConfig, SemanticHealStatus,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort, BoxFuture,
-    CancellationCheck, NetworkState, NeverCancelled, PortError, TokenUsage,
+    AiCompletionRequest, AiCompletionResponse, AiImageAttachment, AiProviderCapabilities,
+    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
+    TokenUsage,
 };
 use p2a_schema::layout::NodeLayoutOverride;
 use p2a_schema::{fingerprint_topology, parse_yaml, AiSelection};
@@ -442,6 +444,7 @@ fn benchmark_suite_has_10_cases_valid_few_shot_and_large_topology_summarization(
         heal_round: 1,
         max_output_tokens: 2048,
         max_context_bytes: 128 * 1024,
+        image_attachments: Vec::new(),
     })
     .ok()
     .unwrap_or_else(|| unreachable!());
@@ -500,6 +503,7 @@ fn benchmark_suite_has_10_cases_valid_few_shot_and_large_topology_summarization(
         heal_round: 1,
         max_output_tokens: 2048,
         max_context_bytes: 128 * 1024,
+        image_attachments: Vec::new(),
     })
     .ok()
     .unwrap_or_else(|| unreachable!());
@@ -507,4 +511,218 @@ fn benchmark_suite_has_10_cases_valid_few_shot_and_large_topology_summarization(
     assert!(huge_req.user_prompt.contains("\"worker_005\""));
     assert!(huge_req.user_prompt.contains("\"worker_006\""));
     assert!(!huge_req.user_prompt.contains("\"worker_119\""));
+}
+
+#[test]
+fn multi_tier_generate_prompt_selection_vision_and_progress_sink_work() {
+    use p2a_schema::layout::LayoutOverrides;
+    use p2a_schema::model::{ArchitecturePage, DocumentMeta, FlowDirection, Topology};
+    use p2a_schema::{
+        apply_topology_patch, ArchitectureDocument, PatchApplyOutcome, CURRENT_SCHEMA_VERSION,
+        CURRENT_SPEC_REVISION,
+    };
+
+    let registry = CatalogRegistry::from_embedded()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    // 1. Empty starter page triggers rich multi-tier Generate prompt + valid multi-tier few-shot.
+    let empty_doc = ArchitectureDocument {
+        schema_version: CURRENT_SCHEMA_VERSION,
+        spec_revision: CURRENT_SPEC_REVISION.to_string(),
+        document_revision: 0,
+        meta: DocumentMeta {
+            id: "empty_gen_doc".to_string(),
+            title: "Empty Gen".to_string(),
+            description: None,
+            default_region: Some("us-east-1".to_string()),
+            aws_account_alias: None,
+            catalog_ref: None,
+            tags: Vec::new(),
+        },
+        pages: vec![ArchitecturePage {
+            id: "page_main".to_string(),
+            name: "Main".to_string(),
+            direction: FlowDirection::Lr,
+            profiles: vec!["aws".to_string()],
+            topology: Topology::default(),
+            layout_overrides: LayoutOverrides::default(),
+            projections: Default::default(),
+        }],
+        profiles: Default::default(),
+        extensions: Default::default(),
+    };
+    let empty_fp = fingerprint_topology(&empty_doc).ok().unwrap_or_default();
+
+    let (gen_req, _) = p2a_ai::build_completion_request(p2a_ai::PromptBuildInput {
+        request_id: "gen-multi-1",
+        model: None,
+        user_prompt: "Create a 3-tier HA web application with CloudFront, ALB, ECS, and RDS",
+        document: &empty_doc,
+        page_id: "page_main",
+        selection: AiSelection::default(),
+        catalog_hints: Vec::new(),
+        validation_errors: Vec::new(),
+        heal_round: 1,
+        max_output_tokens: 4096,
+        max_context_bytes: 128 * 1024,
+        image_attachments: Vec::new(),
+    })
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(gen_req
+        .system_prompt
+        .contains(p2a_ai::FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE));
+    assert!(gen_req.system_prompt.contains("component_group"));
+
+    // Verify FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE parses, applies, and passes strict_aws validation!
+    let bound_example =
+        p2a_ai::FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE.replace("sha256:COPY_FROM_CONTEXT", &empty_fp);
+    let parsed = extract_and_parse_wire_patch(&bound_example)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let diff = summarize_topology_patch(&empty_doc.pages[0], &parsed);
+    assert_eq!(diff.summary, diff.patch_summary);
+    assert!(diff.added_containers.len() >= 6);
+    assert!(diff.added_nodes.len() >= 5);
+    assert!(diff.added_edges.len() >= 4);
+
+    let applied = match apply_topology_patch(&empty_doc, &parsed)
+        .ok()
+        .unwrap_or_else(|| unreachable!())
+    {
+        PatchApplyOutcome::Applied { document, .. } => *document,
+        PatchApplyOutcome::Conflict { .. } => unreachable!(),
+    };
+    let validator = p2a_validator::ArchitectureValidator::new(&registry);
+    let report = validator.validate(
+        &applied,
+        ValidatorOptions {
+            strict_aws: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        !report.has_errors(),
+        "multi-tier few-shot example must pass strict_aws validation: {:?}",
+        report.issues
+    );
+
+    // 2. Active selection & Vision instructions + validation.
+    let valid_img = AiImageAttachment {
+        mime_type: "image/png".to_string(),
+        base64_data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_string(),
+    };
+    let existing_doc = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let (vis_req, _) = p2a_ai::build_completion_request(p2a_ai::PromptBuildInput {
+        request_id: "vis-1",
+        model: None,
+        user_prompt: "Reconstruct the diagram",
+        document: &existing_doc,
+        page_id: "page_main",
+        selection: AiSelection {
+            node_ids: vec!["cloudfront".to_string()],
+            container_ids: vec!["aws_cloud".to_string()],
+            edge_ids: Vec::new(),
+        },
+        catalog_hints: Vec::new(),
+        validation_errors: Vec::new(),
+        heal_round: 1,
+        max_output_tokens: 4096,
+        max_context_bytes: 128 * 1024,
+        image_attachments: vec![valid_img],
+    })
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(vis_req.image_attachments.len(), 1);
+    assert!(vis_req
+        .system_prompt
+        .contains("VISION / DIAGRAM RECONSTRUCTION"));
+    assert!(vis_req.user_prompt.contains("ACTIVE SELECTION FOCUS"));
+    assert!(vis_req.user_prompt.contains("cloudfront"));
+
+    // Invalid MIME -> AI_INVALID_IMAGE
+    let bad_mime = p2a_ai::build_completion_request(p2a_ai::PromptBuildInput {
+        request_id: "vis-bad-mime",
+        model: None,
+        user_prompt: "Reconstruct",
+        document: &empty_doc,
+        page_id: "page_main",
+        selection: AiSelection::default(),
+        catalog_hints: Vec::new(),
+        validation_errors: Vec::new(),
+        heal_round: 1,
+        max_output_tokens: 4096,
+        max_context_bytes: 128 * 1024,
+        image_attachments: vec![AiImageAttachment {
+            mime_type: "image/svg+xml".to_string(),
+            base64_data: "AAAA".to_string(),
+        }],
+    });
+    assert_eq!(
+        bad_mime.err().map(|e| e.code()),
+        Some(p2a_ai::ai_error_codes::INVALID_IMAGE)
+    );
+
+    // Oversized base64 (> 5_600_000 bytes) -> AI_INVALID_IMAGE
+    let bad_size = p2a_ai::build_completion_request(p2a_ai::PromptBuildInput {
+        request_id: "vis-bad-size",
+        model: None,
+        user_prompt: "Reconstruct",
+        document: &empty_doc,
+        page_id: "page_main",
+        selection: AiSelection::default(),
+        catalog_hints: Vec::new(),
+        validation_errors: Vec::new(),
+        heal_round: 1,
+        max_output_tokens: 4096,
+        max_context_bytes: 128 * 1024,
+        image_attachments: vec![AiImageAttachment {
+            mime_type: "image/png".to_string(),
+            base64_data: "A".repeat(p2a_ports::MAX_IMAGE_BASE64_BYTES + 1),
+        }],
+    });
+    assert_eq!(
+        bad_size.err().map(|e| e.code()),
+        Some(p2a_ai::ai_error_codes::INVALID_IMAGE)
+    );
+
+    // 3. Realtime progress sink emits CallingProvider -> Parsing -> SelfHealing -> CallingProvider -> Parsing -> Validating.
+    let events: Mutex<Vec<AiProgressEvent>> = Mutex::new(Vec::new());
+    let sink = FnProgressSink(|ev: AiProgressEvent| {
+        if let Ok(mut guard) = events.lock() {
+            guard.push(ev);
+        }
+    });
+    let provider = ScriptedProvider::new(vec![r#"{"x": 1}"#.to_string(), bound_example]);
+    let cfg = SemanticHealConfig {
+        max_heal_rounds: 3,
+        ..Default::default()
+    };
+    let outcome = block_on_ready(run_semantic_healing_with_progress(
+        &provider,
+        &registry,
+        &empty_doc,
+        "page_main",
+        "Generate HA web stack",
+        AiSelection::default(),
+        "req-prog-1",
+        &cfg,
+        &NeverCancelled,
+        &sink,
+    ))
+    .and_then(Result::ok)
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(outcome.status, SemanticHealStatus::ReadyForApproval);
+    assert_eq!(outcome.rounds_used, 2);
+
+    let recorded = events.lock().map(|g| g.clone()).unwrap_or_default();
+    let stages: Vec<AiProgressStage> = recorded.iter().map(|e| e.stage).collect();
+    assert!(stages.contains(&AiProgressStage::CallingProvider));
+    assert!(stages.contains(&AiProgressStage::Parsing));
+    assert!(stages.contains(&AiProgressStage::SelfHealing));
+    assert!(stages.contains(&AiProgressStage::Validating));
+    assert!(recorded.iter().all(|e| e.request_id == "req-prog-1"));
 }

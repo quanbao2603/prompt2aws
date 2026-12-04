@@ -4,7 +4,8 @@
 //! and `p2a-layout` without touching Tokio, HTTP, or the filesystem.
 
 use p2a_ai::{
-    run_semantic_healing, summarize_topology_patch, AiError, HealRoundTrace, SemanticHealConfig,
+    run_semantic_healing_with_progress, summarize_topology_patch, AiError, AiProgressEvent,
+    AiProgressSink, AiProgressStage, HealRoundTrace, NoopProgressSink, SemanticHealConfig,
     SemanticHealStatus, TopologyDiffSummary,
 };
 use p2a_catalog::CatalogRegistry;
@@ -152,6 +153,18 @@ impl<'a> AiArchitectureService<'a> {
         req: &GenerateTopologyRequest,
         cancel: &dyn CancellationCheck,
     ) -> Result<AiProposalPreview, ApplicationError> {
+        self.generate_topology_with_progress(provider, req, cancel, &NoopProgressSink)
+            .await
+    }
+
+    /// Variant of `generate_topology` emitting realtime `AiProgressEvent` updates.
+    pub async fn generate_topology_with_progress(
+        &self,
+        provider: &dyn AiProviderPort,
+        req: &GenerateTopologyRequest,
+        cancel: &dyn CancellationCheck,
+        progress: &dyn AiProgressSink,
+    ) -> Result<AiProposalPreview, ApplicationError> {
         let starter = ArchitectureDocument {
             schema_version: CURRENT_SCHEMA_VERSION,
             spec_revision: CURRENT_SPEC_REVISION.to_string(),
@@ -191,7 +204,7 @@ impl<'a> AiArchitectureService<'a> {
             layout_options: req.layout_options.clone(),
         };
 
-        self.patch_topology(provider, &starter, &patch_req, cancel)
+        self.patch_topology_with_progress(provider, &starter, &patch_req, cancel, progress)
             .await
     }
 
@@ -202,6 +215,19 @@ impl<'a> AiArchitectureService<'a> {
         base_doc: &ArchitectureDocument,
         req: &PatchTopologyRequest,
         cancel: &dyn CancellationCheck,
+    ) -> Result<AiProposalPreview, ApplicationError> {
+        self.patch_topology_with_progress(provider, base_doc, req, cancel, &NoopProgressSink)
+            .await
+    }
+
+    /// Variant of `patch_topology` emitting realtime `AiProgressEvent` updates.
+    pub async fn patch_topology_with_progress(
+        &self,
+        provider: &dyn AiProviderPort,
+        base_doc: &ArchitectureDocument,
+        req: &PatchTopologyRequest,
+        cancel: &dyn CancellationCheck,
+        progress: &dyn AiProgressSink,
     ) -> Result<AiProposalPreview, ApplicationError> {
         let page = base_doc
             .pages
@@ -224,7 +250,7 @@ impl<'a> AiArchitectureService<'a> {
             })
         })?;
 
-        let heal = run_semantic_healing(
+        let heal = run_semantic_healing_with_progress(
             provider,
             self.catalog,
             base_doc,
@@ -234,6 +260,7 @@ impl<'a> AiArchitectureService<'a> {
             &req.request_id,
             &req.heal_config,
             cancel,
+            progress,
         )
         .await?;
 
@@ -244,13 +271,43 @@ impl<'a> AiArchitectureService<'a> {
 
         let layout_preview = if heal.status == SemanticHealStatus::ReadyForApproval {
             if let Some(ref proposed) = heal.proposed_document {
-                Some(layout_page(
+                progress.on_progress(AiProgressEvent {
+                    request_id: req.request_id.clone(),
+                    provider: heal.provider_id.clone(),
+                    stage: AiProgressStage::RenderingPreview,
+                    round: heal.rounds_used,
+                    max_rounds: req.heal_config.max_heal_rounds,
+                    message: "Computing deterministic Rust layout preview...".to_string(),
+                });
+                let computed = match layout_page(
                     proposed,
                     &req.page_id,
                     &req.layout_options,
                     &ApproxTextMeasurer,
                     &|| cancel.is_cancelled(),
-                )?)
+                ) {
+                    Ok(res) => res,
+                    Err(err) => {
+                        progress.on_progress(AiProgressEvent {
+                            request_id: req.request_id.clone(),
+                            provider: heal.provider_id.clone(),
+                            stage: AiProgressStage::Failed,
+                            round: heal.rounds_used,
+                            max_rounds: req.heal_config.max_heal_rounds,
+                            message: format!("Layout preview failed: {}", err.error_code()),
+                        });
+                        return Err(err.into());
+                    }
+                };
+                progress.on_progress(AiProgressEvent {
+                    request_id: req.request_id.clone(),
+                    provider: heal.provider_id.clone(),
+                    stage: AiProgressStage::Ready,
+                    round: heal.rounds_used,
+                    max_rounds: req.heal_config.max_heal_rounds,
+                    message: "Visual preview ready for approval.".to_string(),
+                });
+                Some(computed)
             } else {
                 None
             }

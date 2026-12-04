@@ -3,8 +3,9 @@
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use p2a_ai::ai_error_codes;
 use p2a_application::ApplicationError;
-use p2a_ports::PortErrorCategory;
+use p2a_ports::{AiImageAttachment, PortErrorCategory};
 use p2a_schema::{AiSelection, ArchitectureDocument, LayoutPatch, TopologyPatch};
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +50,9 @@ impl ApiError {
             ApplicationError::PageNotFound { .. } => StatusCode::NOT_FOUND,
             ApplicationError::EditGateConflict { .. } => StatusCode::CONFLICT,
             ApplicationError::ApprovalRejected { .. } => StatusCode::PRECONDITION_REQUIRED,
+            ApplicationError::Ai(ai_err) if ai_err.code() == ai_error_codes::INVALID_IMAGE => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
             ApplicationError::Port(pe) => match pe.category {
                 PortErrorCategory::NotFound => StatusCode::NOT_FOUND,
                 PortErrorCategory::Conflict => StatusCode::CONFLICT,
@@ -96,6 +100,52 @@ pub struct RestoreVersionRequestDto {
     pub approved: bool,
 }
 
+/// HTTP selection DTO accepting both canonical (`node_ids`/`container_ids`) and frontend
+/// (`selected_nodes`/`selected_containers`) field names.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AiSelectionDto {
+    #[serde(default, alias = "selected_containers")]
+    pub container_ids: Vec<String>,
+    #[serde(default, alias = "selected_nodes")]
+    pub node_ids: Vec<String>,
+    #[serde(default, alias = "selected_edges")]
+    pub edge_ids: Vec<String>,
+}
+
+impl From<AiSelectionDto> for AiSelection {
+    fn from(dto: AiSelectionDto) -> Self {
+        Self {
+            container_ids: dto.container_ids,
+            node_ids: dto.node_ids,
+            edge_ids: dto.edge_ids,
+        }
+    }
+}
+
+/// Optional Vision / Image-to-Architecture attachment DTO.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AiImageAttachmentDto {
+    pub mime_type: String,
+    pub base64_data: String,
+}
+
+impl AiImageAttachmentDto {
+    pub fn into_validated_port(self) -> Result<AiImageAttachment, ApiError> {
+        let attachment = AiImageAttachment {
+            mime_type: self.mime_type,
+            base64_data: self.base64_data,
+        };
+        attachment.normalized().map_err(|reason| {
+            ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ai_error_codes::INVALID_IMAGE,
+                reason,
+                false,
+            )
+        })
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct AiProposeRequestDto {
     pub page_id: Option<String>,
@@ -103,8 +153,12 @@ pub struct AiProposeRequestDto {
     pub provider: Option<String>,
     pub model: Option<String>,
     #[serde(default)]
-    pub selection: AiSelection,
+    pub selection: AiSelectionDto,
     pub max_heal_rounds: Option<u8>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub image: Option<AiImageAttachmentDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -152,6 +206,10 @@ pub struct AiGenerateRequestDto {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub max_heal_rounds: Option<u8>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub image: Option<AiImageAttachmentDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -189,11 +247,34 @@ pub struct DiscoveryPreviewRequestDto {
     pub merge_into_document_id: Option<String>,
 }
 
+/// Custom serde deserializer distinguishing omitted field (`None`) from explicit JSON `null` (`Some(None)`).
+fn deserialize_optional_nullable<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SessionByokRequestDto {
     pub provider: String,
     /// When omitted or empty, clears the volatile session key for `provider`.
     pub api_key: Option<String>,
+    /// Optional custom HTTPS (or explicit localhost HTTP) base URL for `openai_compatible`.
+    /// Distinguishes omitted (`None`) from explicit JSON `null` (`Some(None)`) or empty string
+    /// so clearing the URL resets volatile RAM state cleanly.
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    pub base_url: Option<Option<String>>,
+}
+
+/// Request body for `POST /api/v1/session/byok/test`.
+#[derive(Debug, Deserialize)]
+pub struct SessionByokTestRequestDto {
+    pub provider: String,
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// Request body for `POST /api/v1/documents/{id}/mcp-proposals/{pid}/decide` (`T3.2`).

@@ -8,10 +8,15 @@
  */
 
 import type {
+  AiImageAttachment,
+  AiProgressEvent,
   AiProposalDto,
+  AiSelectionPayload,
   ArchitectureDocument,
   ArchitectureReviewBundle,
+  ByokProvider,
   ByokStatusMap,
+  ByokTestResult,
   CatalogSearchResponse,
   CatalogSyncResponse,
   DiscoveryPreviewResponse,
@@ -352,11 +357,44 @@ export class LocalCanvasApiClient {
     return this.parseOrThrow(res);
   }
 
+  private normalizeProposal(raw: AiProposalDto): AiProposalDto {
+    const previewLayout = raw.preview_layout ?? raw.layout_preview ?? null;
+    const diff = raw.diff
+      ? {
+          ...raw.diff,
+          summary: raw.diff.summary ?? raw.diff.patch_summary
+        }
+      : raw.diff;
+    return {
+      ...raw,
+      ...(previewLayout !== null ? { preview_layout: previewLayout } : {}),
+      ...(diff !== undefined ? { diff } : {})
+    };
+  }
+
+  private mergeByokStatus(body: {
+    providers: ByokStatusMap;
+    openai_compatible_base_url?: string | null;
+  }): ByokStatusMap {
+    const baseUrl =
+      body.openai_compatible_base_url !== undefined
+        ? body.openai_compatible_base_url
+        : body.providers.openai_compatible_base_url;
+    return baseUrl !== undefined
+      ? { ...body.providers, openai_compatible_base_url: baseUrl }
+      : body.providers;
+  }
+
   async proposeAiEdit(
     docId: string,
     prompt: string,
     provider = "mock",
-    model?: string
+    model?: string,
+    opts?: {
+      requestId?: string;
+      selection?: AiSelectionPayload;
+      image?: AiImageAttachment | null;
+    }
   ): Promise<AiProposalDto> {
     const res = await fetch(
       `${this.baseUrl}/api/v1/documents/${encodeURIComponent(docId)}/ai/propose`,
@@ -366,11 +404,23 @@ export class LocalCanvasApiClient {
         body: JSON.stringify({
           prompt,
           provider,
-          model: model && model.trim() ? model.trim() : undefined
+          model: model && model.trim() ? model.trim() : undefined,
+          ...(opts?.requestId && opts.requestId.trim()
+            ? { request_id: opts.requestId.trim() }
+            : {}),
+          ...(opts?.selection
+            ? {
+                selection: {
+                  selected_nodes: opts.selection.selected_nodes ?? [],
+                  selected_containers: opts.selection.selected_containers ?? []
+                }
+              }
+            : {}),
+          ...(opts?.image ? { image: opts.image } : {})
         })
       }
     );
-    return this.parseOrThrow<AiProposalDto>(res);
+    return this.normalizeProposal(await this.parseOrThrow<AiProposalDto>(res));
   }
 
   async generateAiArchitecture(
@@ -380,6 +430,8 @@ export class LocalCanvasApiClient {
       model?: string;
       documentId?: string;
       documentTitle?: string;
+      requestId?: string;
+      image?: AiImageAttachment | null;
     }
   ): Promise<AiProposalDto> {
     const res = await fetch(`${this.baseUrl}/api/v1/documents/generate`, {
@@ -390,10 +442,14 @@ export class LocalCanvasApiClient {
         provider: options?.provider ?? "mock",
         model: options?.model && options.model.trim() ? options.model.trim() : undefined,
         document_id: options?.documentId,
-        document_title: options?.documentTitle
+        document_title: options?.documentTitle,
+        ...(options?.requestId && options.requestId.trim()
+          ? { request_id: options.requestId.trim() }
+          : {}),
+        ...(options?.image ? { image: options.image } : {})
       })
     });
-    return this.parseOrThrow<AiProposalDto>(res);
+    return this.normalizeProposal(await this.parseOrThrow<AiProposalDto>(res));
   }
 
   async commitAiProposal(
@@ -504,18 +560,44 @@ export class LocalCanvasApiClient {
     const res = await fetch(`${this.baseUrl}/api/v1/session/byok`, {
       headers: this.headers()
     });
-    const body = await this.parseOrThrow<{ providers: ByokStatusMap }>(res);
-    return body.providers;
+    const body = await this.parseOrThrow<{
+      providers: ByokStatusMap;
+      openai_compatible_base_url?: string | null;
+    }>(res);
+    return this.mergeByokStatus(body);
   }
 
-  async setByokKey(provider: "openai" | "gemini", apiKey: string | null): Promise<ByokStatusMap> {
+  async setByokKey(
+    provider: ByokProvider,
+    apiKey: string | null,
+    baseUrl?: string | null
+  ): Promise<ByokStatusMap> {
     const res = await fetch(`${this.baseUrl}/api/v1/session/byok`, {
       method: "POST",
       headers: this.headers(),
-      body: JSON.stringify({ provider, api_key: apiKey })
+      body: JSON.stringify({
+        provider,
+        api_key: apiKey,
+        ...(baseUrl !== undefined ? { base_url: baseUrl } : {})
+      })
     });
-    const body = await this.parseOrThrow<{ providers: ByokStatusMap }>(res);
-    return body.providers;
+    const body = await this.parseOrThrow<{
+      providers: ByokStatusMap;
+      openai_compatible_base_url?: string | null;
+    }>(res);
+    return this.mergeByokStatus(body);
+  }
+
+  async testByokProvider(provider: string, model?: string): Promise<ByokTestResult> {
+    const res = await fetch(`${this.baseUrl}/api/v1/session/byok/test`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({
+        provider,
+        ...(model && model.trim() ? { model: model.trim() } : {})
+      })
+    });
+    return this.parseOrThrow<ByokTestResult>(res);
   }
 
   /**
@@ -617,7 +699,12 @@ export class LocalCanvasApiClient {
    * Subscribes to `/api/v1/events` using `fetch` streaming with `X-P2A-Token` header
    * (never puts session tokens in query strings). Returns a cleanup unsubscribe function.
    */
-  subscribeEvents(onEvent: (envelope: SseEnvelope) => void): () => void {
+  subscribeEvents(
+    onEvent: (envelope: SseEnvelope) => void,
+    options?: {
+      onAiProgress?: (event: AiProgressEvent) => void;
+    }
+  ): () => void {
     const controller = new AbortController();
     let active = true;
 
@@ -640,17 +727,36 @@ export class LocalCanvasApiClient {
           const { value, done } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split("\n\n");
+          const frames = buffer.split(/\r?\n\r?\n/);
           buffer = frames.pop() ?? "";
           for (const frame of frames) {
-            const dataLines = frame
-              .split("\n")
-              .filter((l) => l.startsWith("data:"))
-              .map((l) => l.slice(5).trim());
+            const lines = frame.split(/\r?\n/);
+            let sseEvent = "";
+            const dataLines: string[] = [];
+            for (const line of lines) {
+              if (line.startsWith("event:")) {
+                sseEvent = line.slice(6).trim();
+              } else if (line.startsWith("data:")) {
+                dataLines.push(line.slice(5).trim());
+              }
+            }
             if (dataLines.length === 0) continue;
             try {
-              const parsed = JSON.parse(dataLines.join("\n")) as SseEnvelope;
-              onEvent(parsed);
+              const parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+              const envelope: SseEnvelope =
+                typeof parsed.event === "string" &&
+                parsed.data &&
+                typeof parsed.data === "object"
+                  ? (parsed as unknown as SseEnvelope)
+                  : {
+                      schema_version: 1,
+                      event: sseEvent || "message",
+                      data: parsed
+                    };
+              onEvent(envelope);
+              if (envelope.event === "ai_progress" && options?.onAiProgress) {
+                options.onAiProgress(envelope.data as unknown as AiProgressEvent);
+              }
             } catch {
               // Ignore heartbeat/keep-alive frames.
             }

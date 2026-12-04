@@ -28,6 +28,7 @@ import {
   layoutResultToReactFlow,
   type DeleteElementTarget,
   type PinElementTarget,
+  type PreviewDiffSets,
   type QuickConnectDirection
 } from "../canvas/layoutAdapter";
 import {
@@ -48,6 +49,14 @@ export interface SelectedElement {
   id: string;
 }
 
+export interface CanvasPreviewOverlay {
+  active: boolean;
+  summary?: string;
+  busy?: boolean;
+  onApprove?: () => void;
+  onDiscard?: () => void;
+}
+
 interface ArchitectureCanvasProps {
   api: LocalCanvasApiClient;
   document: ArchitectureDocument | null;
@@ -59,6 +68,8 @@ interface ArchitectureCanvasProps {
   catalogEntries?: CatalogIconEntry[];
   fitSignal: number;
   showMiniMap?: boolean;
+  previewDiff?: PreviewDiffSets;
+  previewOverlay?: CanvasPreviewOverlay;
   viewportCenterRef?: React.MutableRefObject<(() => { x: number; y: number }) | null>;
   onSelect: (sel: SelectedElement | null) => void;
   onPinElements: (items: PinElementTarget[]) => void;
@@ -101,6 +112,7 @@ const CanvasViewportInner: React.FC<{
   fitSignal: number;
   showMiniMap: boolean;
   selectedId: string | null;
+  previewOverlay?: CanvasPreviewOverlay;
   viewportCenterRef?: React.MutableRefObject<(() => { x: number; y: number }) | null>;
   onSelect: (sel: SelectedElement | null) => void;
   onPinElements: (items: PinElementTarget[]) => void;
@@ -120,6 +132,7 @@ const CanvasViewportInner: React.FC<{
   fitSignal,
   showMiniMap,
   selectedId,
+  previewOverlay,
   viewportCenterRef,
   onSelect,
   onPinElements,
@@ -278,15 +291,17 @@ const CanvasViewportInner: React.FC<{
     []
   );
 
+  const previewActive = Boolean(previewOverlay?.active);
+
   const quickConnectCtxValue = useMemo(
     () =>
-      onQuickConnectService
+      !previewActive && onQuickConnectService
         ? {
             activeNodeId: quickConnectAnchor?.sourceNodeId ?? null,
             openPicker: openQuickConnectPicker
           }
         : null,
-    [onQuickConnectService, quickConnectAnchor?.sourceNodeId, openQuickConnectPicker]
+    [previewActive, onQuickConnectService, quickConnectAnchor?.sourceNodeId, openQuickConnectPicker]
   );
 
   const isLight = theme === "light";
@@ -336,7 +351,7 @@ const CanvasViewportInner: React.FC<{
           strokeDasharray: "5 4"
         }}
         onConnect={({ source, target }) => {
-          if (source && target && source !== target) {
+          if (!previewActive && source && target && source !== target) {
             setQuickConnectAnchor(null);
             onConnectNodes?.(source, target);
           }
@@ -345,9 +360,10 @@ const CanvasViewportInner: React.FC<{
         panOnScroll={false}
         zoomOnScroll={true}
         multiSelectionKeyCode={["Shift"]}
-        deleteKeyCode={["Backspace", "Delete"]}
+        deleteKeyCode={previewActive ? null : ["Backspace", "Delete"]}
         selectionKeyCode={null}
         onDelete={({ nodes: deletedNodes, edges: deletedEdges }) => {
+          if (previewActive) return;
           const targets: DeleteElementTarget[] = [
             ...deletedNodes.map((n) => ({
               type: (n.type === "awsContainer" ? "container" : "node") as "container" | "node",
@@ -370,10 +386,12 @@ const CanvasViewportInner: React.FC<{
           onSelect(null);
         }}
         onNodeDragStop={(_ev, node, draggedNodes) => {
+          if (previewActive) return;
           const batch = draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node];
           onPinElements(toPinTargets(batch));
         }}
         onSelectionDragStop={(_ev, draggedNodes) => {
+          if (previewActive) return;
           if (draggedNodes.length > 0) {
             onPinElements(toPinTargets(draggedNodes));
           }
@@ -404,7 +422,51 @@ const CanvasViewportInner: React.FC<{
         ) : null}
       </ReactFlow>
 
-      {quickConnectAnchor && onQuickConnectService ? (
+      {previewActive ? (
+        <div
+          role="status"
+          data-testid="canvas-preview-banner"
+          className={`pointer-events-auto absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2.5 rounded-full border px-3.5 py-1.5 text-xs shadow-xl backdrop-blur-md ${
+            isLight
+              ? "border-emerald-500/60 bg-white/95 text-slate-900"
+              : "border-emerald-400/50 bg-[#0b1628]/95 text-slate-100"
+          }`}
+        >
+          <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+          <span className="whitespace-nowrap font-semibold">AI Preview Mode — Not committed yet</span>
+          {previewOverlay?.summary ? (
+            <span className="hidden max-w-[180px] truncate text-[11px] opacity-75 md:inline">
+              {previewOverlay.summary}
+            </span>
+          ) : null}
+          {previewOverlay?.onApprove ? (
+            <button
+              type="button"
+              disabled={previewOverlay.busy}
+              onClick={previewOverlay.onApprove}
+              className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+            >
+              Approve &amp; Commit
+            </button>
+          ) : null}
+          {previewOverlay?.onDiscard ? (
+            <button
+              type="button"
+              disabled={previewOverlay.busy}
+              onClick={previewOverlay.onDiscard}
+              className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium disabled:opacity-40 ${
+                isLight
+                  ? "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                  : "border-slate-600 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
+              }`}
+            >
+              Discard
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {!previewActive && quickConnectAnchor && onQuickConnectService ? (
         <Suspense fallback={null}>
           <QuickConnectPicker
             api={api}
@@ -437,6 +499,8 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   catalogEntries = [],
   fitSignal,
   showMiniMap = false,
+  previewDiff,
+  previewOverlay,
   viewportCenterRef,
   onSelect,
   onPinElements,
@@ -447,13 +511,15 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   onImportFile,
   onOpenAiGenerate
 }) => {
+  const previewActive = Boolean(previewOverlay?.active);
   const { nodes: rfNodes, edges: rfEdges } = useMemo(
     () =>
       layoutResultToReactFlow(document, layout, {
         bottleneckNodeIds,
-        iconAssetBySlug
+        iconAssetBySlug,
+        previewDiff
       }),
-    [document, layout, bottleneckNodeIds, iconAssetBySlug]
+    [document, layout, bottleneckNodeIds, iconAssetBySlug, previewDiff]
   );
 
   if (!document || !layout) {
@@ -526,7 +592,11 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
     <CanvasApiContext.Provider value={api}>
       <CanvasThemeContext.Provider value={theme}>
         <CanvasResizeContext.Provider
-          value={(id, x, y, w, h) => onPinElements([{ type: "container", id, x, y, w, h }])}
+          value={
+            previewActive
+              ? null
+              : (id, x, y, w, h) => onPinElements([{ type: "container", id, x, y, w, h }])
+          }
         >
           <ReactFlowProvider>
             <CanvasViewportInner
@@ -538,6 +608,7 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
               fitSignal={fitSignal}
               showMiniMap={showMiniMap}
               selectedId={selected?.id ?? null}
+              previewOverlay={previewOverlay}
               viewportCenterRef={viewportCenterRef}
               onSelect={onSelect}
               onPinElements={onPinElements}

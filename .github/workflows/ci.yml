@@ -53,7 +53,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y binaryen
           wasm-pack build crates/p2a-wasm --target web --release --out-dir ../../frontend/wasm-demo/pkg
-          wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int \
+          wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue --enable-mutable-globals \
             -o frontend/wasm-demo/pkg/p2a_wasm_bg.wasm \
             frontend/wasm-demo/pkg/p2a_wasm_bg.wasm
           test -s frontend/wasm-demo/pkg/p2a_wasm_bg.wasm

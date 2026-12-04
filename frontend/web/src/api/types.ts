@@ -254,12 +254,69 @@ export interface CatalogSyncResponse {
   };
 }
 
+export type ByokProvider = "openai" | "gemini" | "bedrock" | "openai_compatible";
+
+export interface ByokTestResult {
+  api_version?: string;
+  provider: string;
+  ok: boolean;
+  status: string;
+  message: string;
+  latency_ms: number;
+}
+
+export interface AiImageAttachment {
+  mime_type: "image/png" | "image/jpeg" | "image/webp";
+  base64_data: string;
+}
+
+export type AiProgressStage =
+  | "calling_provider"
+  | "parsing"
+  | "validating"
+  | "self_healing"
+  | "rendering_preview"
+  | "ready"
+  | "failed";
+
+export interface AiProgressEvent {
+  request_id: string;
+  provider: string;
+  stage: AiProgressStage;
+  round: number;
+  max_rounds: number;
+  message: string;
+}
+
+export interface AiSelectionPayload {
+  selected_nodes?: string[];
+  selected_containers?: string[];
+}
+
 export interface AiHealTrace {
   round: number;
   error_count?: number;
   warning_count?: number;
   summary?: string;
   status?: string;
+}
+
+export interface AiProposalDiff {
+  patch_summary?: string;
+  summary?: string;
+  bullet_lines?: string[];
+  has_destructive_deletes?: boolean;
+  affected_elements?: number;
+  added_nodes?: string[];
+  updated_nodes?: string[];
+  deleted_nodes?: string[];
+  moved_nodes?: string[];
+  added_containers?: string[];
+  updated_containers?: string[];
+  deleted_containers?: string[];
+  added_edges?: string[];
+  updated_edges?: string[];
+  deleted_edges?: string[];
 }
 
 export interface AiProposalDto {
@@ -272,6 +329,9 @@ export interface AiProposalDto {
   committed: boolean;
   traces?: AiHealTrace[];
   validation?: ValidationReport;
+  proposed_document?: ArchitectureDocument | null;
+  preview_layout?: LayoutResult | null;
+  layout_preview?: LayoutResult | null;
   provenance: {
     document_id?: string;
     base_document_revision: number;
@@ -279,12 +339,7 @@ export interface AiProposalDto {
     provider_id: string;
     model_id: string;
   };
-  diff?: {
-    patch_summary: string;
-    bullet_lines: string[];
-    has_destructive_deletes: boolean;
-    affected_elements?: number;
-  };
+  diff?: AiProposalDiff | null;
 }
 
 export interface ExportArtifactResponse {
@@ -400,8 +455,11 @@ export interface DiscoveryPreviewResponse {
 export interface ByokStatusMap {
   openai: boolean;
   gemini: boolean;
+  bedrock?: boolean;
+  openai_compatible?: boolean;
   ollama: boolean;
   mock: boolean;
+  openai_compatible_base_url?: string | null;
 }
 
 export interface LayoutOperationPayload {

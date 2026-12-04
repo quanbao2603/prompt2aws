@@ -42,7 +42,7 @@ jobs:
       - name: Build & optimize p2a-wasm browser package
         run: |
           wasm-pack build crates/p2a-wasm --target web --release --out-dir ../../frontend/wasm-demo/pkg
-          wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int \
+          wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue --enable-mutable-globals \
             -o frontend/wasm-demo/pkg/p2a_wasm_bg.wasm \
             frontend/wasm-demo/pkg/p2a_wasm_bg.wasm
           rm -f frontend/wasm-demo/pkg/.gitignore

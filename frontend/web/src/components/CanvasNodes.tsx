@@ -265,14 +265,24 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
     };
   }, [api, d.iconAsset]);
 
+  const previewRing =
+    d.previewStatus === "added"
+      ? "ring-2 ring-emerald-400"
+      : d.previewStatus === "updated"
+        ? "ring-2 ring-amber-400"
+        : d.previewStatus === "deleted"
+          ? "ring-2 ring-rose-500/70 opacity-50"
+          : "";
+
   return (
     <div
-      className={`pointer-events-none h-full w-full rounded-sm transition-shadow ${spec.border} ${spec.bg} ${
+      data-preview-status={d.previewStatus ?? undefined}
+      className={`pointer-events-none h-full w-full rounded-sm transition-shadow ${spec.border} ${spec.bg} ${previewRing} ${
         selected ? "shadow-sm" : "shadow-2xs"
       }`}
     >
       <NodeResizer
-        isVisible={Boolean(selected)}
+        isVisible={Boolean(selected && onResizeContainer)}
         minWidth={160}
         minHeight={96}
         lineClassName="!border !border-sky-400/85"
@@ -301,13 +311,27 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
             <span className="truncate text-[10px] font-normal opacity-80">({d.subtitle})</span>
           ) : null}
         </div>
-        {!spec.minimalHeader && d.label.trim().toLowerCase() !== spec.badge.trim().toLowerCase() ? (
-          <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
+          {d.previewStatus ? (
+            <span
+              data-preview-badge={d.previewStatus}
+              className={`rounded px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-white ${
+                d.previewStatus === "added"
+                  ? "bg-emerald-500"
+                  : d.previewStatus === "updated"
+                    ? "bg-amber-500"
+                    : "bg-rose-600"
+              }`}
+            >
+              {d.previewStatus === "added" ? "+ NEW" : d.previewStatus === "updated" ? "MOD" : "DEL"}
+            </span>
+          ) : null}
+          {!spec.minimalHeader && d.label.trim().toLowerCase() !== spec.badge.trim().toLowerCase() ? (
             <span className={`rounded px-1.5 py-0.5 text-[9px] uppercase tracking-wider ${spec.badgeBg}`}>
               {spec.badge}
             </span>
-          </div>
-        ) : null}
+          ) : null}
+        </div>
       </div>
       <Handle type="target" position={Position.Left} className="!h-1 !w-1 !border-0 !bg-transparent" />
       <Handle type="source" position={Position.Right} className="!h-1 !w-1 !border-0 !bg-transparent" />
@@ -397,18 +421,43 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     ? descLookup(d.slug, d.label)
     : `Managed AWS cloud component (${d.label || d.slug}).`;
 
+  const previewRing =
+    d.previewStatus === "added"
+      ? "rounded-sm ring-2 ring-emerald-400 ring-offset-2 ring-offset-transparent"
+      : d.previewStatus === "updated"
+        ? "rounded-sm ring-2 ring-amber-400 ring-offset-2 ring-offset-transparent"
+        : d.previewStatus === "deleted"
+          ? "rounded-sm ring-2 ring-rose-500/70 outline-2 outline-dashed outline-rose-400 opacity-50"
+          : "";
+
   return (
     <div
+      data-preview-status={d.previewStatus ?? undefined}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       className={`group relative flex h-full w-full cursor-grab items-center justify-center overflow-visible bg-transparent transition-transform active:cursor-grabbing ${
-        d.bottleneck
+        previewRing ||
+        (d.bottleneck
           ? "rounded-sm ring-2 ring-red-500 ring-offset-2 ring-offset-transparent"
           : selected
             ? "rounded-sm ring-2 ring-[#FF9900] ring-offset-2 ring-offset-transparent"
-            : ""
+            : "")
       }`}
     >
+      {d.previewStatus ? (
+        <span
+          data-preview-badge={d.previewStatus}
+          className={`pointer-events-none absolute -top-2.5 -right-2.5 z-20 rounded px-1 py-0.5 text-[8px] font-bold leading-none tracking-wider text-white shadow-xs ${
+            d.previewStatus === "added"
+              ? "bg-emerald-500"
+              : d.previewStatus === "updated"
+                ? "bg-amber-500"
+                : "bg-rose-600"
+          }`}
+        >
+          {d.previewStatus === "added" ? "+ NEW" : d.previewStatus === "updated" ? "MOD" : "DEL"}
+        </span>
+      ) : null}
       {/* Invisible hover bridge so moving from icon to any '+' handle never flickers */}
       {showQuickControls ? (
         <div className="pointer-events-auto absolute -inset-5 -z-10" aria-hidden="true" />
@@ -670,14 +719,24 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
     offset: 24
   });
 
+  const isPreviewAdded = d.previewStatus === "added";
   const isDashed =
+    isPreviewAdded ||
     d.style === "dashed" ||
     d.relation === "async" ||
     d.relation === "event" ||
     d.relation === "event_trigger" ||
     d.relation === "publishes";
 
-  const strokeColor = selected ? "#FF9900" : isDark ? "#94a3b8" : "#475569";
+  const strokeColor = isPreviewAdded
+    ? isDark
+      ? "#34d399"
+      : "#10b981"
+    : selected
+      ? "#FF9900"
+      : isDark
+        ? "#94a3b8"
+        : "#475569";
 
   return (
     <>
@@ -686,7 +745,7 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
         path={edgePath}
         style={{
           stroke: strokeColor,
-          strokeWidth: selected ? 2.4 : 1.85,
+          strokeWidth: isPreviewAdded || selected ? 2.4 : 1.85,
           strokeLinecap: "round",
           strokeLinejoin: "round",
           strokeDasharray: isDashed ? "6 4" : undefined

@@ -97,6 +97,51 @@ fn outbound_net_policy_blocks_ssrf_and_scopes_local_ollama() {
 }
 
 #[test]
+fn outbound_net_policy_openai_compatible_enforces_https_and_blocks_ssrf() {
+    let compat = OutboundNetPolicy::for_openai_compatible();
+
+    for ok_url in [
+        "https://openrouter.ai/api/v1/chat/completions",
+        "https://api.deepseek.com/v1/chat/completions",
+        "https://api.groq.com/openai/v1/chat/completions",
+        "https://llm-gateway.example.com/v1/chat/completions",
+        "http://127.0.0.1:8080/v1/chat/completions",
+        "http://localhost:8080/v1/chat/completions",
+        "http://[::1]:8080/v1/chat/completions",
+    ] {
+        assert!(
+            compat.validate_url(ok_url).is_ok(),
+            "openai_compatible policy should allow '{ok_url}'"
+        );
+    }
+
+    for bad_url in [
+        "http://openrouter.ai/api/v1/chat/completions",
+        "http://169.254.169.254/latest/meta-data/",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://10.0.0.5/v1/chat/completions",
+        "https://192.168.1.20/v1/chat/completions",
+        "https://172.16.0.10/v1/chat/completions",
+        "https://metadata.google.internal/computeMetadata/v1/",
+        "https://my-gateway.local/v1/chat/completions",
+        "https://cluster.internal/v1/chat/completions",
+        "https://intranet/v1/chat/completions",
+        "https://user:pass@openrouter.ai/api/v1/chat/completions",
+        "file:///etc/passwd",
+    ] {
+        let err = compat.validate_url(bad_url);
+        assert!(
+            err.is_err(),
+            "openai_compatible policy MUST reject '{bad_url}'"
+        );
+        assert_eq!(
+            err.err().map(|e| e.code),
+            Some(security_error_codes::SSRF_BLOCKED)
+        );
+    }
+}
+
+#[test]
 fn in_memory_secret_store_and_default_policy_work() {
     let store = InMemorySecretStore::new();
     let key = SecretKey::openai_api_key();

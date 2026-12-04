@@ -282,12 +282,44 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     await expect(page.locator(`.react-flow__node[data-id='${secondNodeId}']`)).toHaveCount(0);
     await expect(page.locator(".react-flow__node-awsContainer")).toHaveCount(containerCountBefore + 1);
 
-    // 5. Open AI Architect via left dock -> Mock preview -> Approve & Commit.
+    // 5. Open AI Architect via left dock -> Mock visual preview overlay on canvas -> toggle preview -> Approve & Commit.
     await page.getByTestId("dock-ai").click();
     await page.getByRole("button", { name: /Propose Semantic Patch/i }).click();
     await expect(page.getByTestId("ai-proposal-card")).toBeVisible();
-    await page.getByRole("button", { name: /Approve & Commit/i }).click();
+    const previewBanner = page.getByTestId("canvas-preview-banner");
+    await expect(previewBanner).toBeVisible();
+    await expect(previewBanner).toContainText("AI Preview Mode — Not committed yet");
+    await expect(page.locator("[data-preview-badge='added']").first()).toBeVisible();
+
+    // Toggle visual preview OFF -> banner hides, then toggle ON -> banner reappears.
+    await page.getByTestId("toggle-visual-preview").click();
+    await expect(previewBanner).toHaveCount(0);
+    await page.getByTestId("toggle-visual-preview").click();
+    await expect(previewBanner).toBeVisible();
+
+    // Commit directly from the floating canvas preview overlay banner.
+    await previewBanner.getByRole("button", { name: /Approve & Commit/i }).click();
     await expect(page.getByTestId("status-banner")).toContainText("Approved & committed AI proposal");
+    await expect(previewBanner).toHaveCount(0);
+
+    // 5b. Vision Image-to-Architecture preview using offline mock provider -> Discard snaps back cleanly.
+    const tinyPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+      "base64"
+    );
+    await page.getByRole("button", { name: /^Generate New$/i }).click();
+    await page.getByTestId("ai-image-input").setInputFiles({
+      name: "diagram.png",
+      mimeType: "image/png",
+      buffer: tinyPng
+    });
+    await expect(page.getByText("diagram.png")).toBeVisible();
+    await page.getByRole("button", { name: /Generate Preview/i }).click();
+    await expect(previewBanner).toBeVisible();
+    await expect(page.locator("[data-preview-badge='added']").first()).toBeVisible();
+    await previewBanner.getByRole("button", { name: /^Discard$/i }).click();
+    await expect(previewBanner).toHaveCount(0);
+    await page.getByRole("button", { name: /Close AI Architect panel/i }).click();
 
     // 6. Export SVG and Draw.io and assert real downloaded files contain valid content.
     await page.getByRole("button", { name: /Export/i }).click();
@@ -317,7 +349,7 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
 
     // 7. Import real .p2a.yaml fixture and verify Rust validation + load.
     expect(fs.existsSync(sampleYamlFixture)).toBe(true);
-    await page.locator("input[type='file']").setInputFiles(sampleYamlFixture);
+    await page.locator("input[type='file'][accept*='.yaml']").setInputFiles(sampleYamlFixture);
     await expect(page.getByTestId("status-banner")).toContainText("validated with Rust schema");
 
     // 8. Lazy-loaded Workbench tabs via compact Tools dropdown (Terraform + Pricing + JSON Download).

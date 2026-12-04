@@ -15,13 +15,14 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_core::Stream;
-use p2a_ai::{SemanticHealConfig, SemanticHealStatus};
+use p2a_ai::{FnProgressSink, SemanticHealConfig, SemanticHealStatus};
 use p2a_application::{
     estimate_architecture_cost_offline, AiArchitectureService, CloudDiscoveryService,
     GenerateTopologyRequest, LayoutService, RenderArchitectureRequest, WorkspaceDocumentService,
 };
 use p2a_iac::generate_terraform_bundle;
-use p2a_infrastructure::{build_ai_provider_by_name, build_cloud_discovery_by_target};
+use p2a_infrastructure::build_cloud_discovery_by_target;
+use p2a_infrastructure::wiring::{build_ai_provider_extended, probe_ai_provider_connection};
 use p2a_layout::LayoutOptions;
 use p2a_ports::{ApprovalActor, DiscoveryRequest, NeverCancelled, RuntimeRunRepository};
 use p2a_schema::{
@@ -34,7 +35,7 @@ use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 use crate::dto::{
     AiGenerateRequestDto, ApiError, ApplyTopologyPatchRequestDto, CreateFromSampleRequestDto,
     DecideMcpProposalRequestDto, DiscoveryPreviewRequestDto, ImportYamlRequestDto,
-    SessionByokRequestDto, SimulateRequestDto, API_CONTRACT_VERSION,
+    SessionByokRequestDto, SessionByokTestRequestDto, SimulateRequestDto, API_CONTRACT_VERSION,
 };
 use crate::state::{CachedProposal, ServerState, MAX_CONCURRENT_SSE_STREAMS};
 
@@ -800,10 +801,18 @@ pub async fn ai_generate_handler(
     State(state): State<Arc<ServerState>>,
     Json(req): Json<AiGenerateRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let image_attachments = match req.image {
+        Some(img_dto) => vec![img_dto.into_validated_port()?],
+        None => Vec::new(),
+    };
+
     let provider_name = req.provider.unwrap_or_else(|| "mock".to_string());
-    let provider = build_ai_provider_by_name(
+    let provider = build_ai_provider_extended(
         &provider_name,
         req.model.clone(),
+        None,
+        state.openai_compatible_base_url(),
+        None,
         state.effective_secret_store(),
     )
     .map_err(|err| {
@@ -824,10 +833,21 @@ pub async fn ai_generate_handler(
         .document_title
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "AI Generated AWS Architecture".to_string());
+    let request_id = req
+        .request_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("web-gen-{now}"));
+
+    let state_for_progress = Arc::clone(&state);
+    let progress_sink = FnProgressSink(move |ev| {
+        if let Ok(payload) = serde_json::to_value(ev) {
+            state_for_progress.emit_event("ai_progress", payload);
+        }
+    });
 
     let ai_svc = AiArchitectureService::new(&state.wiring.catalog, &state.wiring.policy);
     let preview = ai_svc
-        .generate_topology(
+        .generate_topology_with_progress(
             provider.as_ref(),
             &GenerateTopologyRequest {
                 document_id: doc_id.clone(),
@@ -835,18 +855,20 @@ pub async fn ai_generate_handler(
                 page_id: "page_main".to_string(),
                 page_name: "Main Architecture".to_string(),
                 user_prompt: req.prompt,
-                request_id: format!("web-gen-{now}"),
+                request_id,
                 actor: ApprovalActor::WebUser,
                 now_epoch_secs: now,
                 ttl_secs: 900,
                 heal_config: SemanticHealConfig {
                     max_heal_rounds: req.max_heal_rounds.unwrap_or(3).clamp(1, 5),
                     model: req.model,
+                    image_attachments,
                     ..Default::default()
                 },
                 layout_options: LayoutOptions::default(),
             },
             &NeverCancelled,
+            &progress_sink,
         )
         .await
         .map_err(ApiError::from_app)?;
@@ -877,6 +899,7 @@ pub async fn ai_generate_handler(
         "validation": preview.validation,
         "proposed_document": preview.proposed_document,
         "proposed_topology_fingerprint": topo_fp,
+        "preview_layout": preview.layout_preview,
         "layout_preview": preview.layout_preview,
         "requires_approval": preview.requires_approval,
         "committed": false
@@ -1113,21 +1136,53 @@ pub async fn discovery_preview_handler(
     })))
 }
 
-/// `GET /api/v1/session/byok` — Returns ONLY boolean provider readiness (NEVER exposes secrets).
+/// `GET /api/v1/session/byok` — Returns ONLY boolean provider readiness & optional non-secret base URL.
 pub async fn get_byok_status_handler(
     State(state): State<Arc<ServerState>>,
 ) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
-        "providers": state.byok_status()
+        "providers": state.byok_status(),
+        "openai_compatible_base_url": state.openai_compatible_base_url()
     }))
 }
 
-/// `POST /api/v1/session/byok` — Stores or clears a volatile RAM-only BYOK key for this server session.
+/// `POST /api/v1/session/byok` — Stores or clears a volatile RAM-only BYOK key (and optional base URL)
+/// for this server session.
 pub async fn set_byok_session_handler(
     State(state): State<Arc<ServerState>>,
     Json(req): Json<SessionByokRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let provider_norm = req.provider.trim().to_ascii_lowercase();
+    let clearing_key = req
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none();
+
+    if provider_norm == "openai_compatible" {
+        match req.base_url {
+            Some(Some(ref raw_url)) => {
+                state
+                    .set_openai_compatible_base_url(Some(raw_url.as_str()))
+                    .map_err(|msg| {
+                        ApiError::new(StatusCode::BAD_REQUEST, "BYOK_INVALID_URL", msg, false)
+                    })?;
+            }
+            Some(None) => {
+                state.set_openai_compatible_base_url(None).map_err(|msg| {
+                    ApiError::new(StatusCode::BAD_REQUEST, "BYOK_INVALID_URL", msg, false)
+                })?;
+            }
+            None if clearing_key => {
+                state.set_openai_compatible_base_url(None).map_err(|msg| {
+                    ApiError::new(StatusCode::BAD_REQUEST, "BYOK_INVALID_URL", msg, false)
+                })?;
+            }
+            None => {}
+        }
+    }
     state
         .set_session_secret(&req.provider, req.api_key.as_deref())
         .map_err(|msg| {
@@ -1135,7 +1190,43 @@ pub async fn set_byok_session_handler(
         })?;
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
-        "providers": state.byok_status()
+        "providers": state.byok_status(),
+        "openai_compatible_base_url": state.openai_compatible_base_url()
+    })))
+}
+
+/// `POST /api/v1/session/byok/test` — Runs a bounded, redacted connectivity probe against the
+/// selected AI provider (`mock | ollama | openai | gemini | bedrock | openai_compatible`).
+pub async fn test_byok_session_handler(
+    State(state): State<Arc<ServerState>>,
+    Json(req): Json<SessionByokTestRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let probe = probe_ai_provider_connection(
+        &req.provider,
+        req.model,
+        None,
+        state.openai_compatible_base_url(),
+        None,
+        state.effective_secret_store(),
+    )
+    .await
+    .map_err(|err| {
+        let retryable = err.is_retryable();
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "BYOK_INVALID_PROVIDER",
+            err.message,
+            retryable,
+        )
+    })?;
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "provider": probe.provider,
+        "ok": probe.ok,
+        "status": probe.status,
+        "message": probe.message,
+        "latency_ms": probe.latency_ms
     })))
 }
 

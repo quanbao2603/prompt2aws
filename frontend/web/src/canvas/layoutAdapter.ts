@@ -23,6 +23,20 @@ import type {
   TopologyPatchRequestPayload
 } from "../api/types";
 
+export type PreviewDiffStatus = "added" | "updated" | "deleted" | null;
+
+export interface PreviewDiffSets {
+  addedNodes?: ReadonlySet<string>;
+  updatedNodes?: ReadonlySet<string>;
+  deletedNodes?: ReadonlySet<string>;
+  addedContainers?: ReadonlySet<string>;
+  updatedContainers?: ReadonlySet<string>;
+  deletedContainers?: ReadonlySet<string>;
+  addedEdges?: ReadonlySet<string>;
+  updatedEdges?: ReadonlySet<string>;
+  deletedEdges?: ReadonlySet<string>;
+}
+
 export interface AwsContainerNodeData extends Record<string, unknown> {
   kind: string;
   label: string;
@@ -34,6 +48,7 @@ export interface AwsContainerNodeData extends Record<string, unknown> {
   width: number;
   height: number;
   depth: number;
+  previewStatus?: PreviewDiffStatus;
 }
 
 export interface AwsServiceNodeData extends Record<string, unknown> {
@@ -48,6 +63,7 @@ export interface AwsServiceNodeData extends Record<string, unknown> {
   labelLines: string[];
   width: number;
   height: number;
+  previewStatus?: PreviewDiffStatus;
 }
 
 export interface OrthogonalRustEdgeData extends Record<string, unknown> {
@@ -57,11 +73,25 @@ export interface OrthogonalRustEdgeData extends Record<string, unknown> {
   relation?: string | null;
   style?: string | null;
   direction?: string;
+  previewStatus?: PreviewDiffStatus;
 }
 
 export interface LayoutToFlowOptions {
   bottleneckNodeIds?: ReadonlySet<string>;
   iconAssetBySlug?: Readonly<Record<string, string>>;
+  previewDiff?: PreviewDiffSets;
+}
+
+function resolvePreviewStatus(
+  id: string,
+  added?: ReadonlySet<string>,
+  updated?: ReadonlySet<string>,
+  deleted?: ReadonlySet<string>
+): PreviewDiffStatus {
+  if (added?.has(id)) return "added";
+  if (deleted?.has(id)) return "deleted";
+  if (updated?.has(id)) return "updated";
+  return null;
 }
 
 function computeContainerDepth(
@@ -116,6 +146,7 @@ export function layoutResultToReactFlow(
       .map(([id]) => id)
   );
   const bottlenecks = options?.bottleneckNodeIds ?? new Set<string>();
+  const diff = options?.previewDiff;
 
 function resolveContainerGroupAsset(kind: string): string | null {
   const k = kind.toLowerCase();
@@ -153,7 +184,13 @@ function resolveContainerGroupAsset(kind: string): string | null {
       headerHeight: geom.header_rect.h,
       width: geom.outer_rect.w,
       height: geom.outer_rect.h,
-      depth
+      depth,
+      previewStatus: resolvePreviewStatus(
+        id,
+        diff?.addedContainers,
+        diff?.updatedContainers,
+        diff?.deletedContainers
+      )
     };
     rfNodes.push({
       id,
@@ -197,7 +234,13 @@ function resolveContainerGroupAsset(kind: string): string | null {
       iconAsset,
       labelLines: geom.label_lines,
       width: geom.body_rect.w,
-      height: geom.body_rect.h
+      height: geom.body_rect.h,
+      previewStatus: resolvePreviewStatus(
+        id,
+        diff?.addedNodes,
+        diff?.updatedNodes,
+        diff?.deletedNodes
+      )
     };
     rfNodes.push({
       id,
@@ -222,19 +265,27 @@ function resolveContainerGroupAsset(kind: string): string | null {
   for (const [id, route] of edgeEntries) {
     const meta = edgeMap.get(id);
     if (!meta) continue;
+    const previewStatus = resolvePreviewStatus(
+      id,
+      diff?.addedEdges,
+      diff?.updatedEdges,
+      diff?.deletedEdges
+    );
     const data: OrthogonalRustEdgeData = {
       points: route.points,
       label: meta.label ?? null,
       labelRect: route.label_rect ?? null,
       relation: meta.relation ?? null,
       style: meta.style ?? null,
-      direction: meta.direction ?? "forward"
+      direction: meta.direction ?? "forward",
+      previewStatus
     };
     rfEdges.push({
       id,
       source: meta.from,
       target: meta.to,
       type: "orthogonalRust",
+      animated: previewStatus === "added",
       zIndex: 150,
       data
     });

@@ -14,6 +14,7 @@ pub mod ai_error_codes {
     pub const PROVIDER_ERROR: &str = "AI_PROVIDER_ERROR";
     pub const CANCELLED: &str = "AI_CANCELLED";
     pub const SCHEMA_ERROR: &str = "AI_SCHEMA_ERROR";
+    pub const INVALID_IMAGE: &str = "AI_INVALID_IMAGE";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

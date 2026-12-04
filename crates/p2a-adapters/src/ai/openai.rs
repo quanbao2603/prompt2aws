@@ -63,15 +63,34 @@ impl OpenAiAdapter {
 }
 
 /// Pure wire request builder (unit-testable offline).
+/// Emits OpenAI multimodal `content` array when `image_attachments` is non-empty.
 pub fn build_openai_request_body(request: &AiCompletionRequest, default_model: &str) -> Value {
     let model = request.model.as_deref().unwrap_or(default_model);
+    let user_content = if request.image_attachments.is_empty() {
+        Value::String(request.user_prompt.clone())
+    } else {
+        let mut parts = Vec::with_capacity(1 + request.image_attachments.len());
+        parts.push(serde_json::json!({
+            "type": "text",
+            "text": request.user_prompt
+        }));
+        for img in &request.image_attachments {
+            parts.push(serde_json::json!({
+                "type": "image_url",
+                "image_url": {
+                    "url": format!("data:{};base64,{}", img.mime_type, img.base64_data)
+                }
+            }));
+        }
+        Value::Array(parts)
+    };
     let mut body = serde_json::json!({
         "model": model,
         "temperature": f64::from(request.temperature_tenths) / 10.0,
         "max_tokens": request.max_output_tokens,
         "messages": [
             { "role": "system", "content": request.system_prompt },
-            { "role": "user", "content": request.user_prompt }
+            { "role": "user", "content": user_content }
         ]
     });
     if request.expect_json {
@@ -86,11 +105,21 @@ pub fn parse_openai_response_body(
     request_id: &str,
     fallback_model: &str,
 ) -> Result<AiCompletionResponse, PortError> {
+    parse_openai_response_body_with_provider("openai", raw_json, request_id, fallback_model)
+}
+
+/// Shared wire response parser for OpenAI and OpenAI-compatible gateways.
+pub fn parse_openai_response_body_with_provider(
+    provider_id: &str,
+    raw_json: &str,
+    request_id: &str,
+    fallback_model: &str,
+) -> Result<AiCompletionResponse, PortError> {
     let val: Value = serde_json::from_str(raw_json).map_err(|err| {
         PortError::new(
             port_error_codes::INVALID_RESPONSE,
             PortErrorCategory::InvalidResponse,
-            format!("OpenAI returned malformed JSON: {err}"),
+            format!("{provider_id} returned malformed JSON: {err}"),
             false,
         )
     })?;
@@ -105,7 +134,7 @@ pub fn parse_openai_response_body(
             PortError::new(
                 port_error_codes::INVALID_RESPONSE,
                 PortErrorCategory::InvalidResponse,
-                "OpenAI response missing choices[0].message.content",
+                format!("{provider_id} response missing choices[0].message.content"),
                 false,
             )
         })?
@@ -133,7 +162,7 @@ pub fn parse_openai_response_body(
             .and_then(|n| u32::try_from(n).ok()),
     };
     Ok(AiCompletionResponse {
-        provider_id: "openai".to_string(),
+        provider_id: provider_id.to_string(),
         model_id,
         request_id: request_id.to_string(),
         content,

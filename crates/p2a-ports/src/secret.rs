@@ -78,6 +78,10 @@ impl SecretKey {
     pub fn bedrock_api_key() -> Self {
         Self::new("prompt2aws", "bedrock_api_key")
     }
+
+    pub fn openai_compatible_api_key() -> Self {
+        Self::new("prompt2aws", "openai_compatible_api_key")
+    }
 }
 
 /// Outbound port for reading and storing BYOK secrets safely.

@@ -3,8 +3,11 @@ import { AlertCircle, RefreshCw, WifiOff, X } from "lucide-react";
 
 import { LocalCanvasApiClient, triggerArtifactDownload } from "./api/client";
 import type {
+  AiImageAttachment,
+  AiProgressEvent,
   AiProposalDto,
   ArchitectureDocument,
+  ByokProvider,
   ByokStatusMap,
   CatalogIconEntry,
   DocumentSummary,
@@ -33,6 +36,7 @@ import {
   resolveValidParentForContainer,
   type DeleteElementTarget,
   type PinElementTarget,
+  type PreviewDiffSets,
   type QuickConnectDirection
 } from "./canvas/layoutAdapter";
 import type { AiMode } from "./components/AiAssistantDrawer";
@@ -152,9 +156,14 @@ export const App: React.FC<AppProps> = ({ client }) => {
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
   const [showMiniMap, setShowMiniMap] = useState(false);
   const [proposal, setProposal] = useState<AiProposalDto | null>(null);
+  const [visualPreviewActive, setVisualPreviewActive] = useState(false);
+  const [aiProgressEvents, setAiProgressEvents] = useState<AiProgressEvent[]>([]);
+  const aiRequestIdRef = useRef<string | null>(null);
   const [byokStatus, setByokStatus] = useState<ByokStatusMap>({
     openai: false,
     gemini: false,
+    bedrock: false,
+    openai_compatible: false,
     ollama: true,
     mock: true
   });
@@ -223,8 +232,16 @@ export const App: React.FC<AppProps> = ({ client }) => {
     return writeQueueRef.current;
   }, []);
 
+  const clearProposal = useCallback(() => {
+    setProposal(null);
+    setVisualPreviewActive(false);
+    setAiProgressEvents([]);
+    aiRequestIdRef.current = null;
+  }, []);
+
   const loadDocument = useCallback(
     async (docId: string, opts?: { autoResetExample?: boolean }) => {
+      clearProposal();
       if (!docId) {
         syncLatestDocState("", null, 0, "", "", null);
         setActiveDoc(null);
@@ -273,7 +290,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
       setSelected(null);
       setFitSignal((s) => s + 1);
     },
-    [api, showInfo, syncLatestDocState]
+    [api, clearProposal, showInfo, syncLatestDocState]
   );
 
   const refreshAll = useCallback(
@@ -341,6 +358,14 @@ export const App: React.FC<AppProps> = ({ client }) => {
   useEffect(() => {
     void refreshAll(undefined, { autoResetExample: true });
     const unsub = api.subscribeEvents((env) => {
+      if (env.event === "ai_progress") {
+        const ev = env.data as unknown as AiProgressEvent;
+        const activeReq = aiRequestIdRef.current;
+        if (!activeReq || !ev.request_id || ev.request_id === activeReq) {
+          setAiProgressEvents((prev) => [...prev.slice(-19), ev]);
+        }
+        return;
+      }
       if (env.event !== "connected") {
         void api.listDocuments().then(setDocuments).catch(() => undefined);
       }
@@ -1254,18 +1279,48 @@ export const App: React.FC<AppProps> = ({ client }) => {
   }, [handleUndo, handleRedo]);
 
   const handleRunAiProposal = useCallback(
-    async (opts: { mode: AiMode; prompt: string; provider: string; model?: string; title?: string }) => {
+    async (opts: {
+      mode: AiMode;
+      prompt: string;
+      provider: string;
+      model?: string;
+      title?: string;
+      requestId?: string;
+      image?: AiImageAttachment | null;
+    }) => {
+      const reqId = opts.requestId || `web-ai-${Date.now()}`;
+      aiRequestIdRef.current = reqId;
+      setAiProgressEvents([]);
       setBusy(true);
       try {
+        const selection =
+          opts.mode === "patch" && selected
+            ? selected.type === "node"
+              ? { selected_nodes: [selected.id] }
+              : { selected_containers: [selected.id] }
+            : undefined;
         const res =
           opts.mode === "generate" || !activeDocId
             ? await api.generateAiArchitecture(opts.prompt, {
                 provider: opts.provider,
                 model: opts.model,
-                documentTitle: opts.title
+                documentTitle: opts.title,
+                requestId: reqId,
+                image: opts.image ?? null
               })
-            : await api.proposeAiEdit(activeDocId, opts.prompt, opts.provider, opts.model);
+            : await api.proposeAiEdit(activeDocId, opts.prompt, opts.provider, opts.model, {
+                requestId: reqId,
+                selection,
+                image: opts.image ?? null
+              });
+        const hasPreview = Boolean(
+          (res.preview_layout ?? res.layout_preview) && res.proposed_document
+        );
         setProposal(res);
+        setVisualPreviewActive(hasPreview);
+        if (hasPreview) {
+          setFitSignal((s) => s + 1);
+        }
         showInfo(`AI proposal "${res.proposal_id}" ready (${res.status}). Review diff before committing.`);
       } catch (err) {
         showError(err);
@@ -1273,7 +1328,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
         setBusy(false);
       }
     },
-    [api, activeDocId, showInfo, showError]
+    [api, activeDocId, selected, showInfo, showError]
   );
 
   const handleApproveCommit = useCallback(async () => {
@@ -1282,7 +1337,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
     try {
       const targetId = proposal.document_id ?? proposal.provenance.document_id ?? activeDocId;
       const res = await api.commitAiProposal(targetId, proposal);
-      setProposal(null);
+      clearProposal();
       setRedoStack([]);
       await refreshAll(res.document.meta.id);
       setActiveTab("canvas");
@@ -1292,7 +1347,30 @@ export const App: React.FC<AppProps> = ({ client }) => {
     } finally {
       setBusy(false);
     }
-  }, [api, activeDocId, proposal, refreshAll, showInfo, showError]);
+  }, [api, activeDocId, clearProposal, proposal, refreshAll, showInfo, showError]);
+
+  const previewLayout = proposal?.preview_layout ?? proposal?.layout_preview ?? null;
+  const isVisualPreview = Boolean(
+    proposal && visualPreviewActive && previewLayout && proposal.proposed_document
+  );
+  const canCommitProposal =
+    proposal !== null &&
+    (proposal.status === "ready_for_approval" || proposal.status === "ReadyForApproval");
+  const previewDiff = useMemo<PreviewDiffSets | undefined>(() => {
+    if (!isVisualPreview || !proposal?.diff) return undefined;
+    const d = proposal.diff;
+    return {
+      addedNodes: new Set(d.added_nodes ?? []),
+      updatedNodes: new Set([...(d.updated_nodes ?? []), ...(d.moved_nodes ?? [])]),
+      deletedNodes: new Set(d.deleted_nodes ?? []),
+      addedContainers: new Set(d.added_containers ?? []),
+      updatedContainers: new Set(d.updated_containers ?? []),
+      deletedContainers: new Set(d.deleted_containers ?? []),
+      addedEdges: new Set(d.added_edges ?? []),
+      updatedEdges: new Set(d.updated_edges ?? []),
+      deletedEdges: new Set(d.deleted_edges ?? [])
+    };
+  }, [isVisualPreview, proposal]);
 
   const handleExport = useCallback(
     async (format: ExportFormat, scale = 1.0) => {
@@ -1446,8 +1524,8 @@ export const App: React.FC<AppProps> = ({ client }) => {
             <>
               <ArchitectureCanvas
                 api={api}
-                document={activeDoc}
-                layout={layout}
+                document={isVisualPreview ? proposal!.proposed_document! : activeDoc}
+                layout={isVisualPreview ? previewLayout : layout}
                 theme={theme}
                 selected={selected}
                 bottleneckNodeIds={bottleneckNodeIds}
@@ -1455,6 +1533,18 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 catalogEntries={catalogEntries}
                 fitSignal={fitSignal}
                 showMiniMap={showMiniMap}
+                previewDiff={previewDiff}
+                previewOverlay={
+                  isVisualPreview
+                    ? {
+                        active: true,
+                        summary: proposal?.diff?.patch_summary ?? proposal?.diff?.summary,
+                        busy,
+                        onApprove: canCommitProposal ? () => void handleApproveCommit() : undefined,
+                        onDiscard: clearProposal
+                      }
+                    : undefined
+                }
                 viewportCenterRef={viewportCenterRef}
                 onSelect={setSelected}
                 onPinElements={(items) => void handlePinElements(items)}
@@ -1596,15 +1686,23 @@ export const App: React.FC<AppProps> = ({ client }) => {
                   mode={aiMode}
                   byokStatus={byokStatus}
                   proposal={proposal}
+                  visualPreviewActive={visualPreviewActive}
+                  selected={selected}
+                  progressEvents={aiProgressEvents}
                   busy={busy}
                   onModeChange={setAiMode}
+                  onToggleVisualPreview={setVisualPreviewActive}
                   onRunProposal={(opts) => void handleRunAiProposal(opts)}
                   onApproveCommit={() => void handleApproveCommit()}
-                  onDiscardProposal={() => setProposal(null)}
-                  onSaveByok={async (provider, key) => {
-                    const updated = await api.setByokKey(provider, key);
+                  onDiscardProposal={clearProposal}
+                  onSaveByok={async (provider: ByokProvider, key, baseUrl) => {
+                    const updated =
+                      baseUrl !== undefined
+                        ? await api.setByokKey(provider, key, baseUrl)
+                        : await api.setByokKey(provider, key);
                     setByokStatus(updated);
                   }}
+                  onTestByok={(provider, model) => api.testByokProvider(provider, model)}
                   onClose={() => setAiDrawerOpen(false)}
                 />
               </Suspense>

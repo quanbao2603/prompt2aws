@@ -1486,3 +1486,416 @@ async fn server_examples_reset_and_save_copy_persists_user_project() {
         .unwrap_or_else(|| unreachable!());
     assert_eq!(bad_reset.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn server_ai_5_pillar_upgrade_byok_test_preview_selection_sse_progress_and_vision() {
+    let dir = std::env::temp_dir().join("p2a_server_ai_5_pillar_tests");
+    let wiring = Arc::new(
+        RuntimeWiring::initialize_in_memory(&dir)
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    );
+    let token = generate_session_token();
+    let state = ServerState::new(wiring, token.clone(), None);
+    let mut sse_rx = state.events_tx.subscribe();
+    let app = build_router(Arc::clone(&state));
+
+    // 1. BYOK supports bedrock + openai_compatible with SSRF-validated custom base_url
+    let bad_byok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/byok")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "provider": "openai_compatible",
+                        "api_key": "sk-or-secret-value-1234",
+                        "base_url": "http://169.254.169.254/latest/meta-data/"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(bad_byok.status(), StatusCode::BAD_REQUEST);
+
+    let ok_compat_byok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/byok")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "provider": "openai_compatible",
+                        "api_key": "sk-or-secret-value-1234",
+                        "base_url": "https://openrouter.ai/api/v1/chat/completions"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(ok_compat_byok.status(), StatusCode::OK);
+    let byok_raw = String::from_utf8_lossy(
+        &axum::body::to_bytes(ok_compat_byok.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .to_string();
+    assert!(!byok_raw.contains("sk-or-secret-value-1234"));
+    let byok_json: serde_json::Value = serde_json::from_str(&byok_raw)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(byok_json["providers"]["openai_compatible"], true);
+    assert_eq!(
+        byok_json["openai_compatible_base_url"],
+        "https://openrouter.ai/api/v1/chat/completions"
+    );
+
+    // Clearing openai_compatible with explicit null base_url resets BOTH key and base URL from RAM.
+    let clear_compat = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/byok")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "provider": "openai_compatible",
+                        "api_key": null,
+                        "base_url": null
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(clear_compat.status(), StatusCode::OK);
+    let cleared_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(clear_compat.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(cleared_json["providers"]["openai_compatible"], false);
+    assert!(cleared_json["openai_compatible_base_url"].is_null());
+
+    // Confirm GET /api/v1/session/byok reflects the cleared RAM state as well.
+    let get_after_clear = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/session/byok")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(get_after_clear.status(), StatusCode::OK);
+    let get_cleared_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(get_after_clear.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(get_cleared_json["providers"]["openai_compatible"], false);
+    assert!(get_cleared_json["openai_compatible_base_url"].is_null());
+
+    // 2. POST /api/v1/session/byok/test for mock (connected) & missing bedrock key (missing_key)
+    let test_mock = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/byok/test")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "provider": "mock" }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(test_mock.status(), StatusCode::OK);
+    let test_mock_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(test_mock.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(test_mock_json["ok"], true);
+    assert_eq!(test_mock_json["status"], "connected");
+
+    let test_bedrock = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/byok/test")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "provider": "bedrock" }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(test_bedrock.status(), StatusCode::OK);
+    let test_bedrock_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(test_bedrock.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(test_bedrock_json["ok"], false);
+    assert_eq!(test_bedrock_json["status"], "missing_key");
+
+    // 3. Vision Generate returns proposed_document, preview_layout, diff, AND emits ai_progress SSE events!
+    let tiny_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let vis_gen = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/generate")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "prompt": "Reconstruct this uploaded AWS diagram",
+                        "provider": "mock",
+                        "document_id": "vision_gen_doc",
+                        "request_id": "req-vis-gen-1",
+                        "image": {
+                            "mime_type": "image/png",
+                            "base64_data": tiny_png_b64
+                        }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(vis_gen.status(), StatusCode::OK);
+    let vis_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(vis_gen.into_body(), 4 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(vis_json["committed"], false);
+    assert!(vis_json["proposed_document"].is_object());
+    assert!(vis_json["preview_layout"].is_object());
+    assert!(vis_json["preview_layout"]["nodes"]["vision_cloudfront"].is_object());
+    assert!(vis_json["preview_layout"]["nodes"]["vision_rds"].is_object());
+    assert!(vis_json["diff"]["added_nodes"]
+        .as_array()
+        .is_some_and(|a| a.len() >= 5));
+    assert!(vis_json["diff"]["summary"].is_string());
+
+    // Drain SSE events and confirm realtime ai_progress stages were emitted for req-vis-gen-1
+    let mut progress_stages = Vec::new();
+    while let Ok(raw_ev) = sse_rx.try_recv() {
+        if let Ok(env) = serde_json::from_str::<serde_json::Value>(&raw_ev) {
+            if env["event"] == "ai_progress" && env["data"]["request_id"] == "req-vis-gen-1" {
+                if let Some(st) = env["data"]["stage"].as_str() {
+                    progress_stages.push(st.to_string());
+                }
+            }
+        }
+    }
+    assert!(progress_stages.iter().any(|s| s == "calling_provider"));
+    assert!(progress_stages.iter().any(|s| s == "parsing"));
+    assert!(progress_stages.iter().any(|s| s == "validating"));
+    assert!(progress_stages.iter().any(|s| s == "rendering_preview"));
+    assert!(progress_stages.iter().any(|s| s == "ready"));
+
+    // 4. Seed sample doc and test ai_propose with selected_nodes/selected_containers + preview_layout
+    let seed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/from-sample")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "sample_id": "aws_workload_discovery",
+                        "document_id": "propose_preview_doc"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(seed.status(), StatusCode::OK);
+
+    let prop_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/propose_preview_doc/ai/propose")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "prompt": "Add worker Lambda near CloudFront",
+                        "provider": "mock",
+                        "request_id": "req-prop-preview-1",
+                        "selection": {
+                            "selected_nodes": ["cloudfront"],
+                            "selected_containers": ["aws_cloud"]
+                        }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(prop_resp.status(), StatusCode::OK);
+    let prop_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(prop_resp.into_body(), 4 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(prop_json["proposed_document"].is_object());
+    assert!(prop_json["preview_layout"].is_object());
+    assert!(prop_json["preview_layout"]["nodes"]["mock_lambda_api"].is_object());
+    assert!(prop_json["diff"]["added_nodes"].is_array());
+
+    // 5. Invalid image MIME & oversized image (>5.6 MB base64) return 422 AI_INVALID_IMAGE
+    let bad_mime = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/generate")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "prompt": "Reconstruct",
+                        "provider": "mock",
+                        "image": {
+                            "mime_type": "image/gif",
+                            "base64_data": "R0lGODlhAQABAAAAACw="
+                        }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(bad_mime.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let bad_mime_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(bad_mime.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(bad_mime_json["code"], "AI_INVALID_IMAGE");
+
+    // 5_600_001 bytes base64 (> 4 MiB default body limit, within 8 MiB AI route body limit) -> 422 AI_INVALID_IMAGE!
+    let huge_b64 = "A".repeat(p2a_ports::MAX_IMAGE_BASE64_BYTES + 1);
+    let bad_size = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/generate")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "prompt": "Reconstruct",
+                        "provider": "mock",
+                        "image": {
+                            "mime_type": "image/png",
+                            "base64_data": huge_b64
+                        }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(bad_size.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let bad_size_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(bad_size.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(bad_size_json["code"], "AI_INVALID_IMAGE");
+}

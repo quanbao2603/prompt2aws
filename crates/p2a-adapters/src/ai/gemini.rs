@@ -64,6 +64,7 @@ impl GeminiAdapter {
 }
 
 /// Pure wire request builder (unit-testable offline).
+/// Appends Gemini `inlineData` parts when `image_attachments` is non-empty.
 pub fn build_gemini_request_body(request: &AiCompletionRequest) -> Value {
     let mut gen_cfg = serde_json::json!({
         "temperature": f64::from(request.temperature_tenths) / 10.0,
@@ -72,6 +73,16 @@ pub fn build_gemini_request_body(request: &AiCompletionRequest) -> Value {
     if request.expect_json {
         gen_cfg["responseMimeType"] = Value::String("application/json".to_string());
     }
+    let mut parts = Vec::with_capacity(1 + request.image_attachments.len());
+    parts.push(serde_json::json!({ "text": request.user_prompt }));
+    for img in &request.image_attachments {
+        parts.push(serde_json::json!({
+            "inlineData": {
+                "mimeType": img.mime_type,
+                "data": img.base64_data
+            }
+        }));
+    }
     serde_json::json!({
         "systemInstruction": {
             "parts": [{ "text": request.system_prompt }]
@@ -79,7 +90,7 @@ pub fn build_gemini_request_body(request: &AiCompletionRequest) -> Value {
         "contents": [
             {
                 "role": "user",
-                "parts": [{ "text": request.user_prompt }]
+                "parts": parts
             }
         ],
         "generationConfig": gen_cfg

@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use p2a_adapters::ai::AiProbeResult;
+use p2a_adapters::ai::{probe_ai_provider, OpenAiCompatibleAdapter};
 use p2a_adapters::{
     AiHttpConfig, BedrockAdapter, GeminiAdapter, MiniStackDiscoveryAdapter, MockAiAdapter,
     MockCloudDiscoveryAdapter, OllamaAdapter, OpenAiAdapter,
@@ -148,11 +150,37 @@ pub fn build_ai_provider_with_options(
     aws_region: Option<String>,
     secret_store: Arc<dyn SecretStore>,
 ) -> Result<Box<dyn AiProviderPort>, PortError> {
+    build_ai_provider_extended(
+        provider,
+        model,
+        ollama_endpoint,
+        None,
+        aws_region,
+        secret_store,
+    )
+}
+
+/// Extended composition factory supporting custom `openai_compatible` base URLs alongside all
+/// standard providers (`mock | openai | gemini | ollama | bedrock | openai_compatible`).
+pub fn build_ai_provider_extended(
+    provider: &str,
+    model: Option<String>,
+    ollama_endpoint: Option<String>,
+    openai_compatible_base_url: Option<String>,
+    aws_region: Option<String>,
+    secret_store: Arc<dyn SecretStore>,
+) -> Result<Box<dyn AiProviderPort>, PortError> {
     let cfg = AiHttpConfig::default();
     match provider.trim().to_ascii_lowercase().as_str() {
         "openai" => Ok(Box::new(OpenAiAdapter::new(secret_store, model, cfg)?)),
         "gemini" => Ok(Box::new(GeminiAdapter::new(secret_store, model, cfg)?)),
         "ollama" => Ok(Box::new(OllamaAdapter::new(ollama_endpoint, model, cfg)?)),
+        "openai_compatible" => Ok(Box::new(OpenAiCompatibleAdapter::new(
+            secret_store,
+            openai_compatible_base_url,
+            model,
+            cfg,
+        )?)),
         "bedrock" => {
             let region = aws_region
                 .or_else(|| std::env::var("AWS_REGION").ok())
@@ -161,9 +189,30 @@ pub fn build_ai_provider_with_options(
         }
         "mock" | "" => Ok(Box::new(MockAiAdapter::deterministic_offline())),
         other => Err(PortError::not_supported(format!(
-            "unsupported AI provider '{other}'; expected mock | openai | gemini | ollama | bedrock"
+            "unsupported AI provider '{other}'; expected mock | openai | gemini | ollama | bedrock | openai_compatible"
         ))),
     }
+}
+
+/// Bounded connectivity probe delegated through the composition root so inbound apps never
+/// depend directly on `p2a-adapters` (`AGENTS.md` §16.0).
+pub async fn probe_ai_provider_connection(
+    provider: &str,
+    model: Option<String>,
+    ollama_endpoint: Option<String>,
+    openai_compatible_base_url: Option<String>,
+    aws_region: Option<String>,
+    secret_store: Arc<dyn SecretStore>,
+) -> Result<AiProbeResult, PortError> {
+    probe_ai_provider(
+        provider,
+        model,
+        ollama_endpoint,
+        openai_compatible_base_url,
+        aws_region,
+        secret_store,
+    )
+    .await
 }
 
 /// Composition factory for `CloudDiscoveryPort` so inbound apps never depend on `p2a-adapters`.
