@@ -28,12 +28,16 @@ import type {
   HealthResponse,
   LayoutPatchRequestPayload,
   LayoutResult,
+  ModelProtocol,
   PricingReport,
   SampleId,
+  SaveSessionModelInput,
+  SessionModelProfile,
   SimulationRun,
   SourceComparisonBundle,
   SseEnvelope,
   TerraformBundle,
+  TestSessionModelInput,
   ThemePreset,
   TopologyPatchRequestPayload,
   ValidationReport,
@@ -394,6 +398,7 @@ export class LocalCanvasApiClient {
       requestId?: string;
       selection?: AiSelectionPayload;
       image?: AiImageAttachment | null;
+      model_profile_id?: string;
     }
   ): Promise<AiProposalDto> {
     const res = await fetch(
@@ -405,6 +410,9 @@ export class LocalCanvasApiClient {
           prompt,
           provider,
           model: model && model.trim() ? model.trim() : undefined,
+          ...(opts?.model_profile_id && opts.model_profile_id.trim()
+            ? { model_profile_id: opts.model_profile_id.trim() }
+            : {}),
           ...(opts?.requestId && opts.requestId.trim()
             ? { request_id: opts.requestId.trim() }
             : {}),
@@ -428,6 +436,7 @@ export class LocalCanvasApiClient {
     options?: {
       provider?: string;
       model?: string;
+      model_profile_id?: string;
       documentId?: string;
       documentTitle?: string;
       requestId?: string;
@@ -441,6 +450,9 @@ export class LocalCanvasApiClient {
         prompt,
         provider: options?.provider ?? "mock",
         model: options?.model && options.model.trim() ? options.model.trim() : undefined,
+        ...(options?.model_profile_id && options.model_profile_id.trim()
+          ? { model_profile_id: options.model_profile_id.trim() }
+          : {}),
         document_id: options?.documentId,
         document_title: options?.documentTitle,
         ...(options?.requestId && options.requestId.trim()
@@ -595,6 +607,57 @@ export class LocalCanvasApiClient {
       body: JSON.stringify({
         provider,
         ...(model && model.trim() ? { model: model.trim() } : {})
+      })
+    });
+    return this.parseOrThrow<ByokTestResult>(res);
+  }
+
+  async listSessionModels(): Promise<SessionModelProfile[]> {
+    const res = await fetch(`${this.baseUrl}/api/v1/session/models`, {
+      headers: this.headers()
+    });
+    const body = await this.parseOrThrow<{ models: SessionModelProfile[] }>(res);
+    return body.models ?? [];
+  }
+
+  async saveSessionModel(
+    input: SaveSessionModelInput
+  ): Promise<{ model: SessionModelProfile; models: SessionModelProfile[] }> {
+    const res = await fetch(`${this.baseUrl}/api/v1/session/models`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({
+        ...(input.id ? { id: input.id } : {}),
+        provider_preset: input.provider_preset,
+        protocol: input.protocol as ModelProtocol,
+        model_id: input.model_id,
+        ...(input.api_key !== undefined ? { api_key: input.api_key } : {}),
+        ...(input.base_url !== undefined ? { base_url: input.base_url } : {})
+      })
+    });
+    return this.parseOrThrow<{ model: SessionModelProfile; models: SessionModelProfile[] }>(res);
+  }
+
+  async deleteSessionModel(
+    id: string
+  ): Promise<{ deleted_id: string; models: SessionModelProfile[] }> {
+    const res = await fetch(`${this.baseUrl}/api/v1/session/models/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: this.headers()
+    });
+    return this.parseOrThrow<{ deleted_id: string; models: SessionModelProfile[] }>(res);
+  }
+
+  async testSessionModel(input: TestSessionModelInput): Promise<ByokTestResult> {
+    const res = await fetch(`${this.baseUrl}/api/v1/session/models/test`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({
+        ...(input.profile_id ? { profile_id: input.profile_id } : {}),
+        protocol: input.protocol,
+        ...(input.model_id && input.model_id.trim() ? { model_id: input.model_id.trim() } : {}),
+        ...(input.api_key !== undefined ? { api_key: input.api_key } : {}),
+        ...(input.base_url !== undefined ? { base_url: input.base_url } : {})
       })
     });
     return this.parseOrThrow<ByokTestResult>(res);

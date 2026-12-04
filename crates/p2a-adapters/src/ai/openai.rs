@@ -78,7 +78,8 @@ pub fn build_openai_request_body(request: &AiCompletionRequest, default_model: &
             parts.push(serde_json::json!({
                 "type": "image_url",
                 "image_url": {
-                    "url": format!("data:{};base64,{}", img.mime_type, img.base64_data)
+                    "url": format!("data:{};base64,{}", img.mime_type, img.base64_data),
+                    "detail": "high"
                 }
             }));
         }

@@ -8,7 +8,7 @@
  * - Preserves exact Rust `outer_rect` / `body_rect` / `EdgeRoute.points`.
  */
 
-import type { Edge as RfEdge, Node as RfNode } from "@xyflow/react";
+import { MarkerType, type Edge as RfEdge, type Node as RfNode } from "@xyflow/react";
 
 import type {
   ArchitectureDocument,
@@ -106,6 +106,23 @@ function computeContainerDepth(
   return 1 + computeContainerDepth(c.parent, byId, seen);
 }
 
+const GROUP_ASSETS: ReadonlyArray<[string, string]> = [
+  ["aws_cloud", "aws-cloud-logo_dark"],
+  ["vpc", "virtual-private-cloud-vpc"],
+  ["private_subnet", "private-subnet"],
+  ["public_subnet", "public-subnet"],
+  ["region", "region"],
+  ["auto_scaling", "auto-scaling-group"],
+  ["account", "aws-account"]
+];
+
+function resolveContainerGroupAsset(kind: string): string | null {
+  const k = kind.toLowerCase();
+  if (k === "cloud") return "icons/groups/aws-cloud-logo_dark.svg";
+  const hit = GROUP_ASSETS.find(([key]) => k.includes(key));
+  return hit ? `icons/groups/${hit[1]}.svg` : null;
+}
+
 /**
  * Deterministically maps a Rust `LayoutResult` + canonical `ArchitectureDocument` page
  * to React Flow nodes & edges without altering any Rust coordinates or edge waypoints.
@@ -147,18 +164,6 @@ export function layoutResultToReactFlow(
   );
   const bottlenecks = options?.bottleneckNodeIds ?? new Set<string>();
   const diff = options?.previewDiff;
-
-function resolveContainerGroupAsset(kind: string): string | null {
-  const k = kind.toLowerCase();
-  if (k.includes("aws_cloud") || k === "cloud") return "icons/groups/aws-cloud-logo_dark.svg";
-  if (k.includes("vpc")) return "icons/groups/virtual-private-cloud-vpc.svg";
-  if (k.includes("private_subnet")) return "icons/groups/private-subnet.svg";
-  if (k.includes("public_subnet")) return "icons/groups/public-subnet.svg";
-  if (k.includes("region")) return "icons/groups/region.svg";
-  if (k.includes("auto_scaling")) return "icons/groups/auto-scaling-group.svg";
-  if (k.includes("account")) return "icons/groups/aws-account.svg";
-  return null;
-}
 
   // 1. Containers sorted deterministically by (depth ASC, id ASC) so children always render above parents.
   const containerEntries = Object.entries(layout.containers ?? {})
@@ -211,17 +216,22 @@ function resolveContainerGroupAsset(kind: string): string | null {
   }
 
   // 2. Service nodes sorted deterministically by id ASC, always placed above containers.
+  const bySlug = options?.iconAssetBySlug;
   const nodeEntries = Object.entries(layout.nodes ?? {}).sort(([a], [b]) => a.localeCompare(b));
   for (const [id, geom] of nodeEntries) {
     const meta = nodeMap.get(id);
     const slug = meta?.catalog_ref?.slug ?? meta?.icon_ref?.slug ?? meta?.kind ?? "service";
+    const entryId = meta?.catalog_ref?.entry_id?.toLowerCase();
+    const entryTail =
+      entryId && entryId.includes(":") ? entryId.slice(entryId.lastIndexOf(":") + 1) : undefined;
+    const labelKey = meta?.label?.trim().toLowerCase();
     const iconAsset =
+      (entryId ? bySlug?.[entryId] : undefined) ??
+      bySlug?.[slug.toLowerCase()] ??
+      (entryTail ? bySlug?.[entryTail] : undefined) ??
+      (labelKey ? bySlug?.[labelKey] : undefined) ??
       meta?.catalog_ref?.asset ??
       meta?.icon_ref?.asset ??
-      options?.iconAssetBySlug?.[slug.toLowerCase()] ??
-      (meta?.catalog_ref?.entry_id
-        ? options?.iconAssetBySlug?.[meta.catalog_ref.entry_id.toLowerCase()]
-        : null) ??
       null;
     const data: AwsServiceNodeData = {
       kind: meta?.kind ?? "aws_service",
@@ -271,13 +281,16 @@ function resolveContainerGroupAsset(kind: string): string | null {
       diff?.updatedEdges,
       diff?.deletedEdges
     );
+    const direction = (meta.direction ?? "one_way").toLowerCase();
+    const showEndArrow = direction !== "none";
+    const isBidirectional = direction === "bidirectional";
     const data: OrthogonalRustEdgeData = {
       points: route.points,
       label: meta.label ?? null,
       labelRect: route.label_rect ?? null,
       relation: meta.relation ?? null,
       style: meta.style ?? null,
-      direction: meta.direction ?? "forward",
+      direction,
       previewStatus
     };
     rfEdges.push({
@@ -286,7 +299,9 @@ function resolveContainerGroupAsset(kind: string): string | null {
       target: meta.to,
       type: "orthogonalRust",
       animated: previewStatus === "added",
-      zIndex: 150,
+      zIndex: 50,
+      ...(showEndArrow ? { markerEnd: { type: MarkerType.ArrowClosed } } : {}),
+      ...(isBidirectional ? { markerStart: { type: MarkerType.ArrowClosed } } : {}),
       data
     });
   }
@@ -303,13 +318,90 @@ export interface PinElementTarget {
   h?: number;
 }
 
-/** Builds a single pure `LayoutPatch` pinning one or multiple dragged/resized nodes/containers (never mutates topology). */
-export function buildBatchPinLayoutPatch(
+/** Anchors all unpinned containers/nodes at current Rust positions so sibling push never shoves them. */
+export function collectUnpinnedLayoutAnchors(
+  layout: LayoutResult | null,
+  excludeIds: ReadonlySet<string>
+): PinElementTarget[] {
+  if (!layout) return [];
+  const anchors: PinElementTarget[] = [];
+  for (const [id, cg] of Object.entries(layout.containers ?? {})) {
+    if (!excludeIds.has(id) && !cg.pinned) {
+      const r = cg.outer_rect;
+      anchors.push({ type: "container", id, x: r.x, y: r.y, w: r.w, h: r.h });
+    }
+  }
+  for (const [id, ng] of Object.entries(layout.nodes ?? {})) {
+    if (!excludeIds.has(id) && !ng.pinned) {
+      anchors.push({ type: "node", id, x: ng.body_rect.x, y: ng.body_rect.y });
+    }
+  }
+  return anchors;
+}
+
+/** Expands a drag/resize pin batch to translate pinned container descendants and anchor unpinned siblings. */
+export function expandPinBatchWithAnchors(
+  items: PinElementTarget[],
+  containers: TopologyContainer[],
+  nodes: TopologyNode[],
+  layout: LayoutResult | null
+): PinElementTarget[] {
+  const out = [...items];
+  const excludeIds = new Set(items.map((i) => i.id));
+  if (!layout) return out;
+
+  for (const item of items) {
+    if (item.type !== "container" || item.w !== undefined) continue;
+    const oldRect = layout.containers?.[item.id]?.outer_rect;
+    if (!oldRect) continue;
+    const dx = item.x - oldRect.x;
+    const dy = item.y - oldRect.y;
+    if (dx === 0 && dy === 0) continue;
+
+    const scope = new Set<string>([item.id]);
+    const queue = [item.id];
+    const descContainers: string[] = [];
+    while (queue.length > 0) {
+      const parentId = queue.shift()!;
+      for (const c of containers) {
+        if (c.parent === parentId && !scope.has(c.id)) {
+          scope.add(c.id);
+          descContainers.push(c.id);
+          queue.push(c.id);
+        }
+      }
+    }
+    for (const cid of descContainers) {
+      if (!excludeIds.has(cid)) {
+        excludeIds.add(cid);
+        const cg = layout.containers?.[cid];
+        if (cg?.pinned) {
+          const r = cg.outer_rect;
+          out.push({ type: "container", id: cid, x: r.x + dx, y: r.y + dy, w: r.w, h: r.h });
+        }
+      }
+    }
+    for (const n of nodes) {
+      if (n.parent && scope.has(n.parent) && !excludeIds.has(n.id)) {
+        excludeIds.add(n.id);
+        const ng = layout.nodes?.[n.id];
+        if (ng?.pinned) {
+          out.push({ type: "node", id: n.id, x: ng.body_rect.x + dx, y: ng.body_rect.y + dy });
+        }
+      }
+    }
+  }
+
+  out.push(...collectUnpinnedLayoutAnchors(layout, excludeIds));
+  return out;
+}
+
+function makeLayoutPatch(
   pageId: string,
   expectedRevision: number,
   baseFullFingerprint: string,
-  items: PinElementTarget[],
-  requestId: string
+  requestId: string,
+  operations: LayoutPatchRequestPayload["patch"]["operations"]
 ): LayoutPatchRequestPayload {
   return {
     expected_document_revision: expectedRevision,
@@ -319,16 +411,85 @@ export function buildBatchPinLayoutPatch(
       target_page_id: pageId,
       base_full_fingerprint: baseFullFingerprint,
       source: { actor: "canvas", request_id: requestId },
-      operations: items.map((item) => ({
-        op: item.type === "node" ? "pin_node" : "pin_container",
-        id: item.id,
-        position: { x: Math.round(item.x), y: Math.round(item.y) },
-        ...(item.w !== undefined && item.h !== undefined
-          ? { size: { w: Math.round(item.w), h: Math.round(item.h) } }
-          : {})
-      }))
+      operations
     }
   };
+}
+
+function makeTopologyPatch(
+  pageId: string,
+  expectedRevision: number,
+  baseTopologyFingerprint: string,
+  summary: string,
+  requestId: string,
+  operations: TopologyPatchRequestPayload["patch"]["operations"]
+): TopologyPatchRequestPayload {
+  return {
+    expected_document_revision: expectedRevision,
+    patch: {
+      patch_kind: "topology",
+      patch_version: 1,
+      target_page_id: pageId,
+      base_topology_fingerprint: baseTopologyFingerprint,
+      summary,
+      source: { actor: "canvas", request_id: requestId },
+      operations
+    }
+  };
+}
+
+function nextIndexedId(prefix: string, existing: ReadonlySet<string>): string {
+  let idx = 1;
+  let id = `${prefix}_1`;
+  while (existing.has(id)) {
+    idx += 1;
+    id = `${prefix}_${idx}`;
+  }
+  return id;
+}
+
+function makeCatalogServiceNode(
+  id: string,
+  entry: CatalogIconEntry,
+  parentContainerId?: string | null
+) {
+  return {
+    id,
+    kind: "service",
+    label: entry.name,
+    ...(parentContainerId ? { parent: parentContainerId } : {}),
+    catalog_ref: {
+      catalog_id: "aws-icons",
+      entry_id: entry.id,
+      kind: entry.kind || "service",
+      slug: entry.slug,
+      ...(entry.asset ? { asset: entry.asset } : {})
+    }
+  };
+}
+
+/** Builds a single pure `LayoutPatch` pinning one or multiple dragged/resized nodes/containers (never mutates topology). */
+export function buildBatchPinLayoutPatch(
+  pageId: string,
+  expectedRevision: number,
+  baseFullFingerprint: string,
+  items: PinElementTarget[],
+  requestId: string
+): LayoutPatchRequestPayload {
+  return makeLayoutPatch(
+    pageId,
+    expectedRevision,
+    baseFullFingerprint,
+    requestId,
+    items.map((item) => ({
+      op: item.type === "node" ? "pin_node" : "pin_container",
+      id: item.id,
+      position: { x: Math.round(item.x), y: Math.round(item.y) },
+      ...(item.w !== undefined && item.h !== undefined
+        ? { size: { w: Math.round(item.w), h: Math.round(item.h) } }
+        : {})
+    }))
+  );
 }
 
 /** Builds a pure `LayoutPatch` to pin a dragged node (never mutates topology). */
@@ -341,23 +502,13 @@ export function buildPinNodeLayoutPatch(
   y: number,
   requestId: string
 ): LayoutPatchRequestPayload {
-  return {
-    expected_document_revision: expectedRevision,
-    patch: {
-      patch_kind: "layout",
-      patch_version: 1,
-      target_page_id: pageId,
-      base_full_fingerprint: baseFullFingerprint,
-      source: { actor: "canvas", request_id: requestId },
-      operations: [
-        {
-          op: "pin_node",
-          id: nodeId,
-          position: { x: Math.round(x), y: Math.round(y) }
-        }
-      ]
-    }
-  };
+  return buildBatchPinLayoutPatch(
+    pageId,
+    expectedRevision,
+    baseFullFingerprint,
+    [{ type: "node", id: nodeId, x, y }],
+    requestId
+  );
 }
 
 /** Builds a pure `LayoutPatch` to pin a dragged container. */
@@ -370,23 +521,13 @@ export function buildPinContainerLayoutPatch(
   y: number,
   requestId: string
 ): LayoutPatchRequestPayload {
-  return {
-    expected_document_revision: expectedRevision,
-    patch: {
-      patch_kind: "layout",
-      patch_version: 1,
-      target_page_id: pageId,
-      base_full_fingerprint: baseFullFingerprint,
-      source: { actor: "canvas", request_id: requestId },
-      operations: [
-        {
-          op: "pin_container",
-          id: containerId,
-          position: { x: Math.round(x), y: Math.round(y) }
-        }
-      ]
-    }
-  };
+  return buildBatchPinLayoutPatch(
+    pageId,
+    expectedRevision,
+    baseFullFingerprint,
+    [{ type: "container", id: containerId, x, y }],
+    requestId
+  );
 }
 
 /** Builds a pure `LayoutPatch` to remove a manual pin so Rust auto-layout manages it again. */
@@ -398,42 +539,31 @@ export function buildUnpinLayoutPatch(
   id: string,
   requestId: string
 ): LayoutPatchRequestPayload {
-  return {
-    expected_document_revision: expectedRevision,
-    patch: {
-      patch_kind: "layout",
-      patch_version: 1,
-      target_page_id: pageId,
-      base_full_fingerprint: baseFullFingerprint,
-      source: { actor: "canvas", request_id: requestId },
-      operations: [
-        {
-          op: elementType === "node" ? "unpin_node" : "unpin_container",
-          id
-        }
-      ]
-    }
-  };
+  return makeLayoutPatch(pageId, expectedRevision, baseFullFingerprint, requestId, [
+    { op: elementType === "node" ? "unpin_node" : "unpin_container", id }
+  ]);
 }
+
+const GROUP_SLUG_KINDS: ReadonlyArray<[string[], string]> = [
+  [["aws-cloud", "aws_cloud"], "aws_cloud"],
+  [["aws-account", "aws_account"], "aws_account"],
+  [["aws-region"], "region"],
+  [["vpc"], "vpc"],
+  [["availability-zone", "availability_zone"], "availability_zone"],
+  [["public-subnet", "public_subnet"], "public_subnet"],
+  [["private-subnet", "private_subnet"], "private_subnet"],
+  [["security-group", "security_group"], "security_group"],
+  [["auto-scaling", "auto_scaling_group"], "auto_scaling_group"],
+  [["corporate-data-center", "on-premises", "on_premises"], "on_premises"]
+];
 
 /** Maps an AWS Catalog group entry slug/name to a canonical `p2a-schema` `ContainerKind`. */
 export function mapGroupSlugToContainerKind(slug: string): string {
   const s = slug.toLowerCase();
-  if (s.includes("aws-cloud") || s === "aws_cloud") return "aws_cloud";
-  if (s.includes("aws-account") || s === "aws_account") return "aws_account";
-  if (s === "region" || s.includes("aws-region")) return "region";
-  if (s.includes("vpc") || s === "virtual-private-cloud-vpc") return "vpc";
-  if (s.includes("availability-zone") || s === "availability_zone" || s === "az") {
-    return "availability_zone";
-  }
-  if (s.includes("public-subnet") || s === "public_subnet") return "public_subnet";
-  if (s.includes("private-subnet") || s === "private_subnet") return "private_subnet";
-  if (s.includes("security-group") || s === "security_group") return "security_group";
-  if (s.includes("auto-scaling") || s === "auto_scaling_group") return "auto_scaling_group";
-  if (s.includes("corporate-data-center") || s.includes("on-premises") || s === "on_premises") {
-    return "on_premises";
-  }
-  return "component_group";
+  if (s === "region") return "region";
+  if (s === "az") return "availability_zone";
+  const hit = GROUP_SLUG_KINDS.find(([keys]) => keys.some((k) => s.includes(k)));
+  return hit ? hit[1] : "component_group";
 }
 
 /**
@@ -445,22 +575,7 @@ export function resolveValidParentForContainer(
   containers: TopologyContainer[],
   selectedContainerId?: string | null
 ): { parentId: string | null; error?: string } {
-  const allowedByKind: Record<string, string[] | null> = {
-    aws_cloud: ["root"],
-    aws_account: ["root", "aws_cloud"],
-    region: ["root", "aws_cloud", "aws_account"],
-    vpc: ["root", "aws_cloud", "aws_account", "region"],
-    availability_zone: ["region", "vpc"],
-    public_subnet: ["vpc", "availability_zone"],
-    private_subnet: ["vpc", "availability_zone"],
-    security_group: ["vpc", "availability_zone", "public_subnet", "private_subnet"],
-    auto_scaling_group: ["vpc", "availability_zone", "public_subnet", "private_subnet"],
-    on_premises: ["root"],
-    external_zone: ["root"],
-    component_group: null
-  };
-
-  const allowed = allowedByKind[kind] ?? null;
+  const allowed = CONTAINER_ALLOWED_PARENTS[kind] ?? null;
   const selectedContainer = selectedContainerId
     ? containers.find((c) => c.id === selectedContainerId) ?? null
     : null;
@@ -497,38 +612,28 @@ export function buildAddContainerTopologyPatch(
   requestId = `web-add-c-${Date.now()}`
 ): { payload: TopologyPatchRequestPayload; containerId: string; containerKind: string } {
   const containerKind = mapGroupSlugToContainerKind(entry.slug);
-  let candidate = `${containerKind}_1`;
-  let idx = 1;
-  while (existingContainerIds.has(candidate)) {
-    idx += 1;
-    candidate = `${containerKind}_${idx}`;
-  }
-
+  const candidate = nextIndexedId(containerKind, existingContainerIds);
   return {
     containerId: candidate,
     containerKind,
-    payload: {
-      expected_document_revision: expectedRevision,
-      patch: {
-        patch_kind: "topology",
-        patch_version: 1,
-        target_page_id: pageId,
-        base_topology_fingerprint: baseTopologyFingerprint,
-        summary: `Add ${entry.name} container (${candidate})`,
-        source: { actor: "canvas", request_id: requestId },
-        operations: [
-          {
-            op: "add_container",
-            container: {
-              id: candidate,
-              kind: containerKind,
-              label: entry.name,
-              ...(parentContainerId ? { parent: parentContainerId } : {})
-            }
+    payload: makeTopologyPatch(
+      pageId,
+      expectedRevision,
+      baseTopologyFingerprint,
+      `Add ${entry.name} container (${candidate})`,
+      requestId,
+      [
+        {
+          op: "add_container",
+          container: {
+            id: candidate,
+            kind: containerKind,
+            label: entry.name,
+            ...(parentContainerId ? { parent: parentContainerId } : {})
           }
-        ]
-      }
-    }
+        }
+      ]
+    )
   };
 }
 
@@ -543,42 +648,15 @@ export function buildAddCatalogNodeTopologyPatch(
   requestId = `web-add-${Date.now()}`
 ): TopologyPatchRequestPayload {
   const baseSlug = entry.slug.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "aws_node";
-  let candidate = `${baseSlug}_1`;
-  let idx = 1;
-  while (existingNodeIds.has(candidate)) {
-    idx += 1;
-    candidate = `${baseSlug}_${idx}`;
-  }
-
-  return {
-    expected_document_revision: expectedRevision,
-    patch: {
-      patch_kind: "topology",
-      patch_version: 1,
-      target_page_id: pageId,
-      base_topology_fingerprint: baseTopologyFingerprint,
-      summary: `Add ${entry.name} (${candidate})`,
-      source: { actor: "canvas", request_id: requestId },
-      operations: [
-        {
-          op: "add_node",
-          node: {
-            id: candidate,
-            kind: "service",
-            label: entry.name,
-            ...(parentContainerId ? { parent: parentContainerId } : {}),
-            catalog_ref: {
-              catalog_id: "aws-icons",
-              entry_id: entry.id,
-              kind: entry.kind || "service",
-              slug: entry.slug,
-              ...(entry.asset ? { asset: entry.asset } : {})
-            }
-          }
-        }
-      ]
-    }
-  };
+  const candidate = nextIndexedId(baseSlug, existingNodeIds);
+  return makeTopologyPatch(
+    pageId,
+    expectedRevision,
+    baseTopologyFingerprint,
+    `Add ${entry.name} (${candidate})`,
+    requestId,
+    [{ op: "add_node", node: makeCatalogServiceNode(candidate, entry, parentContainerId) }]
+  );
 }
 
 /** Builds a semantic `TopologyPatch` updating node label, subtitle, and/or parent container. */
@@ -595,32 +673,19 @@ export function buildUpdateNodeTopologyPatch(
   if (changes.label !== undefined) metaChanges.label = changes.label;
   if (changes.subtitle !== undefined) metaChanges.subtitle = changes.subtitle;
   if (Object.keys(metaChanges).length > 0) {
-    operations.push({
-      op: "update_node",
-      id: nodeId,
-      changes: metaChanges
-    });
+    operations.push({ op: "update_node", id: nodeId, changes: metaChanges });
   }
   if (changes.parent !== undefined) {
-    operations.push({
-      op: "move_node_parent",
-      id: nodeId,
-      parent: changes.parent
-    });
+    operations.push({ op: "move_node_parent", id: nodeId, parent: changes.parent });
   }
-
-  return {
-    expected_document_revision: expectedRevision,
-    patch: {
-      patch_kind: "topology",
-      patch_version: 1,
-      target_page_id: pageId,
-      base_topology_fingerprint: baseTopologyFingerprint,
-      summary: `Update node ${nodeId}`,
-      source: { actor: "canvas", request_id: requestId },
-      operations
-    }
-  };
+  return makeTopologyPatch(
+    pageId,
+    expectedRevision,
+    baseTopologyFingerprint,
+    `Update node ${nodeId}`,
+    requestId,
+    operations
+  );
 }
 
 /** Builds a semantic `TopologyPatch` updating container label, subtitle, or parent container. */
@@ -632,24 +697,14 @@ export function buildUpdateContainerTopologyPatch(
   changes: { label?: string; subtitle?: string | null; parent?: string | null },
   requestId = `web-upd-c-${Date.now()}`
 ): TopologyPatchRequestPayload {
-  return {
-    expected_document_revision: expectedRevision,
-    patch: {
-      patch_kind: "topology",
-      patch_version: 1,
-      target_page_id: pageId,
-      base_topology_fingerprint: baseTopologyFingerprint,
-      summary: `Update container ${containerId}`,
-      source: { actor: "canvas", request_id: requestId },
-      operations: [
-        {
-          op: "update_container",
-          id: containerId,
-          changes
-        }
-      ]
-    }
-  };
+  return makeTopologyPatch(
+    pageId,
+    expectedRevision,
+    baseTopologyFingerprint,
+    `Update container ${containerId}`,
+    requestId,
+    [{ op: "update_container", id: containerId, changes }]
+  );
 }
 
 export interface DeleteElementTarget {
@@ -726,21 +781,16 @@ export function buildBatchDeleteElementsTopologyPatch(
     }
   }
 
-  return {
-    expected_document_revision: expectedRevision,
-    patch: {
-      patch_kind: "topology",
-      patch_version: 1,
-      target_page_id: pageId,
-      base_topology_fingerprint: baseTopologyFingerprint,
-      summary:
-        operations.length === 1
-          ? `Delete ${items[0].type} ${items[0].id}`
-          : `Delete ${operations.length} elements`,
-      source: { actor: "canvas", request_id: requestId },
-      operations
-    }
-  };
+  return makeTopologyPatch(
+    pageId,
+    expectedRevision,
+    baseTopologyFingerprint,
+    operations.length === 1
+      ? `Delete ${items[0].type} ${items[0].id}`
+      : `Delete ${operations.length} elements`,
+    requestId,
+    operations
+  );
 }
 
 /** Builds a semantic `TopologyPatch` deleting a node or container (with cascade option). */
@@ -753,22 +803,18 @@ export function buildDeleteElementTopologyPatch(
   cascade = true,
   requestId = `web-del-${Date.now()}`
 ): TopologyPatchRequestPayload {
-  return {
-    expected_document_revision: expectedRevision,
-    patch: {
-      patch_kind: "topology",
-      patch_version: 1,
-      target_page_id: pageId,
-      base_topology_fingerprint: baseTopologyFingerprint,
-      summary: `Delete ${elementType} ${id}`,
-      source: { actor: "canvas", request_id: requestId },
-      operations: [
-        elementType === "node"
-          ? { op: "delete_node", id, cascade }
-          : { op: "delete_container", id, cascade }
-      ]
-    }
-  };
+  return makeTopologyPatch(
+    pageId,
+    expectedRevision,
+    baseTopologyFingerprint,
+    `Delete ${elementType} ${id}`,
+    requestId,
+    [
+      elementType === "node"
+        ? { op: "delete_node", id, cascade }
+        : { op: "delete_container", id, cascade }
+    ]
+  );
 }
 
 export type QuickConnectDirection = "top" | "right" | "bottom" | "left";
@@ -819,43 +865,15 @@ export function computeSmartEdgeRoute(
   src: SmartRouteNodeBox,
   tgt: SmartRouteNodeBox
 ): SmartEdgeRouteResult {
-  const srcCX = src.x + src.w / 2;
-  const srcCY = src.y + src.h / 2;
-  const tgtCX = tgt.x + tgt.w / 2;
-  const tgtCY = tgt.y + tgt.h / 2;
-
-  const dx = tgtCX - srcCX;
-  const dy = tgtCY - srcCY;
-  const absDx = Math.abs(dx);
-  const absDy = Math.abs(dy);
-
-  let srcSide: EdgeSide;
-  let tgtSide: EdgeSide;
-
-  if (absDx > absDy * 1.5) {
-    srcSide = dx >= 0 ? "right" : "left";
-    tgtSide = dx >= 0 ? "left" : "right";
-  } else if (absDy > absDx * 1.5) {
-    srcSide = dy >= 0 ? "bottom" : "top";
-    tgtSide = dy >= 0 ? "top" : "bottom";
-  } else if (absDx >= absDy) {
-    srcSide = dx >= 0 ? "right" : "left";
-    tgtSide = dx >= 0 ? "left" : "right";
-  } else {
-    srcSide = dy >= 0 ? "bottom" : "top";
-    tgtSide = dy >= 0 ? "top" : "bottom";
-  }
-
+  const dx = tgt.x + tgt.w / 2 - (src.x + src.w / 2);
+  const dy = tgt.y + tgt.h / 2 - (src.y + src.h / 2);
+  const [srcSide, tgtSide]: [EdgeSide, EdgeSide] =
+    Math.abs(dx) >= Math.abs(dy)
+      ? dx >= 0 ? ["right", "left"] : ["left", "right"]
+      : dy >= 0 ? ["bottom", "top"] : ["top", "bottom"];
   const sp = boundaryPoint(src, srcSide);
   const tp = boundaryPoint(tgt, tgtSide);
-  return {
-    srcSide,
-    tgtSide,
-    srcX: sp.x,
-    srcY: sp.y,
-    tgtX: tp.x,
-    tgtY: tp.y
-  };
+  return { srcSide, tgtSide, srcX: sp.x, srcY: sp.y, tgtX: tp.x, tgtY: tp.y };
 }
 
 /** Computes target top-left canvas position when branching a new service from `sourceRect` in `direction`. */
@@ -894,13 +912,7 @@ export function buildQuickConnectTopologyPatch(
 ): { payload: TopologyPatchRequestPayload; newNodeId: string; newEdgeId: string } {
   const baseSlug =
     entry.slug.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "aws_node";
-  let newNodeId = `${baseSlug}_1`;
-  let nIdx = 1;
-  while (existingNodeIds.has(newNodeId)) {
-    nIdx += 1;
-    newNodeId = `${baseSlug}_${nIdx}`;
-  }
-
+  const newNodeId = nextIndexedId(baseSlug, existingNodeIds);
   let eIdx = 1;
   let newEdgeId = `edge_${sourceNodeId}_${newNodeId}`;
   while (existingEdgeIds.has(newEdgeId)) {
@@ -911,44 +923,17 @@ export function buildQuickConnectTopologyPatch(
   return {
     newNodeId,
     newEdgeId,
-    payload: {
-      expected_document_revision: expectedRevision,
-      patch: {
-        patch_kind: "topology",
-        patch_version: 1,
-        target_page_id: pageId,
-        base_topology_fingerprint: baseTopologyFingerprint,
-        summary: `Connect ${sourceNodeId} -> ${entry.name} (${newNodeId})`,
-        source: { actor: "canvas", request_id: requestId },
-        operations: [
-          {
-            op: "add_node",
-            node: {
-              id: newNodeId,
-              kind: "service",
-              label: entry.name,
-              ...(parentContainerId ? { parent: parentContainerId } : {}),
-              catalog_ref: {
-                catalog_id: "aws-icons",
-                entry_id: entry.id,
-                kind: entry.kind || "service",
-                slug: entry.slug,
-                ...(entry.asset ? { asset: entry.asset } : {})
-              }
-            }
-          },
-          {
-            op: "add_edge",
-            edge: {
-              id: newEdgeId,
-              from: sourceNodeId,
-              to: newNodeId,
-              direction: "one_way"
-            }
-          }
-        ]
-      }
-    }
+    payload: makeTopologyPatch(
+      pageId,
+      expectedRevision,
+      baseTopologyFingerprint,
+      `Connect ${sourceNodeId} -> ${entry.name} (${newNodeId})`,
+      requestId,
+      [
+        { op: "add_node", node: makeCatalogServiceNode(newNodeId, entry, parentContainerId) },
+        { op: "add_edge", edge: { id: newEdgeId, from: sourceNodeId, to: newNodeId, direction: "one_way" } }
+      ]
+    )
   };
 }
 
@@ -971,28 +956,14 @@ export function buildConnectNodesTopologyPatch(
 
   return {
     newEdgeId,
-    payload: {
-      expected_document_revision: expectedRevision,
-      patch: {
-        patch_kind: "topology",
-        patch_version: 1,
-        target_page_id: pageId,
-        base_topology_fingerprint: baseTopologyFingerprint,
-        summary: `Connect ${sourceNodeId} -> ${targetNodeId}`,
-        source: { actor: "canvas", request_id: requestId },
-        operations: [
-          {
-            op: "add_edge",
-            edge: {
-              id: newEdgeId,
-              from: sourceNodeId,
-              to: targetNodeId,
-              direction: "one_way"
-            }
-          }
-        ]
-      }
-    }
+    payload: makeTopologyPatch(
+      pageId,
+      expectedRevision,
+      baseTopologyFingerprint,
+      `Connect ${sourceNodeId} -> ${targetNodeId}`,
+      requestId,
+      [{ op: "add_edge", edge: { id: newEdgeId, from: sourceNodeId, to: targetNodeId, direction: "one_way" } }]
+    )
   };
 }
 
@@ -1145,20 +1116,12 @@ export function buildAdoptContainedNodesTopologyPatch(
   adoptions: Array<{ nodeId: string; containerId: string | null }>,
   requestId = `web-adopt-${Date.now()}`
 ): TopologyPatchRequestPayload {
-  return {
-    expected_document_revision: expectedRevision,
-    patch: {
-      patch_kind: "topology",
-      patch_version: 1,
-      target_page_id: pageId,
-      base_topology_fingerprint: baseTopologyFingerprint,
-      summary: `Assign ${adoptions.length} node(s) into enclosing container(s) before auto-layout`,
-      source: { actor: "canvas", request_id: requestId },
-      operations: adoptions.map((a) => ({
-        op: "move_node_parent" as const,
-        id: a.nodeId,
-        parent: a.containerId
-      }))
-    }
-  };
+  return makeTopologyPatch(
+    pageId,
+    expectedRevision,
+    baseTopologyFingerprint,
+    `Assign ${adoptions.length} node(s) into enclosing container(s) before auto-layout`,
+    requestId,
+    adoptions.map((a) => ({ op: "move_node_parent" as const, id: a.nodeId, parent: a.containerId }))
+  );
 }

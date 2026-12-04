@@ -49,12 +49,14 @@ export interface ContainerGeometry {
   outer_rect: IntRect;
   header_rect: IntRect;
   content_rect: IntRect;
+  pinned?: boolean;
 }
 
 export interface NodeGeometry {
   body_rect: IntRect;
   label_rect: IntRect;
   label_lines: string[];
+  pinned?: boolean;
 }
 
 export interface EdgeRoute {
@@ -255,6 +257,41 @@ export interface CatalogSyncResponse {
 }
 
 export type ByokProvider = "openai" | "gemini" | "bedrock" | "openai_compatible";
+
+export type ModelProtocol =
+  | "mock"
+  | "ollama"
+  | "openai"
+  | "gemini"
+  | "bedrock"
+  | "openai_compatible"
+  | "anthropic_compatible";
+
+export interface SessionModelProfile {
+  id: string;
+  provider_preset: string;
+  protocol: ModelProtocol;
+  model_id: string;
+  base_url?: string | null;
+  has_api_key: boolean;
+}
+
+export interface SaveSessionModelInput {
+  id?: string;
+  provider_preset: string;
+  protocol: ModelProtocol;
+  model_id: string;
+  api_key?: string | null;
+  base_url?: string | null;
+}
+
+export interface TestSessionModelInput {
+  profile_id?: string;
+  protocol: ModelProtocol;
+  model_id?: string;
+  api_key?: string | null;
+  base_url?: string | null;
+}
 
 export interface ByokTestResult {
   api_version?: string;

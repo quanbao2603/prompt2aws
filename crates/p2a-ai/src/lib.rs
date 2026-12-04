@@ -15,13 +15,18 @@ pub mod parser;
 pub mod progress;
 pub mod prompt;
 
-pub use context::{select_catalog_hints, DEFAULT_MAX_CATALOG_HINTS};
+pub use context::{
+    select_catalog_hints, select_catalog_hints_for_request, DEFAULT_MAX_CATALOG_HINTS,
+};
 pub use diff::{summarize_topology_patch, TopologyDiffSummary};
 pub use error::{ai_error_codes, AiError};
 pub use healer::{
-    run_semantic_healing, run_semantic_healing_with_progress, AiEgressPolicy, HealRoundOutcome,
-    HealRoundTrace, SemanticHealConfig, SemanticHealOutcome, SemanticHealStatus,
-    MAX_ALLOWED_HEAL_ROUNDS,
+    canonicalize_patch_catalog_refs, find_disconnected_component_groups,
+    find_isolated_vision_nodes, find_suspicious_aws_edge_anomalies, run_semantic_healing,
+    run_semantic_healing_with_progress, AiEgressPolicy, DisconnectedComponentGroup,
+    HealRoundOutcome, HealRoundTrace, SemanticHealConfig, SemanticHealOutcome, SemanticHealStatus,
+    AI_VISION_DISCONNECTED_GROUP_CODE, AI_VISION_EDGE_AUDIT_CODE, AI_VISION_EDGE_SANITY_CODE,
+    AI_VISION_ISOLATED_NODE_CODE, MAX_ALLOWED_HEAL_ROUNDS,
 };
 pub use parser::{extract_and_parse_wire_patch, MAX_AI_RESPONSE_BYTES};
 pub use progress::{
@@ -29,5 +34,6 @@ pub use progress::{
 };
 pub use prompt::{
     build_completion_request, PromptBuildInput, FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE,
-    FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE, LARGE_TOPOLOGY_NODE_THRESHOLD, SYSTEM_PROMPT_VERSION,
+    FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE, FEW_SHOT_VISUAL_EDGE_AUDIT_EXAMPLE,
+    LARGE_TOPOLOGY_NODE_THRESHOLD, SYSTEM_PROMPT_VERSION,
 };

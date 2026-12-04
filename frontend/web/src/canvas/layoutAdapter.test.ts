@@ -1,3 +1,4 @@
+import { MarkerType } from "@xyflow/react";
 import { describe, expect, it } from "vitest";
 
 import type { ArchitectureDocument, CatalogIconEntry, LayoutResult } from "../api/types";
@@ -13,8 +14,10 @@ import {
   buildQuickConnectTopologyPatch,
   buildUnpinLayoutPatch,
   buildUpdateNodeTopologyPatch,
+  collectUnpinnedLayoutAnchors,
   computeDirectionalPosition,
   computeSmartEdgeRoute,
+  expandPinBatchWithAnchors,
   findVisuallyContainedNodes,
   layoutResultToReactFlow,
   planVisualHierarchySync,
@@ -448,5 +451,238 @@ describe("layoutAdapter pure Rust-to-ReactFlow invariants", () => {
 
     expect(edges[0].animated).toBe(true);
     expect(edges[0].data).toMatchObject({ previewStatus: "added" });
+  });
+
+  it("prefers live iconAssetBySlug over hallucinated catalog_ref.asset and resolves via entry_id tail or label", () => {
+    const doc: ArchitectureDocument = {
+      schema_version: 2,
+      document_revision: 1,
+      meta: { id: "doc_icons", title: "Icon Priority Test" },
+      pages: [
+        {
+          id: "page_main",
+          name: "Main",
+          topology: {
+            containers: [],
+            nodes: [
+              {
+                id: "n_amplify",
+                kind: "aws_service",
+                label: "AWS Amplify",
+                catalog_ref: {
+                  entry_id: "service:front-end-web-mobile:aws-amplify",
+                  slug: "aws-amplify",
+                  asset: "icons/services/wrong-category/hallucinated-amplify.svg"
+                }
+              },
+              {
+                id: "n_neptune",
+                kind: "aws_service",
+                label: "Amazon Neptune",
+                catalog_ref: {
+                  entry_id: "service:stale-category:amazon-neptune",
+                  slug: "neptune_stale",
+                  asset: "icons/services/wrong/neptune.svg"
+                }
+              },
+              {
+                id: "n_users",
+                kind: "actor",
+                label: "Users",
+                catalog_ref: {
+                  slug: "unknown_actor_slug",
+                  asset: "icons/hallucinated/users.svg"
+                }
+              },
+              {
+                id: "n_fallback",
+                kind: "aws_service",
+                label: "Custom Internal Service",
+                catalog_ref: {
+                  slug: "custom_unlisted",
+                  asset: "icons/custom/fallback.svg"
+                }
+              }
+            ],
+            edges: []
+          }
+        }
+      ]
+    };
+
+    const layout: LayoutResult = {
+      page_id: "page_main",
+      bounds: { x: 0, y: 0, w: 600, h: 200 },
+      topology_fingerprint: "sha256:t",
+      full_fingerprint: "sha256:f",
+      containers: {},
+      nodes: {
+        n_amplify: {
+          body_rect: { x: 20, y: 20, w: 64, h: 64 },
+          label_rect: { x: 20, y: 88, w: 64, h: 16 },
+          label_lines: ["AWS Amplify"]
+        },
+        n_neptune: {
+          body_rect: { x: 140, y: 20, w: 64, h: 64 },
+          label_rect: { x: 140, y: 88, w: 64, h: 16 },
+          label_lines: ["Amazon Neptune"]
+        },
+        n_users: {
+          body_rect: { x: 260, y: 20, w: 64, h: 64 },
+          label_rect: { x: 260, y: 88, w: 64, h: 16 },
+          label_lines: ["Users"]
+        },
+        n_fallback: {
+          body_rect: { x: 380, y: 20, w: 64, h: 64 },
+          label_rect: { x: 380, y: 88, w: 64, h: 16 },
+          label_lines: ["Custom Internal Service"]
+        }
+      },
+      edges: {}
+    };
+
+    const { nodes } = layoutResultToReactFlow(doc, layout, {
+      iconAssetBySlug: {
+        "service:front-end-web-mobile:aws-amplify":
+          "icons/services/front-end-web-mobile/aws-amplify.svg",
+        "amazon-neptune": "icons/services/database/amazon-neptune.svg",
+        users: "icons/resources/general-icons/users.svg"
+      }
+    });
+
+    expect(nodes.find((n) => n.id === "n_amplify")?.data).toMatchObject({
+      iconAsset: "icons/services/front-end-web-mobile/aws-amplify.svg"
+    });
+    expect(nodes.find((n) => n.id === "n_neptune")?.data).toMatchObject({
+      iconAsset: "icons/services/database/amazon-neptune.svg"
+    });
+    expect(nodes.find((n) => n.id === "n_users")?.data).toMatchObject({
+      iconAsset: "icons/resources/general-icons/users.svg"
+    });
+    expect(nodes.find((n) => n.id === "n_fallback")?.data).toMatchObject({
+      iconAsset: "icons/custom/fallback.svg"
+    });
+  });
+
+  it("emits markerStart and markerEnd for bidirectional edges, markerEnd only for one_way, and neither for none", () => {
+    const doc: ArchitectureDocument = {
+      ...SAMPLE_DOC,
+      pages: [
+        {
+          ...SAMPLE_DOC.pages[0],
+          topology: {
+            ...SAMPLE_DOC.pages[0].topology,
+            edges: [
+              { id: "e_bi", from: "alb", to: "ecs", direction: "bidirectional", label: "Sync" },
+              { id: "e_one", from: "alb", to: "ecs", direction: "one_way" },
+              { id: "e_none", from: "alb", to: "ecs", direction: "none" }
+            ]
+          }
+        }
+      ]
+    };
+
+    const route = SAMPLE_LAYOUT.edges.e_1;
+    const layout: LayoutResult = {
+      ...SAMPLE_LAYOUT,
+      edges: { e_bi: route, e_one: route, e_none: route }
+    };
+
+    const { edges } = layoutResultToReactFlow(doc, layout);
+    const bi = edges.find((e) => e.id === "e_bi");
+    const one = edges.find((e) => e.id === "e_one");
+    const none = edges.find((e) => e.id === "e_none");
+
+    expect(bi?.markerStart).toEqual({ type: MarkerType.ArrowClosed });
+    expect(bi?.markerEnd).toEqual({ type: MarkerType.ArrowClosed });
+    expect(bi?.data).toMatchObject({ direction: "bidirectional" });
+
+    expect(one?.markerStart).toBeUndefined();
+    expect(one?.markerEnd).toEqual({ type: MarkerType.ArrowClosed });
+
+    expect(none?.markerStart).toBeUndefined();
+    expect(none?.markerEnd).toBeUndefined();
+  });
+
+  it("collectUnpinnedLayoutAnchors anchors unpinned containers (x,y,w,h) and nodes (x,y) while skipping pinned & excluded IDs", () => {
+    const layout: LayoutResult = {
+      ...SAMPLE_LAYOUT,
+      containers: {
+        aws_cloud: { ...SAMPLE_LAYOUT.containers.aws_cloud, pinned: false },
+        vpc_1: { ...SAMPLE_LAYOUT.containers.vpc_1, pinned: true },
+        subnet_pub: { ...SAMPLE_LAYOUT.containers.subnet_pub, pinned: false }
+      },
+      nodes: {
+        alb: { ...SAMPLE_LAYOUT.nodes.alb, pinned: true },
+        ecs: { ...SAMPLE_LAYOUT.nodes.ecs, pinned: false }
+      }
+    };
+
+    const anchors = collectUnpinnedLayoutAnchors(layout, new Set(["subnet_pub"]));
+    expect(anchors).toEqual([
+      { type: "container", id: "aws_cloud", x: 20, y: 20, w: 720, h: 480 },
+      { type: "node", id: "ecs", x: 420, y: 200 }
+    ]);
+    expect(collectUnpinnedLayoutAnchors(null, new Set())).toEqual([]);
+  });
+
+  it("expandPinBatchWithAnchors anchors unpinned aws_cloud on root node drag and translates pinned descendants on container drag", () => {
+    const containers = [
+      { id: "aws_cloud", kind: "aws_cloud", label: "AWS Cloud" },
+      { id: "vpc_1", kind: "vpc", label: "Main VPC", parent: "aws_cloud" },
+      { id: "subnet_pub", kind: "public_subnet", label: "Public Subnet", parent: "vpc_1" }
+    ];
+    const nodes = [
+      { id: "alb", kind: "service", label: "ALB", parent: "subnet_pub" },
+      { id: "ecs", kind: "service", label: "ECS", parent: "vpc_1" },
+      { id: "s3_root", kind: "service", label: "S3" }
+    ];
+    const layout: LayoutResult = {
+      ...SAMPLE_LAYOUT,
+      containers: {
+        aws_cloud: { ...SAMPLE_LAYOUT.containers.aws_cloud, pinned: false },
+        vpc_1: { ...SAMPLE_LAYOUT.containers.vpc_1, pinned: true },
+        subnet_pub: { ...SAMPLE_LAYOUT.containers.subnet_pub, pinned: false }
+      },
+      nodes: {
+        alb: { ...SAMPLE_LAYOUT.nodes.alb, pinned: true },
+        ecs: { ...SAMPLE_LAYOUT.nodes.ecs, pinned: false },
+        s3_root: {
+          body_rect: { x: 800, y: 100, w: 64, h: 64 },
+          label_rect: { x: 800, y: 168, w: 64, h: 16 },
+          label_lines: ["S3"],
+          pinned: false
+        }
+      }
+    };
+
+    // 1. Dragging root s3_root into unpinned aws_cloud anchors aws_cloud, subnet_pub, and ecs.
+    const rootDrag = expandPinBatchWithAnchors(
+      [{ type: "node", id: "s3_root", x: 200, y: 200 }],
+      containers,
+      nodes,
+      layout
+    );
+    expect(rootDrag).toEqual([
+      { type: "node", id: "s3_root", x: 200, y: 200 },
+      { type: "container", id: "aws_cloud", x: 20, y: 20, w: 720, h: 480 },
+      { type: "container", id: "subnet_pub", x: 100, y: 150, w: 260, h: 180 },
+      { type: "node", id: "ecs", x: 420, y: 200 }
+    ]);
+
+    // 2. Dragging aws_cloud by (+50, +30) excludes unpinned descendants (subnet_pub, ecs),
+    // translates already-pinned descendants (vpc_1, alb) by (+50, +30), and anchors unpinned root sibling s3_root.
+    const containerDrag = expandPinBatchWithAnchors(
+      [{ type: "container", id: "aws_cloud", x: 70, y: 50 }],
+      containers,
+      nodes,
+      layout
+    );
+    expect(containerDrag).toEqual([
+      { type: "container", id: "aws_cloud", x: 70, y: 50 },
+      { type: "container", id: "vpc_1", x: 110, y: 120, w: 600, h: 360 },
+      { type: "node", id: "alb", x: 190, y: 230 },
+      { type: "node", id: "s3_root", x: 800, y: 100 }
+    ]);
   });
 });

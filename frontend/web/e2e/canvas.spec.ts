@@ -273,6 +273,54 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     await expect(page.getByTestId("status-banner")).toContainText("Auto-layout applied");
     await expect(page.locator(".react-flow__node-awsService")).toHaveCount(nodesBeforeAutoLayout);
 
+    // 4e-2. Regression test: on an unpinned auto-laid-out diagram (same state as after AI Generate),
+    // adding a catalog icon and dragging it inside AWS Cloud must NEVER shove AWS Cloud away
+    // AND must keep topology fingerprint unchanged during the drag!
+    await page.waitForTimeout(100);
+    const awsCloudNode = page.locator(".react-flow__node[data-id='aws_cloud']");
+    await expect(awsCloudNode).toBeVisible();
+    const awsCloudBoxBefore = await awsCloudNode.boundingBox();
+    expect(awsCloudBoxBefore).not.toBeNull();
+
+    await page.getByTestId("dock-catalog").click();
+    await page.getByRole("button", { name: /^Services$/ }).click();
+    await page.getByPlaceholder("Search EC2, Lambda, RDS, S3...").fill("Lambda");
+    await page.getByRole("button", { name: /Add AWS Lambda to canvas/i }).first().click();
+    await expect(page.getByTestId("status-banner")).toContainText('Added AWS service "AWS Lambda"');
+    await page.getByTestId("dock-catalog").click();
+
+    const awsCloudBoxAfterAdd = await awsCloudNode.boundingBox();
+    expect(awsCloudBoxAfterAdd).not.toBeNull();
+    if (awsCloudBoxBefore && awsCloudBoxAfterAdd) {
+      expect(Math.abs(awsCloudBoxAfterAdd.x - awsCloudBoxBefore.x)).toBeLessThan(15);
+      expect(Math.abs(awsCloudBoxAfterAdd.y - awsCloudBoxBefore.y)).toBeLessThan(15);
+    }
+
+    const addedLambdaNode = page.locator(".react-flow__node-awsService.selected").first();
+    const addedLambdaId = await addedLambdaNode.getAttribute("data-id");
+    expect(addedLambdaId).toBeTruthy();
+    const topoFpBeforeLambdaDrag = await main.getAttribute("data-topology-fingerprint");
+    const lambdaBox = await addedLambdaNode.boundingBox();
+    expect(lambdaBox).not.toBeNull();
+    if (lambdaBox && awsCloudBoxBefore) {
+      const targetX = awsCloudBoxBefore.x + awsCloudBoxBefore.width * 0.25;
+      const targetY = awsCloudBoxBefore.y + awsCloudBoxBefore.height * 0.35;
+      await page.mouse.move(lambdaBox.x + lambdaBox.width / 2, lambdaBox.y + lambdaBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(targetX, targetY, { steps: 8 });
+      await page.mouse.up();
+    }
+    await expect(page.getByTestId("status-banner")).toContainText(`Saved position for "${addedLambdaId}"`);
+
+    const awsCloudBoxAfterDrag = await awsCloudNode.boundingBox();
+    expect(awsCloudBoxAfterDrag).not.toBeNull();
+    if (awsCloudBoxBefore && awsCloudBoxAfterDrag) {
+      expect(Math.abs(awsCloudBoxAfterDrag.x - awsCloudBoxBefore.x)).toBeLessThan(15);
+      expect(Math.abs(awsCloudBoxAfterDrag.y - awsCloudBoxBefore.y)).toBeLessThan(15);
+    }
+    const topoFpAfterLambdaDrag = await main.getAttribute("data-topology-fingerprint");
+    expect(topoFpAfterLambdaDrag).toBe(topoFpBeforeLambdaDrag);
+
     // 4c. Delete a node using keyboard Delete key on User Project -> verify deletion persists across page reload!
     await page.locator(`.react-flow__node[data-id='${secondNodeId}']`).click({ force: true });
     await page.keyboard.press("Delete");
@@ -282,8 +330,80 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     await expect(page.locator(`.react-flow__node[data-id='${secondNodeId}']`)).toHaveCount(0);
     await expect(page.locator(".react-flow__node-awsContainer")).toHaveCount(containerCountBefore + 1);
 
-    // 5. Open AI Architect via left dock -> Mock visual preview overlay on canvas -> toggle preview -> Approve & Commit.
+    // 4f. Verify standalone dock-models button is gone; open AI Architect in the LEFT floating drawer,
+    // manage AI Models directly inside it (add Anthropic Compatible model -> Back -> verify selected -> delete cleanly).
+    await expect(page.getByTestId("dock-models")).toHaveCount(0);
     await page.getByTestId("dock-ai").click();
+    const aiDrawer = page.getByTestId("ai-assistant-drawer");
+    await expect(aiDrawer).toBeVisible();
+    const aiDrawerBox = await aiDrawer.boundingBox();
+    const viewport = page.viewportSize();
+    expect(aiDrawerBox).not.toBeNull();
+    expect(viewport).not.toBeNull();
+    if (aiDrawerBox && viewport) {
+      expect(aiDrawerBox.x).toBeLessThan(viewport.width / 2);
+      expect(aiDrawerBox.x + aiDrawerBox.width / 2).toBeLessThan(viewport.width / 2);
+    }
+
+    await aiDrawer.getByTestId("ai-open-models-btn").click();
+    const modelsSidebar = aiDrawer.getByTestId("ai-models-sidebar");
+    await expect(modelsSidebar).toBeVisible();
+    const providerSelect = modelsSidebar.getByLabel("Provider");
+    await expect(providerSelect.locator("optgroup[label='Custom'] option")).toHaveText([
+      "OpenAI Compatible",
+      "Anthropic Compatible"
+    ]);
+    await providerSelect.selectOption("Anthropic Compatible");
+    await modelsSidebar.getByLabel("API Key").fill("sk-ant-e2e-ram-only");
+    await modelsSidebar.getByTestId("model-form-submit").click();
+    const addedModelCard = modelsSidebar.locator("[data-testid^='session-model-']").first();
+    await expect(addedModelCard).toBeVisible();
+    await expect(addedModelCard).toContainText("claude-3-7-sonnet-20250219");
+
+    // Click Back to return to AI Architect inside the same left drawer -> verify new custom model is selected.
+    await modelsSidebar.getByTestId("ai-models-back-btn").click();
+    const aiModelSelect = aiDrawer.getByTestId("ai-model-select");
+    await expect(aiModelSelect).toBeVisible();
+    await expect(page.getByLabel("AI Provider")).toHaveCount(0);
+    await expect(aiModelSelect).toContainText("claude-3-7-sonnet-20250219 · Anthropic Compatible");
+    const selectedOptionText = await aiModelSelect.evaluate((el) => {
+      const select = el as HTMLSelectElement;
+      return select.options[select.selectedIndex]?.textContent ?? "";
+    });
+    expect(selectedOptionText).toContain("claude-3-7-sonnet-20250219");
+
+    // Switch back into Models, delete the test custom model, verify built-in delete + 1-click restore,
+    // then return to AI Architect -> resets cleanly to Mock (Offline).
+    await aiDrawer.getByTestId("ai-open-models-btn").click();
+    const modelsSidebarAgain = aiDrawer.getByTestId("ai-models-sidebar");
+    await expect(modelsSidebarAgain).toBeVisible();
+    await modelsSidebarAgain
+      .getByRole("button", { name: /Delete claude-3-7-sonnet-20250219/i })
+      .click();
+    await expect(modelsSidebarAgain.locator("[data-testid^='session-model-']")).toHaveCount(0);
+    await expect(modelsSidebarAgain.getByTestId("model-form-message")).toContainText(
+      'Removed "claude-3-7-sonnet-20250219"'
+    );
+
+    // Delete built-in Ollama -> verify it disappears from AI Models & ai-model-select, then Restore built-ins.
+    await modelsSidebarAgain.getByTestId("delete-model-builtin-ollama").click();
+    await expect(modelsSidebarAgain.getByTestId("model-card-builtin-ollama")).toHaveCount(0);
+    await modelsSidebarAgain.getByTestId("ai-models-back-btn").click();
+    await expect(
+      aiDrawer.getByTestId("ai-model-select").locator("option[value='builtin:ollama']")
+    ).toHaveCount(0);
+
+    await aiDrawer.getByTestId("ai-open-models-btn").click();
+    const modelsSidebarRestore = aiDrawer.getByTestId("ai-models-sidebar");
+    await modelsSidebarRestore.getByTestId("restore-builtin-models-btn").click();
+    await expect(modelsSidebarRestore.getByTestId("model-card-builtin-ollama")).toBeVisible();
+    await modelsSidebarRestore.getByTestId("ai-models-back-btn").click();
+    await expect(
+      aiDrawer.getByTestId("ai-model-select").locator("option[value='builtin:ollama']")
+    ).toHaveCount(1);
+    await expect(aiDrawer.getByTestId("ai-model-select")).toHaveValue("builtin:mock");
+
+    // 5. Mock visual preview overlay on canvas -> toggle preview -> Approve & Commit.
     await page.getByRole("button", { name: /Propose Semantic Patch/i }).click();
     await expect(page.getByTestId("ai-proposal-card")).toBeVisible();
     const previewBanner = page.getByTestId("canvas-preview-banner");

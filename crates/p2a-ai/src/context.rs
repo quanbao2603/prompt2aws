@@ -7,6 +7,56 @@ use p2a_schema::{AiSelection, ArchitectureDocument, CatalogHint};
 
 pub const DEFAULT_MAX_CATALOG_HINTS: usize = 24;
 
+/// Comprehensive seed list of common AWS architecture services, actors, and resources
+/// injected into `catalog_hints` when Vision image attachments are present.
+const VISION_CORE_CATALOG_SEEDS: &[&str] = &[
+    "users",
+    "cloudfront",
+    "waf",
+    "route53",
+    "s3",
+    "cognito",
+    "appsync",
+    "apigw",
+    "lambda",
+    "dynamodb",
+    "rds",
+    "aurora",
+    "neptune",
+    "elasticache",
+    "opensearch",
+    "athena",
+    "cur",
+    "ecs",
+    "fargate",
+    "ecr",
+    "eks",
+    "ec2",
+    "alb",
+    "sqs",
+    "sns",
+    "eventbridge",
+    "step functions",
+    "amplify",
+    "codebuild",
+    "config",
+    "cloudwatch",
+    "iam",
+    "kms",
+    "sdk",
+    "container image",
+    "kinesis",
+    "glue",
+    "nat",
+    "igw",
+    "vpce",
+    "vpc",
+    "secrets manager",
+    "efs",
+    "redshift",
+    "nlb",
+];
+
 /// Selects a compact, deterministic set of `CatalogHint`s relevant to the user prompt,
 /// active selection, and current page topology (never dumps the full catalog or raw SVG).
 pub fn select_catalog_hints(
@@ -16,6 +66,23 @@ pub fn select_catalog_hints(
     page_id: &str,
     selection: &AiSelection,
     max_hints: usize,
+) -> Vec<CatalogHint> {
+    select_catalog_hints_for_request(registry, prompt, doc, page_id, selection, max_hints, false)
+}
+
+/// Request-aware variant of `select_catalog_hints`.
+///
+/// When `has_images == true`, allows up to 64 hints and seeds a comprehensive set of 40+
+/// common AWS architecture services, actors, and resources so Vision diagram reconstructions
+/// have canonical `entry_id`s available even when the text prompt is short (e.g. "Reconstruct this").
+pub fn select_catalog_hints_for_request(
+    registry: &CatalogRegistry,
+    prompt: &str,
+    doc: &ArchitectureDocument,
+    page_id: &str,
+    selection: &AiSelection,
+    max_hints: usize,
+    has_images: bool,
 ) -> Vec<CatalogHint> {
     let limit = max_hints.clamp(1, 64);
     let mut picked_ids: BTreeSet<String> = BTreeSet::new();
@@ -73,21 +140,34 @@ pub fn select_catalog_hints(
         }
     }
 
-    // 3. Ensure core AWS building blocks are available when prompt is broad/new.
-    for core_query in [
-        "vpc",
-        "lambda",
-        "s3",
-        "rds",
-        "api gateway",
-        "cloudfront",
-        "ecs",
-        "dynamodb",
-        "sqs",
-    ] {
-        if let Some(first) = registry.search(core_query, 1).into_iter().next() {
-            if push_entry(&first.id) {
-                return hints;
+    // 3. Seed core AWS building blocks (richer 40+ set when Vision images are attached).
+    if has_images {
+        for seed in VISION_CORE_CATALOG_SEEDS {
+            let entry = registry
+                .resolve_smart(None, Some(seed), seed)
+                .or_else(|| registry.search(seed, 1).into_iter().next());
+            if let Some(hit) = entry {
+                if push_entry(&hit.id) {
+                    return hints;
+                }
+            }
+        }
+    } else {
+        for core_query in [
+            "vpc",
+            "lambda",
+            "s3",
+            "rds",
+            "api gateway",
+            "cloudfront",
+            "ecs",
+            "dynamodb",
+            "sqs",
+        ] {
+            if let Some(first) = registry.search(core_query, 1).into_iter().next() {
+                if push_entry(&first.id) {
+                    return hints;
+                }
             }
         }
     }

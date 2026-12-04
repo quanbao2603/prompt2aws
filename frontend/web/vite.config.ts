@@ -8,11 +8,14 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes("@xyflow/react")) return "react-flow";
-          if (id.includes("node_modules/react") || id.includes("node_modules/react-dom")) {
+          const norm = id.replace(/\\/g, "/");
+          if (norm.includes("@xyflow/react")) return "react-flow";
+          if (norm.includes("node_modules/react") || norm.includes("node_modules/react-dom")) {
             return "react-vendor";
           }
-          if (id.includes("lucide-react")) return "icons-vendor";
+          if (norm.includes("lucide-react")) return "icons-vendor";
+          if (norm.endsWith("/src/canvas/layoutAdapter.ts")) return "canvas-adapter";
+          if (norm.endsWith("/src/api/client.ts")) return "api-client";
           return undefined;
         }
       }

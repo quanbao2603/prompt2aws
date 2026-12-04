@@ -6,7 +6,11 @@ use std::time::Duration;
 use p2a_adapters::ai::gemini::{build_gemini_request_body, parse_gemini_response_body};
 use p2a_adapters::ai::ollama::{build_ollama_request_body, parse_ollama_response_body};
 use p2a_adapters::ai::openai::{build_openai_request_body, parse_openai_response_body};
-use p2a_adapters::ai::{probe_ai_provider, OpenAiCompatibleAdapter};
+use p2a_adapters::ai::{
+    build_anthropic_request_body, normalize_anthropic_endpoint,
+    normalize_openai_compatible_endpoint, parse_anthropic_response_body, probe_ai_provider,
+    AnthropicCompatibleAdapter, OpenAiCompatibleAdapter,
+};
 use p2a_adapters::{
     classify_http_status, AiHttpConfig, MockAiAdapter, OllamaAdapter, OpenAiAdapter,
 };
@@ -204,7 +208,7 @@ async fn vision_multimodal_wire_payloads_and_mock_vision_architecture_conform_to
         base64_data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_string(),
     });
 
-    // 1. OpenAI & OpenAI-compatible multimodal wire payload
+    // 1. OpenAI & OpenAI-compatible multimodal wire payload (must request detail="high")
     let oa_body = build_openai_request_body(&vis_req, "gpt-4.1-mini");
     let user_content = oa_body["messages"][1]["content"]
         .as_array()
@@ -212,10 +216,58 @@ async fn vision_multimodal_wire_payloads_and_mock_vision_architecture_conform_to
     assert_eq!(user_content.len(), 2);
     assert_eq!(user_content[0]["type"], "text");
     assert_eq!(user_content[1]["type"], "image_url");
+    assert_eq!(user_content[1]["image_url"]["detail"], "high");
     assert!(user_content[1]["image_url"]["url"]
         .as_str()
         .unwrap_or_default()
         .starts_with("data:image/png;base64,iVBORw0KGgo"));
+
+    // 1b. Verify OpenAiCompatibleAdapter emits `"detail":"high"` over the wire for Vision requests
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr = listener.local_addr().ok().unwrap_or_else(|| unreachable!());
+    let vision_server = tokio::spawn(async move {
+        let mut captured = String::new();
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            captured = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = r#"{"model":"gpt-4o","choices":[{"message":{"content":"{\"ok\":true}"}}],"usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+        captured
+    });
+    let compat_store = Arc::new(InMemorySecretStore::new());
+    let _ = compat_store.set_secret(
+        &SecretKey::openai_compatible_api_key(),
+        &SecretString::new("sk-compat-vision-test-key"),
+    );
+    let compat_adapter = OpenAiCompatibleAdapter::new(
+        compat_store,
+        Some(format!("http://{addr}/v1")),
+        Some("gpt-4o".to_string()),
+        AiHttpConfig::default(),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let compat_resp = compat_adapter
+        .complete_structured(vis_req.clone(), &NeverCancelled)
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(compat_resp.content, "{\"ok\":true}");
+    let captured_req = vision_server.await.unwrap_or_default();
+    assert!(
+        captured_req.contains(r#""detail":"high""#),
+        "OpenAiCompatibleAdapter must emit detail=high for Vision payloads: {captured_req}"
+    );
 
     // 2. Gemini inlineData multimodal wire payload
     let gem_body = build_gemini_request_body(&vis_req);
@@ -404,6 +456,235 @@ async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_sa
     assert!(ok_ollama.ok);
     assert_eq!(ok_ollama.status, "connected");
     assert!(ok_ollama.message.contains("1 model"));
+
+    let _ = server.await;
+}
+
+#[test]
+fn anthropic_compatible_endpoint_normalization_wire_vision_and_response_parser() {
+    // 1. Anthropic base URL normalization
+    assert_eq!(
+        normalize_anthropic_endpoint(""),
+        "https://api.anthropic.com/v1/messages"
+    );
+    assert_eq!(
+        normalize_anthropic_endpoint("https://api.anthropic.com"),
+        "https://api.anthropic.com/v1/messages"
+    );
+    assert_eq!(
+        normalize_anthropic_endpoint("https://api.anthropic.com/"),
+        "https://api.anthropic.com/v1/messages"
+    );
+    assert_eq!(
+        normalize_anthropic_endpoint("https://proxy.example.com/v1"),
+        "https://proxy.example.com/v1/messages"
+    );
+    assert_eq!(
+        normalize_anthropic_endpoint("https://proxy.example.com/v1/"),
+        "https://proxy.example.com/v1/messages"
+    );
+    assert_eq!(
+        normalize_anthropic_endpoint("https://proxy.example.com/v1/messages"),
+        "https://proxy.example.com/v1/messages"
+    );
+    assert_eq!(
+        normalize_anthropic_endpoint("https://proxy.example.com/anthropic"),
+        "https://proxy.example.com/anthropic/v1/messages"
+    );
+
+    // 2. OpenAI-compatible base URL normalization
+    assert_eq!(
+        normalize_openai_compatible_endpoint("https://openrouter.ai/api/v1"),
+        "https://openrouter.ai/api/v1/chat/completions"
+    );
+    assert_eq!(
+        normalize_openai_compatible_endpoint("https://api.deepseek.com/v1/chat/completions"),
+        "https://api.deepseek.com/v1/chat/completions"
+    );
+    assert_eq!(
+        normalize_openai_compatible_endpoint("https://api.deepseek.com"),
+        "https://api.deepseek.com/v1/chat/completions"
+    );
+
+    // 3. Plain-text Anthropic request body
+    let req = sample_req();
+    let plain_body = build_anthropic_request_body(&req, "claude-3-7-sonnet-20250219");
+    assert_eq!(plain_body["model"], "claude-3-7-sonnet-20250219");
+    assert_eq!(plain_body["max_tokens"], 1024);
+    assert_eq!(plain_body["system"], "Return JSON");
+    assert_eq!(plain_body["messages"][0]["role"], "user");
+    assert_eq!(plain_body["messages"][0]["content"], "Add Lambda");
+
+    // 4. Multimodal Vision Anthropic request body (images before text)
+    let mut vis_req = sample_req();
+    vis_req.image_attachments.push(AiImageAttachment {
+        mime_type: "image/png".to_string(),
+        base64_data: "iVBORw0KGgoAAAANSUhEUg==".to_string(),
+    });
+    let vis_body = build_anthropic_request_body(&vis_req, "claude-3-7-sonnet-20250219");
+    let content_arr = vis_body["messages"][0]["content"]
+        .as_array()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(content_arr.len(), 2);
+    assert_eq!(content_arr[0]["type"], "image");
+    assert_eq!(content_arr[0]["source"]["type"], "base64");
+    assert_eq!(content_arr[0]["source"]["media_type"], "image/png");
+    assert_eq!(content_arr[0]["source"]["data"], "iVBORw0KGgoAAAANSUhEUg==");
+    assert_eq!(content_arr[1]["type"], "text");
+    assert_eq!(content_arr[1]["text"], "Add Lambda");
+
+    // 5. Response parser joins text blocks, ignores non-text blocks, parses token usage
+    let parsed = parse_anthropic_response_body(
+        r#"{"id":"msg_1","model":"claude-3-7-sonnet-20250219","content":[{"type":"thinking","thinking":"..."},{"type":"text","text":"{\"ok\":"},{"type":"text","text":"true}"}],"usage":{"input_tokens":42,"output_tokens":18}}"#,
+        "req-ant-1",
+        "fallback-model",
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(parsed.provider_id, "anthropic_compatible");
+    assert_eq!(parsed.model_id, "claude-3-7-sonnet-20250219");
+    assert_eq!(parsed.content, "{\"ok\":true}");
+    assert_eq!(parsed.usage.input_tokens, Some(42));
+    assert_eq!(parsed.usage.output_tokens, Some(18));
+    assert_eq!(parsed.usage.total_tokens, Some(60));
+
+    let missing_text = parse_anthropic_response_body(
+        r#"{"content":[{"type":"thinking","thinking":"only thinking"}]}"#,
+        "req-ant-2",
+        "fallback",
+    )
+    .err()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(missing_text.category, PortErrorCategory::InvalidResponse);
+}
+
+#[tokio::test]
+async fn anthropic_compatible_adapter_ssrf_headers_probe_and_secret_redaction() {
+    let store = Arc::new(InMemorySecretStore::new());
+
+    // 1. SSRF URLs blocked immediately
+    for bad in [
+        "http://169.254.169.254/v1/messages",
+        "http://api.anthropic.com/v1/messages",
+        "https://10.0.0.5/v1/messages",
+        "https://metadata.google.internal/v1/messages",
+    ] {
+        let err = AnthropicCompatibleAdapter::new(
+            Arc::clone(&store) as Arc<dyn SecretStore>,
+            Some(bad.to_string()),
+            None,
+            AiHttpConfig::default(),
+        )
+        .err()
+        .unwrap_or_else(|| unreachable!());
+        assert_eq!(err.category, PortErrorCategory::PolicyDenied);
+    }
+
+    // 2. Probe missing_key and invalid_url
+    let ssrf_probe = probe_ai_provider(
+        "anthropic_compatible",
+        None,
+        None,
+        Some("http://169.254.169.254/v1".to_string()),
+        None,
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+    )
+    .await
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(!ssrf_probe.ok);
+    assert_eq!(ssrf_probe.status, "invalid_url");
+
+    let missing_probe = probe_ai_provider(
+        "anthropic_compatible",
+        None,
+        None,
+        None,
+        None,
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+    )
+    .await
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(!missing_probe.ok);
+    assert_eq!(missing_probe.status, "missing_key");
+
+    // 3. Loopback HTTP mock verifying x-api-key, anthropic-version, /v1/messages path, 401 redaction, and 200 OK
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr = listener.local_addr().ok().unwrap_or_else(|| unreachable!());
+
+    let server = tokio::spawn(async move {
+        // Request 1: 401 with leaked key in response body
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            assert!(req_text.starts_with("post /v1/messages "));
+            assert!(req_text.contains("x-api-key: sk-ant-test-9999888877776666"));
+            assert!(req_text.contains("anthropic-version: 2023-06-01"));
+            let body = r#"{"error":{"message":"invalid x-api-key sk-ant-test-9999888877776666"}}"#;
+            let resp = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+        // Request 2: 200 OK valid Anthropic Messages payload
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            assert!(req_text.starts_with("post /v1/messages "));
+            assert!(req_text.contains("x-api-key: sk-ant-test-9999888877776666"));
+            assert!(req_text.contains("anthropic-version: 2023-06-01"));
+            let body = r#"{"id":"msg_ok","model":"claude-3-7-sonnet-20250219","content":[{"type":"text","text":"OK"}],"usage":{"input_tokens":5,"output_tokens":2}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let _ = store.set_secret(
+        &SecretKey::anthropic_compatible_api_key(),
+        &SecretString::new("sk-ant-test-9999888877776666"),
+    );
+
+    let auth_fail = probe_ai_provider(
+        "anthropic_compatible",
+        Some("claude-3-7-sonnet-20250219".to_string()),
+        None,
+        Some(format!("http://{addr}")),
+        None,
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+    )
+    .await
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(!auth_fail.ok);
+    assert_eq!(auth_fail.status, "auth_failed");
+    assert!(!auth_fail.message.contains("sk-ant-test-9999888877776666"));
+
+    let ok_probe = probe_ai_provider(
+        "anthropic_compatible",
+        Some("claude-3-7-sonnet-20250219".to_string()),
+        None,
+        Some(format!("http://{addr}/v1")),
+        None,
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+    )
+    .await
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(ok_probe.ok);
+    assert_eq!(ok_probe.status, "connected");
+    assert!(ok_probe.message.contains("claude-3-7-sonnet-20250219"));
 
     let _ = server.await;
 }

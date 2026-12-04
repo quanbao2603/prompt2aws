@@ -85,6 +85,7 @@ function createStubClient(hasInitialDoc = false): LocalCanvasApiClient {
     ollama: true,
     mock: true
   });
+  vi.spyOn(client, "listSessionModels").mockResolvedValue([]);
   vi.spyOn(client, "searchCatalog").mockResolvedValue({
     api_version: "1",
     asset_mode: "metadata-only",
@@ -286,25 +287,112 @@ describe("App Workbench UI (Sprint 1)", () => {
     expect(screen.getAllByText("$24.00").length).toBeGreaterThanOrEqual(1);
   });
 
-  it("updates RAM-only BYOK key via POST /api/v1/session/byok", async () => {
+  it("integrates AI Models inside the left AI Architect drawer (no standalone dock-models), adds an Anthropic Compatible model, tests it, and returns via Back to select it", async () => {
     const client = createStubClient(true);
-    const byokSpy = vi.spyOn(client, "setByokKey").mockResolvedValue({
-      openai: true,
-      gemini: false,
-      ollama: true,
-      mock: true
+    const savedProfile = {
+      id: "model_ant_1",
+      provider_preset: "Anthropic Compatible",
+      protocol: "anthropic_compatible" as const,
+      model_id: "claude-3-7-sonnet-20250219",
+      base_url: "https://api.anthropic.com/v1/messages",
+      has_api_key: true
+    };
+    const testSpy = vi.spyOn(client, "testSessionModel").mockResolvedValue({
+      api_version: "1",
+      provider: "anthropic_compatible",
+      ok: true,
+      status: "connected",
+      message: "Anthropic endpoint reachable",
+      latency_ms: 58
+    });
+    const saveSpy = vi.spyOn(client, "saveSessionModel").mockResolvedValue({
+      model: savedProfile,
+      models: [savedProfile]
+    });
+    const proposeSpy = vi.spyOn(client, "proposeAiEdit").mockResolvedValue({
+      proposal_id: "prop_ant",
+      document_id: "aws_sample",
+      status: "ready_for_approval",
+      rounds_used: 1,
+      requires_approval: true,
+      committed: false,
+      provenance: {
+        document_id: "aws_sample",
+        base_document_revision: 1,
+        base_topology_fingerprint: "sha256:topo-1",
+        provider_id: "anthropic_compatible",
+        model_id: "claude-3-7-sonnet-20250219"
+      },
+      diff: {
+        patch_summary: "Added WAF via Anthropic Compatible",
+        bullet_lines: ["+ add_node waf"],
+        has_destructive_deletes: false
+      }
     });
 
     render(<App client={client} />);
     await screen.findByTestId("architecture-canvas");
 
-    fireEvent.click(screen.getByTestId("dock-ai"));
-    fireEvent.click(await screen.findByText("BYOK"));
-    const input = await screen.findByPlaceholderText("Paste API key (RAM only)");
-    fireEvent.change(input, { target: { value: "sk-test-ram-key" } });
-    fireEvent.click(screen.getByText("Set RAM Key"));
+    // Standalone dock-models button must NOT exist on the tool dock.
+    expect(screen.queryByTestId("dock-models")).toBeNull();
 
-    await waitFor(() => expect(byokSpy).toHaveBeenCalledWith("openai", "sk-test-ram-key"));
+    // Open left AI Architect drawer and switch into the integrated AI Models view.
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    const aiDrawer = await screen.findByTestId("ai-assistant-drawer");
+    fireEvent.click(within(aiDrawer).getByTestId("ai-open-models-btn"));
+    const modelsSidebar = await within(aiDrawer).findByTestId("ai-models-sidebar");
+
+    const providerSelect = within(modelsSidebar).getByLabelText("Provider") as HTMLSelectElement;
+    expect(within(providerSelect).getByRole("option", { name: "OpenAI Compatible" })).toBeTruthy();
+    expect(
+      within(providerSelect).getByRole("option", { name: "Anthropic Compatible" })
+    ).toBeTruthy();
+
+    fireEvent.change(providerSelect, { target: { value: "Anthropic Compatible" } });
+    const apiKeyInput = within(modelsSidebar).getByLabelText("API Key") as HTMLInputElement;
+    fireEvent.change(apiKeyInput, { target: { value: "sk-ant-ram-secret" } });
+
+    // Test connection before saving.
+    fireEvent.click(within(modelsSidebar).getByTestId("model-form-test"));
+    await waitFor(() =>
+      expect(testSpy).toHaveBeenCalledWith({
+        protocol: "anthropic_compatible",
+        model_id: "claude-3-7-sonnet-20250219",
+        api_key: "sk-ant-ram-secret",
+        base_url: "https://api.anthropic.com/v1/messages"
+      })
+    );
+    const testResult = await within(modelsSidebar).findByTestId("model-form-test-result");
+    expect(testResult.textContent).toContain("connected");
+    expect(testResult.textContent).toContain("58ms");
+
+    // Save model into server RAM -> API key input clears and model becomes active.
+    fireEvent.click(within(modelsSidebar).getByTestId("model-form-submit"));
+    await waitFor(() =>
+      expect(saveSpy).toHaveBeenCalledWith({
+        provider_preset: "Anthropic Compatible",
+        protocol: "anthropic_compatible",
+        model_id: "claude-3-7-sonnet-20250219",
+        api_key: "sk-ant-ram-secret",
+        base_url: "https://api.anthropic.com/v1/messages"
+      })
+    );
+    expect(apiKeyInput.value).toBe("");
+    expect(await within(modelsSidebar).findByTestId("session-model-model_ant_1")).toBeTruthy();
+
+    // Return to AI Architect view via Back button -> verify unified SINGLE Model dropdown has the new profile selected!
+    fireEvent.click(within(modelsSidebar).getByTestId("ai-models-back-btn"));
+    const modelSelect = (await within(aiDrawer).findByTestId("ai-model-select")) as HTMLSelectElement;
+    expect(screen.queryByLabelText("AI Provider")).toBeNull();
+    expect(modelSelect.value).toBe("profile:model_ant_1");
+
+    // Submit proposal -> forwards protocol, model_id, and model_profile_id.
+    fireEvent.click(within(aiDrawer).getByText("Propose Semantic Patch"));
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+    const [, , calledProvider, calledModel, calledOpts] = proposeSpy.mock.calls[0];
+    expect(calledProvider).toBe("anthropic_compatible");
+    expect(calledModel).toBe("claude-3-7-sonnet-20250219");
+    expect(calledOpts?.model_profile_id).toBe("model_ant_1");
   });
 
   it("auto-resets built-in AWS examples on initial mount/reload and shows Save Copy button", async () => {
@@ -539,18 +627,21 @@ describe("App Workbench UI (Sprint 1)", () => {
     expect(commitSpy).not.toHaveBeenCalled();
   });
 
-  it("supports OpenAI-compatible BYOK base URL and Test Key connectivity check", async () => {
+  it("opens AI Models from the AI drawer, adds an OpenAI Compatible model, tests card, and deletes it back to Mock", async () => {
     const client = createStubClient(true);
-    const setByokSpy = vi.spyOn(client, "setByokKey").mockResolvedValue({
-      openai: false,
-      gemini: false,
-      bedrock: false,
-      openai_compatible: true,
-      openai_compatible_base_url: "https://openrouter.ai/api/v1/chat/completions",
-      ollama: true,
-      mock: true
+    const savedProfile = {
+      id: "model_oai_1",
+      provider_preset: "OpenAI Compatible",
+      protocol: "openai_compatible" as const,
+      model_id: "deepseek-chat",
+      base_url: "https://api.deepseek.com/v1/chat/completions",
+      has_api_key: true
+    };
+    const saveSpy = vi.spyOn(client, "saveSessionModel").mockResolvedValue({
+      model: savedProfile,
+      models: [savedProfile]
     });
-    const testByokSpy = vi.spyOn(client, "testByokProvider").mockResolvedValue({
+    const testSpy = vi.spyOn(client, "testSessionModel").mockResolvedValue({
       api_version: "1",
       provider: "openai_compatible",
       ok: true,
@@ -558,36 +649,65 @@ describe("App Workbench UI (Sprint 1)", () => {
       message: "Endpoint reachable",
       latency_ms: 42
     });
+    const deleteSpy = vi.spyOn(client, "deleteSessionModel").mockResolvedValue({
+      deleted_id: "model_oai_1",
+      models: []
+    });
 
     render(<App client={client} />);
     await screen.findByTestId("architecture-canvas");
 
+    // Open left AI drawer and click the compact "+ Models" button beside the single Model dropdown.
     fireEvent.click(screen.getByTestId("dock-ai"));
-    fireEvent.click(await screen.findByText("BYOK"));
-    fireEvent.change(await screen.findByLabelText("BYOK Provider"), {
-      target: { value: "openai_compatible" }
+    const aiDrawer = await screen.findByTestId("ai-assistant-drawer");
+    fireEvent.click(within(aiDrawer).getByTestId("ai-open-models-btn"));
+
+    const modelsSidebar = await within(aiDrawer).findByTestId("ai-models-sidebar");
+    fireEvent.change(within(modelsSidebar).getByLabelText("Provider"), {
+      target: { value: "OpenAI Compatible" }
     });
-    fireEvent.click(await screen.findByRole("button", { name: /^OpenRouter$/i }));
-    fireEvent.change(screen.getByPlaceholderText("Paste API key (RAM only)"), {
-      target: { value: "sk-or-test-key" }
+    fireEvent.change(within(modelsSidebar).getByLabelText("Model ID"), {
+      target: { value: "deepseek-chat" }
     });
-    fireEvent.click(screen.getByText("Set RAM Key"));
+    fireEvent.change(within(modelsSidebar).getByLabelText("API Key"), {
+      target: { value: "sk-oai-compat-key" }
+    });
+    fireEvent.change(within(modelsSidebar).getByLabelText("Base URL"), {
+      target: { value: "https://api.deepseek.com/v1/chat/completions" }
+    });
+    fireEvent.click(within(modelsSidebar).getByTestId("model-form-submit"));
 
     await waitFor(() =>
-      expect(setByokSpy).toHaveBeenCalledWith(
-        "openai_compatible",
-        "sk-or-test-key",
-        "https://openrouter.ai/api/v1/chat/completions"
-      )
+      expect(saveSpy).toHaveBeenCalledWith({
+        provider_preset: "OpenAI Compatible",
+        protocol: "openai_compatible",
+        model_id: "deepseek-chat",
+        api_key: "sk-oai-compat-key",
+        base_url: "https://api.deepseek.com/v1/chat/completions"
+      })
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Test Key/i }));
+    const card = await within(modelsSidebar).findByTestId("session-model-model_oai_1");
+    fireEvent.click(within(card).getByRole("button", { name: /Test deepseek-chat/i }));
     await waitFor(() =>
-      expect(testByokSpy).toHaveBeenCalledWith("openai_compatible", undefined)
+      expect(testSpy).toHaveBeenCalledWith({
+        profile_id: "model_oai_1",
+        protocol: "openai_compatible",
+        model_id: "deepseek-chat",
+        base_url: "https://api.deepseek.com/v1/chat/completions"
+      })
     );
-    const resultEl = await screen.findByTestId("byok-test-result");
-    expect(resultEl.textContent).toContain("connected");
-    expect(resultEl.textContent).toContain("42ms");
+    const cardTestResult = await within(card).findByTestId("model-card-test-result-model_oai_1");
+    expect(cardTestResult.textContent).toContain("42ms");
+
+    // Delete model -> resets active selection back to builtin:mock when returning to AI Architect.
+    fireEvent.click(within(card).getByRole("button", { name: /Delete deepseek-chat/i }));
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith("model_oai_1"));
+    await waitFor(() => expect(screen.queryByTestId("session-model-model_oai_1")).toBeNull());
+
+    fireEvent.click(within(modelsSidebar).getByTestId("ai-models-back-btn"));
+    const modelSelect = (await within(aiDrawer).findByTestId("ai-model-select")) as HTMLSelectElement;
+    expect(modelSelect.value).toBe("builtin:mock");
   });
 
   it("forwards active canvas selection to proposeAiEdit and renders live SSE ai_progress events", async () => {
@@ -713,5 +833,283 @@ describe("App Workbench UI (Sprint 1)", () => {
       base64_data: expect.any(String)
     });
     expect(opts?.image?.base64_data.length).toBeGreaterThan(0);
+  });
+
+  it("renders theme-aware AI Architect Copilot drawer (dark/light), supports Ctrl+Enter submit, and toggles API key visibility", async () => {
+    const client = createStubClient(true);
+    const proposeSpy = vi.spyOn(client, "proposeAiEdit").mockResolvedValue({
+      proposal_id: "prop_ctrl_enter",
+      document_id: "aws_sample",
+      status: "ready_for_approval",
+      rounds_used: 1,
+      requires_approval: true,
+      committed: false,
+      provenance: {
+        document_id: "aws_sample",
+        base_document_revision: 1,
+        base_topology_fingerprint: "sha256:topo-1",
+        provider_id: "mock",
+        model_id: "mock-v1"
+      },
+      diff: {
+        patch_summary: "Added Redis Cache",
+        bullet_lines: ["+ node 'redis'"],
+        added_nodes: ["redis"],
+        has_destructive_deletes: false
+      }
+    });
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    // Default theme is "system" -> dark navy AI drawer shell.
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    const aside = await screen.findByLabelText("AI Architect Drawer");
+    expect(aside.className).toContain("bg-[#0d182d]/95");
+    expect(aside.className).toContain("w-[356px]");
+
+    // Clicking a starter prompt card fills the prompt and Ctrl+Enter submits.
+    fireEvent.click(screen.getByRole("button", { name: /Add Redis Cache/i }));
+    const textarea = screen.getByLabelText("AI Prompt") as HTMLTextAreaElement;
+    expect(textarea.value).toContain("ElastiCache Redis");
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+
+    // Toggle API key visibility inside AI Models view.
+    fireEvent.click(screen.getByTestId("ai-open-models-btn"));
+    const modelsSidebar = await screen.findByTestId("ai-models-sidebar");
+    const apiKeyInput = within(modelsSidebar).getByLabelText("API Key") as HTMLInputElement;
+    expect(apiKeyInput.type).toBe("password");
+    fireEvent.click(within(modelsSidebar).getByRole("button", { name: "Reveal secret" }));
+    expect(apiKeyInput.type).toBe("text");
+    fireEvent.click(within(modelsSidebar).getByRole("button", { name: "Hide secret" }));
+    expect(apiKeyInput.type).toBe("password");
+  });
+
+  it("allows deleting built-in models (syncing ai-model-select, empty state & submit guard) and restoring them in 1 click", async () => {
+    const client = createStubClient(true);
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    const aiDrawer = await screen.findByTestId("ai-assistant-drawer");
+    fireEvent.click(within(aiDrawer).getByTestId("ai-open-models-btn"));
+    const modelsSidebar = await within(aiDrawer).findByTestId("ai-models-sidebar");
+
+    expect(within(modelsSidebar).getByText("Configured Models (2)")).toBeTruthy();
+    expect(within(modelsSidebar).getByTestId("model-card-builtin-ollama")).toBeTruthy();
+
+    // Delete built-in Ollama -> removes card, shows feedback, and removes builtin:ollama from ai-model-select.
+    fireEvent.click(within(modelsSidebar).getByTestId("delete-model-builtin-ollama"));
+    expect(within(modelsSidebar).queryByTestId("model-card-builtin-ollama")).toBeNull();
+    expect(within(modelsSidebar).getByText("Configured Models (1)")).toBeTruthy();
+    expect(within(modelsSidebar).getByTestId("model-form-message").textContent).toContain(
+      'Removed "Ollama (Local — llama3.1:8b)" from configured models.'
+    );
+
+    fireEvent.click(within(modelsSidebar).getByTestId("ai-models-back-btn"));
+    const modelSelectAfterOllamaDelete = (await within(aiDrawer).findByTestId(
+      "ai-model-select"
+    )) as HTMLSelectElement;
+    expect(
+      Array.from(modelSelectAfterOllamaDelete.options).map((o) => o.value)
+    ).toEqual(["builtin:mock"]);
+
+    // Delete Mock as well -> 0 models remain, empty state shown, select shows disabled placeholder & submit disabled.
+    fireEvent.click(within(aiDrawer).getByTestId("ai-open-models-btn"));
+    const modelsSidebarAgain = await within(aiDrawer).findByTestId("ai-models-sidebar");
+    fireEvent.click(within(modelsSidebarAgain).getByTestId("delete-model-builtin-mock"));
+    expect(within(modelsSidebarAgain).queryByTestId("model-card-builtin-mock")).toBeNull();
+    expect(within(modelsSidebarAgain).getByText("Configured Models (0)")).toBeTruthy();
+    expect(within(modelsSidebarAgain).getByTestId("configured-models-empty")).toBeTruthy();
+
+    fireEvent.click(within(modelsSidebarAgain).getByTestId("ai-models-back-btn"));
+    const emptySelect = (await within(aiDrawer).findByTestId(
+      "ai-model-select"
+    )) as HTMLSelectElement;
+    expect(emptySelect.value).toBe("");
+    expect(emptySelect.options[0]?.textContent).toContain("No models — click + Models");
+    expect(emptySelect.options[0]?.disabled).toBe(true);
+    const submitBtn = within(aiDrawer).getByRole("button", {
+      name: /Propose Semantic Patch/i
+    }) as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+
+    // Click Restore built-ins -> brings both Mock and Ollama back in AI Models and ai-model-select.
+    fireEvent.click(within(aiDrawer).getByTestId("ai-open-models-btn"));
+    const modelsSidebarRestore = await within(aiDrawer).findByTestId("ai-models-sidebar");
+    fireEvent.click(within(modelsSidebarRestore).getByTestId("restore-builtin-models-btn"));
+    expect(within(modelsSidebarRestore).getByTestId("model-card-builtin-mock")).toBeTruthy();
+    expect(within(modelsSidebarRestore).getByTestId("model-card-builtin-ollama")).toBeTruthy();
+    expect(within(modelsSidebarRestore).getByText("Configured Models (2)")).toBeTruthy();
+
+    fireEvent.click(within(modelsSidebarRestore).getByTestId("ai-models-back-btn"));
+    const restoredSelect = (await within(aiDrawer).findByTestId(
+      "ai-model-select"
+    )) as HTMLSelectElement;
+    expect(Array.from(restoredSelect.options).map((o) => o.value)).toEqual([
+      "builtin:mock",
+      "builtin:ollama"
+    ]);
+    expect(restoredSelect.value).toBe("builtin:mock");
+  });
+
+  it("inverts monochrome general icons (Users) on Dark/System mode only, never on Light mode or colorful AWS service icons", async () => {
+    const client = createStubClient(true);
+    const iconsDoc: ArchitectureDocument = {
+      schema_version: 2,
+      document_revision: 1,
+      meta: { id: "aws_sample", title: "AWS Sample Architecture" },
+      pages: [
+        {
+          id: "page_main",
+          name: "Main",
+          topology: {
+            containers: [],
+            nodes: [
+              {
+                id: "users_node",
+                kind: "service",
+                label: "Users",
+                catalog_ref: { slug: "users" }
+              },
+              {
+                id: "cf_node",
+                kind: "service",
+                label: "Amazon CloudFront",
+                catalog_ref: { slug: "amazon-cloudfront" }
+              }
+            ],
+            edges: []
+          }
+        }
+      ]
+    };
+    const iconsLayout: LayoutResult = {
+      page_id: "page_main",
+      bounds: { x: 0, y: 0, w: 600, h: 300 },
+      topology_fingerprint: "sha256:topo-icons",
+      full_fingerprint: "sha256:full-icons",
+      containers: {},
+      nodes: {
+        users_node: {
+          body_rect: { x: 40, y: 80, w: 64, h: 64 },
+          label_rect: { x: 40, y: 150, w: 64, h: 20 },
+          label_lines: ["Users"]
+        },
+        cf_node: {
+          body_rect: { x: 220, y: 80, w: 64, h: 64 },
+          label_rect: { x: 220, y: 150, w: 64, h: 20 },
+          label_lines: ["Amazon CloudFront"]
+        }
+      },
+      edges: {}
+    };
+
+    vi.spyOn(client, "searchCatalog").mockResolvedValue({
+      api_version: "1",
+      asset_mode: "with-assets",
+      results: [
+        {
+          id: "resource:general-icons:users",
+          kind: "resource",
+          name: "Users",
+          slug: "users",
+          asset: "icons/resources/general-icons/users.svg"
+        },
+        {
+          id: "service:networking-content-delivery:amazon-cloudfront",
+          kind: "service",
+          name: "Amazon CloudFront",
+          slug: "amazon-cloudfront",
+          asset: "icons/services/networking-content-delivery/amazon-cloudfront.svg"
+        }
+      ]
+    });
+    vi.spyOn(client, "getLayout").mockResolvedValue({
+      api_version: "1",
+      document_revision: 1,
+      topology_fingerprint: "sha256:topo-icons",
+      full_fingerprint: "sha256:full-icons",
+      document: iconsDoc,
+      validation: { issues: [] },
+      layouts: [iconsLayout]
+    });
+    vi.spyOn(client, "fetchIconDataUrl").mockResolvedValue(
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4="
+    );
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    // Default theme is "system" (dark navy canvas): Users general icon inverts; CloudFront never inverts.
+    const usersImg = (await screen.findByAltText("Users")) as HTMLImageElement;
+    const cfImg = (await screen.findByAltText("Amazon CloudFront")) as HTMLImageElement;
+    expect(usersImg.getAttribute("data-icon-inverted")).toBe("true");
+    expect(usersImg.className).toContain("brightness-0");
+    expect(usersImg.className).toContain("invert");
+    expect(cfImg.getAttribute("data-icon-inverted")).toBeNull();
+    expect(cfImg.className).not.toContain("invert");
+
+    // Switch to Light mode -> neither Users nor CloudFront inverts.
+    fireEvent.click(screen.getByRole("button", { name: /Workspace settings, theme and history/i }));
+    fireEvent.click(screen.getByRole("radio", { name: /^Light$/i }));
+    await waitFor(() => expect(usersImg.getAttribute("data-icon-inverted")).toBeNull());
+    expect(usersImg.className).not.toContain("invert");
+    expect(cfImg.getAttribute("data-icon-inverted")).toBeNull();
+
+    // Switch to explicit Dark mode -> Users inverts again, CloudFront stays untouched.
+    fireEvent.click(screen.getByRole("radio", { name: /^Dark$/i }));
+    await waitFor(() => expect(usersImg.getAttribute("data-icon-inverted")).toBe("true"));
+    expect(usersImg.className).toContain("brightness-0");
+    expect(usersImg.className).toContain("invert");
+    expect(cfImg.getAttribute("data-icon-inverted")).toBeNull();
+  });
+
+  it("probes attached image pixel dimensions and shows low-resolution amber warning only below 720x500", async () => {
+    let mockDims = { width: 640, height: 360 };
+    class MockImage {
+      naturalWidth = 0;
+      naturalHeight = 0;
+      onload: (() => void) | null = null;
+      set src(_val: string) {
+        this.naturalWidth = mockDims.width;
+        this.naturalHeight = mockDims.height;
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    vi.stubGlobal("Image", MockImage);
+
+    const client = createStubClient(true);
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    const fileInput = await screen.findByTestId("ai-image-input");
+
+    // 1. Low-res image (640x360) -> displays dimensions and subtle amber warning.
+    const lowResFile = new File([new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4])], "tiny-arch.png", {
+      type: "image/png"
+    });
+    fireEvent.change(fileInput, { target: { files: [lowResFile] } });
+
+    const metaLow = await screen.findByTestId("ai-image-meta");
+    await waitFor(() => expect(metaLow.textContent).toContain("640×360"));
+    const warn = await screen.findByTestId("ai-image-lowres-warning");
+    expect(warn.textContent).toContain("Low-resolution image (640×360)");
+
+    // 2. Sharp high-res image (1280x720) -> displays dimensions and hides warning.
+    mockDims = { width: 1280, height: 720 };
+    const hiResFile = new File(
+      [new Uint8Array([137, 80, 78, 71, 5, 6, 7, 8, 9, 10])],
+      "hd-arch.png",
+      { type: "image/png" }
+    );
+    fireEvent.change(fileInput, { target: { files: [hiResFile] } });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("ai-image-meta").textContent).toContain("1280×720")
+    );
+    expect(screen.queryByTestId("ai-image-lowres-warning")).toBeNull();
   });
 });

@@ -7,14 +7,15 @@ import type {
   AiProgressEvent,
   AiProposalDto,
   ArchitectureDocument,
-  ByokProvider,
-  ByokStatusMap,
   CatalogIconEntry,
   DocumentSummary,
   ExportFormat,
   LayoutResult,
   NetworkState,
   SampleId,
+  SaveSessionModelInput,
+  SessionModelProfile,
+  TestSessionModelInput,
   ThemePreset,
   VersionSummary,
   WorkbenchTab
@@ -30,7 +31,9 @@ import {
   buildQuickConnectTopologyPatch,
   buildUpdateContainerTopologyPatch,
   buildUpdateNodeTopologyPatch,
+  collectUnpinnedLayoutAnchors,
   computeDirectionalPosition,
+  expandPinBatchWithAnchors,
   mapGroupSlugToContainerKind,
   planVisualHierarchySync,
   resolveValidParentForContainer,
@@ -82,16 +85,18 @@ interface AppProps {
   client?: LocalCanvasApiClient;
 }
 
+const EXAMPLE_DOC_PREFIXES = [
+  "golden_aws_workload_discovery",
+  "golden_logical_architecture",
+  "golden_logical_order_platform",
+  "golden_shorthand",
+  "shorthand_serverless_api",
+  "sample_ha_three_tier",
+  "sample_event_driven_eda"
+];
+
 function isExampleDocumentId(id: string): boolean {
-  return (
-    id.startsWith("golden_aws_workload_discovery") ||
-    id.startsWith("golden_logical_architecture") ||
-    id.startsWith("golden_logical_order_platform") ||
-    id.startsWith("golden_shorthand") ||
-    id.startsWith("shorthand_serverless_api") ||
-    id.startsWith("sample_ha_three_tier") ||
-    id.startsWith("sample_event_driven_eda")
-  );
+  return EXAMPLE_DOC_PREFIXES.some((p) => id.startsWith(p));
 }
 
 function isExampleDocument(doc: ArchitectureDocument | null): boolean {
@@ -153,20 +158,14 @@ export const App: React.FC<AppProps> = ({ client }) => {
 
   const [aiMode, setAiMode] = useState<AiMode>("patch");
   const [leftPanel, setLeftPanel] = useState<LeftDockPanel>(null);
-  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
   const [showMiniMap, setShowMiniMap] = useState(false);
   const [proposal, setProposal] = useState<AiProposalDto | null>(null);
   const [visualPreviewActive, setVisualPreviewActive] = useState(false);
   const [aiProgressEvents, setAiProgressEvents] = useState<AiProgressEvent[]>([]);
   const aiRequestIdRef = useRef<string | null>(null);
-  const [byokStatus, setByokStatus] = useState<ByokStatusMap>({
-    openai: false,
-    gemini: false,
-    bedrock: false,
-    openai_compatible: false,
-    ollama: true,
-    mock: true
-  });
+  const [sessionModels, setSessionModels] = useState<SessionModelProfile[]>([]);
+  const [selectedModelKey, setSelectedModelKey] = useState<string>("builtin:mock");
+  const [hiddenBuiltins, setHiddenBuiltins] = useState<string[]>([]);
   const [versionsOpen, setVersionsOpen] = useState(false);
 
   const [busy, setBusy] = useState(false);
@@ -227,6 +226,41 @@ export const App: React.FC<AppProps> = ({ client }) => {
     []
   );
 
+  const commitDocState = useCallback(
+    (
+      docId: string,
+      doc: ArchitectureDocument,
+      rev: number,
+      nextTopoFp: string,
+      nextFullFp: string,
+      nextLayout: LayoutResult | null,
+      opts?: { resetRedo?: boolean; selectDoc?: boolean; fit?: boolean; clearSelection?: boolean }
+    ) => {
+      syncLatestDocState(docId, doc, rev, nextTopoFp, nextFullFp, nextLayout);
+      if (opts?.resetRedo !== false) setRedoStack([]);
+      if (opts?.selectDoc) {
+        setActiveDocId(docId);
+        writeDocIdToHash(docId);
+      }
+      setActiveDoc(doc);
+      setRevision(rev);
+      setTopoFp(nextTopoFp);
+      setLayout(nextLayout);
+      if (opts?.clearSelection) setSelected(null);
+      if (opts?.fit) setFitSignal((s) => s + 1);
+    },
+    [syncLatestDocState]
+  );
+
+  const refreshDocLists = useCallback(
+    async (docId: string) => {
+      const [docs, vers] = await Promise.all([api.listDocuments(), api.listVersions(docId)]);
+      setDocuments(docs);
+      setVersions(vers);
+    },
+    [api]
+  );
+
   const enqueueWrite = useCallback((task: () => Promise<void>) => {
     writeQueueRef.current = writeQueueRef.current.then(task, task);
     return writeQueueRef.current;
@@ -253,64 +287,49 @@ export const App: React.FC<AppProps> = ({ client }) => {
       const layoutRes = await api.getLayout(docId);
       if (opts?.autoResetExample && isExampleDocument(layoutRes.document)) {
         const resetRes = await api.resetSample(docId);
-        const [docs, vers] = await Promise.all([
-          api.listDocuments(),
-          api.listVersions(docId)
-        ]);
-        const nextTopo = resetRes.topology_fingerprint || resetRes.layouts[0]?.topology_fingerprint || "";
-        const nextFull = resetRes.full_fingerprint || resetRes.layouts[0]?.full_fingerprint || "";
         const nextLayout = resetRes.layouts[0] ?? null;
-        syncLatestDocState(docId, resetRes.document, resetRes.summary.document_revision, nextTopo, nextFull, nextLayout);
-        setDocuments(docs);
-        setActiveDocId(docId);
-        writeDocIdToHash(docId);
-        setActiveDoc(resetRes.document);
-        setRevision(resetRes.summary.document_revision);
-        setTopoFp(nextTopo);
-        setLayout(nextLayout);
-        setVersions(vers);
-        setSelected(null);
-        setRedoStack([]);
-        setFitSignal((s) => s + 1);
+        commitDocState(
+          docId,
+          resetRes.document,
+          resetRes.summary.document_revision,
+          resetRes.topology_fingerprint || nextLayout?.topology_fingerprint || "",
+          resetRes.full_fingerprint || nextLayout?.full_fingerprint || "",
+          nextLayout,
+          { selectDoc: true, clearSelection: true, fit: true }
+        );
+        await refreshDocLists(docId);
         showInfo(`Reset AWS example "${resetRes.summary.title}" to its original layout.`);
         return;
       }
       const vers = await api.listVersions(docId);
-      const nextTopo = layoutRes.topology_fingerprint || layoutRes.layouts[0]?.topology_fingerprint || "";
-      const nextFull = layoutRes.full_fingerprint || layoutRes.layouts[0]?.full_fingerprint || "";
       const nextLayout = layoutRes.layouts[0] ?? null;
-      syncLatestDocState(docId, layoutRes.document, layoutRes.document_revision, nextTopo, nextFull, nextLayout);
-      setActiveDocId(docId);
-      writeDocIdToHash(docId);
-      setActiveDoc(layoutRes.document);
-      setRevision(layoutRes.document_revision);
-      setTopoFp(nextTopo);
-      setLayout(nextLayout);
+      commitDocState(
+        docId,
+        layoutRes.document,
+        layoutRes.document_revision,
+        layoutRes.topology_fingerprint || nextLayout?.topology_fingerprint || "",
+        layoutRes.full_fingerprint || nextLayout?.full_fingerprint || "",
+        nextLayout,
+        { resetRedo: false, selectDoc: true, clearSelection: true, fit: true }
+      );
       setVersions(vers);
-      setSelected(null);
-      setFitSignal((s) => s + 1);
     },
-    [api, clearProposal, showInfo, syncLatestDocState]
+    [api, clearProposal, commitDocState, refreshDocLists, showInfo]
   );
 
   const refreshAll = useCallback(
     async (preferredDocId?: string, opts?: { autoResetExample?: boolean }) => {
       try {
-        const [health, docs, byok, catalog] = await Promise.all([
+        const [health, docs, models, catalog] = await Promise.all([
           api.getHealth(),
           api.listDocuments(),
-          api.getByokStatus().catch(() => ({
-            openai: false,
-            gemini: false,
-            ollama: true,
-            mock: true
-          })),
+          api.listSessionModels().catch(() => []),
           api.searchCatalog("", 1000).catch(() => null)
         ]);
         setNetworkState(health.network_state);
         setCatalogMode(health.catalog_asset_mode ?? "metadata-only");
         setDocuments(docs);
-        setByokStatus(byok);
+        setSessionModels(models);
 
         if (catalog) {
           setCatalogEntries(catalog.results);
@@ -320,6 +339,9 @@ export const App: React.FC<AppProps> = ({ client }) => {
               if (item.asset) {
                 map[item.slug.toLowerCase()] = item.asset;
                 map[item.id.toLowerCase()] = item.asset;
+                if (item.name) {
+                  map[item.name.toLowerCase()] = item.asset;
+                }
                 if (item.aka) {
                   map[item.aka.toLowerCase()] = item.asset;
                 }
@@ -421,31 +443,17 @@ export const App: React.FC<AppProps> = ({ client }) => {
         const res = resolvedTitle
           ? await api.createFromSample(sampleId, { title: resolvedTitle })
           : await api.createFromSample(sampleId);
-        const nextLayout = res.layouts[0] ?? null;
-        syncLatestDocState(
+        commitDocState(
           res.summary.id,
           res.document,
           res.summary.document_revision,
           res.topology_fingerprint,
           res.full_fingerprint,
-          nextLayout
+          res.layouts[0] ?? null,
+          { selectDoc: true, clearSelection: true, fit: true }
         );
-        setRedoStack([]);
-        setActiveDocId(res.summary.id);
-        writeDocIdToHash(res.summary.id);
-        setActiveDoc(res.document);
-        setRevision(res.summary.document_revision);
-        setTopoFp(res.topology_fingerprint);
-        setLayout(nextLayout);
         setActiveTab("canvas");
-        setSelected(null);
-        setFitSignal((s) => s + 1);
-        const [docs, vers] = await Promise.all([
-          api.listDocuments(),
-          api.listVersions(res.summary.id)
-        ]);
-        setDocuments(docs);
-        setVersions(vers);
+        await refreshDocLists(res.summary.id);
         if (sampleId === "blank") {
           showInfo(`Created blank project "${res.summary.title}" — all edits are saved across reload.`);
         } else {
@@ -459,7 +467,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
         setBusy(false);
       }
     },
-    [api, documents, syncLatestDocState, showInfo, showError]
+    [api, documents, commitDocState, refreshDocLists, showInfo, showError]
   );
 
   const handleSaveCopy = useCallback(async () => {
@@ -467,38 +475,24 @@ export const App: React.FC<AppProps> = ({ client }) => {
     setBusy(true);
     try {
       const res = await api.saveCopy(activeDocId);
-      const nextLayout = res.layouts[0] ?? null;
-      syncLatestDocState(
+      commitDocState(
         res.summary.id,
         res.document,
         res.summary.document_revision,
         res.topology_fingerprint,
         res.full_fingerprint,
-        nextLayout
+        res.layouts[0] ?? null,
+        { selectDoc: true, clearSelection: true, fit: true }
       );
-      setRedoStack([]);
-      setActiveDocId(res.summary.id);
-      writeDocIdToHash(res.summary.id);
-      setActiveDoc(res.document);
-      setRevision(res.summary.document_revision);
-      setTopoFp(res.topology_fingerprint);
-      setLayout(nextLayout);
       setActiveTab("canvas");
-      setSelected(null);
-      setFitSignal((s) => s + 1);
-      const [docs, vers] = await Promise.all([
-        api.listDocuments(),
-        api.listVersions(res.summary.id)
-      ]);
-      setDocuments(docs);
-      setVersions(vers);
+      await refreshDocLists(res.summary.id);
       showInfo(`Saved persistent copy "${res.summary.title}" — all edits survive reload.`);
     } catch (err) {
       showError(err);
     } finally {
       setBusy(false);
     }
-  }, [api, activeDocId, syncLatestDocState, showInfo, showError]);
+  }, [api, activeDocId, commitDocState, refreshDocLists, showInfo, showError]);
 
   const handleRenameDocument = useCallback(
     (docId: string, nextTitle: string) => {
@@ -606,31 +600,30 @@ export const App: React.FC<AppProps> = ({ client }) => {
         setBusy(true);
         try {
           const reqId = `drag-${Date.now()}`;
+          const pageTopo = cur.doc?.pages?.[0]?.topology;
           const payload = buildBatchPinLayoutPatch(
             cur.pageId,
             cur.revision,
             cur.fullFp,
-            items,
+            expandPinBatchWithAnchors(
+              items,
+              pageTopo?.containers ?? [],
+              pageTopo?.nodes ?? [],
+              cur.layout
+            ),
             reqId
           );
           const res = await api.applyLayoutPatch(cur.docId, payload);
-          const nextLayout = res.layouts[0] ?? null;
-          syncLatestDocState(
+          commitDocState(
             cur.docId,
             res.document,
             res.summary.document_revision,
             res.topology_fingerprint,
             res.full_fingerprint,
-            nextLayout
+            res.layouts[0] ?? null
           );
-          setRedoStack([]);
-          setActiveDoc(res.document);
-          setRevision(res.summary.document_revision);
           setDocuments((prev) => prev.map((d) => (d.id === res.summary.id ? res.summary : d)));
-          setTopoFp(res.topology_fingerprint);
-          setLayout(nextLayout);
-          const vers = await api.listVersions(cur.docId);
-          setVersions(vers);
+          setVersions(await api.listVersions(cur.docId));
           if (items.length === 1) {
             const one = items[0];
             showInfo(
@@ -648,7 +641,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
         }
       });
     },
-    [api, enqueueWrite, syncLatestDocState, loadDocument, showInfo, showError]
+    [api, enqueueWrite, commitDocState, loadDocument, showInfo, showError]
   );
 
   const enqueueTopologyMutation = useCallback(
@@ -675,26 +668,15 @@ export const App: React.FC<AppProps> = ({ client }) => {
         setBusy(true);
         try {
           const res = await api.applyTopologyPatch(cur.docId, built.payload);
-          const nextLayout = res.layouts[0] ?? null;
-          syncLatestDocState(
+          commitDocState(
             cur.docId,
             res.document,
             res.summary.document_revision,
             res.topology_fingerprint,
             res.full_fingerprint,
-            nextLayout
+            res.layouts[0] ?? null
           );
-          setRedoStack([]);
-          setActiveDoc(res.document);
-          setRevision(res.summary.document_revision);
-          setTopoFp(res.topology_fingerprint);
-          setLayout(nextLayout);
-          const [docs, vers] = await Promise.all([
-            api.listDocuments(),
-            api.listVersions(cur.docId)
-          ]);
-          setDocuments(docs);
-          setVersions(vers);
+          await refreshDocLists(cur.docId);
           showInfo(built.successMsg);
         } catch (err) {
           showError(err);
@@ -703,7 +685,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
         }
       });
     },
-    [api, enqueueWrite, syncLatestDocState, showInfo, showError]
+    [api, enqueueWrite, commitDocState, refreshDocLists, showInfo, showError]
   );
 
   const handleAddCatalogService = useCallback(
@@ -760,6 +742,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
           successMsg = `Added AWS service "${entry.name}" via Rust TopologyPatch.`;
         }
 
+        const preAddLayout = cur.layout;
         setBusy(true);
         try {
           const topoRes = await api.applyTopologyPatch(cur.docId, payload);
@@ -800,11 +783,15 @@ export const App: React.FC<AppProps> = ({ client }) => {
               targetY += 28;
             }
 
+            const pinItems: PinElementTarget[] = [
+              { type: addedType, id: addedId, x: targetX, y: targetY },
+              ...collectUnpinnedLayoutAnchors(preAddLayout, new Set([addedId]))
+            ];
             const pinPatch = buildBatchPinLayoutPatch(
               cur.pageId,
               finalSummary.document_revision,
               finalFullFp,
-              [{ type: addedType, id: addedId, x: targetX, y: targetY }],
+              pinItems,
               `web-add-center-${Date.now()}`
             );
             const pinRes = await api.applyLayoutPatch(cur.docId, pinPatch);
@@ -815,7 +802,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
             finalLayout = pinRes.layouts[0] ?? finalLayout;
           }
 
-          syncLatestDocState(
+          commitDocState(
             cur.docId,
             finalDoc,
             finalSummary.document_revision,
@@ -823,20 +810,10 @@ export const App: React.FC<AppProps> = ({ client }) => {
             finalFullFp,
             finalLayout
           );
-          setRedoStack([]);
-          setActiveDoc(finalDoc);
-          setRevision(finalSummary.document_revision);
-          setTopoFp(finalTopoFp);
-          setLayout(finalLayout);
           if (addedId) {
             setSelected({ type: addedType, id: addedId });
           }
-          const [docs, vers] = await Promise.all([
-            api.listDocuments(),
-            api.listVersions(cur.docId)
-          ]);
-          setDocuments(docs);
-          setVersions(vers);
+          await refreshDocLists(cur.docId);
           showInfo(successMsg);
         } catch (err) {
           showError(err);
@@ -845,7 +822,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
         }
       });
     },
-    [api, selected, enqueueWrite, syncLatestDocState, showInfo, showError]
+    [api, selected, enqueueWrite, commitDocState, refreshDocLists, showInfo, showError]
   );
 
   const handleQuickConnectService = useCallback(
@@ -862,7 +839,6 @@ export const App: React.FC<AppProps> = ({ client }) => {
         const existingNodeIds = new Set(pageNodes.map((n) => n.id));
         const existingEdgeIds = new Set(pageEdges.map((e) => e.id));
         const sourceRect = cur.layout?.nodes?.[sourceNodeId]?.body_rect ?? null;
-        const sourceWasPinned = Boolean(page.layout_overrides?.nodes?.[sourceNodeId]?.pinned);
 
         const { payload, newNodeId } = buildQuickConnectTopologyPatch(
           cur.pageId,
@@ -908,16 +884,9 @@ export const App: React.FC<AppProps> = ({ client }) => {
           if (sourceRect) {
             const targetPos = computeDirectionalPosition(sourceRect, direction);
             const pinItems: PinElementTarget[] = [
-              { type: "node", id: newNodeId, x: targetPos.x, y: targetPos.y }
+              { type: "node", id: newNodeId, x: targetPos.x, y: targetPos.y },
+              ...collectUnpinnedLayoutAnchors(cur.layout, new Set([newNodeId]))
             ];
-            if (!sourceWasPinned) {
-              pinItems.push({
-                type: "node",
-                id: sourceNodeId,
-                x: sourceRect.x,
-                y: sourceRect.y
-              });
-            }
             const pinPatch = buildBatchPinLayoutPatch(
               cur.pageId,
               finalSummary.document_revision,
@@ -933,7 +902,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
             finalLayout = pinRes.layouts[0] ?? finalLayout;
           }
 
-          syncLatestDocState(
+          commitDocState(
             cur.docId,
             finalDoc,
             finalSummary.document_revision,
@@ -941,18 +910,8 @@ export const App: React.FC<AppProps> = ({ client }) => {
             finalFullFp,
             finalLayout
           );
-          setRedoStack([]);
-          setActiveDoc(finalDoc);
-          setRevision(finalSummary.document_revision);
-          setTopoFp(finalTopoFp);
-          setLayout(finalLayout);
           setSelected({ type: "node", id: newNodeId });
-          const [docs, vers] = await Promise.all([
-            api.listDocuments(),
-            api.listVersions(cur.docId)
-          ]);
-          setDocuments(docs);
-          setVersions(vers);
+          await refreshDocLists(cur.docId);
           showInfo(`Connected "${sourceNode.label}" -> "${entry.name}".`);
         } catch (err) {
           showError(err);
@@ -961,7 +920,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
         }
       });
     },
-    [api, enqueueWrite, syncLatestDocState, showInfo, showError]
+    [api, enqueueWrite, commitDocState, refreshDocLists, showInfo, showError]
   );
 
   const handleConnectNodes = useCallback(
@@ -1110,28 +1069,16 @@ export const App: React.FC<AppProps> = ({ client }) => {
 
         const layoutRes = await api.getLayout(cur.docId);
         const nextLayout = layoutRes.layouts[0] ?? null;
-        const nextTopo = layoutRes.topology_fingerprint || nextLayout?.topology_fingerprint || "";
-        const nextFull = layoutRes.full_fingerprint || nextLayout?.full_fingerprint || "";
-        syncLatestDocState(
+        commitDocState(
           cur.docId,
           layoutRes.document,
           layoutRes.document_revision,
-          nextTopo,
-          nextFull,
-          nextLayout
+          layoutRes.topology_fingerprint || nextLayout?.topology_fingerprint || "",
+          layoutRes.full_fingerprint || nextLayout?.full_fingerprint || "",
+          nextLayout,
+          { fit: true }
         );
-        setRedoStack([]);
-        setActiveDoc(layoutRes.document);
-        setRevision(layoutRes.document_revision);
-        setTopoFp(nextTopo);
-        setLayout(nextLayout);
-        setFitSignal((s) => s + 1);
-        const [docs, vers] = await Promise.all([
-          api.listDocuments(),
-          api.listVersions(cur.docId)
-        ]);
-        setDocuments(docs);
-        setVersions(vers);
+        await refreshDocLists(cur.docId);
         showInfo("Auto-layout applied — diagram standardized cleanly.");
       } catch (err) {
         showError(err);
@@ -1139,7 +1086,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
         setBusy(false);
       }
     });
-  }, [api, enqueueWrite, syncLatestDocState, showInfo, showError]);
+  }, [api, enqueueWrite, commitDocState, refreshDocLists, showInfo, showError]);
 
   const handleUpdateNode = useCallback(
     (nodeId: string, changes: { label?: string; subtitle?: string | null; parent?: string | null }) => {
@@ -1278,12 +1225,50 @@ export const App: React.FC<AppProps> = ({ client }) => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleUndo, handleRedo]);
 
+  const toggleAiDrawer = useCallback(() => {
+    setActiveTab("canvas");
+    setLeftPanel((prev) => (prev === "ai" ? null : "ai"));
+  }, []);
+
+  const openAiGenerate = useCallback(() => {
+    setActiveTab("canvas");
+    setAiMode("generate");
+    setLeftPanel("ai");
+  }, []);
+
+  const handleSaveSessionModel = useCallback(
+    async (input: SaveSessionModelInput): Promise<SessionModelProfile> => {
+      const res = await api.saveSessionModel(input);
+      setSessionModels(res.models);
+      setSelectedModelKey(`profile:${res.model.id}`);
+      showInfo(`Configured AI model "${res.model.model_id}" (${res.model.provider_preset}) in server RAM.`);
+      return res.model;
+    },
+    [api, showInfo]
+  );
+
+  const handleDeleteSessionModel = useCallback(
+    async (id: string): Promise<void> => {
+      const res = await api.deleteSessionModel(id);
+      setSessionModels(res.models);
+      setSelectedModelKey((prev) => (prev === `profile:${id}` ? "builtin:mock" : prev));
+      showInfo("Removed custom AI model and wiped its RAM key.");
+    },
+    [api, showInfo]
+  );
+
+  const handleTestSessionModel = useCallback(
+    (input: TestSessionModelInput) => api.testSessionModel(input),
+    [api]
+  );
+
   const handleRunAiProposal = useCallback(
     async (opts: {
       mode: AiMode;
       prompt: string;
       provider: string;
       model?: string;
+      modelProfileId?: string;
       title?: string;
       requestId?: string;
       image?: AiImageAttachment | null;
@@ -1293,6 +1278,18 @@ export const App: React.FC<AppProps> = ({ client }) => {
       setAiProgressEvents([]);
       setBusy(true);
       try {
+        let resolvedProvider = opts.provider;
+        let resolvedModel = opts.model;
+        let resolvedProfileId = opts.modelProfileId;
+        if (!resolvedProfileId && selectedModelKey.startsWith("profile:")) {
+          const profileId = selectedModelKey.slice("profile:".length);
+          const profile = sessionModels.find((m) => m.id === profileId);
+          if (profile) {
+            resolvedProvider = profile.protocol;
+            resolvedModel = profile.model_id;
+            resolvedProfileId = profile.id;
+          }
+        }
         const selection =
           opts.mode === "patch" && selected
             ? selected.type === "node"
@@ -1302,16 +1299,18 @@ export const App: React.FC<AppProps> = ({ client }) => {
         const res =
           opts.mode === "generate" || !activeDocId
             ? await api.generateAiArchitecture(opts.prompt, {
-                provider: opts.provider,
-                model: opts.model,
+                provider: resolvedProvider,
+                model: resolvedModel,
+                model_profile_id: resolvedProfileId,
                 documentTitle: opts.title,
                 requestId: reqId,
                 image: opts.image ?? null
               })
-            : await api.proposeAiEdit(activeDocId, opts.prompt, opts.provider, opts.model, {
+            : await api.proposeAiEdit(activeDocId, opts.prompt, resolvedProvider, resolvedModel, {
                 requestId: reqId,
                 selection,
-                image: opts.image ?? null
+                image: opts.image ?? null,
+                model_profile_id: resolvedProfileId
               });
         const hasPreview = Boolean(
           (res.preview_layout ?? res.layout_preview) && res.proposed_document
@@ -1328,7 +1327,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
         setBusy(false);
       }
     },
-    [api, activeDocId, selected, showInfo, showError]
+    [api, activeDocId, selected, selectedModelKey, sessionModels, showInfo, showError]
   );
 
   const handleApproveCommit = useCallback(async () => {
@@ -1443,10 +1442,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
         onCreateSample={(s, title) => void handleCreateSample(s, title)}
         onSaveCopy={() => void handleSaveCopy()}
         onTriggerImport={() => fileInputRef.current?.click()}
-        onOpenAiGenerate={() => {
-          setAiMode("generate");
-          setAiDrawerOpen(true);
-        }}
+        onOpenAiGenerate={openAiGenerate}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onThemeChange={setTheme}
@@ -1454,12 +1450,11 @@ export const App: React.FC<AppProps> = ({ client }) => {
           setActiveTab(tab);
           if (tab !== "canvas") {
             setLeftPanel(null);
-            setAiDrawerOpen(false);
           }
         }}
         onExport={(fmt, scale) => void handleExport(fmt, scale)}
         onOpenVersions={() => setVersionsOpen(true)}
-        onToggleAiDrawer={() => setAiDrawerOpen((v) => !v)}
+        onToggleAiDrawer={toggleAiDrawer}
       />
 
       {/* Offline Local-First Notice */}
@@ -1553,17 +1548,13 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 onConnectNodes={handleConnectNodes}
                 onLoadSample={() => void handleCreateSample("aws_workload_discovery")}
                 onImportFile={() => fileInputRef.current?.click()}
-                onOpenAiGenerate={() => {
-                  setAiMode("generate");
-                  setAiDrawerOpen(true);
-                }}
+                onOpenAiGenerate={openAiGenerate}
               />
 
               {/* Compact Left Floating Tool Dock */}
               <CanvasToolDock
                 theme={theme}
                 leftPanel={leftPanel}
-                aiDrawerOpen={aiDrawerOpen}
                 showMiniMap={showMiniMap}
                 hasSelection={Boolean(selected)}
                 hasActiveDoc={Boolean(activeDocId)}
@@ -1573,7 +1564,6 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 onToggleLeftPanel={(panel) =>
                   setLeftPanel((prev) => (prev === panel ? null : panel))
                 }
-                onToggleAiDrawer={() => setAiDrawerOpen((v) => !v)}
                 onUndo={handleUndo}
                 onRedo={handleRedo}
                 onDeleteSelected={() => {
@@ -1585,35 +1575,69 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 onFitView={() => setFitSignal((s) => s + 1)}
                 onToggleMiniMap={() => setShowMiniMap((v) => !v)}
                 onToggleInspector={() => {
-                  if (aiDrawerOpen) {
-                    setAiDrawerOpen(false);
+                  if (selected) {
                     setSelected(null);
-                  } else {
-                    setAiDrawerOpen(true);
                   }
                 }}
               />
 
-              {/* Floating Left Drawer (AWS Catalog / Outline) */}
+              {/* Floating Left Drawer (AI Architect & Models / AWS Catalog / Outline) */}
               {leftPanel ? (
                 <aside
-                  aria-label="AWS Catalog and Outline Drawer"
-                  className="pointer-events-auto absolute top-3 bottom-3 left-[64px] z-30 flex w-72 flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white/95 shadow-2xl backdrop-blur-md"
+                  aria-label={
+                    leftPanel === "ai"
+                      ? "AI Architect Drawer"
+                      : "AWS Catalog and Outline Drawer"
+                  }
+                  className={`pointer-events-auto absolute top-3 bottom-3 left-[64px] z-30 flex flex-col overflow-hidden rounded-2xl border shadow-2xl backdrop-blur-md ${
+                    leftPanel === "ai"
+                      ? theme === "light"
+                        ? "w-[356px] border-slate-200/90 bg-white/95 text-slate-900"
+                        : "w-[356px] border-slate-700/80 bg-[#0d182d]/95 text-slate-100"
+                      : "w-72 border-slate-200/90 bg-white/95 text-slate-900"
+                  }`}
                 >
                   <Suspense fallback={null}>
-                    <CatalogSidebar
-                      api={api}
-                      document={activeDoc}
-                      selected={selected}
-                      busy={busy}
-                      catalogRevision={catalogRevision}
-                      activeTab={leftPanel}
-                      onTabChange={(next) => setLeftPanel(next)}
-                      onClose={() => setLeftPanel(null)}
-                      onAddCatalogService={handleAddCatalogService}
-                      onSelect={setSelected}
-                      onSyncCatalog={handleSyncCatalog}
-                    />
+                    {leftPanel === "ai" ? (
+                      <AiAssistantDrawer
+                        theme={theme}
+                        hasActiveDoc={Boolean(activeDocId)}
+                        mode={aiMode}
+                        sessionModels={sessionModels}
+                        selectedModelKey={selectedModelKey}
+                        hiddenBuiltins={hiddenBuiltins}
+                        proposal={proposal}
+                        visualPreviewActive={visualPreviewActive}
+                        selected={selected}
+                        progressEvents={aiProgressEvents}
+                        busy={busy}
+                        onModeChange={setAiMode}
+                        onSelectModelKey={setSelectedModelKey}
+                        onHiddenBuiltinsChange={setHiddenBuiltins}
+                        onSaveModel={handleSaveSessionModel}
+                        onDeleteModel={handleDeleteSessionModel}
+                        onTestModel={handleTestSessionModel}
+                        onToggleVisualPreview={setVisualPreviewActive}
+                        onRunProposal={(opts) => void handleRunAiProposal(opts)}
+                        onApproveCommit={() => void handleApproveCommit()}
+                        onDiscardProposal={clearProposal}
+                        onClose={() => setLeftPanel(null)}
+                      />
+                    ) : (
+                      <CatalogSidebar
+                        api={api}
+                        document={activeDoc}
+                        selected={selected}
+                        busy={busy}
+                        catalogRevision={catalogRevision}
+                        activeTab={leftPanel}
+                        onTabChange={(next) => setLeftPanel(next)}
+                        onClose={() => setLeftPanel(null)}
+                        onAddCatalogService={handleAddCatalogService}
+                        onSelect={setSelected}
+                        onSyncCatalog={handleSyncCatalog}
+                      />
+                    )}
                   </Suspense>
                 </aside>
               ) : null}
@@ -1658,55 +1682,23 @@ export const App: React.FC<AppProps> = ({ client }) => {
           )}
         </main>
 
-        {/* Floating Right Drawer (Properties on selection + AI Architect on toggle) */}
-        {aiDrawerOpen || (activeTab === "canvas" && selected) ? (
+        {/* Floating Right Drawer (Properties on selection only) */}
+        {activeTab === "canvas" && selected ? (
           <aside
-            aria-label="Properties and AI Architect Drawer"
-            className={`pointer-events-auto absolute top-3 right-3 z-30 flex w-80 flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white/95 shadow-2xl backdrop-blur-md ${
-              aiDrawerOpen ? "bottom-3" : "max-h-[calc(100%-24px)]"
-            }`}
+            aria-label="Properties Inspector Drawer"
+            className="pointer-events-auto absolute top-3 right-3 z-30 flex max-h-[calc(100%-24px)] w-80 flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white/95 shadow-2xl backdrop-blur-md"
           >
-            {activeTab === "canvas" && selected ? (
-              <Suspense fallback={null}>
-                <PropertiesPanel
-                  document={activeDoc}
-                  selected={selected}
-                  busy={busy}
-                  onClose={() => setSelected(null)}
-                  onUpdateNode={handleUpdateNode}
-                  onUpdateContainer={handleUpdateContainer}
-                  onDelete={handleDeleteElement}
-                />
-              </Suspense>
-            ) : null}
-            {aiDrawerOpen ? (
-              <Suspense fallback={null}>
-                <AiAssistantDrawer
-                  hasActiveDoc={Boolean(activeDocId)}
-                  mode={aiMode}
-                  byokStatus={byokStatus}
-                  proposal={proposal}
-                  visualPreviewActive={visualPreviewActive}
-                  selected={selected}
-                  progressEvents={aiProgressEvents}
-                  busy={busy}
-                  onModeChange={setAiMode}
-                  onToggleVisualPreview={setVisualPreviewActive}
-                  onRunProposal={(opts) => void handleRunAiProposal(opts)}
-                  onApproveCommit={() => void handleApproveCommit()}
-                  onDiscardProposal={clearProposal}
-                  onSaveByok={async (provider: ByokProvider, key, baseUrl) => {
-                    const updated =
-                      baseUrl !== undefined
-                        ? await api.setByokKey(provider, key, baseUrl)
-                        : await api.setByokKey(provider, key);
-                    setByokStatus(updated);
-                  }}
-                  onTestByok={(provider, model) => api.testByokProvider(provider, model)}
-                  onClose={() => setAiDrawerOpen(false)}
-                />
-              </Suspense>
-            ) : null}
+            <Suspense fallback={null}>
+              <PropertiesPanel
+                document={activeDoc}
+                selected={selected}
+                busy={busy}
+                onClose={() => setSelected(null)}
+                onUpdateNode={handleUpdateNode}
+                onUpdateContainer={handleUpdateContainer}
+                onDelete={handleDeleteElement}
+              />
+            </Suspense>
           </aside>
         ) : null}
       </div>

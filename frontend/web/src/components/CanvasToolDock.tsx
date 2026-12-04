@@ -12,20 +12,18 @@ import {
   Wand2
 } from "lucide-react";
 
-export type LeftDockPanel = "catalog" | "outline" | null;
+export type LeftDockPanel = "ai" | "catalog" | "outline" | null;
 
 interface CanvasToolDockProps {
   theme: "light" | "dark" | "system";
   leftPanel: LeftDockPanel;
-  aiDrawerOpen: boolean;
   showMiniMap: boolean;
   hasSelection: boolean;
   hasActiveDoc: boolean;
   canUndo: boolean;
   canRedo: boolean;
   busy: boolean;
-  onToggleLeftPanel: (panel: "catalog" | "outline") => void;
-  onToggleAiDrawer: () => void;
+  onToggleLeftPanel: (panel: "ai" | "catalog" | "outline") => void;
   onUndo: () => void;
   onRedo: () => void;
   onDeleteSelected: () => void;
@@ -41,7 +39,6 @@ const dockBtnBase =
 export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
   theme,
   leftPanel,
-  aiDrawerOpen,
   showMiniMap,
   hasSelection,
   hasActiveDoc,
@@ -49,7 +46,6 @@ export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
   canRedo,
   busy,
   onToggleLeftPanel,
-  onToggleAiDrawer,
   onUndo,
   onRedo,
   onDeleteSelected,
@@ -74,16 +70,16 @@ export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
       data-testid="canvas-tool-dock"
       className={`pointer-events-auto absolute top-1/2 left-3 z-30 flex -translate-y-1/2 flex-col items-center gap-1 rounded-2xl border p-1.5 backdrop-blur-md ${dockShell}`}
     >
-      {/* Group 1: Floating Panel Toggles (AI, Catalog, Outline) */}
+      {/* Group 1: Floating Left Panel Toggles (AI Architect, AWS Catalog, Outline) */}
       <button
         type="button"
         data-testid="dock-ai"
         aria-label="AI Architect"
-        aria-pressed={aiDrawerOpen}
-        title="AI Architect (Preview -> Approve)"
-        onClick={onToggleAiDrawer}
+        aria-pressed={leftPanel === "ai"}
+        title="AI Architect & Models (Preview -> Approve)"
+        onClick={() => onToggleLeftPanel("ai")}
         className={`${dockBtnBase} ${
-          aiDrawerOpen
+          leftPanel === "ai"
             ? isLight
               ? "bg-indigo-100 text-indigo-700 ring-1 ring-indigo-300"
               : "bg-indigo-500/25 text-indigo-300 ring-1 ring-indigo-400/50"
@@ -210,10 +206,13 @@ export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
 
       <button
         type="button"
-        aria-label="Toggle Inspector & AI Panel"
-        title="Properties & AI Panel"
+        data-testid="dock-inspector"
+        aria-label="Toggle Properties Inspector"
+        aria-pressed={hasSelection}
+        title={hasSelection ? "Close Properties Inspector" : "Select an element to inspect properties"}
+        disabled={!hasSelection}
         onClick={onToggleInspector}
-        className={`${dockBtnBase} ${hasSelection || aiDrawerOpen ? activeNeutral : hoverNeutral}`}
+        className={`${dockBtnBase} ${hasSelection ? activeNeutral : hoverNeutral}`}
       >
         <SlidersHorizontal className="h-[18px] w-[18px]" />
       </button>

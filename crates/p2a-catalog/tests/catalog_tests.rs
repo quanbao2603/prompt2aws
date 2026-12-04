@@ -323,3 +323,298 @@ fn embedded_registry_is_metadata_only_and_supports_alias_search_and_fuzzy_sugges
     );
     Ok(())
 }
+
+#[test]
+fn resolve_smart_and_alias_handle_all_18_workload_discovery_services_across_embedded_and_synced_catalogs(
+) -> TestResult {
+    let embedded = CatalogRegistry::from_embedded()?;
+
+    // Build a synthetic catalog mirroring the full official 810-icon synced AWS catalog where
+    // category names differ (`security-identity-compliance`, `management-governance`, `app-integration`)
+    // and where extra resource icons (like S3 Bucket) coexist alongside core services.
+    let mut synced_catalog = embedded.catalog().clone();
+    for icon in &mut synced_catalog.icons {
+        match icon.category.as_deref() {
+            Some("security-identity") => {
+                icon.category = Some("security-identity-compliance".to_string());
+                icon.id = icon
+                    .id
+                    .replace(":security-identity:", ":security-identity-compliance:");
+                icon.asset = icon
+                    .asset
+                    .replace("/security-identity/", "/security-identity-compliance/");
+            }
+            Some("management-tools") => {
+                icon.category = Some("management-governance".to_string());
+                icon.id = icon
+                    .id
+                    .replace(":management-tools:", ":management-governance:");
+                icon.asset = icon
+                    .asset
+                    .replace("/management-tools/", "/management-governance/");
+            }
+            Some("application-integration") => {
+                icon.category = Some("app-integration".to_string());
+                icon.id = icon
+                    .id
+                    .replace(":application-integration:", ":app-integration:");
+                icon.asset = icon
+                    .asset
+                    .replace("/application-integration/", "/app-integration/");
+            }
+            _ => {}
+        }
+    }
+    // Add a resource entry `"Bucket"` that coexists with S3 to verify Service-over-Resource tie-break.
+    synced_catalog
+        .icons
+        .push(p2a_schema::catalog::CatalogIconEntry {
+            id: "resource:storage:amazon-simple-storage-service-bucket".to_string(),
+            kind: p2a_schema::CatalogEntryKind::Resource,
+            name: "Bucket".to_string(),
+            full_name: Some("Amazon Simple Storage Service Bucket".to_string()),
+            slug: "amazon-simple-storage-service-bucket".to_string(),
+            category: Some("storage".to_string()),
+            service_entry_id: Some("service:storage:amazon-simple-storage-service".to_string()),
+            aka: None,
+            asset: "icons/resources/storage/amazon-simple-storage-service-bucket.svg".to_string(),
+            asset_dark: None,
+        });
+
+    let rules =
+        CatalogRegistry::parse_curated_rules_yaml(p2a_catalog::EMBEDDED_CURATED_RULES_YAML)?;
+    let synced = CatalogRegistry::from_parts(synced_catalog, rules, CatalogAssetMode::WithAssets)?;
+
+    // Verify resolve_alias falls back to tail slug when curated alias category != synced catalog category.
+    assert_eq!(
+        synced.resolve_alias("waf").map(|e| e.id.as_str()),
+        Some("service:security-identity-compliance:aws-waf")
+    );
+    assert_eq!(
+        synced.resolve_alias("cognito").map(|e| e.id.as_str()),
+        Some("service:security-identity-compliance:amazon-cognito")
+    );
+    assert_eq!(
+        synced.resolve_alias("config").map(|e| e.id.as_str()),
+        Some("service:management-governance:aws-config")
+    );
+    assert_eq!(
+        synced.resolve_alias("appsync").map(|e| e.id.as_str()),
+        Some("service:app-integration:aws-appsync")
+    );
+    assert_eq!(
+        synced.resolve_alias("sdk").map(|e| e.id.as_str()),
+        Some("service:developer-tools:aws-tools-and-sdks")
+    );
+    assert_eq!(
+        synced
+            .resolve_alias("container-image")
+            .map(|e| e.id.as_str()),
+        Some("resource:containers:amazon-elastic-container-registry-image")
+    );
+    assert_eq!(
+        synced
+            .resolve_alias("cost-and-usage-report")
+            .map(|e| e.id.as_str()),
+        Some("service:cloud-financial-management:aws-cost-and-usage-report")
+    );
+
+    // All 18 AWS Workload Discovery services & resources must resolve cleanly by label alone
+    // (and with stale/hallucinated entry_id/slug) against BOTH embedded and synced catalogs.
+    let cases: &[(&str, Option<&str>, Option<&str>, &str)] = &[
+        (
+            "Amazon S3 bucket WebUIBucket",
+            None,
+            None,
+            "amazon-simple-storage-service",
+        ),
+        ("AWS Lambda Gremlin Resolver", None, None, "aws-lambda"),
+        (
+            "Amazon DynamoDB Settings table",
+            Some("service:databases:aws-dynamodb"),
+            Some("dynamodb"),
+            "amazon-dynamodb",
+        ),
+        (
+            "AWS Cost & Usage Report (CUR)",
+            None,
+            Some("cost_and_usage_report"),
+            "aws-cost-and-usage-report",
+        ),
+        ("AWS SDK", None, None, "aws-tools-and-sdks"),
+        (
+            "AWS Config",
+            Some("service:management-tools:aws-config"),
+            Some("config"),
+            "aws-config",
+        ),
+        (
+            "AWS WAF",
+            Some("service:security-identity:aws-waf"),
+            Some("waf"),
+            "aws-waf",
+        ),
+        (
+            "AWS AppSync",
+            Some("service:application-integration:aws-appsync"),
+            Some("appsync"),
+            "aws-appsync",
+        ),
+        (
+            "Amazon Cognito",
+            Some("service:security-identity:amazon-cognito"),
+            None,
+            "amazon-cognito",
+        ),
+        ("AWS Amplify", None, None, "aws-amplify"),
+        ("AWS CodeBuild", None, None, "aws-codebuild"),
+        ("Amazon Neptune", None, None, "amazon-neptune"),
+        (
+            "Amazon OpenSearch Service",
+            None,
+            Some("opensearch_service"),
+            "amazon-opensearch-service",
+        ),
+        ("AWS Fargate", None, None, "aws-fargate"),
+        (
+            "Amazon Elastic Container Registry",
+            None,
+            None,
+            "amazon-elastic-container-registry",
+        ),
+        ("Amazon Athena", None, None, "amazon-athena"),
+        ("Users", None, None, "users"),
+        (
+            "Container image",
+            None,
+            None,
+            "amazon-elastic-container-registry-image",
+        ),
+    ];
+    assert_eq!(cases.len(), 18);
+
+    for &(label, entry_id, slug, expected_slug) in cases {
+        let emb_hit = embedded
+            .resolve_smart(entry_id, slug, label)
+            .ok_or_else(|| format!("embedded resolve_smart failed for '{label}'"))?;
+        assert_eq!(
+            emb_hit.slug, expected_slug,
+            "embedded mismatch for '{label}'"
+        );
+
+        let sync_hit = synced
+            .resolve_smart(entry_id, slug, label)
+            .ok_or_else(|| format!("synced resolve_smart failed for '{label}'"))?;
+        assert_eq!(
+            sync_hit.slug, expected_slug,
+            "synced mismatch for '{label}'"
+        );
+
+        // Label-only resolution (no entry_id/slug) must also succeed on both catalogs.
+        let emb_label_hit = embedded
+            .resolve_smart(None, None, label)
+            .ok_or_else(|| format!("embedded label-only resolve_smart failed for '{label}'"))?;
+        assert_eq!(
+            emb_label_hit.slug, expected_slug,
+            "embedded label-only mismatch for '{label}'"
+        );
+
+        let sync_label_hit = synced
+            .resolve_smart(None, None, label)
+            .ok_or_else(|| format!("synced label-only resolve_smart failed for '{label}'"))?;
+        assert_eq!(
+            sync_label_hit.slug, expected_slug,
+            "synced label-only mismatch for '{label}'"
+        );
+    }
+
+    // Explicit resource queries prefer Resource over Service; unrelated labels return None.
+    assert_eq!(
+        embedded
+            .resolve_smart(None, None, "Amazon VPC NAT Gateway")
+            .map(|e| e.slug.as_str()),
+        Some("amazon-vpc-nat-gateway")
+    );
+    assert_eq!(
+        embedded
+            .resolve_smart(None, None, "VPC Endpoint")
+            .map(|e| e.slug.as_str()),
+        Some("amazon-vpc-endpoints")
+    );
+    assert_eq!(
+        embedded
+            .resolve_smart(None, None, "ECR Container Image")
+            .map(|e| e.slug.as_str()),
+        Some("amazon-elastic-container-registry-image")
+    );
+    assert_eq!(
+        embedded.resolve_smart(None, None, "Custom On-Prem ERP"),
+        None
+    );
+
+    Ok(())
+}
+
+#[test]
+fn resolve_smart_with_subtitle_disambiguates_container_image_over_ecr_service() -> TestResult {
+    let embedded = CatalogRegistry::from_embedded()?;
+
+    // AI emitted ECR service entry_id/slug + label, with subtitle "Container image" -> MUST resolve
+    // to the Container image resource icon instead of staying on the orange ECR service icon!
+    let hit = embedded
+        .resolve_smart_with_subtitle(
+            Some("service:containers:amazon-elastic-container-registry"),
+            Some("amazon-elastic-container-registry"),
+            "Amazon Elastic Container Registry",
+            Some("Container image"),
+        )
+        .ok_or("expected Container image resource resolution")?;
+    assert_eq!(
+        hit.id,
+        "resource:containers:amazon-elastic-container-registry-image"
+    );
+    assert_eq!(hit.kind, p2a_schema::CatalogEntryKind::Resource);
+
+    // Label "Container image" with ECR service entry_id must also resolve to the resource icon.
+    let label_hit = embedded
+        .resolve_smart(
+            Some("service:containers:amazon-elastic-container-registry"),
+            Some("amazon-elastic-container-registry"),
+            "Container image",
+        )
+        .ok_or("expected label Container image resolution")?;
+    assert_eq!(
+        label_hit.id,
+        "resource:containers:amazon-elastic-container-registry-image"
+    );
+
+    // Subtitle "ECR image" also resolves to the Container image resource icon.
+    let ecr_img_hit = embedded
+        .resolve_smart_with_subtitle(
+            Some("service:containers:amazon-elastic-container-registry"),
+            Some("amazon-elastic-container-registry"),
+            "Amazon ECR",
+            Some("ECR image"),
+        )
+        .ok_or("expected ECR image subtitle resolution")?;
+    assert_eq!(
+        ecr_img_hit.id,
+        "resource:containers:amazon-elastic-container-registry-image"
+    );
+
+    // Regular ECR node without Container image subtitle stays on the ECR service icon.
+    let plain_ecr = embedded
+        .resolve_smart_with_subtitle(
+            Some("service:containers:amazon-elastic-container-registry"),
+            Some("amazon-elastic-container-registry"),
+            "Amazon Elastic Container Registry",
+            Some("App Repository"),
+        )
+        .ok_or("expected plain ECR service resolution")?;
+    assert_eq!(
+        plain_ecr.id,
+        "service:containers:amazon-elastic-container-registry"
+    );
+
+    Ok(())
+}

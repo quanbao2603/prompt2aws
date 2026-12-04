@@ -82,6 +82,14 @@ impl SecretKey {
     pub fn openai_compatible_api_key() -> Self {
         Self::new("prompt2aws", "openai_compatible_api_key")
     }
+
+    pub fn anthropic_compatible_api_key() -> Self {
+        Self::new("prompt2aws", "anthropic_compatible_api_key")
+    }
+
+    pub fn session_model_profile_api_key(profile_id: &str) -> Self {
+        Self::new("prompt2aws", format!("p2a.ai.model.{profile_id}"))
+    }
 }
 
 /// Outbound port for reading and storing BYOK secrets safely.

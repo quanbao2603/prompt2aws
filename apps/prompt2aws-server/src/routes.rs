@@ -10,7 +10,7 @@ use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use p2a_ai::{FnProgressSink, SemanticHealConfig, SemanticHealStatus};
 use p2a_application::{
@@ -20,7 +20,6 @@ use p2a_application::{
 };
 use p2a_catalog::validate_archive_entry_path;
 use p2a_export::DrawioImportOptions;
-use p2a_infrastructure::wiring::build_ai_provider_extended;
 use p2a_infrastructure::{default_icon_cache_dir, sync_official_aws_icons, DEFAULT_MAX_BODY_BYTES};
 use p2a_layout::LayoutOptions;
 use p2a_ports::{ApprovalActor, NetworkState, NeverCancelled};
@@ -41,10 +40,12 @@ use crate::middleware::security_guard;
 use crate::state::{CachedProposal, ServerState};
 use crate::workbench_routes::{
     ai_generate_handler, apply_topology_patch_handler, create_from_sample_handler,
-    decide_mcp_proposal_handler, discovery_preview_handler, get_byok_status_handler,
-    import_yaml_handler, list_mcp_proposals_handler, reset_sample_handler, save_copy_handler,
-    set_byok_session_handler, sse_events_handler, test_byok_session_handler,
-    workbench_pricing_handler, workbench_simulate_handler, workbench_terraform_handler,
+    decide_mcp_proposal_handler, delete_session_model_handler, discovery_preview_handler,
+    get_byok_status_handler, import_yaml_handler, list_mcp_proposals_handler,
+    list_session_models_handler, reset_sample_handler, save_copy_handler,
+    save_session_model_handler, set_byok_session_handler, sse_events_handler,
+    test_byok_session_handler, test_session_model_handler, workbench_pricing_handler,
+    workbench_simulate_handler, workbench_terraform_handler,
 };
 
 /// Expanded body ceiling strictly for Vision-capable AI endpoints (~4 MiB raw image => ~5.6 MB base64 + JSON).
@@ -63,6 +64,12 @@ pub fn build_router(state: Arc<ServerState>) -> Router {
             get(get_byok_status_handler).post(set_byok_session_handler),
         )
         .route("/session/byok/test", post(test_byok_session_handler))
+        .route(
+            "/session/models",
+            get(list_session_models_handler).post(save_session_model_handler),
+        )
+        .route("/session/models/test", post(test_session_model_handler))
+        .route("/session/models/{id}", delete(delete_session_model_handler))
         .route(
             "/documents",
             get(list_documents_handler).post(save_document_handler),
@@ -621,15 +628,11 @@ async fn ai_propose_handler(
             .unwrap_or_else(|| "page_main".to_string())
     });
 
-    let provider = build_ai_provider_extended(
-        req.provider.as_deref().unwrap_or("mock"),
-        req.model.clone(),
-        None,
-        state.openai_compatible_base_url(),
-        None,
-        state.effective_secret_store(),
-    )
-    .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.code, e.message, e.retryable))?;
+    let (provider, effective_model) = state.resolve_ai_provider_for_request(
+        req.model_profile_id.as_deref(),
+        req.provider.as_deref(),
+        req.model,
+    )?;
 
     let now = unix_now_secs();
     let request_id = req
@@ -658,7 +661,7 @@ async fn ai_propose_handler(
                 ttl_secs: 900,
                 heal_config: SemanticHealConfig {
                     max_heal_rounds: req.max_heal_rounds.unwrap_or(3),
-                    model: req.model,
+                    model: effective_model,
                     image_attachments,
                     ..Default::default()
                 },

@@ -22,9 +22,11 @@ use p2a_application::{
 };
 use p2a_iac::generate_terraform_bundle;
 use p2a_infrastructure::build_cloud_discovery_by_target;
-use p2a_infrastructure::wiring::{build_ai_provider_extended, probe_ai_provider_connection};
+use p2a_infrastructure::wiring::probe_ai_provider_connection;
 use p2a_layout::LayoutOptions;
-use p2a_ports::{ApprovalActor, DiscoveryRequest, NeverCancelled, RuntimeRunRepository};
+use p2a_ports::{
+    ApprovalActor, DiscoveryRequest, NeverCancelled, RuntimeRunRepository, SecretString,
+};
 use p2a_schema::{
     canonicalize_document, fingerprint_full, fingerprint_topology, parse_json_with_report,
     parse_yaml_with_report, ArchitectureDocument,
@@ -35,7 +37,8 @@ use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 use crate::dto::{
     AiGenerateRequestDto, ApiError, ApplyTopologyPatchRequestDto, CreateFromSampleRequestDto,
     DecideMcpProposalRequestDto, DiscoveryPreviewRequestDto, ImportYamlRequestDto,
-    SessionByokRequestDto, SessionByokTestRequestDto, SimulateRequestDto, API_CONTRACT_VERSION,
+    SaveSessionModelRequestDto, SessionByokRequestDto, SessionByokTestRequestDto,
+    SessionModelTestRequestDto, SimulateRequestDto, API_CONTRACT_VERSION,
 };
 use crate::state::{CachedProposal, ServerState, MAX_CONCURRENT_SSE_STREAMS};
 
@@ -806,23 +809,11 @@ pub async fn ai_generate_handler(
         None => Vec::new(),
     };
 
-    let provider_name = req.provider.unwrap_or_else(|| "mock".to_string());
-    let provider = build_ai_provider_extended(
-        &provider_name,
-        req.model.clone(),
-        None,
-        state.openai_compatible_base_url(),
-        None,
-        state.effective_secret_store(),
-    )
-    .map_err(|err| {
-        ApiError::new(
-            StatusCode::BAD_REQUEST,
-            err.code,
-            err.to_string(),
-            err.is_retryable(),
-        )
-    })?;
+    let (provider, effective_model) = state.resolve_ai_provider_for_request(
+        req.model_profile_id.as_deref(),
+        req.provider.as_deref(),
+        req.model,
+    )?;
 
     let now = unix_now_secs();
     let doc_id = req
@@ -861,7 +852,7 @@ pub async fn ai_generate_handler(
                 ttl_secs: 900,
                 heal_config: SemanticHealConfig {
                     max_heal_rounds: req.max_heal_rounds.unwrap_or(3).clamp(1, 5),
-                    model: req.model,
+                    model: effective_model,
                     image_attachments,
                     ..Default::default()
                 },
@@ -1215,6 +1206,148 @@ pub async fn test_byok_session_handler(
         ApiError::new(
             StatusCode::BAD_REQUEST,
             "BYOK_INVALID_PROVIDER",
+            err.message,
+            retryable,
+        )
+    })?;
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "provider": probe.provider,
+        "ok": probe.ok,
+        "status": probe.status,
+        "message": probe.message,
+        "latency_ms": probe.latency_ms
+    })))
+}
+
+/// `GET /api/v1/session/models` — Lists RAM-only session custom AI model profiles (NEVER returns API keys).
+pub async fn list_session_models_handler(
+    State(state): State<Arc<ServerState>>,
+) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "models": state.list_session_models()
+    }))
+}
+
+/// `POST /api/v1/session/models` — Validates, normalizes, and upserts a RAM-only custom AI model profile.
+pub async fn save_session_model_handler(
+    State(state): State<Arc<ServerState>>,
+    Json(req): Json<SaveSessionModelRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (model, models) = state
+        .save_session_model(
+            req.id.as_deref(),
+            &req.provider_preset,
+            &req.protocol,
+            &req.model_id,
+            req.api_key.as_deref(),
+            req.base_url.as_deref(),
+        )
+        .map_err(|(status, code, msg)| ApiError::new(status, code, msg, false))?;
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "model": model,
+        "models": models
+    })))
+}
+
+/// `DELETE /api/v1/session/models/{id}` — Deletes a RAM-only custom model profile AND wipes its RAM secret.
+pub async fn delete_session_model_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let models = state
+        .delete_session_model(&id)
+        .map_err(|(status, code, msg)| ApiError::new(status, code, msg, false))?;
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "deleted_id": id,
+        "models": models
+    })))
+}
+
+/// `POST /api/v1/session/models/test` — Runs a bounded, redacted connectivity test using either
+/// inline unsaved credentials or a saved `profile_id`'s RAM secret without mutating stored profiles.
+pub async fn test_session_model_handler(
+    State(state): State<Arc<ServerState>>,
+    Json(req): Json<SessionModelTestRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let inline_key = req
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(SecretString::new);
+    let inline_model = req
+        .model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let inline_base_url = req
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let (protocol, effective_model, effective_base_url, effective_secret) = if let Some(pid) = req
+        .profile_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let Some(profile) = state.get_session_model(pid) else {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "MODEL_NOT_FOUND",
+                format!("session model profile '{pid}' not found"),
+                false,
+            ));
+        };
+        let proto = if req.protocol.trim().is_empty() {
+            profile.protocol.clone()
+        } else {
+            req.protocol.trim().to_ascii_lowercase()
+        };
+        let model = inline_model.or_else(|| Some(profile.model_id.clone()));
+        let base_url = inline_base_url.or_else(|| profile.base_url.clone());
+        let secret = inline_key.or_else(|| state.get_session_model_secret(&profile.id));
+        (proto, model, base_url, secret)
+    } else {
+        (
+            req.protocol.trim().to_ascii_lowercase(),
+            inline_model,
+            inline_base_url,
+            inline_key,
+        )
+    };
+
+    let scoped_store = state.build_scoped_secret_store(&protocol, effective_secret, false);
+    let (ollama_endpoint, custom_base_url) = if protocol == "ollama" {
+        (effective_base_url, None)
+    } else {
+        (None, effective_base_url)
+    };
+
+    let probe = probe_ai_provider_connection(
+        &protocol,
+        effective_model,
+        ollama_endpoint,
+        custom_base_url,
+        None,
+        scoped_store,
+    )
+    .await
+    .map_err(|err| {
+        let retryable = err.is_retryable();
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "MODEL_INVALID_PROTOCOL",
             err.message,
             retryable,
         )

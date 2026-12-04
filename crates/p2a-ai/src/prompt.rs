@@ -26,6 +26,9 @@ pub const FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE: &str = r#"{"patch_kind":"topology","p
 /// valid AWS scopes, canonical `aws-icons` catalog references, and directional edges.
 pub const FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE: &str = r#"{"patch_kind":"topology","patch_version":1,"target_page_id":"page_main","base_topology_fingerprint":"sha256:COPY_FROM_CONTEXT","summary":"Generate multi-tier HA AWS web architecture","source":{"actor":"ai","request_id":"gen-1"},"operations":[{"op":"add_container","container":{"id":"aws_cloud","kind":"aws_cloud","label":"AWS Cloud"}},{"op":"add_container","container":{"id":"vpc_prod","kind":"vpc","label":"Production VPC","subtitle":"10.0.0.0/16","parent":"aws_cloud"}},{"op":"add_container","container":{"id":"public_subnet","kind":"public_subnet","label":"Public Subnet","subtitle":"10.0.1.0/24","parent":"vpc_prod"}},{"op":"add_container","container":{"id":"private_subnet","kind":"private_subnet","label":"Private Subnet","subtitle":"10.0.10.0/24","parent":"vpc_prod"}},{"op":"add_container","container":{"id":"web_ui_group","kind":"component_group","label":"Web & API Tier","parent":"private_subnet"}},{"op":"add_container","container":{"id":"data_tier_group","kind":"component_group","label":"Data Tier","parent":"private_subnet"}},{"op":"add_node","node":{"id":"cloudfront","kind":"service","label":"Amazon CloudFront","parent":"aws_cloud","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:networking-content-delivery:amazon-cloudfront","kind":"service","category":"networking-content-delivery","slug":"amazon-cloudfront","asset":"icons/services/networking-content-delivery/amazon-cloudfront.svg"}}},{"op":"add_node","node":{"id":"s3_assets","kind":"service","label":"Amazon S3","subtitle":"Static Assets","parent":"aws_cloud","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:storage:amazon-simple-storage-service","kind":"service","category":"storage","slug":"amazon-simple-storage-service","asset":"icons/services/storage/amazon-simple-storage-service.svg"}}},{"op":"add_node","node":{"id":"alb","kind":"service","label":"Application Load Balancer","parent":"public_subnet","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:networking-content-delivery:elastic-load-balancing","kind":"service","category":"networking-content-delivery","slug":"elastic-load-balancing","asset":"icons/services/networking-content-delivery/elastic-load-balancing.svg"}}},{"op":"add_node","node":{"id":"ecs_app","kind":"service","label":"Amazon ECS","subtitle":"Fargate Web App","parent":"web_ui_group","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:containers:amazon-elastic-container-service","kind":"service","category":"containers","slug":"amazon-elastic-container-service","asset":"icons/services/containers/amazon-elastic-container-service.svg"}}},{"op":"add_node","node":{"id":"rds_primary","kind":"service","label":"Amazon RDS","subtitle":"Multi-AZ PostgreSQL","parent":"data_tier_group","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:databases:amazon-rds","kind":"service","category":"databases","slug":"amazon-rds","asset":"icons/services/databases/amazon-rds.svg"}}},{"op":"add_edge","edge":{"id":"edge_cf_s3","from":"cloudfront","to":"s3_assets","label":"Static Origin","direction":"one_way"}},{"op":"add_edge","edge":{"id":"edge_cf_alb","from":"cloudfront","to":"alb","label":"HTTPS","direction":"one_way"}},{"op":"add_edge","edge":{"id":"edge_alb_ecs","from":"alb","to":"ecs_app","label":"HTTP 8080","direction":"one_way"}},{"op":"add_edge","edge":{"id":"edge_ecs_rds","from":"ecs_app","to":"rds_primary","label":"PostgreSQL 5432","direction":"one_way"}}]}"#;
 
+/// Compact, schema-valid 1-shot `TopologyPatch` v1 example for Pass-2 surgical Visual Edge Audits.
+pub const FEW_SHOT_VISUAL_EDGE_AUDIT_EXAMPLE: &str = r#"{"patch_kind":"topology","patch_version":1,"target_page_id":"page_main","base_topology_fingerprint":"sha256:COPY_FROM_CONTEXT","summary":"Fix misattributed database fan-out edge and add missing ECR pull arrow","source":{"actor":"ai","request_id":"audit-1"},"operations":[{"op":"delete_edge","id":"edge_wrong_db_to_lambda"},{"op":"add_edge","edge":{"id":"edge_appsync_to_lambda","from":"appsync","to":"gremlin_lambda","label":"Invoke","direction":"one_way"}},{"op":"add_edge","edge":{"id":"edge_fargate_to_ecr","from":"fargate","to":"ecr_image","label":"Pull image","direction":"one_way"}}]}"#;
+
 #[derive(Debug, Clone)]
 pub struct PromptBuildInput<'a> {
     pub request_id: &'a str,
@@ -40,6 +43,7 @@ pub struct PromptBuildInput<'a> {
     pub max_output_tokens: u32,
     pub max_context_bytes: usize,
     pub image_attachments: Vec<AiImageAttachment>,
+    pub visual_edge_audit: bool,
 }
 
 /// Builds a redacted, coordinate-free `AiCompletionRequest` strictly via `AiWireRequest`.
@@ -114,7 +118,28 @@ pub fn build_completion_request(
         });
     }
 
-    let mut system_prompt = if is_empty_generate {
+    let mut system_prompt = if input.visual_edge_audit {
+        format!(
+            "You are prompt2aws Pass-2 Visual Edge Auditor ({SYSTEM_PROMPT_VERSION}).\n\
+The containers and nodes in `WIRE CONTEXT` are ALREADY reconstructed with exact stable IDs.\n\
+Focus 100% EXCLUSIVELY on verifying `topology.edges` against the attached architecture diagram image.\n\
+Return ONLY a single valid JSON object conforming to `TopologyPatch` v1.\n\
+HARD RULES:\n\
+1. NEVER emit coordinates or layout fields (`x`, `y`, `w`, `h`, `width`, `height`, `waypoints`, `source_port`, `target_port`, `layout_overrides`, `raw_xml`, `<mxCell>`).\n\
+2. Copy `target_page_id` and `base_topology_fingerprint` verbatim from the wire context.\n\
+3. Fix EVERY finding in `validation_errors` (`AI_VISION_DISCONNECTED_GROUP`, `AI_VISION_ISOLATED_NODE`, `AI_VISION_EDGE_SANITY`, `AI_VISION_EDGE_AUDIT`).\n\
+4. Trace EVERY T-junction / branched grey line in the attached image from its TRUE source node to EVERY arrowhead tip:\n\
+   - Verify whether branched arrows originate from an API/orchestrator/compute node (e.g. `AppSync`, `API Gateway`, `S3`, `Fargate`, `Lambda`) rather than a database (`DynamoDB`, `RDS`, `Neptune`) or governance/config service (`AWS Config`, `CloudWatch`, `CloudTrail`).\n\
+   - Check EVERY isolated node (e.g. `Amazon ECR` / `Container image`, buckets, resolvers) for missed incoming or outgoing arrows.\n\
+   - Verify arrowhead directions: `\"direction\": \"bidirectional\"` for `<-->` double-headed arrows and `\"direction\": \"one_way\"` for single-headed arrows.\n\
+5. Return ONLY a surgical `TopologyPatch` operating on edges (`delete_edge` for wrong edges, `add_edge` for missing/corrected edges, `update_edge` for direction/label fixes).\n\
+   - Do NOT delete existing containers or nodes.\n\
+   - Use ONLY existing node/container IDs from `WIRE CONTEXT` for `from` and `to`.\n\
+   - If ALL edges in `WIRE CONTEXT` already match the attached image accurately, return `\"operations\": []`.\n\
+SURGICAL EDGE AUDIT EXAMPLE OUTPUT:\n\
+{FEW_SHOT_VISUAL_EDGE_AUDIT_EXAMPLE}"
+        )
+    } else if is_empty_generate {
         format!(
             "You are prompt2aws AWS Solutions Architect assistant ({SYSTEM_PROMPT_VERSION}).\n\
 The target page is currently empty. Generate a complete, well-structured, multi-tier AWS architecture.\n\
@@ -148,30 +173,66 @@ COMPACT EXAMPLE OUTPUT:\n\
         )
     };
 
-    if !validated_images.is_empty() {
+    if !validated_images.is_empty() && !input.visual_edge_audit {
         system_prompt.push_str(
-            "\n\nVISION / DIAGRAM RECONSTRUCTION INSTRUCTIONS:\n\
-An architecture diagram image is attached. Faithfully reconstruct ALL visible AWS services, external actors, nested containers/boundaries (`aws_cloud`, `region`, `vpc`, `availability_zone`, `public_subnet`, `private_subnet`, `component_group`), labels, and directional edges shown in the image into a valid `TopologyPatch` v1 JSON.\n\
-NEVER invent coordinates, widths, heights, or waypoints — Rust computes deterministic layout automatically. Preserve valid AWS scope boundaries and use `catalog_id: \"aws-icons\"` entries from `catalog_hints`.",
+            "\n\nVISION / DIAGRAM RECONSTRUCTION — 4-STEP PROTOCOL:\n\
+An architecture diagram image is attached. Faithfully reconstruct the ENTIRE visible architecture into a single valid `TopologyPatch` v1 JSON by following all 4 steps in order:\n\
+\n\
+STEP 1 — EXACT CONTAINER HIERARCHY & EXTERNAL ACTORS:\n\
+- Reconstruct every visible boundary box (`aws_cloud`, `aws_account`, `region`, `vpc`, `availability_zone`, `public_subnet`, `private_subnet`, `security_group`, `auto_scaling_group`) and every dashed/grouped sub-box as `component_group`.\n\
+- Place external actors visible outside `AWS Cloud` (e.g. `Users`, clients, external systems) at root scope with `\"parent\": null` and `\"kind\": \"actor\"`.\n\
+- Emit parent `add_container` operations BEFORE child `add_container` and `add_node` operations.\n\
+\n\
+STEP 2 — EVERY NODE WITH OFFICIAL SERVICE NAME & SUBTITLE:\n\
+- Emit an `add_node` for EVERY visible AWS service, resource, and actor icon — never omit repeated icons (each S3 bucket, Lambda function, or DynamoDB table gets its own distinct snake_case `id`).\n\
+- Put the official AWS service/resource name in `label` and the specific instance, bucket, table, or function suffix in `subtitle` (e.g. `\"label\": \"Amazon S3 bucket\", \"subtitle\": \"WebUIBucket\"`, `\"label\": \"AWS Lambda\", \"subtitle\": \"Gremlin Resolver\"`).\n\
+- Populate `catalog_ref` with `catalog_id: \"aws-icons\"` and matching `entry_id`/`slug` from `catalog_hints`.\n\
+\n\
+STEP 3 — TRACE EVERY ARROW, BRANCHED BUS / T-JUNCTION, BORDER ARROW & DIRECTION:\n\
+- Trace EVERY connector line and arrowhead in the image from source to target.\n\
+- CRITICAL — Branched orthogonal bus lines & T-junctions: a single stem leaving a service (such as AWS AppSync, AWS Fargate, Amazon CloudFront, or AWS Lambda) frequently splits at a T-junction or shared bus into 2–4 targets across different `component_group` boxes. Follow EVERY branch to its endpoint and emit one `add_edge` per branch!\n\
+- Container-border arrows: when an arrow terminates on or leaves the border of a container/group box, connect it cleanly to that container's `id` (or the clear target service inside it if the line enters the box).\n\
+- Arrowhead direction: emit `\"direction\": \"bidirectional\"` for every `<-->` double-headed arrow and `\"direction\": \"one_way\"` for every single-headed arrow.\n\
+\n\
+STEP 4 — MANDATORY PRE-OUTPUT CONNECTIVITY AUDIT:\n\
+- Before finalizing JSON, inspect EVERY `component_group` and EVERY node against the attached image.\n\
+- If ANY line crosses a container or `component_group` border in the image, that `add_edge` MUST be emitted — NEVER leave a visually connected `component_group` orphaned with zero cross-group edges!\n\
+- NEVER invent coordinates, widths, heights, waypoints, or XML — Rust computes deterministic layout automatically.",
         );
     }
 
     let selection_note = build_selection_focus_note(&input.selection);
 
     let vision_note = if !validated_images.is_empty() {
-        format!(
-            "\n\nATTACHED DIAGRAM IMAGE(S): {} image attachment(s) provided. Reconstruct the architecture visible in the image(s) according to the user request.",
-            validated_images.len()
-        )
+        if input.visual_edge_audit {
+            format!(
+                "\n\nPASS-2 VISUAL EDGE AUDIT ({} image attachment(s)): Inspect `topology.edges` and `validation_errors` in the wire context against the attached image. Emit ONLY surgical `delete_edge` / `add_edge` / `update_edge` fixes (or `operations: []` if all edges are already accurate).",
+                validated_images.len()
+            )
+        } else {
+            format!(
+                "\n\nATTACHED DIAGRAM IMAGE(S): {} image attachment(s) provided. Reconstruct the architecture visible in the image(s) according to the user request.",
+                validated_images.len()
+            )
+        }
     } else {
         String::new()
     };
 
-    let heal_note = if input.heal_round > 1 {
-        format!(
-            "\n\nSELF-HEALING ROUND {}: Fix ONLY the structured `validation_errors` listed in the wire context and return a valid replacement `TopologyPatch` JSON.",
-            input.heal_round
-        )
+    let heal_note = if input.visual_edge_audit {
+        String::new()
+    } else if input.heal_round > 1 {
+        if !validated_images.is_empty() {
+            format!(
+                "\n\nSELF-HEALING ROUND {}: Fix ALL structured `validation_errors` listed in the wire context — including any `AI_VISION_DISCONNECTED_GROUP` findings by carefully re-examining the attached image for missed cross-group arrows, branched T-junctions, or container-border connectors — and return a valid replacement `TopologyPatch` JSON.",
+                input.heal_round
+            )
+        } else {
+            format!(
+                "\n\nSELF-HEALING ROUND {}: Fix ALL structured `validation_errors` listed in the wire context and return a valid replacement `TopologyPatch` JSON.",
+                input.heal_round
+            )
+        }
     } else {
         String::new()
     };

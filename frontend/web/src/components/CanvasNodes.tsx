@@ -60,177 +60,60 @@ interface ContainerStyleSpec {
 
 function getContainerStyle(kind: string, isDark: boolean): ContainerStyleSpec {
   const k = kind.toLowerCase();
+  const mk = (
+    border: string,
+    bg: string,
+    headerBg: string,
+    headerText: string,
+    badge: string,
+    badgeBg = isDark ? "bg-white/10" : "bg-black/10",
+    minimalHeader?: boolean
+  ): ContainerStyleSpec => ({ border, bg, headerBg, headerText, badgeBg, badge, minimalHeader });
+
   if (k.includes("aws_cloud") || k === "cloud") {
     return isDark
-      ? {
-          border: "border-slate-400/60 border-2 border-solid",
-          bg: "bg-[#0f1f38]/65",
-          headerBg: "bg-[#1a2d4a]/95 border-b border-slate-400/30",
-          headerText: "text-slate-100",
-          badgeBg: "bg-white/15",
-          badge: "AWS Cloud"
-        }
-      : {
-          border: "border-[#232F3E] border-2 border-solid",
-          bg: "bg-white/95",
-          headerBg: "bg-[#232F3E]",
-          headerText: "text-white",
-          badgeBg: "bg-white/15",
-          badge: "AWS Cloud"
-        };
+      ? mk("border-slate-400/60 border-2 border-solid", "bg-[#0f1f38]/65", "bg-[#1a2d4a]/95 border-b border-slate-400/30", "text-slate-100", "AWS Cloud", "bg-white/15")
+      : mk("border-[#232F3E] border-2 border-solid", "bg-white/95", "bg-[#232F3E]", "text-white", "AWS Cloud", "bg-white/15");
   }
   if (k.includes("region")) {
     return isDark
-      ? {
-          border: "border-[#22D3EE]/70 border-2 border-dashed",
-          bg: "bg-[#083344]/35",
-          headerBg: "bg-[#00A4A6]/25 border-b border-[#22D3EE]/25",
-          headerText: "text-cyan-200",
-          badgeBg: "bg-white/10",
-          badge: "Region"
-        }
-      : {
-          border: "border-[#00A4A6] border-2 border-dashed",
-          bg: "bg-[#E6F6F7]/30",
-          headerBg: "bg-[#00A4A6]/15",
-          headerText: "text-[#006B6D]",
-          badgeBg: "bg-black/10",
-          badge: "Region"
-        };
+      ? mk("border-[#22D3EE]/70 border-2 border-dashed", "bg-[#083344]/35", "bg-[#00A4A6]/25 border-b border-[#22D3EE]/25", "text-cyan-200", "Region")
+      : mk("border-[#00A4A6] border-2 border-dashed", "bg-[#E6F6F7]/30", "bg-[#00A4A6]/15", "text-[#006B6D]", "Region");
   }
   if (k.includes("vpc")) {
     return isDark
-      ? {
-          border: "border-[#34D399]/75 border-2 border-solid",
-          bg: "bg-[#052e16]/40",
-          headerBg: "bg-[#166534]/40 border-b border-[#34D399]/25",
-          headerText: "text-emerald-200",
-          badgeBg: "bg-white/10",
-          badge: "VPC"
-        }
-      : {
-          border: "border-[#248814] border-2 border-solid",
-          bg: "bg-white/90",
-          headerBg: "bg-[#248814]/12",
-          headerText: "text-[#1E6E10]",
-          badgeBg: "bg-black/10",
-          badge: "VPC"
-        };
+      ? mk("border-[#34D399]/75 border-2 border-solid", "bg-[#052e16]/40", "bg-[#166534]/40 border-b border-[#34D399]/25", "text-emerald-200", "VPC")
+      : mk("border-[#248814] border-2 border-solid", "bg-white/90", "bg-[#248814]/12", "text-[#1E6E10]", "VPC");
   }
   if (k.includes("public_subnet")) {
     return isDark
-      ? {
-          border: "border-[#84CC16]/75 border border-solid",
-          bg: "bg-[#1a2e05]/45",
-          headerBg: "bg-[#3f6212]/40 border-b border-[#84CC16]/25",
-          headerText: "text-lime-200",
-          badgeBg: "bg-white/10",
-          badge: "Public Subnet"
-        }
-      : {
-          border: "border-[#248814] border border-solid",
-          bg: "bg-[#F2F8F0]/75",
-          headerBg: "bg-[#248814]/12",
-          headerText: "text-[#1E6E10]",
-          badgeBg: "bg-black/10",
-          badge: "Public Subnet"
-        };
+      ? mk("border-[#84CC16]/75 border border-solid", "bg-[#1a2e05]/45", "bg-[#3f6212]/40 border-b border-[#84CC16]/25", "text-lime-200", "Public Subnet")
+      : mk("border-[#248814] border border-solid", "bg-[#F2F8F0]/75", "bg-[#248814]/12", "text-[#1E6E10]", "Public Subnet");
   }
   if (k.includes("private_subnet") || k.includes("subnet")) {
     return isDark
-      ? {
-          border: "border-[#06B6D4]/75 border border-solid",
-          bg: "bg-[#083344]/45",
-          headerBg: "bg-[#155e75]/40 border-b border-[#06B6D4]/25",
-          headerText: "text-cyan-200",
-          badgeBg: "bg-white/10",
-          badge: "Private Subnet"
-        }
-      : {
-          border: "border-[#00A4A6] border border-solid",
-          bg: "bg-[#E6F6F7]/65",
-          headerBg: "bg-[#00A4A6]/14",
-          headerText: "text-[#006B6D]",
-          badgeBg: "bg-black/10",
-          badge: "Private Subnet"
-        };
+      ? mk("border-[#06B6D4]/75 border border-solid", "bg-[#083344]/45", "bg-[#155e75]/40 border-b border-[#06B6D4]/25", "text-cyan-200", "Private Subnet")
+      : mk("border-[#00A4A6] border border-solid", "bg-[#E6F6F7]/65", "bg-[#00A4A6]/14", "text-[#006B6D]", "Private Subnet");
   }
   if (k.includes("availability_zone") || k === "az") {
     return isDark
-      ? {
-          border: "border-[#38BDF8]/70 border border-dashed",
-          bg: "bg-[#0c4a6e]/30",
-          headerBg: "bg-[#075985]/35 border-b border-[#38BDF8]/25",
-          headerText: "text-sky-200",
-          badgeBg: "bg-white/10",
-          badge: "AZ"
-        }
-      : {
-          border: "border-[#147EBA] border border-dashed",
-          bg: "bg-[#EFF8FC]/40",
-          headerBg: "bg-[#147EBA]/10",
-          headerText: "text-[#147EBA]",
-          badgeBg: "bg-black/10",
-          badge: "AZ"
-        };
+      ? mk("border-[#38BDF8]/70 border border-dashed", "bg-[#0c4a6e]/30", "bg-[#075985]/35 border-b border-[#38BDF8]/25", "text-sky-200", "AZ")
+      : mk("border-[#147EBA] border border-dashed", "bg-[#EFF8FC]/40", "bg-[#147EBA]/10", "text-[#147EBA]", "AZ");
   }
   if (k.includes("security_group")) {
     return isDark
-      ? {
-          border: "border-[#FB7185]/75 border border-dashed",
-          bg: "bg-[#4c0519]/35",
-          headerBg: "bg-[#881337]/40 border-b border-[#FB7185]/25",
-          headerText: "text-rose-200",
-          badgeBg: "bg-white/10",
-          badge: "Security Group"
-        }
-      : {
-          border: "border-[#DD344C] border border-dashed",
-          bg: "bg-[#FDF2F4]/40",
-          headerBg: "bg-[#DD344C]/10",
-          headerText: "text-[#B51D35]",
-          badgeBg: "bg-black/10",
-          badge: "Security Group"
-        };
+      ? mk("border-[#FB7185]/75 border border-dashed", "bg-[#4c0519]/35", "bg-[#881337]/40 border-b border-[#FB7185]/25", "text-rose-200", "Security Group")
+      : mk("border-[#DD344C] border border-dashed", "bg-[#FDF2F4]/40", "bg-[#DD344C]/10", "text-[#B51D35]", "Security Group");
   }
   if (k.includes("component_group") || k === "custom" || k === "generic_group") {
     return isDark
-      ? {
-          border: "border-slate-400/65 border-[1.5px] border-dashed",
-          bg: "bg-slate-900/25",
-          headerBg: "bg-transparent",
-          headerText: "text-slate-200",
-          badgeBg: "bg-white/10",
-          badge: "Group",
-          minimalHeader: true
-        }
-      : {
-          border: "border-slate-400 border-[1.5px] border-dashed",
-          bg: "bg-white/40",
-          headerBg: "bg-transparent",
-          headerText: "text-slate-700",
-          badgeBg: "bg-black/10",
-          badge: "Group",
-          minimalHeader: true
-        };
+      ? mk("border-slate-400/65 border-[1.5px] border-dashed", "bg-slate-900/25", "bg-transparent", "text-slate-200", "Group", undefined, true)
+      : mk("border-slate-400 border-[1.5px] border-dashed", "bg-white/40", "bg-transparent", "text-slate-700", "Group", undefined, true);
   }
+  const badge = kind.replace(/_/g, " ");
   return isDark
-    ? {
-        border: "border-slate-400/55 border border-dashed",
-        bg: "bg-slate-900/45",
-        headerBg: "bg-slate-800/70 border-b border-slate-500/30",
-        headerText: "text-slate-200",
-        badgeBg: "bg-white/10",
-        badge: kind.replace(/_/g, " ")
-      }
-    : {
-        border: "border-[#7D8998] border border-dashed",
-        bg: "bg-white/60",
-        headerBg: "bg-slate-100/75",
-        headerText: "text-slate-700",
-        badgeBg: "bg-black/10",
-        badge: kind.replace(/_/g, " ")
-      };
+    ? mk("border-slate-400/55 border border-dashed", "bg-slate-900/45", "bg-slate-800/70 border-b border-slate-500/30", "text-slate-200", badge)
+    : mk("border-[#7D8998] border border-dashed", "bg-white/60", "bg-slate-100/75", "text-slate-700", badge);
 }
 
 function ContainerIcon({ kind }: { kind: string }) {
@@ -242,6 +125,41 @@ function ContainerIcon({ kind }: { kind: string }) {
   return <Layers className="h-3.5 w-3.5 shrink-0" />;
 }
 
+function useIconDataUrl(api: LocalCanvasApiClient | null, asset?: string | null): string | null {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let mounted = true;
+    if (api && asset) {
+      void api.fetchIconDataUrl(asset).then((u) => {
+        if (mounted) setUrl(u);
+      });
+    } else {
+      setUrl(null);
+    }
+    return () => {
+      mounted = false;
+    };
+  }, [api, asset]);
+  return url;
+}
+
+const PREVIEW_BADGE_BG: Record<string, string> = {
+  added: "bg-emerald-500",
+  updated: "bg-amber-500",
+  deleted: "bg-rose-600"
+};
+const PREVIEW_BADGE_LABEL: Record<string, string> = {
+  added: "+ NEW",
+  updated: "MOD",
+  deleted: "DEL"
+};
+
+const PREVIEW_RING: Record<string, string> = {
+  added: "ring-2 ring-emerald-400",
+  updated: "ring-2 ring-amber-400",
+  deleted: "ring-2 ring-rose-500/70 opacity-50"
+};
+
 export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const d = data as AwsContainerNodeData;
   const canvasTheme = useContext(CanvasThemeContext);
@@ -249,30 +167,9 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
   const spec = getContainerStyle(d.kind, isDark);
   const api = useContext(CanvasApiContext);
   const onResizeContainer = useContext(CanvasResizeContext);
-  const [groupIconUrl, setGroupIconUrl] = useState<string | null>(null);
+  const groupIconUrl = useIconDataUrl(api, d.iconAsset);
 
-  useEffect(() => {
-    let mounted = true;
-    if (api && d.iconAsset) {
-      void api.fetchIconDataUrl(d.iconAsset).then((url) => {
-        if (mounted) setGroupIconUrl(url);
-      });
-    } else {
-      setGroupIconUrl(null);
-    }
-    return () => {
-      mounted = false;
-    };
-  }, [api, d.iconAsset]);
-
-  const previewRing =
-    d.previewStatus === "added"
-      ? "ring-2 ring-emerald-400"
-      : d.previewStatus === "updated"
-        ? "ring-2 ring-amber-400"
-        : d.previewStatus === "deleted"
-          ? "ring-2 ring-rose-500/70 opacity-50"
-          : "";
+  const previewRing = (d.previewStatus && PREVIEW_RING[d.previewStatus]) || "";
 
   return (
     <div
@@ -315,15 +212,9 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
           {d.previewStatus ? (
             <span
               data-preview-badge={d.previewStatus}
-              className={`rounded px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-white ${
-                d.previewStatus === "added"
-                  ? "bg-emerald-500"
-                  : d.previewStatus === "updated"
-                    ? "bg-amber-500"
-                    : "bg-rose-600"
-              }`}
+              className={`rounded px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-white ${PREVIEW_BADGE_BG[d.previewStatus] ?? "bg-rose-600"}`}
             >
-              {d.previewStatus === "added" ? "+ NEW" : d.previewStatus === "updated" ? "MOD" : "DEL"}
+              {PREVIEW_BADGE_LABEL[d.previewStatus] ?? "DEL"}
             </span>
           ) : null}
           {!spec.minimalHeader && d.label.trim().toLowerCase() !== spec.badge.trim().toLowerCase() ? (
@@ -344,19 +235,26 @@ const QUICK_CONNECT_DIRS: ReadonlyArray<{
   position: Position;
   offsetStyle: React.CSSProperties;
   label: string;
-}> = [
-  { dir: "top", position: Position.Top, offsetStyle: { top: -14 }, label: "Click to add or drag to connect above" },
-  { dir: "right", position: Position.Right, offsetStyle: { right: -14 }, label: "Click to add or drag to connect right" },
-  { dir: "bottom", position: Position.Bottom, offsetStyle: { bottom: -14 }, label: "Click to add or drag to connect below" },
-  { dir: "left", position: Position.Left, offsetStyle: { left: -14 }, label: "Click to add or drag to connect left" }
-];
+}> = (
+  [
+    ["top", Position.Top, { top: -14 }, "above"],
+    ["right", Position.Right, { right: -14 }, "right"],
+    ["bottom", Position.Bottom, { bottom: -14 }, "below"],
+    ["left", Position.Left, { left: -14 }, "left"]
+  ] as const
+).map(([dir, position, offsetStyle, word]) => ({
+  dir,
+  position,
+  offsetStyle,
+  label: `Click to add or drag to connect ${word}`
+}));
 
 export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const d = data as AwsServiceNodeData;
   const api = useContext(CanvasApiContext);
   const canvasTheme = useContext(CanvasThemeContext);
   const quickConnect = useContext(CanvasQuickConnectContext);
-  const [iconUrl, setIconUrl] = useState<string | null>(null);
+  const iconUrl = useIconDataUrl(api, d.iconAsset);
   const [hovered, setHovered] = useState(false);
   const [descLookup, setDescLookup] = useState<((slug: string, label: string) => string) | null>(
     () => cachedDescLookup
@@ -391,20 +289,6 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     );
   });
 
-  useEffect(() => {
-    let mounted = true;
-    if (api && d.iconAsset) {
-      void api.fetchIconDataUrl(d.iconAsset).then((url) => {
-        if (mounted) setIconUrl(url);
-      });
-    } else {
-      setIconUrl(null);
-    }
-    return () => {
-      mounted = false;
-    };
-  }, [api, d.iconAsset]);
-
   const badgeText = d.slug
     .replace(/^aws[_-]/i, "")
     .replace(/[_-]/g, " ")
@@ -414,6 +298,9 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   // In Dark/System mode both canvas and translucent containers are dark -> bright white labels;
   // in Light mode both canvas and containers are light -> dark slate labels.
   const onDarkBackground = canvasTheme !== "light";
+  const invertForDark =
+    onDarkBackground &&
+    (d.iconAsset?.includes("general-icons/") || /^(users?|client|internet)$/i.test(d.slug));
   const pickerOpenHere = quickConnect?.activeNodeId === id;
   const isValidDropTarget = isApproachedTarget;
   const showQuickControls = (!isConnecting && (hovered || pickerOpenHere)) || isApproachedTarget;
@@ -421,14 +308,13 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     ? descLookup(d.slug, d.label)
     : `Managed AWS cloud component (${d.label || d.slug}).`;
 
+  const ringBase = "rounded-sm ring-2 ring-offset-2 ring-offset-transparent";
   const previewRing =
-    d.previewStatus === "added"
-      ? "rounded-sm ring-2 ring-emerald-400 ring-offset-2 ring-offset-transparent"
-      : d.previewStatus === "updated"
-        ? "rounded-sm ring-2 ring-amber-400 ring-offset-2 ring-offset-transparent"
-        : d.previewStatus === "deleted"
-          ? "rounded-sm ring-2 ring-rose-500/70 outline-2 outline-dashed outline-rose-400 opacity-50"
-          : "";
+    d.previewStatus === "deleted"
+      ? "rounded-sm ring-2 ring-rose-500/70 outline-2 outline-dashed outline-rose-400 opacity-50"
+      : d.previewStatus && PREVIEW_RING[d.previewStatus]
+        ? `${ringBase} ${PREVIEW_RING[d.previewStatus]}`
+        : "";
 
   return (
     <div
@@ -436,26 +322,15 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       className={`group relative flex h-full w-full cursor-grab items-center justify-center overflow-visible bg-transparent transition-transform active:cursor-grabbing ${
-        previewRing ||
-        (d.bottleneck
-          ? "rounded-sm ring-2 ring-red-500 ring-offset-2 ring-offset-transparent"
-          : selected
-            ? "rounded-sm ring-2 ring-[#FF9900] ring-offset-2 ring-offset-transparent"
-            : "")
+        previewRing || (d.bottleneck ? `${ringBase} ring-red-500` : selected ? `${ringBase} ring-[#FF9900]` : "")
       }`}
     >
       {d.previewStatus ? (
         <span
           data-preview-badge={d.previewStatus}
-          className={`pointer-events-none absolute -top-2.5 -right-2.5 z-20 rounded px-1 py-0.5 text-[8px] font-bold leading-none tracking-wider text-white shadow-xs ${
-            d.previewStatus === "added"
-              ? "bg-emerald-500"
-              : d.previewStatus === "updated"
-                ? "bg-amber-500"
-                : "bg-rose-600"
-          }`}
+          className={`pointer-events-none absolute -top-2.5 -right-2.5 z-20 rounded px-1 py-0.5 text-[8px] font-bold leading-none tracking-wider text-white shadow-xs ${PREVIEW_BADGE_BG[d.previewStatus] ?? "bg-rose-600"}`}
         >
-          {d.previewStatus === "added" ? "+ NEW" : d.previewStatus === "updated" ? "MOD" : "DEL"}
+          {PREVIEW_BADGE_LABEL[d.previewStatus] ?? "DEL"}
         </span>
       ) : null}
       {/* Invisible hover bridge so moving from icon to any '+' handle never flickers */}
@@ -487,7 +362,8 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           src={iconUrl}
           alt={d.label}
           data-aws-icon="official"
-          className="h-full w-full object-contain drop-shadow-xs"
+          data-icon-inverted={invertForDark ? "true" : undefined}
+          className={`h-full w-full object-contain drop-shadow-xs${invertForDark ? " brightness-0 invert opacity-95" : ""}`}
           draggable={false}
         />
       ) : (
@@ -600,60 +476,25 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   );
 };
 
-function sideToRfPosition(side: EdgeSide): Position {
-  switch (side) {
-    case "top":
-      return Position.Top;
-    case "right":
-      return Position.Right;
-    case "bottom":
-      return Position.Bottom;
-    case "left":
-      return Position.Left;
-  }
-}
-
-/** Angle (degrees) for an arrowhead whose tip points straight INTO `side` of a node. */
-function entryArrowAngle(side: EdgeSide): number {
-  switch (side) {
-    case "left":
-      return 0; // entering left side -> pointing right
-    case "right":
-      return 180; // entering right side -> pointing left
-    case "top":
-      return 90; // entering top side -> pointing down
-    case "bottom":
-      return -90; // entering bottom side -> pointing up
-  }
-}
-
-/** Pulls the SVG path endpoint back slightly so the stroke cap never pokes past the arrowhead tip. */
-function pullBackEndpoint(x: number, y: number, side: EdgeSide, amount: number): { x: number; y: number } {
-  switch (side) {
-    case "left":
-      return { x: x - amount, y };
-    case "right":
-      return { x: x + amount, y };
-    case "top":
-      return { x, y: y - amount };
-    case "bottom":
-      return { x, y: y + amount };
-  }
-}
-
-function rfPositionToSide(pos: Position | undefined): EdgeSide {
-  switch (pos) {
-    case Position.Top:
-      return "top";
-    case Position.Right:
-      return "right";
-    case Position.Bottom:
-      return "bottom";
-    case Position.Left:
-    default:
-      return "left";
-  }
-}
+const SIDE_TO_POS: Record<EdgeSide, Position> = {
+  top: Position.Top,
+  right: Position.Right,
+  bottom: Position.Bottom,
+  left: Position.Left
+};
+const ENTRY_ANGLE: Record<EdgeSide, number> = { left: 0, right: 180, top: 90, bottom: -90 };
+const pullBackEndpoint = (x: number, y: number, side: EdgeSide) => ({
+  x: x + (side === "left" ? -3 : side === "right" ? 3 : 0),
+  y: y + (side === "top" ? -3 : side === "bottom" ? 3 : 0)
+});
+const rfPositionToSide = (pos: Position | undefined): EdgeSide =>
+  pos === Position.Top
+    ? "top"
+    : pos === Position.Right
+      ? "right"
+      : pos === Position.Bottom
+        ? "bottom"
+        : "left";
 
 export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
   id,
@@ -705,16 +546,16 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
   const showEndArrow = direction !== "none";
   const showStartArrow = direction === "bidirectional";
 
-  const pathStart = showStartArrow ? pullBackEndpoint(eSrcX, eSrcY, srcSide, 3) : { x: eSrcX, y: eSrcY };
-  const pathEnd = showEndArrow ? pullBackEndpoint(eTgtX, eTgtY, tgtSide, 3) : { x: eTgtX, y: eTgtY };
+  const pathStart = showStartArrow ? pullBackEndpoint(eSrcX, eSrcY, srcSide) : { x: eSrcX, y: eSrcY };
+  const pathEnd = showEndArrow ? pullBackEndpoint(eTgtX, eTgtY, tgtSide) : { x: eTgtX, y: eTgtY };
 
   const [edgePath, labelX, labelY] = getSmoothStepPath({
     sourceX: pathStart.x,
     sourceY: pathStart.y,
-    sourcePosition: sideToRfPosition(srcSide),
+    sourcePosition: SIDE_TO_POS[srcSide],
     targetX: pathEnd.x,
     targetY: pathEnd.y,
-    targetPosition: sideToRfPosition(tgtSide),
+    targetPosition: SIDE_TO_POS[tgtSide],
     borderRadius: 12,
     offset: 24
   });
@@ -755,14 +596,14 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
         <polygon
           points="0,0 -9,-4.2 -7,0 -9,4.2"
           fill={strokeColor}
-          transform={`translate(${eTgtX},${eTgtY}) rotate(${entryArrowAngle(tgtSide)})`}
+          transform={`translate(${eTgtX},${eTgtY}) rotate(${ENTRY_ANGLE[tgtSide]})`}
         />
       ) : null}
       {showStartArrow ? (
         <polygon
           points="0,0 -9,-4.2 -7,0 -9,4.2"
           fill={strokeColor}
-          transform={`translate(${eSrcX},${eSrcY}) rotate(${entryArrowAngle(srcSide)})`}
+          transform={`translate(${eSrcX},${eSrcY}) rotate(${ENTRY_ANGLE[srcSide]})`}
         />
       ) : null}
       {d.label ? (

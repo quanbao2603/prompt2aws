@@ -94,6 +94,17 @@ const EDGE_TYPES = {
   orthogonalRust: OrthogonalRustEdge
 };
 
+// @xyflow/react v13 treats numeric padding as raw pixels (0.14 => 0px).
+// Use explicit pixel padding with extra left clearance for the floating CanvasToolDock.
+const FIT_VIEW_OPTIONS = {
+  padding: {
+    top: "48px",
+    right: "56px",
+    bottom: "56px",
+    left: "92px"
+  }
+} as const;
+
 function toPinTargets(draggedNodes: RfNode[]): PinElementTarget[] {
   return draggedNodes.map((n) => ({
     type: n.type === "awsContainer" ? "container" : "node",
@@ -209,7 +220,7 @@ const CanvasViewportInner: React.FC<{
     if (fitSignal > 0 && fitSignal !== lastAppliedFitSignalRef.current && rfNodes.length > 0) {
       lastAppliedFitSignalRef.current = fitSignal;
       const t = setTimeout(() => {
-        void fitView({ padding: 0.14, duration: 0 });
+        void fitView({ ...FIT_VIEW_OPTIONS, duration: 0 });
       }, 20);
       return () => clearTimeout(t);
     }
@@ -397,7 +408,7 @@ const CanvasViewportInner: React.FC<{
           }
         }}
         fitView
-        fitViewOptions={{ padding: 0.14 }}
+        fitViewOptions={FIT_VIEW_OPTIONS}
         minZoom={0.2}
         maxZoom={2.5}
         proOptions={{ hideAttribution: true }}
@@ -409,7 +420,7 @@ const CanvasViewportInner: React.FC<{
           size={1.4}
           color={dotColor}
         />
-        <Controls position="bottom-right" />
+        <Controls position="bottom-right" fitViewOptions={FIT_VIEW_OPTIONS} />
         {showMiniMap ? (
           <MiniMap
             position="bottom-right"

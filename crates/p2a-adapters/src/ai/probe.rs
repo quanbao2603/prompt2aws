@@ -14,6 +14,9 @@ use p2a_security::{OutboundNetPolicy, Redactor};
 use reqwest::header::HeaderMap;
 use serde::{Deserialize, Serialize};
 
+use crate::ai::anthropic_compatible::{
+    normalize_anthropic_endpoint, AnthropicCompatibleAdapter, DEFAULT_ANTHROPIC_COMPATIBLE_ENDPOINT,
+};
 use crate::ai::common::{build_http_client, get_bounded, AiHttpConfig};
 use crate::ai::gemini::GeminiAdapter;
 use crate::ai::openai::OpenAiAdapter;
@@ -285,6 +288,70 @@ pub async fn probe_ai_provider(
                 Err(err) => Ok(classify_probe_error("openai_compatible", &err, started)),
             }
         }
+        "anthropic_compatible" => {
+            let candidate_url = match openai_compatible_base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => normalize_anthropic_endpoint(raw),
+                None => DEFAULT_ANTHROPIC_COMPATIBLE_ENDPOINT.to_string(),
+            };
+            let policy = OutboundNetPolicy::for_openai_compatible();
+            if let Err(err) = policy.validate_url(&candidate_url) {
+                return Ok(AiProbeResult {
+                    provider: "anthropic_compatible".to_string(),
+                    ok: false,
+                    status: "invalid_url".to_string(),
+                    message: redact_message(&err.to_string()),
+                    latency_ms: elapsed_ms(started),
+                });
+            }
+
+            let has_key = secret_store
+                .get_secret(&SecretKey::anthropic_compatible_api_key())?
+                .is_some();
+            if !has_key {
+                return Ok(AiProbeResult {
+                    provider: "anthropic_compatible".to_string(),
+                    ok: false,
+                    status: "missing_key".to_string(),
+                    message: "Anthropic-compatible API key is not configured.".to_string(),
+                    latency_ms: elapsed_ms(started),
+                });
+            }
+            let cfg = AiHttpConfig {
+                connect_timeout: Duration::from_secs(5),
+                total_timeout: Duration::from_secs(CLOUD_PROBE_TIMEOUT_SECS),
+                max_retries: 0,
+                max_response_bytes: PROBE_MAX_RESPONSE_BYTES,
+            };
+            let adapter = match AnthropicCompatibleAdapter::new(
+                secret_store,
+                Some(candidate_url),
+                model.clone(),
+                cfg,
+            ) {
+                Ok(a) => a,
+                Err(err) => {
+                    return Ok(classify_probe_error("anthropic_compatible", &err, started))
+                }
+            };
+            let req = build_tiny_probe_request("anthropic_compatible", model);
+            match adapter.complete_structured(req, &NeverCancelled).await {
+                Ok(resp) => Ok(AiProbeResult {
+                    provider: "anthropic_compatible".to_string(),
+                    ok: true,
+                    status: "connected".to_string(),
+                    message: format!(
+                        "Connected to Anthropic-compatible endpoint ({}).",
+                        resp.model_id
+                    ),
+                    latency_ms: elapsed_ms(started),
+                }),
+                Err(err) => Ok(classify_probe_error("anthropic_compatible", &err, started)),
+            }
+        }
         "bedrock" => {
             let has_key = secret_store
                 .get_secret(&SecretKey::bedrock_api_key())?
@@ -330,7 +397,7 @@ pub async fn probe_ai_provider(
             }
         }
         other => Err(PortError::not_supported(format!(
-            "unsupported AI provider '{other}'; expected mock | ollama | openai | gemini | bedrock | openai_compatible"
+            "unsupported AI provider '{other}'; expected mock | ollama | openai | gemini | bedrock | openai_compatible | anthropic_compatible"
         ))),
     }
 }

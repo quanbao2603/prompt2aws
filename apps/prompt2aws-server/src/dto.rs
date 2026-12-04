@@ -153,6 +153,8 @@ pub struct AiProposeRequestDto {
     pub provider: Option<String>,
     pub model: Option<String>,
     #[serde(default)]
+    pub model_profile_id: Option<String>,
+    #[serde(default)]
     pub selection: AiSelectionDto,
     pub max_heal_rounds: Option<u8>,
     #[serde(default)]
@@ -205,6 +207,8 @@ pub struct AiGenerateRequestDto {
     pub document_title: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
+    #[serde(default)]
+    pub model_profile_id: Option<String>,
     pub max_heal_rounds: Option<u8>,
     #[serde(default)]
     pub request_id: Option<String>,
@@ -275,6 +279,45 @@ pub struct SessionByokTestRequestDto {
     pub provider: String,
     #[serde(default)]
     pub model: Option<String>,
+}
+
+/// Non-secret DTO for a RAM-only session custom AI model profile (NEVER exposes `api_key`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionModelProfileDto {
+    pub id: String,
+    pub provider_preset: String,
+    pub protocol: String,
+    pub model_id: String,
+    pub base_url: Option<String>,
+    pub has_api_key: bool,
+}
+
+/// Request body for `POST /api/v1/session/models`.
+#[derive(Debug, Deserialize)]
+pub struct SaveSessionModelRequestDto {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub provider_preset: String,
+    pub protocol: String,
+    pub model_id: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+}
+
+/// Request body for `POST /api/v1/session/models/test`.
+#[derive(Debug, Deserialize)]
+pub struct SessionModelTestRequestDto {
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    pub protocol: String,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
 }
 
 /// Request body for `POST /api/v1/documents/{id}/mcp-proposals/{pid}/decide` (`T3.2`).

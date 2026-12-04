@@ -3,8 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub use p2a_adapters::ai::AiProbeResult;
-use p2a_adapters::ai::{probe_ai_provider, OpenAiCompatibleAdapter};
+pub use p2a_adapters::ai::{
+    normalize_anthropic_endpoint, normalize_openai_compatible_endpoint, AiProbeResult,
+};
+use p2a_adapters::ai::{probe_ai_provider, AnthropicCompatibleAdapter, OpenAiCompatibleAdapter};
 use p2a_adapters::{
     AiHttpConfig, BedrockAdapter, GeminiAdapter, MiniStackDiscoveryAdapter, MockAiAdapter,
     MockCloudDiscoveryAdapter, OllamaAdapter, OpenAiAdapter,
@@ -160,13 +162,14 @@ pub fn build_ai_provider_with_options(
     )
 }
 
-/// Extended composition factory supporting custom `openai_compatible` base URLs alongside all
-/// standard providers (`mock | openai | gemini | ollama | bedrock | openai_compatible`).
+/// Extended composition factory supporting custom `openai_compatible` and `anthropic_compatible`
+/// base URLs alongside all standard providers
+/// (`mock | openai | gemini | ollama | bedrock | openai_compatible | anthropic_compatible`).
 pub fn build_ai_provider_extended(
     provider: &str,
     model: Option<String>,
     ollama_endpoint: Option<String>,
-    openai_compatible_base_url: Option<String>,
+    custom_base_url: Option<String>,
     aws_region: Option<String>,
     secret_store: Arc<dyn SecretStore>,
 ) -> Result<Box<dyn AiProviderPort>, PortError> {
@@ -177,7 +180,13 @@ pub fn build_ai_provider_extended(
         "ollama" => Ok(Box::new(OllamaAdapter::new(ollama_endpoint, model, cfg)?)),
         "openai_compatible" => Ok(Box::new(OpenAiCompatibleAdapter::new(
             secret_store,
-            openai_compatible_base_url,
+            custom_base_url,
+            model,
+            cfg,
+        )?)),
+        "anthropic_compatible" => Ok(Box::new(AnthropicCompatibleAdapter::new(
+            secret_store,
+            custom_base_url,
             model,
             cfg,
         )?)),
@@ -189,7 +198,7 @@ pub fn build_ai_provider_extended(
         }
         "mock" | "" => Ok(Box::new(MockAiAdapter::deterministic_offline())),
         other => Err(PortError::not_supported(format!(
-            "unsupported AI provider '{other}'; expected mock | openai | gemini | ollama | bedrock | openai_compatible"
+            "unsupported AI provider '{other}'; expected mock | openai | gemini | ollama | bedrock | openai_compatible | anthropic_compatible"
         ))),
     }
 }

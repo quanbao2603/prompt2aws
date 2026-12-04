@@ -1899,3 +1899,585 @@ async fn server_ai_5_pillar_upgrade_byok_test_preview_selection_sse_progress_and
     .unwrap_or_else(|| unreachable!());
     assert_eq!(bad_size_json["code"], "AI_INVALID_IMAGE");
 }
+
+#[tokio::test]
+async fn server_session_models_crud_ssrf_test_and_model_profile_id_routing() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let dir = std::env::temp_dir().join("p2a_server_session_models_tests");
+    let wiring = Arc::new(
+        RuntimeWiring::initialize_in_memory(&dir)
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    );
+    let token = generate_session_token();
+    let state = ServerState::new(wiring, token.clone(), None);
+    let app = build_router(Arc::clone(&state));
+
+    // 1. Initial GET /api/v1/session/models is empty
+    let list_empty = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/session/models")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(list_empty.status(), StatusCode::OK);
+    let list_empty_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(list_empty.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        list_empty_json["models"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or(99),
+        0
+    );
+
+    // 2. Reject SSRF URL and invalid protocol on POST /api/v1/session/models
+    let bad_ssrf = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/models")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "provider_preset": "Anthropic Compatible",
+                        "protocol": "anthropic_compatible",
+                        "model_id": "claude-3-7-sonnet-20250219",
+                        "api_key": "sk-ant-never-stored-1234567890",
+                        "base_url": "http://169.254.169.254/v1"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(bad_ssrf.status(), StatusCode::BAD_REQUEST);
+
+    let bad_proto = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/models")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "provider_preset": "Unknown",
+                        "protocol": "unsupported_proto",
+                        "model_id": "foo-1"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(bad_proto.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Spin up local loopback Anthropic mock server for /test, /documents/generate, and /ai/propose
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr = listener.local_addr().ok().unwrap_or_else(|| unreachable!());
+
+    let mock_server = tokio::spawn(async move {
+        // Call 1: POST /api/v1/session/models/test (probe)
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            assert!(req_text.starts_with("post /v1/messages "));
+            assert!(req_text.contains("x-api-key: sk-ant-session-secret-11223344"));
+            assert!(req_text.contains("anthropic-version: 2023-06-01"));
+            let body = r#"{"id":"msg_probe","model":"claude-3-7-sonnet-20250219","content":[{"type":"text","text":"OK"}],"usage":{"input_tokens":4,"output_tokens":2}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+        // Call 2: POST /api/v1/documents/generate using model_profile_id
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 32768];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            let req_lower = req_text.to_ascii_lowercase();
+            assert!(req_lower.contains("x-api-key: sk-ant-session-secret-11223344"));
+            assert!(req_lower.contains("claude-3-7-sonnet-20250219"));
+            let body_json: serde_json::Value = req_text
+                .split_once("\r\n\r\n")
+                .and_then(|(_, rhs)| serde_json::from_str(rhs).ok())
+                .unwrap_or_default();
+            let user_prompt = body_json["messages"][0]["content"]
+                .as_str()
+                .unwrap_or_default();
+            let wire_val: serde_json::Value = user_prompt
+                .split_once("WIRE CONTEXT (JSON):\n")
+                .and_then(|(_, rhs)| serde_json::from_str(rhs).ok())
+                .unwrap_or_default();
+            let base_fp = wire_val["base_topology_fingerprint"]
+                .as_str()
+                .unwrap_or("sha256:0");
+
+            let patch_json = serde_json::json!({
+                "patch_kind": "topology",
+                "patch_version": 1,
+                "target_page_id": "page_main",
+                "base_topology_fingerprint": base_fp,
+                "summary": "Claude generated Lambda in AWS Cloud",
+                "source": {
+                    "actor": "ai",
+                    "provider": "anthropic_compatible",
+                    "request_id": "test-ant-gen"
+                },
+                "operations": [
+                    {
+                        "op": "add_container",
+                        "container": {
+                            "id": "aws_cloud",
+                            "kind": "aws_cloud",
+                            "label": "AWS Cloud"
+                        }
+                    },
+                    {
+                        "op": "add_node",
+                        "node": {
+                            "id": "ant_lambda",
+                            "kind": "service",
+                            "label": "Claude Lambda",
+                            "parent": "aws_cloud",
+                            "catalog_ref": {
+                                "catalog_id": "aws-official",
+                                "entry_id": "service:compute:aws-lambda",
+                                "kind": "service",
+                                "category": "compute",
+                                "slug": "aws-lambda"
+                            }
+                        }
+                    }
+                ]
+            })
+            .to_string();
+            let body = serde_json::json!({
+                "id": "msg_gen",
+                "model": "claude-3-7-sonnet-20250219",
+                "content": [{ "type": "text", "text": patch_json }],
+                "usage": { "input_tokens": 50, "output_tokens": 30 }
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+        // Call 3: POST /api/v1/documents/{id}/ai/propose using model_profile_id
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 32768];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            let req_lower = req_text.to_ascii_lowercase();
+            assert!(req_lower.contains("x-api-key: sk-ant-session-secret-11223344"));
+            let body_json: serde_json::Value = req_text
+                .split_once("\r\n\r\n")
+                .and_then(|(_, rhs)| serde_json::from_str(rhs).ok())
+                .unwrap_or_default();
+            let user_prompt = body_json["messages"][0]["content"]
+                .as_str()
+                .unwrap_or_default();
+            let wire_val: serde_json::Value = user_prompt
+                .split_once("WIRE CONTEXT (JSON):\n")
+                .and_then(|(_, rhs)| serde_json::from_str(rhs).ok())
+                .unwrap_or_default();
+            let base_fp = wire_val["base_topology_fingerprint"]
+                .as_str()
+                .unwrap_or("sha256:0");
+
+            let patch_json = serde_json::json!({
+                "patch_kind": "topology",
+                "patch_version": 1,
+                "target_page_id": "page_main",
+                "base_topology_fingerprint": base_fp,
+                "summary": "Claude added SQS queue",
+                "source": {
+                    "actor": "ai",
+                    "provider": "anthropic_compatible",
+                    "request_id": "test-ant-patch"
+                },
+                "operations": [
+                    {
+                        "op": "add_node",
+                        "node": {
+                            "id": "ant_sqs_queue",
+                            "kind": "service",
+                            "label": "Claude Queue",
+                            "parent": "aws_cloud",
+                            "catalog_ref": {
+                                "catalog_id": "aws-official",
+                                "entry_id": "service:application-integration:amazon-simple-queue-service",
+                                "kind": "service",
+                                "category": "application-integration",
+                                "slug": "amazon-simple-queue-service"
+                            }
+                        }
+                    }
+                ]
+            })
+            .to_string();
+            let body = serde_json::json!({
+                "id": "msg_patch",
+                "model": "claude-3-7-sonnet-20250219",
+                "content": [{ "type": "text", "text": patch_json }],
+                "usage": { "input_tokens": 45, "output_tokens": 25 }
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    // 4. Save an Anthropic Compatible profile (URL auto-normalized to /v1/messages, API key never echoed)
+    let save_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/models")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "provider_preset": "Anthropic Compatible",
+                        "protocol": "anthropic_compatible",
+                        "model_id": "claude-3-7-sonnet-20250219",
+                        "api_key": "sk-ant-session-secret-11223344",
+                        "base_url": format!("http://{addr}/v1")
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(save_resp.status(), StatusCode::OK);
+    let save_raw = String::from_utf8_lossy(
+        &axum::body::to_bytes(save_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .to_string();
+    assert!(!save_raw.contains("sk-ant-session-secret-11223344"));
+    let save_json: serde_json::Value = serde_json::from_str(&save_raw)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let profile_id = save_json["model"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(profile_id.starts_with("model_"));
+    assert_eq!(save_json["model"]["has_api_key"], true);
+    assert_eq!(
+        save_json["model"]["base_url"],
+        format!("http://{addr}/v1/messages")
+    );
+    assert!(save_json["model"].get("api_key").is_none());
+
+    // 5. Updating existing profile with omitted api_key preserves its RAM key
+    let update_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/models")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "id": profile_id,
+                        "provider_preset": "Anthropic Proxy",
+                        "protocol": "anthropic_compatible",
+                        "model_id": "claude-3-7-sonnet-20250219",
+                        "base_url": format!("http://{addr}")
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(update_resp.status(), StatusCode::OK);
+    let update_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(update_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(update_json["model"]["has_api_key"], true);
+    assert_eq!(update_json["model"]["provider_preset"], "Anthropic Proxy");
+
+    // 6. Test inline unsaved model without key -> missing_key (never mutates saved profiles)
+    let inline_missing = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/models/test")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "protocol": "anthropic_compatible",
+                        "model_id": "claude-3-7-sonnet-20250219"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(inline_missing.status(), StatusCode::OK);
+    let inline_missing_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(inline_missing.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(inline_missing_json["ok"], false);
+    assert_eq!(inline_missing_json["status"], "missing_key");
+
+    // 7. Test saved profile_id -> hits loopback Anthropic server and returns connected
+    let saved_test = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/models/test")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "profile_id": profile_id,
+                        "protocol": "anthropic_compatible"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(saved_test.status(), StatusCode::OK);
+    let saved_test_raw = String::from_utf8_lossy(
+        &axum::body::to_bytes(saved_test.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .to_string();
+    assert!(!saved_test_raw.contains("sk-ant-session-secret-11223344"));
+    let saved_test_json: serde_json::Value = serde_json::from_str(&saved_test_raw)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(saved_test_json["ok"], true);
+    assert_eq!(saved_test_json["status"], "connected");
+
+    // 8. POST /api/v1/documents/generate using model_profile_id
+    let gen_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/generate")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "prompt": "Create a Lambda in AWS Cloud",
+                        "document_id": "ant_gen_doc",
+                        "model_profile_id": profile_id
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(gen_resp.status(), StatusCode::OK);
+    let gen_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(gen_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(gen_json["committed"], false);
+    assert!(gen_json["preview_layout"]["nodes"]["ant_lambda"].is_object());
+
+    // 9. Seed a doc and call POST /api/v1/documents/{id}/ai/propose using model_profile_id
+    let seed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/from-sample")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "sample_id": "blank",
+                        "document_id": "ant_patch_doc"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(seed.status(), StatusCode::OK);
+
+    let prop_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/ant_patch_doc/ai/propose")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "prompt": "Add SQS queue",
+                        "model_profile_id": profile_id
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(prop_resp.status(), StatusCode::OK);
+    let prop_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(prop_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(prop_json["committed"], false);
+    assert!(prop_json["preview_layout"]["nodes"]["ant_sqs_queue"].is_object());
+
+    let _ = mock_server.await;
+
+    // 10. DELETE /api/v1/session/models/{id} removes profile AND wipes its RAM secret
+    assert!(state.get_session_model_secret(&profile_id).is_some());
+    let del_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/session/models/{profile_id}"))
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(del_resp.status(), StatusCode::OK);
+    let del_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(del_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(del_json["deleted_id"], profile_id);
+    assert_eq!(del_json["models"].as_array().map(Vec::len).unwrap_or(99), 0);
+    assert!(state.get_session_model_secret(&profile_id).is_none());
+
+    // Subsequent test against deleted profile returns 404 MODEL_NOT_FOUND
+    let missing_after_del = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/models/test")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "profile_id": profile_id,
+                        "protocol": "anthropic_compatible"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(missing_after_del.status(), StatusCode::NOT_FOUND);
+}
