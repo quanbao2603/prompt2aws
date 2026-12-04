@@ -131,6 +131,14 @@ pub enum TopologyOperation {
     },
 }
 
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ContainerChanges {
@@ -138,19 +146,43 @@ pub struct ContainerChanges {
     pub kind: Option<ContainerKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub subtitle: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub parent: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub icon_ref: Option<Option<IconRef>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub border_style: Option<Option<BorderStyle>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub iac: Option<Option<ContainerIacSlot>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub aws_ref: Option<Option<AwsResourceRef>>,
 }
 
@@ -161,23 +193,55 @@ pub struct NodeChanges {
     pub kind: Option<NodeKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub subtitle: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub parent: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub catalog_ref: Option<Option<CatalogRef>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub icon_ref: Option<Option<IconRef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub iac: Option<Option<NodeIacSlot>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pricing: Option<Option<NodePricingSlot>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub simulation: Option<Option<NodeSimProfile>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub aws_ref: Option<Option<AwsResourceRef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_data: Option<BTreeMap<String, Value>>,
@@ -190,17 +254,37 @@ pub struct EdgeChanges {
     pub from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub label: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<EdgeDirection>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub relation: Option<Option<EdgeRelation>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub style: Option<Option<EdgeSemanticStyle>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub iac_dependency: Option<Option<bool>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub simulation_action: Option<Option<EdgeSimAction>>,
 }
 
@@ -211,9 +295,17 @@ pub struct AnnotationChanges {
     pub kind: Option<AnnotationKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub attach_to: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub parent: Option<Option<String>>,
 }
 
@@ -850,8 +942,22 @@ pub fn apply_layout_patch(
                 }
             }
             LayoutOperation::UnpinContainer { id } => {
-                if let Some(entry) = page.layout_overrides.containers.get_mut(id) {
-                    entry.pinned = false;
+                let should_remove =
+                    if let Some(entry) = page.layout_overrides.containers.get_mut(id) {
+                        entry.pinned = false;
+                        entry.x = None;
+                        entry.y = None;
+                        !entry.locked
+                            && !entry.collapsed
+                            && entry.w.is_none()
+                            && entry.h.is_none()
+                            && entry.direction.is_none()
+                            && entry.layer_id.is_none()
+                    } else {
+                        false
+                    };
+                if should_remove {
+                    page.layout_overrides.containers.remove(id);
                 }
             }
             LayoutOperation::PinNode {
@@ -887,8 +993,19 @@ pub fn apply_layout_patch(
                 }
             }
             LayoutOperation::UnpinNode { id } => {
-                if let Some(entry) = page.layout_overrides.nodes.get_mut(id) {
+                let should_remove = if let Some(entry) = page.layout_overrides.nodes.get_mut(id) {
                     entry.pinned = false;
+                    entry.x = None;
+                    entry.y = None;
+                    entry.w.is_none()
+                        && entry.h.is_none()
+                        && entry.label_position.is_none()
+                        && entry.layer_id.is_none()
+                } else {
+                    false
+                };
+                if should_remove {
+                    page.layout_overrides.nodes.remove(id);
                 }
             }
             LayoutOperation::SetEdgeRoute {

@@ -1,15 +1,23 @@
 import { describe, expect, it } from "vitest";
 
 import type { ArchitectureDocument, CatalogIconEntry, LayoutResult } from "../api/types";
+import { getAwsServiceDescription } from "./awsServiceInfo";
 import {
   buildAddCatalogNodeTopologyPatch,
   buildAddContainerTopologyPatch,
+  buildAdoptContainedNodesTopologyPatch,
+  buildConnectNodesTopologyPatch,
   buildDeleteElementTopologyPatch,
   buildPinContainerLayoutPatch,
   buildPinNodeLayoutPatch,
+  buildQuickConnectTopologyPatch,
   buildUnpinLayoutPatch,
   buildUpdateNodeTopologyPatch,
+  computeDirectionalPosition,
+  computeSmartEdgeRoute,
+  findVisuallyContainedNodes,
   layoutResultToReactFlow,
+  planVisualHierarchySync,
   resolveValidParentForContainer
 } from "./layoutAdapter";
 
@@ -48,7 +56,10 @@ const SAMPLE_DOC: ArchitectureDocument = {
         ]
       },
       layout_overrides: {
-        nodes: { alb: { position: { x: 140, y: 200 } } }
+        nodes: {
+          alb: { x: 140, y: 200, pinned: true },
+          ecs: { x: 420, y: 200, pinned: false }
+        }
       }
     }
   ]
@@ -255,5 +266,166 @@ describe("layoutAdapter pure Rust-to-ReactFlow invariants", () => {
       id: "subnet_pub",
       cascade: true
     });
+  });
+
+  it("builds atomic quick-connect add_node + add_edge patch, directional position, and AWS descriptions", () => {
+    const built = buildQuickConnectTopologyPatch(
+      "page_main",
+      3,
+      "sha256:topo123",
+      "alb",
+      {
+        id: "service:storage:amazon-simple-storage-service",
+        kind: "service",
+        name: "Amazon S3",
+        slug: "amazon-simple-storage-service",
+        asset: "icons/services/storage/amazon-simple-storage-service.svg"
+      },
+      new Set(["alb"]),
+      new Set(["e1"]),
+      "subnet_pub",
+      "req-qc"
+    );
+    expect(built.newNodeId).toBe("amazon_simple_storage_service_1");
+    expect(built.payload.patch.operations).toHaveLength(2);
+    expect(built.payload.patch.operations[1]).toEqual({
+      op: "add_edge",
+      edge: {
+        id: built.newEdgeId,
+        from: "alb",
+        to: built.newNodeId,
+        direction: "one_way"
+      }
+    });
+
+    const rightPos = computeDirectionalPosition({ x: 100, y: 200, w: 72, h: 64 }, "right");
+    expect(rightPos.x).toBeGreaterThan(250);
+    expect(rightPos.y).toBe(200);
+    const topPos = computeDirectionalPosition({ x: 100, y: 200, w: 72, h: 64 }, "top");
+    expect(topPos.x).toBe(100);
+    expect(topPos.y).toBeLessThan(100);
+
+    expect(getAwsServiceDescription("amazon-simple-storage-service", "Access Logs")).toContain(
+      "Object storage"
+    );
+    expect(getAwsServiceDescription("aws-lambda", "Worker")).toContain("Serverless compute");
+  });
+
+  it("smart-routes edges cleanly per OpenArchFlow geometry with service label clearance", () => {
+    // Target to upper-right -> exits right, enters left perpendicularly.
+    const toRight = computeSmartEdgeRoute(
+      { x: 200, y: 200, w: 64, h: 64, isService: true },
+      { x: 420, y: 120, w: 64, h: 64, isService: true }
+    );
+    expect(toRight.srcSide).toBe("right");
+    expect(toRight.tgtSide).toBe("left");
+    expect(toRight.srcX).toBe(268);
+    expect(toRight.tgtX).toBe(416);
+
+    // Target to lower-left with |dx| >= |dy| -> exits left, enters right (never grazes top edge).
+    const toLowerLeft = computeSmartEdgeRoute(
+      { x: 300, y: 200, w: 64, h: 64, isService: true },
+      { x: 100, y: 340, w: 64, h: 64, isService: true }
+    );
+    expect(toLowerLeft.srcSide).toBe("left");
+    expect(toLowerLeft.tgtSide).toBe("right");
+
+    // Target directly below -> exits bottom BELOW the service label (+26px) and enters top center.
+    const toBelow = computeSmartEdgeRoute(
+      { x: 200, y: 100, w: 64, h: 64, isService: true },
+      { x: 210, y: 300, w: 64, h: 64, isService: true }
+    );
+    expect(toBelow.srcSide).toBe("bottom");
+    expect(toBelow.tgtSide).toBe("top");
+    expect(toBelow.srcY).toBe(190); // 100 + 64 + 26 label clearance
+    expect(toBelow.tgtY).toBe(296); // 300 - 4 gap
+
+    const conn = buildConnectNodesTopologyPatch(
+      "page_main",
+      5,
+      "sha256:topo123",
+      "alb",
+      "rds",
+      new Set(["edge_alb_rds"]),
+      "req-conn"
+    );
+    expect(conn.newEdgeId).toBe("edge_alb_rds_2");
+    expect(conn.payload.patch.operations).toEqual([
+      {
+        op: "add_edge",
+        edge: { id: "edge_alb_rds_2", from: "alb", to: "rds", direction: "one_way" }
+      }
+    ]);
+
+    const adoptions = findVisuallyContainedNodes(
+      [{ id: "aws_cloud", kind: "aws_cloud", label: "AWS Cloud" }],
+      [
+        { id: "n_in", kind: "service", label: "Lambda" },
+        { id: "n_out", kind: "service", label: "Users" }
+      ],
+      {
+        page_id: "page_main",
+        topology_fingerprint: "sha256:t",
+        full_fingerprint: "sha256:f",
+        bounds: { x: 0, y: 0, w: 600, h: 400 },
+        containers: {
+          aws_cloud: {
+            outer_rect: { x: 100, y: 100, w: 400, h: 300 },
+            header_rect: { x: 100, y: 100, w: 400, h: 28 },
+            content_rect: { x: 112, y: 136, w: 376, h: 252 }
+          }
+        },
+        nodes: {
+          n_in: { body_rect: { x: 200, y: 200, w: 64, h: 64 }, label_rect: { x: 200, y: 268, w: 64, h: 16 }, label_lines: ["Lambda"] },
+          n_out: { body_rect: { x: 10, y: 10, w: 64, h: 64 }, label_rect: { x: 10, y: 78, w: 64, h: 16 }, label_lines: ["Users"] }
+        },
+        edges: {}
+      }
+    );
+    expect(adoptions).toEqual([{ nodeId: "n_in", containerId: "aws_cloud" }]);
+    const adoptPatch = buildAdoptContainedNodesTopologyPatch("page_main", 5, "sha256:topo", adoptions, "req-ad");
+    expect(adoptPatch.patch.operations).toEqual([
+      { op: "move_node_parent", id: "n_in", parent: "aws_cloud" }
+    ]);
+
+    // Existing node already inside aws_cloud dragged into nested Custom Component Group ->
+    // planVisualHierarchySync adopts BOTH the nested container into aws_cloud AND the node into the inner container!
+    const nestedPlan = planVisualHierarchySync(
+      [
+        { id: "aws_cloud", kind: "aws_cloud", label: "AWS Cloud" },
+        { id: "web_ui", kind: "component_group", label: "Web UI component" }
+      ],
+      [{ id: "amplify", kind: "service", label: "AWS Amplify", parent: "aws_cloud" }],
+      {
+        page_id: "page_main",
+        topology_fingerprint: "sha256:t",
+        full_fingerprint: "sha256:f",
+        bounds: { x: 0, y: 0, w: 900, h: 600 },
+        containers: {
+          aws_cloud: {
+            outer_rect: { x: 40, y: 40, w: 800, h: 500 },
+            header_rect: { x: 40, y: 40, w: 800, h: 28 },
+            content_rect: { x: 52, y: 76, w: 776, h: 452 }
+          },
+          web_ui: {
+            outer_rect: { x: 100, y: 120, w: 300, h: 220 },
+            header_rect: { x: 100, y: 120, w: 300, h: 28 },
+            content_rect: { x: 112, y: 156, w: 276, h: 172 }
+          }
+        },
+        nodes: {
+          amplify: {
+            body_rect: { x: 180, y: 190, w: 64, h: 64 },
+            label_rect: { x: 180, y: 258, w: 64, h: 16 },
+            label_lines: ["AWS Amplify"]
+          }
+        },
+        edges: {}
+      }
+    );
+    expect(nestedPlan.containerMoves).toEqual([{ containerId: "web_ui", parent: "aws_cloud" }]);
+    expect(nestedPlan.nodeMoves).toEqual([
+      { nodeId: "amplify", candidates: ["web_ui", "aws_cloud", null] }
+    ]);
   });
 });

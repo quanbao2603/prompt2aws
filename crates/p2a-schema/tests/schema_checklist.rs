@@ -563,3 +563,68 @@ fn generates_valid_json_schemas_from_rust_contract() -> TestResult {
     assert!(patch_schema.contains("TopologyPatch"));
     Ok(())
 }
+
+#[test]
+fn json_null_clears_optional_subtitle_and_parent_while_omitted_fields_stay_intact() -> TestResult {
+    let mut doc = parse_yaml(
+        r#"
+schema_version: 1
+spec_revision: "1.2"
+meta:
+  id: "null_clear_test"
+  title: "Null Clear Test"
+pages:
+  - id: "page_main"
+    name: "Main"
+    topology:
+      containers:
+        - id: "aws_cloud_1"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+          subtitle: "eqweweww"
+      nodes:
+        - id: "fn_1"
+          kind: "aws_service"
+          label: "Lambda"
+          subtitle: "old-sub"
+          parent: "aws_cloud_1"
+      edges: []
+"#,
+    )?;
+    let fp = fingerprint_topology(&doc)?;
+    let patch_json = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": fp,
+        "summary": "Clear container subtitle and node parent via JSON null",
+        "source": { "actor": "canvas", "request_id": "clear-1" },
+        "operations": [
+            {
+                "op": "update_container",
+                "id": "aws_cloud_1",
+                "changes": { "label": "AWS Cloud", "subtitle": null }
+            },
+            {
+                "op": "update_node",
+                "id": "fn_1",
+                "changes": { "parent": null }
+            }
+        ]
+    });
+    let patch: TopologyPatch = serde_json::from_value(patch_json)?;
+    doc = match apply_topology_patch(&doc, &patch)? {
+        PatchApplyOutcome::Applied { document, .. } => *document,
+        PatchApplyOutcome::Conflict { conflict } => {
+            return Err(format!("unexpected conflict: {}", conflict.message).into());
+        }
+    };
+    assert_eq!(doc.pages[0].topology.containers[0].subtitle, None);
+    assert_eq!(doc.pages[0].topology.nodes[0].parent, None);
+    // Omitted `subtitle` on fn_1 must remain untouched!
+    assert_eq!(
+        doc.pages[0].topology.nodes[0].subtitle.as_deref(),
+        Some("old-sub")
+    );
+    Ok(())
+}

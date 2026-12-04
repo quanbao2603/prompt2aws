@@ -18,6 +18,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -210,7 +211,8 @@ describe("App Workbench UI (Sprint 1)", () => {
     render(<App client={client} />);
     await screen.findByTestId("architecture-canvas");
 
-    fireEvent.click(screen.getByText("Propose Semantic Patch"));
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    fireEvent.click(await screen.findByText("Propose Semantic Patch"));
     await waitFor(() => expect(proposeSpy).toHaveBeenCalled());
     expect(commitSpy).not.toHaveBeenCalled();
 
@@ -296,7 +298,8 @@ describe("App Workbench UI (Sprint 1)", () => {
     render(<App client={client} />);
     await screen.findByTestId("architecture-canvas");
 
-    fireEvent.click(screen.getByText("BYOK"));
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    fireEvent.click(await screen.findByText("BYOK"));
     const input = await screen.findByPlaceholderText("Paste API key (RAM only)");
     fireEvent.change(input, { target: { value: "sk-test-ram-key" } });
     fireEvent.click(screen.getByText("Set RAM Key"));
@@ -355,9 +358,91 @@ describe("App Workbench UI (Sprint 1)", () => {
       reset: true
     });
 
+    window.history.replaceState(null, "", "/#doc=sample_ha_three_tier");
     render(<App client={client} />);
     await waitFor(() => expect(resetSpy).toHaveBeenCalledWith("sample_ha_three_tier"));
     expect(await screen.findByText(/Reset AWS example/i)).toBeTruthy();
     expect(await screen.findByRole("button", { name: /Save Copy/i })).toBeTruthy();
+  });
+
+  it("creates a new named personal canvas directly from the My Canvases dropdown", async () => {
+    const client = createStubClient(true);
+    const sampleSpy = vi.spyOn(client, "createFromSample").mockResolvedValue({
+      document: {
+        ...MOCK_DOC,
+        meta: { id: "my_aws_architecture_2", title: "Payment Platform" }
+      },
+      topology_fingerprint: "sha256:topo-2",
+      full_fingerprint: "sha256:full-2",
+      summary: {
+        id: "my_aws_architecture_2",
+        title: "Payment Platform",
+        document_revision: 1,
+        topology_fingerprint: "sha256:topo-2",
+        full_fingerprint: "sha256:full-2"
+      },
+      version: {
+        version_id: "ver_new",
+        document_revision: 1,
+        actor: "web-user",
+        summary: "Created new blank AWS project",
+        created_at_epoch_secs: 1700000300
+      },
+      validation: { issues: [] },
+      layouts: [MOCK_LAYOUT]
+    });
+
+    render(<App client={client} />);
+    const switcher = await screen.findByRole("button", { name: /Active architecture document/i });
+    fireEvent.click(switcher);
+
+    const nameInput = await screen.findByLabelText(/New canvas name/i);
+    fireEvent.change(nameInput, { target: { value: "Payment Platform" } });
+    fireEvent.click(screen.getByRole("button", { name: /^New$/i }));
+
+    await waitFor(() =>
+      expect(sampleSpy).toHaveBeenCalledWith("blank", { title: "Payment Platform" })
+    );
+  });
+
+  it("renames a personal canvas inline from the My Canvases dropdown with CAS revision", async () => {
+    const client = createStubClient(true);
+    const saveSpy = vi.spyOn(client, "saveDocument").mockResolvedValue({
+      document: {
+        id: "aws_sample",
+        title: "Core VPC Platform",
+        document_revision: 2,
+        topology_fingerprint: "sha256:topo-1",
+        full_fingerprint: "sha256:full-2"
+      },
+      version: {
+        version_id: "ver_rename",
+        document_revision: 2,
+        actor: "web-user",
+        summary: 'Renamed canvas to "Core VPC Platform"',
+        created_at_epoch_secs: 1700000400
+      }
+    });
+
+    render(<App client={client} />);
+    const switcher = await screen.findByRole("button", { name: /Active architecture document/i });
+    fireEvent.click(switcher);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Rename AWS Sample Architecture/i }));
+    const renameInput = await screen.findByLabelText(/^Rename canvas$/i);
+    fireEvent.change(renameInput, { target: { value: "Core VPC Platform" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save canvas name/i }));
+
+    await waitFor(() =>
+      expect(saveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          document_revision: 2,
+          meta: expect.objectContaining({ id: "aws_sample", title: "Core VPC Platform" })
+        }),
+        1,
+        'Renamed canvas to "Core VPC Platform"'
+      )
+    );
+    expect(await screen.findByText(/Core VPC Platform \(r2\)/i)).toBeTruthy();
   });
 });

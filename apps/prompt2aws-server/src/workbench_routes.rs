@@ -283,10 +283,14 @@ fn infer_sample_key_from_doc(doc: &ArchitectureDocument) -> Option<String> {
     if doc.meta.id.starts_with("golden_aws_workload_discovery") {
         return Some("aws_workload_discovery".to_string());
     }
-    if doc.meta.id.starts_with("golden_logical_architecture") {
+    if doc.meta.id.starts_with("golden_logical_architecture")
+        || doc.meta.id.starts_with("golden_logical_order_platform")
+    {
         return Some("logical_architecture".to_string());
     }
-    if doc.meta.id.starts_with("golden_shorthand") {
+    if doc.meta.id.starts_with("golden_shorthand")
+        || doc.meta.id.starts_with("shorthand_serverless_api")
+    {
         return Some("shorthand_single_page".to_string());
     }
     if doc.meta.id.starts_with("sample_ha_three_tier") {

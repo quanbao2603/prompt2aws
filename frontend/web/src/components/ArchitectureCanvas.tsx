@@ -1,7 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
+  ConnectionLineType,
+  ConnectionMode,
   Controls,
   MiniMap,
   ReactFlow,
@@ -16,18 +18,30 @@ import {
 import { FileUp, Layers, Sparkles } from "lucide-react";
 
 import type { LocalCanvasApiClient } from "../api/client";
-import type { ArchitectureDocument, LayoutResult, ThemePreset } from "../api/types";
+import type {
+  ArchitectureDocument,
+  CatalogIconEntry,
+  LayoutResult,
+  ThemePreset
+} from "../api/types";
 import {
   layoutResultToReactFlow,
   type DeleteElementTarget,
-  type PinElementTarget
+  type PinElementTarget,
+  type QuickConnectDirection
 } from "../canvas/layoutAdapter";
 import {
   AwsContainerNode,
   AwsServiceNode,
   CanvasApiContext,
+  CanvasQuickConnectContext,
+  CanvasResizeContext,
+  CanvasThemeContext,
   OrthogonalRustEdge
 } from "./CanvasNodes";
+import type { QuickConnectAnchor } from "./QuickConnectPicker";
+
+const QuickConnectPicker = React.lazy(() => import("./QuickConnectPicker"));
 
 export interface SelectedElement {
   type: "node" | "container";
@@ -42,10 +56,19 @@ interface ArchitectureCanvasProps {
   selected: SelectedElement | null;
   bottleneckNodeIds: ReadonlySet<string>;
   iconAssetBySlug: Readonly<Record<string, string>>;
+  catalogEntries?: CatalogIconEntry[];
   fitSignal: number;
+  showMiniMap?: boolean;
+  viewportCenterRef?: React.MutableRefObject<(() => { x: number; y: number }) | null>;
   onSelect: (sel: SelectedElement | null) => void;
   onPinElements: (items: PinElementTarget[]) => void;
   onDeleteElements: (items: DeleteElementTarget[]) => void;
+  onQuickConnectService?: (
+    sourceNodeId: string,
+    direction: QuickConnectDirection,
+    entry: CatalogIconEntry
+  ) => void;
+  onConnectNodes?: (sourceNodeId: string, targetNodeId: string) => void;
   onLoadSample: () => void;
   onImportFile: () => void;
   onOpenAiGenerate: () => void;
@@ -70,18 +93,46 @@ function toPinTargets(draggedNodes: RfNode[]): PinElementTarget[] {
 }
 
 const CanvasViewportInner: React.FC<{
+  api: LocalCanvasApiClient;
+  catalogEntries: CatalogIconEntry[];
   rfNodes: RfNode[];
   rfEdges: RfEdge[];
   theme: ThemePreset;
   fitSignal: number;
+  showMiniMap: boolean;
   selectedId: string | null;
+  viewportCenterRef?: React.MutableRefObject<(() => { x: number; y: number }) | null>;
   onSelect: (sel: SelectedElement | null) => void;
   onPinElements: (items: PinElementTarget[]) => void;
   onDeleteElements: (items: DeleteElementTarget[]) => void;
-}> = ({ rfNodes, rfEdges, theme, fitSignal, selectedId, onSelect, onPinElements, onDeleteElements }) => {
+  onQuickConnectService?: (
+    sourceNodeId: string,
+    direction: QuickConnectDirection,
+    entry: CatalogIconEntry
+  ) => void;
+  onConnectNodes?: (sourceNodeId: string, targetNodeId: string) => void;
+}> = ({
+  api,
+  catalogEntries,
+  rfNodes,
+  rfEdges,
+  theme,
+  fitSignal,
+  showMiniMap,
+  selectedId,
+  viewportCenterRef,
+  onSelect,
+  onPinElements,
+  onDeleteElements,
+  onQuickConnectService,
+  onConnectNodes
+}) => {
   const [nodes, setNodes, onNodesChange] = useNodesState<RfNode>(rfNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<RfEdge>(rfEdges);
   const [ctrlPanning, setCtrlPanning] = useState(false);
+  const [quickConnectAnchor, setQuickConnectAnchor] = useState<QuickConnectAnchor | null>(null);
+  const [containerSize, setContainerSize] = useState({ width: 1000, height: 700 });
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const panDragRef = useRef<{
     pointerId: number;
     startClientX: number;
@@ -90,7 +141,29 @@ const CanvasViewportInner: React.FC<{
     startVpY: number;
     zoom: number;
   } | null>(null);
-  const { fitView, getViewport, setViewport } = useReactFlow();
+  const { fitView, getViewport, setViewport, screenToFlowPosition } = useReactFlow();
+
+  useEffect(() => {
+    if (!viewportCenterRef) return;
+    viewportCenterRef.current = () => {
+      const box = canvasWrapRef.current?.getBoundingClientRect();
+      if (box && box.width > 0 && box.height > 0) {
+        const pt = screenToFlowPosition({
+          x: box.left + box.width / 2,
+          y: box.top + box.height / 2
+        });
+        return { x: Math.round(pt.x), y: Math.round(pt.y) };
+      }
+      const vp = getViewport();
+      return {
+        x: Math.round((480 - vp.x) / (vp.zoom || 1)),
+        y: Math.round((320 - vp.y) / (vp.zoom || 1))
+      };
+    };
+    return () => {
+      viewportCenterRef.current = null;
+    };
+  }, [viewportCenterRef, screenToFlowPosition, getViewport]);
 
   useEffect(() => {
     setNodes((prev) => {
@@ -118,11 +191,13 @@ const CanvasViewportInner: React.FC<{
     });
   }, [selectedId, setNodes]);
 
+  const lastAppliedFitSignalRef = useRef(0);
   useEffect(() => {
-    if (fitSignal > 0 && rfNodes.length > 0) {
+    if (fitSignal > 0 && fitSignal !== lastAppliedFitSignalRef.current && rfNodes.length > 0) {
+      lastAppliedFitSignalRef.current = fitSignal;
       const t = setTimeout(() => {
-        void fitView({ padding: 0.14, duration: 220 });
-      }, 30);
+        void fitView({ padding: 0.14, duration: 0 });
+      }, 20);
       return () => clearTimeout(t);
     }
     return undefined;
@@ -189,22 +264,58 @@ const CanvasViewportInner: React.FC<{
     }
   };
 
-  const bgClass = theme === "dark" ? "bg-slate-900" : "bg-white";
-  const bgHex = theme === "dark" ? "#0f172a" : "#ffffff";
+  const openQuickConnectPicker = useCallback(
+    (sourceNodeId: string, direction: QuickConnectDirection, anchorRect: DOMRect) => {
+      const wrap = canvasWrapRef.current;
+      const box = wrap?.getBoundingClientRect();
+      const x = box ? anchorRect.left + anchorRect.width / 2 - box.left : anchorRect.left;
+      const y = box ? anchorRect.top + anchorRect.height / 2 - box.top : anchorRect.top;
+      if (box) {
+        setContainerSize({ width: box.width, height: box.height });
+      }
+      setQuickConnectAnchor({ sourceNodeId, direction, x, y });
+    },
+    []
+  );
+
+  const quickConnectCtxValue = useMemo(
+    () =>
+      onQuickConnectService
+        ? {
+            activeNodeId: quickConnectAnchor?.sourceNodeId ?? null,
+            openPicker: openQuickConnectPicker
+          }
+        : null,
+    [onQuickConnectService, quickConnectAnchor?.sourceNodeId, openQuickConnectPicker]
+  );
+
+  const isLight = theme === "light";
+  const bgHex = theme === "light" ? "#f8fafc" : theme === "dark" ? "#061124" : "#0b1a30";
+  const dotColor = isLight ? "#1e293b" : "rgba(255, 255, 255, 0.36)";
 
   return (
-    <div
-      className={`relative h-full w-full ${bgClass} ${ctrlPanning ? "cursor-grabbing" : ""}`}
-      style={{ backgroundColor: bgHex }}
-      data-testid="architecture-canvas"
-      onMouseDownCapture={handleMouseDownCapture}
-      onPointerDownCapture={handlePointerDownCapture}
-      onPointerMoveCapture={handlePointerMoveCapture}
-      onPointerUpCapture={endCtrlPan}
-      onPointerCancelCapture={endCtrlPan}
-    >
+    <CanvasQuickConnectContext.Provider value={quickConnectCtxValue}>
+      <div
+        ref={canvasWrapRef}
+        className={`relative h-full w-full ${ctrlPanning ? "cursor-grabbing" : ""}`}
+        style={{ backgroundColor: bgHex, colorScheme: isLight ? "light" : "dark" }}
+        data-testid="architecture-canvas"
+        data-canvas-theme={theme}
+        onMouseDownCapture={handleMouseDownCapture}
+        onPointerDownCapture={handlePointerDownCapture}
+        onPointerMoveCapture={handlePointerMoveCapture}
+        onPointerUpCapture={endCtrlPan}
+        onPointerCancelCapture={endCtrlPan}
+      >
       <ReactFlow
-        style={{ backgroundColor: bgHex }}
+        style={
+          {
+            colorScheme: isLight ? "light" : "dark",
+            backgroundColor: bgHex,
+            "--xy-background-color": bgHex,
+            "--xy-background-color-default": bgHex
+          } as React.CSSProperties
+        }
         nodes={nodes}
         edges={edges}
         nodeTypes={NODE_TYPES}
@@ -212,7 +323,24 @@ const CanvasViewportInner: React.FC<{
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         selectionOnDrag={true}
-        selectionMode={SelectionMode.Partial}
+        selectionMode={SelectionMode.Full}
+        autoPanOnNodeDrag={false}
+        autoPanOnConnect={false}
+        elevateNodesOnSelect={false}
+        elevateEdgesOnSelect={false}
+        connectionMode={ConnectionMode.Loose}
+        connectionLineType={ConnectionLineType.SmoothStep}
+        connectionLineStyle={{
+          stroke: "#FF9900",
+          strokeWidth: 2,
+          strokeDasharray: "5 4"
+        }}
+        onConnect={({ source, target }) => {
+          if (source && target && source !== target) {
+            setQuickConnectAnchor(null);
+            onConnectNodes?.(source, target);
+          }
+        }}
         panOnDrag={[1]}
         panOnScroll={false}
         zoomOnScroll={true}
@@ -237,7 +365,10 @@ const CanvasViewportInner: React.FC<{
             id: node.id
           });
         }}
-        onPaneClick={() => onSelect(null)}
+        onPaneClick={() => {
+          setQuickConnectAnchor(null);
+          onSelect(null);
+        }}
         onNodeDragStop={(_ev, node, draggedNodes) => {
           const batch = draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node];
           onPinElements(toPinTargets(batch));
@@ -255,20 +386,43 @@ const CanvasViewportInner: React.FC<{
       >
         <Background
           variant={BackgroundVariant.Dots}
+          bgColor={bgHex}
           gap={20}
-          size={1.2}
-          color={theme === "dark" ? "#334155" : "#cbd5e1"}
+          size={1.4}
+          color={dotColor}
         />
-        <Controls position="bottom-left" />
-        <MiniMap
-          position="bottom-right"
-          pannable
-          zoomable
-          nodeColor={(n) => (n.type === "awsContainer" ? "#cbd5e1" : "#FF9900")}
-          maskColor={theme === "dark" ? "rgba(15, 23, 42, 0.7)" : "rgba(241, 245, 249, 0.7)"}
-        />
+        <Controls position="bottom-right" />
+        {showMiniMap ? (
+          <MiniMap
+            position="bottom-right"
+            style={{ marginRight: 44 }}
+            pannable
+            zoomable
+            nodeColor={(n) => (n.type === "awsContainer" ? "#cbd5e1" : "#FF9900")}
+            maskColor={isLight ? "rgba(241, 245, 249, 0.7)" : "rgba(6, 17, 36, 0.72)"}
+          />
+        ) : null}
       </ReactFlow>
-    </div>
+
+      {quickConnectAnchor && onQuickConnectService ? (
+        <Suspense fallback={null}>
+          <QuickConnectPicker
+            api={api}
+            catalogEntries={catalogEntries}
+            theme={theme}
+            anchor={quickConnectAnchor}
+            containerSize={containerSize}
+            onClose={() => setQuickConnectAnchor(null)}
+            onSelect={(entry) => {
+              const target = quickConnectAnchor;
+              setQuickConnectAnchor(null);
+              onQuickConnectService(target.sourceNodeId, target.direction, entry);
+            }}
+          />
+        </Suspense>
+      ) : null}
+      </div>
+    </CanvasQuickConnectContext.Provider>
   );
 };
 
@@ -280,10 +434,15 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   selected,
   bottleneckNodeIds,
   iconAssetBySlug,
+  catalogEntries = [],
   fitSignal,
+  showMiniMap = false,
+  viewportCenterRef,
   onSelect,
   onPinElements,
   onDeleteElements,
+  onQuickConnectService,
+  onConnectNodes,
   onLoadSample,
   onImportFile,
   onOpenAiGenerate
@@ -365,18 +524,30 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
 
   return (
     <CanvasApiContext.Provider value={api}>
-      <ReactFlowProvider>
-        <CanvasViewportInner
-          rfNodes={rfNodes}
-          rfEdges={rfEdges}
-          theme={theme}
-          fitSignal={fitSignal}
-          selectedId={selected?.id ?? null}
-          onSelect={onSelect}
-          onPinElements={onPinElements}
-          onDeleteElements={onDeleteElements}
-        />
-      </ReactFlowProvider>
+      <CanvasThemeContext.Provider value={theme}>
+        <CanvasResizeContext.Provider
+          value={(id, x, y, w, h) => onPinElements([{ type: "container", id, x, y, w, h }])}
+        >
+          <ReactFlowProvider>
+            <CanvasViewportInner
+              api={api}
+              catalogEntries={catalogEntries}
+              rfNodes={rfNodes}
+              rfEdges={rfEdges}
+              theme={theme}
+              fitSignal={fitSignal}
+              showMiniMap={showMiniMap}
+              selectedId={selected?.id ?? null}
+              viewportCenterRef={viewportCenterRef}
+              onSelect={onSelect}
+              onPinElements={onPinElements}
+              onDeleteElements={onDeleteElements}
+              onQuickConnectService={onQuickConnectService}
+              onConnectNodes={onConnectNodes}
+            />
+          </ReactFlowProvider>
+        </CanvasResizeContext.Provider>
+      </CanvasThemeContext.Provider>
     </CanvasApiContext.Provider>
   );
 };

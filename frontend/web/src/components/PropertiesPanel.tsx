@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { PinOff, Save, Trash2, X } from "lucide-react";
+import { Save, Trash2, X } from "lucide-react";
 
 import type { ArchitectureDocument } from "../api/types";
 import type { SelectedElement } from "./ArchitectureCanvas";
@@ -17,7 +17,6 @@ interface PropertiesPanelProps {
     containerId: string,
     changes: { label?: string; subtitle?: string | null; parent?: string | null }
   ) => void;
-  onUnpin: (type: "node" | "container", id: string) => void;
   onDelete: (type: "node" | "container", id: string) => void;
 }
 
@@ -28,17 +27,18 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   onClose,
   onUpdateNode,
   onUpdateContainer,
-  onUnpin,
   onDelete
 }) => {
-  const page = document?.pages[0] ?? null;
+  const page = document?.pages?.[0] ?? null;
+  const pageContainers = page?.topology?.containers ?? [];
+  const pageNodes = page?.topology?.nodes ?? [];
   const node =
     selected?.type === "node"
-      ? page?.topology.nodes.find((n) => n.id === selected.id) ?? null
+      ? pageNodes.find((n) => n.id === selected.id) ?? null
       : null;
   const container =
     selected?.type === "container"
-      ? page?.topology.containers.find((c) => c.id === selected.id) ?? null
+      ? pageContainers.find((c) => c.id === selected.id) ?? null
       : null;
 
   const [label, setLabel] = useState("");
@@ -63,30 +63,48 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
     return null;
   }
 
-  const isPinned =
-    selected.type === "node"
-      ? Boolean(page.layout_overrides?.nodes?.[selected.id])
-      : Boolean(page.layout_overrides?.containers?.[selected.id]);
+  const commitIfDirty = (nextLabel: string, nextSubtitle: string, nextParent: string) => {
+    const trimmedLabel = nextLabel.trim();
+    if (!trimmedLabel) return;
+    const normalizedSub = nextSubtitle.trim() ? nextSubtitle.trim() : null;
+    const normalizedParent = nextParent ? nextParent : null;
+
+    if (node) {
+      const currentSub = node.subtitle ?? null;
+      const currentParent = node.parent ?? null;
+      if (
+        trimmedLabel === node.label &&
+        normalizedSub === currentSub &&
+        normalizedParent === currentParent
+      ) {
+        return;
+      }
+      onUpdateNode(node.id, {
+        label: trimmedLabel,
+        subtitle: normalizedSub,
+        ...(normalizedParent !== currentParent ? { parent: normalizedParent } : {})
+      });
+    } else if (container) {
+      const currentSub = container.subtitle ?? null;
+      const currentParent = container.parent ?? null;
+      if (
+        trimmedLabel === container.label &&
+        normalizedSub === currentSub &&
+        normalizedParent === currentParent
+      ) {
+        return;
+      }
+      onUpdateContainer(container.id, {
+        label: trimmedLabel,
+        subtitle: normalizedSub,
+        ...(normalizedParent !== currentParent ? { parent: normalizedParent } : {})
+      });
+    }
+  };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!label.trim()) return;
-    if (node) {
-      onUpdateNode(node.id, {
-        label: label.trim(),
-        subtitle: subtitle.trim() ? subtitle.trim() : null,
-        parent: parent ? parent : null
-      });
-    } else if (container) {
-      const nextParent = parent ? parent : null;
-      onUpdateContainer(container.id, {
-        label: label.trim(),
-        subtitle: subtitle.trim() ? subtitle.trim() : null,
-        ...(nextParent !== (container.parent ?? null) && nextParent !== null
-          ? { parent: nextParent }
-          : {})
-      });
-    }
+    commitIfDirty(label, subtitle, parent);
   };
 
   // Prevent selecting self or any descendant container as parent (avoids cycle errors).
@@ -96,7 +114,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
     let added = true;
     while (added) {
       added = false;
-      for (const c of page.topology.containers) {
+      for (const c of pageContainers) {
         if (c.parent && disallowedParentIds.has(c.parent) && !disallowedParentIds.has(c.id)) {
           disallowedParentIds.add(c.id);
           added = true;
@@ -104,7 +122,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
       }
     }
   }
-  const availableParents = page.topology.containers.filter((c) => !disallowedParentIds.has(c.id));
+  const availableParents = pageContainers.filter((c) => !disallowedParentIds.has(c.id));
 
   return (
     <div className="border-b border-slate-200 bg-white p-3 text-xs">
@@ -132,8 +150,10 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           <label className="mb-0.5 block text-[11px] font-medium text-slate-600">Label</label>
           <input
             type="text"
+            aria-label="Label"
             value={label}
             onChange={(e) => setLabel(e.target.value)}
+            onBlur={() => commitIfDirty(label, subtitle, parent)}
             className="w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-[#FF9900] focus:outline-none"
           />
         </div>
@@ -142,8 +162,10 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           <label className="mb-0.5 block text-[11px] font-medium text-slate-600">Subtitle</label>
           <input
             type="text"
+            aria-label="Subtitle"
             value={subtitle}
             onChange={(e) => setSubtitle(e.target.value)}
+            onBlur={() => commitIfDirty(label, subtitle, parent)}
             placeholder="Optional CIDR, port, tier..."
             className="w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-[#FF9900] focus:outline-none"
           />
@@ -156,7 +178,11 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           <select
             aria-label="Parent Container"
             value={parent}
-            onChange={(e) => setParent(e.target.value)}
+            onChange={(e) => {
+              const nextParent = e.target.value;
+              setParent(nextParent);
+              commitIfDirty(label, subtitle, nextParent);
+            }}
             className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs focus:border-[#FF9900] focus:outline-none"
           >
             <option value="">(Top-level)</option>
@@ -174,19 +200,8 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
             disabled={busy || !label.trim()}
             className="inline-flex items-center gap-1 rounded bg-[#232F3E] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-700 disabled:opacity-40"
           >
-            <Save className="h-3 w-3" /> Apply Patch
+            <Save className="h-3 w-3" /> Save
           </button>
-
-          {isPinned ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => onUnpin(selected.type, selected.id)}
-              className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
-            >
-              <PinOff className="h-3 w-3" /> Unpin
-            </button>
-          ) : null}
 
           {!confirmDelete ? (
             <button

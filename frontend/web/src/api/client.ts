@@ -139,6 +139,14 @@ export class LocalCanvasApiClient {
     return body.documents;
   }
 
+  async getDocument(docId: string): Promise<ArchitectureDocument> {
+    const res = await fetch(`${this.baseUrl}/api/v1/documents/${encodeURIComponent(docId)}`, {
+      headers: this.headers()
+    });
+    const body = await this.parseOrThrow<{ document: ArchitectureDocument }>(res);
+    return body.document;
+  }
+
   async saveDocument(
     document: ArchitectureDocument,
     expectedDocumentRevision: number | null,
@@ -414,6 +422,7 @@ export class LocalCanvasApiClient {
     format: ExportFormat,
     options?: { theme?: ThemePreset; scale?: number; strictAws?: boolean }
   ): Promise<ExportArtifactResponse> {
+    const backendTheme = options?.theme === "light" ? "aws_official" : "dark";
     const res = await fetch(
       `${this.baseUrl}/api/v1/documents/${encodeURIComponent(docId)}/export`,
       {
@@ -421,7 +430,7 @@ export class LocalCanvasApiClient {
         headers: this.headers(),
         body: JSON.stringify({
           format,
-          theme: options?.theme ?? "aws_official",
+          theme: backendTheme,
           scale: options?.scale ?? 1.0,
           strict_aws: options?.strictAws ?? false
         })

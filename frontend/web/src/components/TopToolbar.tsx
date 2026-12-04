@@ -1,24 +1,31 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
+  Check,
   ChevronDown,
   Cloud,
   Code2,
   DollarSign,
   Download,
+  FilePlus2,
   FileUp,
+  FolderKanban,
   GitCompareArrows,
   History,
   KeyRound,
   Layers,
-  Palette,
+  Monitor,
+  Moon,
+  Pencil,
   Radar,
   Redo2,
   Settings2,
   ShieldCheck,
   Sparkles,
+  Sun,
   Undo2,
-  Wrench
+  Wrench,
+  X
 } from "lucide-react";
 
 import type {
@@ -33,6 +40,7 @@ import type {
 interface TopToolbarProps {
   documents: DocumentSummary[];
   activeDocId: string;
+  activeDocTitle?: string;
   revision: number;
   networkState: NetworkState;
   catalogMode: string;
@@ -43,7 +51,8 @@ interface TopToolbarProps {
   busy: boolean;
   isExampleDoc?: boolean;
   onSelectDocument: (id: string) => void;
-  onCreateSample: (sampleId: SampleId) => void;
+  onRenameDocument?: (id: string, title: string) => void;
+  onCreateSample: (sampleId: SampleId, title?: string) => void;
   onSaveCopy?: () => void;
   onTriggerImport: () => void;
   onOpenAiGenerate: () => void;
@@ -100,11 +109,12 @@ const TOOL_TABS: Array<{
   }
 ];
 
-type OpenMenu = "sample" | "tools" | "export" | "settings" | null;
+type OpenMenu = "projects" | "sample" | "tools" | "export" | "settings" | null;
 
 export const TopToolbar: React.FC<TopToolbarProps> = ({
   documents,
   activeDocId,
+  activeDocTitle = "",
   revision,
   networkState,
   catalogMode,
@@ -115,6 +125,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   busy,
   isExampleDoc = false,
   onSelectDocument,
+  onRenameDocument,
   onCreateSample,
   onSaveCopy,
   onTriggerImport,
@@ -128,17 +139,29 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onToggleAiDrawer
 }) => {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
+  const [newCanvasName, setNewCanvasName] = useState("");
+  const [editingDocId, setEditingDocId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState("");
   const headerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    if (!openMenu) return;
+    if (!openMenu) {
+      setEditingDocId(null);
+      return;
+    }
     const onPointerDown = (e: MouseEvent) => {
       if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
         setOpenMenu(null);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenMenu(null);
+      if (e.key === "Escape") {
+        if (editingDocId) {
+          setEditingDocId(null);
+        } else {
+          setOpenMenu(null);
+        }
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -146,42 +169,218 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [openMenu]);
+  }, [openMenu, editingDocId]);
 
   const toggleMenu = (menu: Exclude<OpenMenu, null>) => {
     setOpenMenu((prev) => (prev === menu ? null : menu));
   };
 
   const activeTool = TOOL_TABS.find((t) => t.id === activeTab) ?? null;
+  const activeProjectDoc = documents.find((doc) => doc.id === activeDocId) ?? null;
+  const activeProjectLabel = isExampleDoc
+    ? `Example: ${activeDocTitle || activeDocId}`
+    : activeProjectDoc
+      ? `${activeProjectDoc.title} (r${activeProjectDoc.document_revision})`
+      : activeDocTitle
+        ? `${activeDocTitle} (r${revision})`
+        : "My Canvases (0)";
+
+  const submitNewBlankCanvas = (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newCanvasName.trim();
+    setNewCanvasName("");
+    setOpenMenu(null);
+    onCreateSample("blank", title || undefined);
+  };
 
   return (
     <header
       ref={headerRef}
       className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-[#232F3E] px-3 text-white shadow-xs"
     >
-      {/* Left: Brand + Document switcher + Sample + Save Copy + Undo/Redo */}
+      {/* Left: Brand + My Canvases switcher (with New Canvas) + Sample + Save Copy + Undo/Redo */}
       <div className="flex min-w-0 items-center gap-2">
         <div className="flex shrink-0 items-center gap-1.5 pr-1">
           <Cloud className="h-5 w-5 shrink-0 text-[#FF9900]" />
           <span className="whitespace-nowrap text-sm font-bold tracking-tight">prompt2aws</span>
         </div>
 
-        <select
-          aria-label="Active architecture document"
-          value={activeDocId}
-          onChange={(e) => onSelectDocument(e.target.value)}
-          className="h-7 min-w-[110px] max-w-[190px] shrink truncate rounded border border-slate-600 bg-slate-800 px-2 text-xs text-white focus:border-[#FF9900] focus:outline-none"
-        >
-          {documents.length === 0 ? (
-            <option value="">No document</option>
-          ) : (
-            documents.map((doc) => (
-              <option key={doc.id} value={doc.id}>
-                {doc.title} (r{doc.document_revision})
-              </option>
-            ))
-          )}
-        </select>
+        {/* My Canvases dropdown + inline Create New Canvas */}
+        <div className="relative min-w-0 shrink">
+          <button
+            type="button"
+            aria-label="Active architecture document"
+            aria-haspopup="menu"
+            aria-expanded={openMenu === "projects"}
+            disabled={busy}
+            onClick={() => toggleMenu("projects")}
+            className="inline-flex h-7 min-w-[130px] max-w-[215px] items-center justify-between gap-1.5 rounded border border-slate-600 bg-slate-800 px-2 text-xs text-white hover:border-slate-500 hover:bg-slate-700/80 focus:border-[#FF9900] focus:outline-none disabled:opacity-50"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <FolderKanban className="h-3.5 w-3.5 shrink-0 text-[#FF9900]" />
+              <span className="truncate font-medium">{activeProjectLabel}</span>
+            </span>
+            <ChevronDown className="h-3 w-3 shrink-0 text-slate-300" />
+          </button>
+
+          {openMenu === "projects" ? (
+            <div className="absolute left-0 z-50 mt-1 w-76 rounded-lg border border-slate-200 bg-white py-1.5 text-slate-800 shadow-xl">
+              <div className="flex items-center justify-between px-3 pt-0.5 pb-1">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  My Canvases
+                </span>
+                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
+                  {documents.length}
+                </span>
+              </div>
+
+              <div className="max-h-52 overflow-y-auto px-1">
+                {documents.length === 0 ? (
+                  <p className="px-2 py-2 text-[11px] text-slate-400">
+                    No personal canvases yet. Create one below.
+                  </p>
+                ) : (
+                  documents.map((doc) => {
+                    const isActive = !isExampleDoc && doc.id === activeDocId;
+                    const isEditing = editingDocId === doc.id;
+                    if (isEditing) {
+                      return (
+                        <form
+                          key={doc.id}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const trimmed = editingTitle.trim();
+                            setEditingDocId(null);
+                            if (trimmed && trimmed !== doc.title.trim()) {
+                              onRenameDocument?.(doc.id, trimmed);
+                            }
+                          }}
+                          className="flex items-center gap-1 rounded-md bg-slate-100 px-1.5 py-1"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editingTitle}
+                            onChange={(e) => setEditingTitle(e.target.value)}
+                            aria-label="Rename canvas"
+                            className="h-6 min-w-0 flex-1 rounded border border-amber-400 bg-white px-1.5 text-xs text-slate-900 focus:border-[#FF9900] focus:outline-none"
+                          />
+                          <button
+                            type="submit"
+                            aria-label="Save canvas name"
+                            title="Save name"
+                            disabled={busy || !editingTitle.trim()}
+                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-40"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Cancel rename"
+                            title="Cancel"
+                            onClick={() => setEditingDocId(null)}
+                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-500 hover:bg-slate-200 hover:text-slate-800"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </form>
+                      );
+                    }
+                    return (
+                      <div
+                        key={doc.id}
+                        className={`group flex w-full items-center gap-1 rounded-md px-1.5 py-1 text-xs transition-colors ${
+                          isActive
+                            ? "bg-amber-50 font-semibold text-[#232F3E]"
+                            : "text-slate-700 hover:bg-slate-100"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenMenu(null);
+                            onSelectDocument(doc.id);
+                          }}
+                          className="flex min-w-0 flex-1 items-center justify-between gap-2 py-0.5 text-left"
+                        >
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                              {isActive ? <Check className="h-3.5 w-3.5 text-[#FF9900]" /> : null}
+                            </span>
+                            <span className="truncate">{doc.title}</span>
+                          </span>
+                          <span className="shrink-0 font-mono text-[10px] text-slate-400">
+                            r{doc.document_revision}
+                          </span>
+                        </button>
+                        {onRenameDocument ? (
+                          <button
+                            type="button"
+                            aria-label={`Rename ${doc.title}`}
+                            title="Rename canvas"
+                            disabled={busy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingDocId(doc.id);
+                              setEditingTitle(doc.title);
+                            }}
+                            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-slate-200/80 hover:text-slate-800 disabled:opacity-40"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                        ) : null}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {isExampleDoc && onSaveCopy ? (
+                <div className="mt-1 border-t border-slate-100 px-2 pt-1.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onSaveCopy();
+                    }}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-md bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                  >
+                    <FilePlus2 className="h-3.5 w-3.5" />
+                    <span>Save Current Example to My Canvases</span>
+                  </button>
+                </div>
+              ) : null}
+
+              <form
+                onSubmit={submitNewBlankCanvas}
+                className="mt-1.5 border-t border-slate-200 px-2.5 pt-2 pb-1"
+              >
+                <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                  Create New Canvas
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={newCanvasName}
+                    onChange={(e) => setNewCanvasName(e.target.value)}
+                    placeholder="Canvas name (optional)..."
+                    aria-label="New canvas name"
+                    className="h-7 min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded bg-emerald-600 px-2.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    <FilePlus2 className="h-3.5 w-3.5" />
+                    <span>New</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          ) : null}
+        </div>
 
         {/* Sample / New Project dropdown */}
         <div className="relative shrink-0">
@@ -478,24 +677,38 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             <ChevronDown className="h-3 w-3 shrink-0" />
           </button>
           {openMenu === "settings" ? (
-            <div className="absolute right-0 z-50 mt-1 w-56 rounded-lg border border-slate-200 bg-white py-1.5 text-slate-800 shadow-lg">
+            <div className="absolute right-0 z-50 mt-1 w-60 rounded-lg border border-slate-200 bg-white py-1.5 text-slate-800 shadow-lg">
               <div className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Canvas Theme
+                Appearance
               </div>
-              <div className="px-2 pb-1.5">
-                <div className="flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-1">
-                  <Palette className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                  <select
-                    aria-label="Canvas theme"
-                    value={theme}
-                    onChange={(e) => onThemeChange(e.target.value as ThemePreset)}
-                    className="w-full bg-transparent text-xs font-medium text-slate-800 focus:outline-none"
+              <div
+                role="radiogroup"
+                aria-label="Canvas theme"
+                className="mx-2 mb-1.5 grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1"
+              >
+                {(
+                  [
+                    { id: "light", label: "Light", icon: <Sun className="h-3.5 w-3.5" /> },
+                    { id: "dark", label: "Dark", icon: <Moon className="h-3.5 w-3.5" /> },
+                    { id: "system", label: "System", icon: <Monitor className="h-3.5 w-3.5" /> }
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={theme === opt.id}
+                    onClick={() => onThemeChange(opt.id)}
+                    className={`flex flex-col items-center justify-center gap-0.5 rounded-md py-1.5 text-[11px] font-medium transition ${
+                      theme === opt.id
+                        ? "bg-[#232F3E] text-white shadow-xs"
+                        : "text-slate-600 hover:bg-white hover:text-slate-900"
+                    }`}
                   >
-                    <option value="aws_official">AWS Official</option>
-                    <option value="minimal_bw">Minimal B&amp;W</option>
-                    <option value="dark">Dark</option>
-                  </select>
-                </div>
+                    {opt.icon}
+                    <span>{opt.label}</span>
+                  </button>
+                ))}
               </div>
               <div className="my-1 border-t border-slate-100" />
               <button

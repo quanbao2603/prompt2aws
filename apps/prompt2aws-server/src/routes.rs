@@ -207,6 +207,12 @@ fn unix_now_secs() -> u64 {
 
 async fn index_bootstrap_handler(State(state): State<Arc<ServerState>>) -> Response {
     // Inject ephemeral per-process session token ONLY into volatile JS memory (never localStorage).
+    // Always disable HTTP caching on index.html so browser reloads pick up both the active
+    // session token and newly built Vite hashed JS/CSS bundle URLs without white-screening.
+    let no_cache_headers = [
+        (header::CACHE_CONTROL, "no-store, no-cache, must-revalidate"),
+        (header::PRAGMA, "no-cache"),
+    ];
     let bootstrap_script = format!(
         "<script>window.__P2A_BOOTSTRAP__={{apiVersion:\"{API_CONTRACT_VERSION}\",token:\"{}\"}};</script>",
         state.session_token
@@ -221,7 +227,7 @@ async fn index_bootstrap_handler(State(state): State<Arc<ServerState>>) -> Respo
             } else {
                 format!("{bootstrap_script}{raw}")
             };
-            return Html(injected).into_response();
+            return (no_cache_headers, Html(injected)).into_response();
         }
     }
     if let Some(raw) = embedded_web::embedded_index_html() {
@@ -230,12 +236,15 @@ async fn index_bootstrap_handler(State(state): State<Arc<ServerState>>) -> Respo
         } else {
             format!("{bootstrap_script}{raw}")
         };
-        return Html(injected).into_response();
+        return (no_cache_headers, Html(injected)).into_response();
     }
-    Html(format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>prompt2aws Local Canvas</title>{bootstrap_script}</head><body><div id=\"root\">prompt2aws local server running (build frontend/web to load full canvas UI).</div></body></html>"
-    ))
-    .into_response()
+    (
+        no_cache_headers,
+        Html(format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>prompt2aws Local Canvas</title>{bootstrap_script}</head><body><div id=\"root\">prompt2aws local server running (build frontend/web to load full canvas UI).</div></body></html>"
+        )),
+    )
+        .into_response()
 }
 
 async fn health_handler(State(state): State<Arc<ServerState>>) -> Json<serde_json::Value> {

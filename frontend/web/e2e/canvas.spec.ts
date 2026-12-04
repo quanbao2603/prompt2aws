@@ -26,6 +26,56 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     }));
     expect(storageCounts).toEqual({ local: 0, session: 0 });
 
+    // 1b. Create New Blank Canvas (`my_aws_architecture`) -> resize AWS Cloud container -> verify enlarged size persists across reload!
+    await page.getByRole("button", { name: /\+ Sample/i }).click();
+    await page.getByRole("button", { name: /\+ New Blank Canvas/i }).click();
+    await expect(page.getByTestId("status-banner")).toContainText("Created blank project");
+    const blankCloud = page.locator(".react-flow__node-awsContainer").first();
+    await expect(blankCloud).toHaveCount(1);
+    const initialCssSize = await blankCloud.evaluate((el) => ({
+      w: parseFloat(getComputedStyle(el).width),
+      h: parseFloat(getComputedStyle(el).height)
+    }));
+    await blankCloud.locator(".p2a-container-drag-handle").click();
+    const resizeHandle = blankCloud.locator(".react-flow__resize-control.handle.bottom.right");
+    await expect(resizeHandle).toBeVisible();
+    const handleBox = await resizeHandle.boundingBox();
+    expect(handleBox).not.toBeNull();
+    if (handleBox) {
+      await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(handleBox.x + 220, handleBox.y + 140, { steps: 8 });
+      await page.mouse.up();
+    }
+    await expect(page.getByTestId("status-banner")).toContainText("Saved position for");
+    await page.reload();
+    await expect(page.locator("header")).toBeVisible();
+    await expect(page.locator(".react-flow__node-awsContainer")).toHaveCount(1);
+    const persistedCssSize = await page
+      .locator(".react-flow__node-awsContainer")
+      .first()
+      .evaluate((el) => ({
+        w: parseFloat(getComputedStyle(el).width),
+        h: parseFloat(getComputedStyle(el).height)
+      }));
+    expect(persistedCssSize.w).toBeGreaterThan(initialCssSize.w + 40);
+    expect(persistedCssSize.h).toBeGreaterThan(initialCssSize.h + 20);
+
+    // 1c. Verify Appearance 3-mode switcher (Light = bright #f8fafc, Dark = deep blue #061124, System = navy blue #0b1a30).
+    await page.getByRole("button", { name: /Workspace settings, theme and history/i }).click();
+    await page.getByRole("radio", { name: /^Light$/ }).click();
+    const lightBg = await page
+      .locator(".react-flow__background")
+      .evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(lightBg).toBe("rgb(248, 250, 252)");
+    await page.getByRole("radio", { name: /^Dark$/ }).click();
+    const darkBg = await page
+      .locator(".react-flow__background")
+      .evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(darkBg).toBe("rgb(6, 17, 36)");
+    await page.getByRole("radio", { name: /^System$/ }).click();
+    await page.keyboard.press("Escape");
+
     // 2. Load AWS Example ("AWS Workload (VPC + ALB + ECS + RDS)").
     await page.getByRole("button", { name: /\+ Sample/i }).click();
     await page.getByRole("button", { name: /AWS Workload \(VPC \+ ALB \+ ECS \+ RDS\)/i }).click();
@@ -63,7 +113,9 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     expect(draggedNodeId).toBeTruthy();
     expect(secondNodeId).toBeTruthy();
 
-    // 3. Drag a node -> verify topology fingerprint is UNCHANGED while revision increases & pin persists across reload.
+    // 3. Drag a node -> verify topology fingerprint is UNCHANGED, dotted background viewport stays LOCKED, & pin persists.
+    const vpLocator = page.locator(".react-flow__viewport");
+    const transformBeforeNodeDrag = await vpLocator.getAttribute("style");
     const boxBefore = await firstNode.boundingBox();
     expect(boxBefore).not.toBeNull();
     if (boxBefore) {
@@ -75,14 +127,15 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
       await page.mouse.up();
     }
 
-    await expect(page.getByTestId("status-banner")).toContainText("topology invariant preserved");
+    await expect(page.getByTestId("status-banner")).toContainText("Saved position for");
+    const transformAfterNodeDrag = await vpLocator.getAttribute("style");
+    expect(transformAfterNodeDrag).toBe(transformBeforeNodeDrag);
     const topoFpAfterDrag = await main.getAttribute("data-topology-fingerprint");
     const revAfterDrag = Number(await main.getAttribute("data-document-revision"));
     expect(topoFpAfterDrag).toBe(initialTopoFp);
     expect(revAfterDrag).toBeGreaterThan(initialRev);
 
     // 3b. Verify Ctrl + Left-drag pans the entire viewport smoothly without any floating toolbar.
-    const vpLocator = page.locator(".react-flow__viewport");
     const transformBeforePan = await vpLocator.getAttribute("style");
     const canvasBox = await page.getByTestId("architecture-canvas").boundingBox();
     expect(canvasBox).not.toBeNull();
@@ -105,17 +158,120 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     const topoFpAfterReload = await main.getAttribute("data-topology-fingerprint");
     expect(topoFpAfterReload).toBe(initialTopoFp);
 
-    // Click the dragged node via React Flow to confirm PropertiesPanel shows "Unpin" (proving pin survived reload).
+    // Click the dragged node via React Flow -> set Subtitle -> clear Subtitle WITHOUT clicking Save -> drag -> reload ->
+    // verify cleared Subtitle stays EMPTY (never reverts) and position persists cleanly without any PIN/Unpin UI!
     await page.locator(`.react-flow__node[data-id='${draggedNodeId}']`).click({ force: true });
-    await expect(page.getByRole("button", { name: /Unpin/i })).toBeVisible();
     await expect(page.getByLabel("Parent Container")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Unpin/i })).toHaveCount(0);
 
-    // 4b. Switch AWS Catalog to Groups filter and add a real Public Subnet Container (`op: add_container`).
+    const subInput = page.getByLabel("Subtitle");
+    await subInput.fill("Hello");
+    await subInput.blur();
+    await expect(page.getByTestId("status-banner")).toContainText(`Saved changes to "${draggedNodeId}"`);
+
+    // Now clear Subtitle and immediately drag the node (auto-save on blur + serialized write queue).
+    await subInput.fill("");
+    const nodeBoxForDrag = await page.locator(`.react-flow__node[data-id='${draggedNodeId}']`).boundingBox();
+    expect(nodeBoxForDrag).not.toBeNull();
+    if (nodeBoxForDrag) {
+      await page.mouse.move(nodeBoxForDrag.x + nodeBoxForDrag.width / 2, nodeBoxForDrag.y + nodeBoxForDrag.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(nodeBoxForDrag.x + nodeBoxForDrag.width / 2 + 40, nodeBoxForDrag.y + nodeBoxForDrag.height / 2 + 25, {
+        steps: 6
+      });
+      await page.mouse.up();
+    }
+    await expect(page.getByTestId("status-banner")).toContainText(`Saved position for "${draggedNodeId}"`);
+
+    await page.reload();
+    await expect(page.locator(`.react-flow__node[data-id='${draggedNodeId}']`)).toBeVisible();
+    await page.locator(`.react-flow__node[data-id='${draggedNodeId}']`).click({ force: true });
+    await expect(page.getByLabel("Subtitle")).toHaveValue("");
+
+    // 4b. Open floating AWS Catalog via compact left dock, switch to Groups filter, and add Public Subnet (`op: add_container`).
     const containerCountBefore = await page.locator(".react-flow__node-awsContainer").count();
+    await page.getByTestId("dock-catalog").click();
     await page.getByRole("button", { name: /^Groups$/ }).click();
     await page.getByRole("button", { name: "Add Public Subnet to canvas" }).click();
     await expect(page.getByTestId("status-banner")).toContainText('Added AWS container "Public Subnet" (public_subnet)');
     await expect(page.locator(".react-flow__node-awsContainer")).toHaveCount(containerCountBefore + 1);
+
+    // Switch to Services filter and add AWS Amplify -> verify the newly created node (`aws_amplify_1`)
+    // spawns centered in the visible canvas regardless of zoom/pan (never off in a corner).
+    await page.getByRole("button", { name: /^Services$/ }).click();
+    await page.getByPlaceholder("Search EC2, Lambda, RDS, S3...").fill("Amplify");
+    await page.getByRole("button", { name: /Add AWS Amplify to canvas/i }).click();
+    await expect(page.getByTestId("status-banner")).toContainText('Added AWS service "AWS Amplify"');
+    const addedAmplifyBox = await page
+      .locator(".react-flow__node[data-id='aws_amplify_1']")
+      .boundingBox();
+    const canvasViewportBox = await page.getByTestId("architecture-canvas").boundingBox();
+    expect(addedAmplifyBox).not.toBeNull();
+    expect(canvasViewportBox).not.toBeNull();
+    if (addedAmplifyBox && canvasViewportBox) {
+      const nodeCenterX = addedAmplifyBox.x + addedAmplifyBox.width / 2;
+      const nodeCenterY = addedAmplifyBox.y + addedAmplifyBox.height / 2;
+      const vpCenterX = canvasViewportBox.x + canvasViewportBox.width / 2;
+      const vpCenterY = canvasViewportBox.y + canvasViewportBox.height / 2;
+      expect(Math.abs(nodeCenterX - vpCenterX)).toBeLessThan(60);
+      expect(Math.abs(nodeCenterY - vpCenterY)).toBeLessThan(60);
+    }
+    await page.getByTestId("dock-catalog").click();
+
+    // Click a container header to select it (showing resize handles) and verify it NEVER elevates above AWS service icons.
+    await page.locator(".react-flow__node-awsContainer .p2a-container-drag-handle").first().click({ force: true });
+    const selectedContainerZ = await page
+      .locator(".react-flow__node-awsContainer.selected")
+      .first()
+      .evaluate((el) => Number(getComputedStyle(el).zIndex || "0"));
+    const serviceZ = await page
+      .locator(".react-flow__node-awsService")
+      .first()
+      .evaluate((el) => Number(getComputedStyle(el).zIndex || "0"));
+    expect(selectedContainerZ).toBeLessThan(serviceZ);
+
+    // 4c. Hover a service node -> verify hover info tooltip & 4 '+' quick-connect handles appear without clicking ->
+    // click right '+' -> pick a service from the 3-column grid -> verify new connected node + edge are created!
+    const nodesBeforeQuickConnect = await page.locator(".react-flow__node-awsService").count();
+    const edgesBeforeQuickConnect = await page.locator(".react-flow__edge").count();
+    const hoverTarget = page.locator(`.react-flow__node[data-id='${draggedNodeId}']`);
+    await hoverTarget.hover({ force: true });
+    await expect(hoverTarget.getByTestId("service-hover-tooltip")).toBeVisible();
+    await expect(hoverTarget.locator("[data-quick-connect]")).toHaveCount(4);
+    await hoverTarget.locator("[data-quick-connect='right']").click({ force: true });
+    const picker = page.getByTestId("quick-connect-picker");
+    await expect(picker).toBeVisible();
+    await picker.getByLabel("Search service to connect").fill("Lambda");
+    await picker.getByRole("button", { name: /Lambda/i }).first().click();
+    await expect(page.getByTestId("status-banner")).toContainText("Connected");
+    await expect(page.locator(".react-flow__node-awsService")).toHaveCount(nodesBeforeQuickConnect + 1);
+    await expect(page.locator(".react-flow__edge")).toHaveCount(edgesBeforeQuickConnect + 1);
+
+    // 4d. Press-and-drag from existing icon A's '+' handle to existing icon B's '+' handle -> connects them with an edge!
+    const edgesBeforeDragConnect = await page.locator(".react-flow__edge").count();
+    const srcConnectNode = page.locator(".react-flow__node[data-id='aws_amplify_1']");
+    const tgtConnectNode = page.locator(`.react-flow__node[data-id='${draggedNodeId}']`);
+    await srcConnectNode.hover({ force: true });
+    const srcHandleBox = await srcConnectNode.locator("[data-quick-connect='right']").boundingBox();
+    const tgtHandleBox = await tgtConnectNode.locator("[data-quick-connect='left']").boundingBox();
+    expect(srcHandleBox).not.toBeNull();
+    expect(tgtHandleBox).not.toBeNull();
+    if (srcHandleBox && tgtHandleBox) {
+      await page.mouse.move(srcHandleBox.x + srcHandleBox.width / 2, srcHandleBox.y + srcHandleBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(tgtHandleBox.x + tgtHandleBox.width / 2, tgtHandleBox.y + tgtHandleBox.height / 2, {
+        steps: 10
+      });
+      await page.mouse.up();
+    }
+    await expect(page.locator(".react-flow__edge")).toHaveCount(edgesBeforeDragConnect + 1);
+    await expect(page.getByTestId("quick-connect-picker")).toHaveCount(0);
+
+    // 4e. Click Auto Layout button on left floating dock -> standardizes diagram via Rust p2a-layout cleanly.
+    const nodesBeforeAutoLayout = await page.locator(".react-flow__node-awsService").count();
+    await page.getByTestId("dock-auto-layout").click();
+    await expect(page.getByTestId("status-banner")).toContainText("Auto-layout applied");
+    await expect(page.locator(".react-flow__node-awsService")).toHaveCount(nodesBeforeAutoLayout);
 
     // 4c. Delete a node using keyboard Delete key on User Project -> verify deletion persists across page reload!
     await page.locator(`.react-flow__node[data-id='${secondNodeId}']`).click({ force: true });
@@ -126,7 +282,8 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     await expect(page.locator(`.react-flow__node[data-id='${secondNodeId}']`)).toHaveCount(0);
     await expect(page.locator(".react-flow__node-awsContainer")).toHaveCount(containerCountBefore + 1);
 
-    // 5. AI Mock preview -> Approve & Commit.
+    // 5. Open AI Architect via left dock -> Mock preview -> Approve & Commit.
+    await page.getByTestId("dock-ai").click();
     await page.getByRole("button", { name: /Propose Semantic Patch/i }).click();
     await expect(page.getByTestId("ai-proposal-card")).toBeVisible();
     await page.getByRole("button", { name: /Approve & Commit/i }).click();

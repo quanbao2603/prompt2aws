@@ -14,7 +14,8 @@ export type NetworkState =
   | "failed-retryable"
   | "requires-approval";
 
-export type ThemePreset = "aws_official" | "minimal_bw" | "dark";
+export type ThemePreset = "light" | "dark" | "system";
+export type ExportThemePreset = "aws_official" | "minimal_bw" | "dark";
 export type SampleId =
   | "blank"
   | "aws_workload_discovery"
@@ -117,8 +118,32 @@ export interface TopologyEdge {
 }
 
 export interface LayoutOverrides {
-  containers?: Record<string, { position?: { x: number; y: number }; size?: { w: number; h: number } }>;
-  nodes?: Record<string, { position?: { x: number; y: number }; size?: { w: number; h: number } }>;
+  containers?: Record<
+    string,
+    {
+      x?: number;
+      y?: number;
+      w?: number;
+      h?: number;
+      pinned?: boolean;
+      locked?: boolean;
+      collapsed?: boolean;
+      position?: { x: number; y: number };
+      size?: { w: number; h: number };
+    }
+  >;
+  nodes?: Record<
+    string,
+    {
+      x?: number;
+      y?: number;
+      w?: number;
+      h?: number;
+      pinned?: boolean;
+      position?: { x: number; y: number };
+      size?: { w: number; h: number };
+    }
+  >;
   edges?: Record<string, unknown>;
 }
 
@@ -461,6 +486,16 @@ export type TopologyOperationPayload =
       op: "delete_container";
       id: string;
       cascade?: boolean;
+    }
+  | {
+      op: "add_edge";
+      edge: {
+        id: string;
+        from: string;
+        to: string;
+        label?: string;
+        direction?: "one_way" | "bidirectional" | "none";
+      };
     }
   | {
       op: "delete_edge";

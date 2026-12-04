@@ -24,6 +24,10 @@
   box-sizing: border-box;
 }
 
+.react-flow__node-awsService:hover {
+  z-index: 900 !important;
+}
+
 .react-flow__node-awsContainer {
   pointer-events: none !important;
 }
@@ -32,9 +36,19 @@
   pointer-events: auto;
 }
 
+.react-flow__node-awsContainer .react-flow__resize-control {
+  pointer-events: auto !important;
+}
+
 .react-flow__selection {
-  background: rgba(255, 153, 0, 0.12) !important;
-  border: 1.5px dashed #ff9900 !important;
+  background: rgba(59, 130, 246, 0.1) !important;
+  border: 1.5px dashed rgba(96, 165, 250, 0.85) !important;
+}
+
+.react-flow__nodesselection-rect {
+  background: rgba(59, 130, 246, 0.08) !important;
+  border: 1px dashed rgba(96, 165, 250, 0.8) !important;
+  cursor: move;
 }
 
 .react-flow__attribution {

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Box, Layers, Plus, RefreshCw, Search, Server } from "lucide-react";
+import { Box, Layers, Plus, RefreshCw, Search, Server, X } from "lucide-react";
 
 import type { LocalCanvasApiClient } from "../api/client";
 import type { ArchitectureDocument, CatalogIconEntry } from "../api/types";
@@ -11,6 +11,9 @@ interface CatalogSidebarProps {
   selected: SelectedElement | null;
   busy: boolean;
   catalogRevision?: number;
+  activeTab?: "catalog" | "outline";
+  onTabChange?: (tab: "catalog" | "outline") => void;
+  onClose?: () => void;
   onAddCatalogService: (entry: CatalogIconEntry) => void;
   onSelect: (sel: SelectedElement) => void;
   onSyncCatalog?: () => Promise<void>;
@@ -22,6 +25,14 @@ const PAGE_SIZE = 60;
 
 /** Canonical AWS Container/Boundary presets always available under the Groups filter. */
 const BUILTIN_AWS_CONTAINERS: CatalogIconEntry[] = [
+  {
+    id: "group:component-group",
+    kind: "group",
+    name: "Component Group",
+    slug: "component-group",
+    aka: "custom dashed group box",
+    asset: ""
+  },
   {
     id: "group:aws-cloud",
     kind: "group",
@@ -84,13 +95,6 @@ const BUILTIN_AWS_CONTAINERS: CatalogIconEntry[] = [
     name: "Auto Scaling Group",
     slug: "auto-scaling-group",
     asset: "icons/groups/auto-scaling-group.svg"
-  },
-  {
-    id: "group:component-group",
-    kind: "group",
-    name: "Component Group",
-    slug: "component-group",
-    asset: ""
   }
 ];
 
@@ -100,12 +104,21 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
   selected,
   busy,
   catalogRevision = 0,
+  activeTab,
+  onTabChange,
+  onClose,
   onAddCatalogService,
   onSelect,
   onSyncCatalog
 }) => {
-  const [tab, setTab] = useState<"catalog" | "outline">("catalog");
+  const [internalTab, setInternalTab] = useState<"catalog" | "outline">("catalog");
+  const tab = activeTab ?? internalTab;
+  const setTab = (next: "catalog" | "outline") => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
   const [query, setQuery] = useState("");
+  const [customGroupName, setCustomGroupName] = useState("");
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [items, setItems] = useState<CatalogIconEntry[]>([]);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
@@ -148,7 +161,8 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
         if (
           !q ||
           preset.name.toLowerCase().includes(q) ||
-          preset.slug.toLowerCase().includes(q)
+          preset.slug.toLowerCase().includes(q) ||
+          (preset.aka?.toLowerCase().includes(q) ?? false)
         ) {
           merged.push(preset);
           seenSlugs.add(preset.slug.toLowerCase());
@@ -213,8 +227,8 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
   const page = document?.pages[0] ?? null;
 
   return (
-    <aside className="flex w-64 shrink-0 flex-col border-r border-slate-200 bg-white">
-      <div className="flex border-b border-slate-200 bg-slate-50 p-1">
+    <div className="flex h-full w-full flex-col bg-white">
+      <div className="flex items-center gap-1 border-b border-slate-200 bg-slate-50 p-1">
         <button
           type="button"
           onClick={() => setTab("catalog")}
@@ -235,8 +249,19 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
               : "text-slate-500 hover:text-slate-800"
           }`}
         >
-          Outline ({(page?.topology.containers.length ?? 0) + (page?.topology.nodes.length ?? 0)})
+          Outline ({(page?.topology?.containers?.length ?? 0) + (page?.topology?.nodes?.length ?? 0)})
         </button>
+        {onClose ? (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close left panel"
+            title="Close panel"
+            className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
       </div>
 
       {tab === "catalog" ? (
@@ -314,6 +339,47 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
             onScroll={handleScroll}
             className="flex-1 space-y-1 overflow-y-auto p-2"
           >
+            {kindFilter === "group" ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const label = customGroupName.trim() || "Component Group";
+                  setCustomGroupName("");
+                  onAddCatalogService({
+                    id: "group:component-group",
+                    kind: "group",
+                    name: label,
+                    slug: "component-group",
+                    asset: ""
+                  });
+                }}
+                className="mb-2 rounded-lg border border-dashed border-slate-300 bg-slate-50/90 p-2"
+              >
+                <div className="mb-1 flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                    Custom Group (Dashed Box)
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={customGroupName}
+                    onChange={(e) => setCustomGroupName(e.target.value)}
+                    placeholder="e.g. Web UI component..."
+                    aria-label="Custom group name"
+                    className="h-7 min-w-0 flex-1 rounded border border-slate-200 bg-white px-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#FF9900] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy || !document}
+                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded bg-[#232F3E] px-2 text-[11px] font-semibold text-white hover:bg-slate-700 disabled:opacity-40"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>Add</span>
+                  </button>
+                </div>
+              </form>
+            ) : null}
             {visibleItems.map((entry) => (
               <div
                 key={entry.id}
@@ -383,10 +449,10 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
             <div className="space-y-3">
               <div>
                 <div className="mb-1 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  <Layers className="h-3 w-3" /> Containers ({page.topology.containers.length})
+                  <Layers className="h-3 w-3" /> Containers ({page.topology?.containers?.length ?? 0})
                 </div>
                 <div className="space-y-0.5">
-                  {page.topology.containers.map((c) => (
+                  {(page.topology?.containers ?? []).map((c) => (
                     <button
                       key={c.id}
                       type="button"
@@ -406,10 +472,10 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
 
               <div>
                 <div className="mb-1 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  <Box className="h-3 w-3" /> Services ({page.topology.nodes.length})
+                  <Box className="h-3 w-3" /> Services ({page.topology?.nodes?.length ?? 0})
                 </div>
                 <div className="space-y-0.5">
-                  {page.topology.nodes.map((n) => (
+                  {(page.topology?.nodes ?? []).map((n) => (
                     <button
                       key={n.id}
                       type="button"
@@ -432,6 +498,6 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
           )}
         </div>
       )}
-    </aside>
+    </div>
   );
 };

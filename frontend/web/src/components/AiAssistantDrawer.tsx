@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, KeyRound, ShieldCheck, Sparkles, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, KeyRound, ShieldCheck, Sparkles, X, XCircle } from "lucide-react";
 
 import type { AiProposalDto, ByokStatusMap } from "../api/types";
 
@@ -22,6 +22,7 @@ interface AiAssistantDrawerProps {
   onApproveCommit: () => void;
   onDiscardProposal: () => void;
   onSaveByok: (provider: "openai" | "gemini", key: string | null) => Promise<void>;
+  onClose?: () => void;
 }
 
 export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
@@ -34,7 +35,8 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   onRunProposal,
   onApproveCommit,
   onDiscardProposal,
-  onSaveByok
+  onSaveByok,
+  onClose
 }) => {
   const [provider, setProvider] = useState("mock");
   const [model, setModel] = useState("");
@@ -85,15 +87,28 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           <Sparkles className="h-4 w-4 text-[#FF9900]" />
           <span>AI Architect (Preview → Approve)</span>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowByok((v) => !v)}
-          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-            showByok ? "bg-[#232F3E] text-white" : "bg-slate-200 text-slate-700 hover:bg-slate-300"
-          }`}
-        >
-          <KeyRound className="h-3 w-3" /> BYOK
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setShowByok((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+              showByok ? "bg-[#232F3E] text-white" : "bg-slate-200 text-slate-700 hover:bg-slate-300"
+            }`}
+          >
+            <KeyRound className="h-3 w-3" /> BYOK
+          </button>
+          {onClose ? (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close AI Architect panel"
+              title="Close AI panel"
+              className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {showByok ? (

@@ -547,9 +547,9 @@ export const DiscoveryWorkbenchView: React.FC<{
             {JSON.stringify(
               {
                 merge_summary: preview.merge_summary,
-                containers: preview.proposed_document.pages[0]?.topology.containers.length ?? 0,
-                nodes: preview.proposed_document.pages[0]?.topology.nodes.length ?? 0,
-                edges: preview.proposed_document.pages[0]?.topology.edges.length ?? 0,
+                containers: preview.proposed_document.pages[0]?.topology?.containers?.length ?? 0,
+                nodes: preview.proposed_document.pages[0]?.topology?.nodes?.length ?? 0,
+                edges: preview.proposed_document.pages[0]?.topology?.edges?.length ?? 0,
                 unknown_resource_ids: preview.unknown_resource_ids
               },
               null,

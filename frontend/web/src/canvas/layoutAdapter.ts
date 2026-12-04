@@ -105,8 +105,16 @@ export function layoutResultToReactFlow(
     edgeMap.set(e.id, e);
   }
 
-  const pinnedContainers = new Set(Object.keys(page?.layout_overrides?.containers ?? {}));
-  const pinnedNodes = new Set(Object.keys(page?.layout_overrides?.nodes ?? {}));
+  const pinnedContainers = new Set(
+    Object.entries(page?.layout_overrides?.containers ?? {})
+      .filter(([, ov]) => ov?.pinned === true)
+      .map(([id]) => id)
+  );
+  const pinnedNodes = new Set(
+    Object.entries(page?.layout_overrides?.nodes ?? {})
+      .filter(([, ov]) => ov?.pinned === true)
+      .map(([id]) => id)
+  );
   const bottlenecks = options?.bottleneckNodeIds ?? new Set<string>();
 
 function resolveContainerGroupAsset(kind: string): string | null {
@@ -122,7 +130,7 @@ function resolveContainerGroupAsset(kind: string): string | null {
 }
 
   // 1. Containers sorted deterministically by (depth ASC, id ASC) so children always render above parents.
-  const containerEntries = Object.entries(layout.containers)
+  const containerEntries = Object.entries(layout.containers ?? {})
     .map(([id, geom]) => ({
       id,
       geom,
@@ -166,7 +174,7 @@ function resolveContainerGroupAsset(kind: string): string | null {
   }
 
   // 2. Service nodes sorted deterministically by id ASC, always placed above containers.
-  const nodeEntries = Object.entries(layout.nodes).sort(([a], [b]) => a.localeCompare(b));
+  const nodeEntries = Object.entries(layout.nodes ?? {}).sort(([a], [b]) => a.localeCompare(b));
   for (const [id, geom] of nodeEntries) {
     const meta = nodeMap.get(id);
     const slug = meta?.catalog_ref?.slug ?? meta?.icon_ref?.slug ?? meta?.kind ?? "service";
@@ -209,7 +217,7 @@ function resolveContainerGroupAsset(kind: string): string | null {
   }
 
   // 3. Edges preserving exact Rust orthogonal waypoints (`EdgeRoute.points`).
-  const edgeEntries = Object.entries(layout.edges).sort(([a], [b]) => a.localeCompare(b));
+  const edgeEntries = Object.entries(layout.edges ?? {}).sort(([a], [b]) => a.localeCompare(b));
   const rfEdges: RfEdge[] = [];
   for (const [id, route] of edgeEntries) {
     const meta = edgeMap.get(id);
@@ -240,9 +248,11 @@ export interface PinElementTarget {
   id: string;
   x: number;
   y: number;
+  w?: number;
+  h?: number;
 }
 
-/** Builds a single pure `LayoutPatch` pinning one or multiple dragged nodes/containers (never mutates topology). */
+/** Builds a single pure `LayoutPatch` pinning one or multiple dragged/resized nodes/containers (never mutates topology). */
 export function buildBatchPinLayoutPatch(
   pageId: string,
   expectedRevision: number,
@@ -261,7 +271,10 @@ export function buildBatchPinLayoutPatch(
       operations: items.map((item) => ({
         op: item.type === "node" ? "pin_node" : "pin_container",
         id: item.id,
-        position: { x: Math.round(item.x), y: Math.round(item.y) }
+        position: { x: Math.round(item.x), y: Math.round(item.y) },
+        ...(item.w !== undefined && item.h !== undefined
+          ? { size: { w: Math.round(item.w), h: Math.round(item.h) } }
+          : {})
       }))
     }
   };
@@ -703,6 +716,398 @@ export function buildDeleteElementTopologyPatch(
           ? { op: "delete_node", id, cascade }
           : { op: "delete_container", id, cascade }
       ]
+    }
+  };
+}
+
+export type QuickConnectDirection = "top" | "right" | "bottom" | "left";
+
+export type EdgeSide = "top" | "right" | "bottom" | "left";
+
+export interface SmartRouteNodeBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  isService?: boolean;
+}
+
+export interface SmartEdgeRouteResult {
+  srcSide: EdgeSide;
+  tgtSide: EdgeSide;
+  srcX: number;
+  srcY: number;
+  tgtX: number;
+  tgtY: number;
+}
+
+function boundaryPoint(box: SmartRouteNodeBox, side: EdgeSide): { x: number; y: number } {
+  const cx = box.x + box.w / 2;
+  const cy = box.y + box.h / 2;
+  const gap = 4;
+  // Service nodes render their label below the icon (~24px), so bottom connections clear the label cleanly.
+  const bottomGap = box.isService ? 26 : gap;
+  switch (side) {
+    case "left":
+      return { x: box.x - gap, y: cy };
+    case "right":
+      return { x: box.x + box.w + gap, y: cy };
+    case "top":
+      return { x: cx, y: box.y - gap };
+    case "bottom":
+      return { x: cx, y: box.y + box.h + bottomGap };
+  }
+}
+
+/**
+ * OpenArchFlow-inspired geometric smart router: chooses the cleanest perpendicular exit/entry
+ * sides based on live node centers so orthogonal smoothstep arrows stay symmetrical and never
+ * graze sideways across icons or cut through service labels.
+ */
+export function computeSmartEdgeRoute(
+  src: SmartRouteNodeBox,
+  tgt: SmartRouteNodeBox
+): SmartEdgeRouteResult {
+  const srcCX = src.x + src.w / 2;
+  const srcCY = src.y + src.h / 2;
+  const tgtCX = tgt.x + tgt.w / 2;
+  const tgtCY = tgt.y + tgt.h / 2;
+
+  const dx = tgtCX - srcCX;
+  const dy = tgtCY - srcCY;
+  const absDx = Math.abs(dx);
+  const absDy = Math.abs(dy);
+
+  let srcSide: EdgeSide;
+  let tgtSide: EdgeSide;
+
+  if (absDx > absDy * 1.5) {
+    srcSide = dx >= 0 ? "right" : "left";
+    tgtSide = dx >= 0 ? "left" : "right";
+  } else if (absDy > absDx * 1.5) {
+    srcSide = dy >= 0 ? "bottom" : "top";
+    tgtSide = dy >= 0 ? "top" : "bottom";
+  } else if (absDx >= absDy) {
+    srcSide = dx >= 0 ? "right" : "left";
+    tgtSide = dx >= 0 ? "left" : "right";
+  } else {
+    srcSide = dy >= 0 ? "bottom" : "top";
+    tgtSide = dy >= 0 ? "top" : "bottom";
+  }
+
+  const sp = boundaryPoint(src, srcSide);
+  const tp = boundaryPoint(tgt, tgtSide);
+  return {
+    srcSide,
+    tgtSide,
+    srcX: sp.x,
+    srcY: sp.y,
+    tgtX: tp.x,
+    tgtY: tp.y
+  };
+}
+
+/** Computes target top-left canvas position when branching a new service from `sourceRect` in `direction`. */
+export function computeDirectionalPosition(
+  sourceRect: { x: number; y: number; w: number; h: number },
+  direction: QuickConnectDirection
+): { x: number; y: number } {
+  const dx = Math.max(185, Math.round(sourceRect.w + 115));
+  const dy = Math.max(145, Math.round(sourceRect.h + 85));
+  switch (direction) {
+    case "right":
+      return { x: Math.round(sourceRect.x + dx), y: Math.round(sourceRect.y) };
+    case "left":
+      return { x: Math.round(sourceRect.x - dx), y: Math.round(sourceRect.y) };
+    case "bottom":
+      return { x: Math.round(sourceRect.x), y: Math.round(sourceRect.y + dy) };
+    case "top":
+      return { x: Math.round(sourceRect.x), y: Math.round(sourceRect.y - dy) };
+  }
+}
+
+/**
+ * Builds an atomic semantic `TopologyPatch` adding a new AWS service node and connecting
+ * it with a one-way edge from `sourceNodeId`.
+ */
+export function buildQuickConnectTopologyPatch(
+  pageId: string,
+  expectedRevision: number,
+  baseTopologyFingerprint: string,
+  sourceNodeId: string,
+  entry: CatalogIconEntry,
+  existingNodeIds: ReadonlySet<string>,
+  existingEdgeIds: ReadonlySet<string>,
+  parentContainerId?: string | null,
+  requestId = `web-qconn-${Date.now()}`
+): { payload: TopologyPatchRequestPayload; newNodeId: string; newEdgeId: string } {
+  const baseSlug =
+    entry.slug.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "aws_node";
+  let newNodeId = `${baseSlug}_1`;
+  let nIdx = 1;
+  while (existingNodeIds.has(newNodeId)) {
+    nIdx += 1;
+    newNodeId = `${baseSlug}_${nIdx}`;
+  }
+
+  let eIdx = 1;
+  let newEdgeId = `edge_${sourceNodeId}_${newNodeId}`;
+  while (existingEdgeIds.has(newEdgeId)) {
+    eIdx += 1;
+    newEdgeId = `edge_${sourceNodeId}_${newNodeId}_${eIdx}`;
+  }
+
+  return {
+    newNodeId,
+    newEdgeId,
+    payload: {
+      expected_document_revision: expectedRevision,
+      patch: {
+        patch_kind: "topology",
+        patch_version: 1,
+        target_page_id: pageId,
+        base_topology_fingerprint: baseTopologyFingerprint,
+        summary: `Connect ${sourceNodeId} -> ${entry.name} (${newNodeId})`,
+        source: { actor: "canvas", request_id: requestId },
+        operations: [
+          {
+            op: "add_node",
+            node: {
+              id: newNodeId,
+              kind: "service",
+              label: entry.name,
+              ...(parentContainerId ? { parent: parentContainerId } : {}),
+              catalog_ref: {
+                catalog_id: "aws-icons",
+                entry_id: entry.id,
+                kind: entry.kind || "service",
+                slug: entry.slug,
+                ...(entry.asset ? { asset: entry.asset } : {})
+              }
+            }
+          },
+          {
+            op: "add_edge",
+            edge: {
+              id: newEdgeId,
+              from: sourceNodeId,
+              to: newNodeId,
+              direction: "one_way"
+            }
+          }
+        ]
+      }
+    }
+  };
+}
+
+/** Builds a semantic `TopologyPatch` adding a one-way edge between two existing nodes. */
+export function buildConnectNodesTopologyPatch(
+  pageId: string,
+  expectedRevision: number,
+  baseTopologyFingerprint: string,
+  sourceNodeId: string,
+  targetNodeId: string,
+  existingEdgeIds: ReadonlySet<string>,
+  requestId = `web-conn-${Date.now()}`
+): { payload: TopologyPatchRequestPayload; newEdgeId: string } {
+  let eIdx = 1;
+  let newEdgeId = `edge_${sourceNodeId}_${targetNodeId}`;
+  while (existingEdgeIds.has(newEdgeId)) {
+    eIdx += 1;
+    newEdgeId = `edge_${sourceNodeId}_${targetNodeId}_${eIdx}`;
+  }
+
+  return {
+    newEdgeId,
+    payload: {
+      expected_document_revision: expectedRevision,
+      patch: {
+        patch_kind: "topology",
+        patch_version: 1,
+        target_page_id: pageId,
+        base_topology_fingerprint: baseTopologyFingerprint,
+        summary: `Connect ${sourceNodeId} -> ${targetNodeId}`,
+        source: { actor: "canvas", request_id: requestId },
+        operations: [
+          {
+            op: "add_edge",
+            edge: {
+              id: newEdgeId,
+              from: sourceNodeId,
+              to: targetNodeId,
+              direction: "one_way"
+            }
+          }
+        ]
+      }
+    }
+  };
+}
+
+const CONTAINER_ALLOWED_PARENTS: Record<string, string[] | null> = {
+  aws_cloud: ["root"],
+  aws_account: ["root", "aws_cloud"],
+  region: ["root", "aws_cloud", "aws_account"],
+  vpc: ["root", "aws_cloud", "aws_account", "region"],
+  availability_zone: ["region", "vpc"],
+  public_subnet: ["vpc", "availability_zone"],
+  private_subnet: ["vpc", "availability_zone"],
+  security_group: ["vpc", "availability_zone", "public_subnet", "private_subnet"],
+  auto_scaling_group: ["vpc", "availability_zone", "public_subnet", "private_subnet"],
+  on_premises: ["root"],
+  external_zone: ["root"],
+  component_group: null
+};
+
+export interface VisualHierarchyPlan {
+  containerMoves: Array<{ containerId: string; parent: string | null }>;
+  nodeMoves: Array<{ nodeId: string; candidates: Array<string | null> }>;
+}
+
+/**
+ * Inspects rendered geometry before Auto Layout so every node and nested container visually
+ * placed inside ANY container (AWS Cloud, Region, VPC, Subnet, Security Group, Component Group...)
+ * is adopted into its innermost valid enclosing container instead of jumping back out!
+ */
+export function planVisualHierarchySync(
+  containers: TopologyContainer[],
+  nodes: TopologyNode[],
+  layout: LayoutResult | null
+): VisualHierarchyPlan {
+  if (!layout || containers.length === 0) {
+    return { containerMoves: [], nodeMoves: [] };
+  }
+
+  const byId = new Map(containers.map((c) => [c.id, c]));
+  const rectList = containers
+    .map((c) => ({
+      id: c.id,
+      kind: c.kind.toLowerCase(),
+      rect: layout.containers?.[c.id]?.outer_rect ?? null
+    }))
+    .filter((c): c is { id: string; kind: string; rect: NonNullable<typeof c.rect> } => c.rect !== null)
+    .sort((a, b) => a.rect.w * a.rect.h - b.rect.w * b.rect.h);
+
+  const areaOf = (r: { w: number; h: number }) => r.w * r.h;
+
+  // Resolves semantic AWS kind by walking up transparent component_group containers.
+  const effectiveKind = (cid: string | null, overrides: Map<string, string | null>): string => {
+    const visited = new Set<string>();
+    let cur = cid;
+    while (cur && !visited.has(cur)) {
+      visited.add(cur);
+      const c = byId.get(cur);
+      if (!c) return "root";
+      const k = c.kind.toLowerCase();
+      if (k !== "component_group" && k !== "custom") return k;
+      cur = overrides.has(cur) ? (overrides.get(cur) ?? null) : (c.parent ?? null);
+    }
+    return "root";
+  };
+
+  // 1. Container-inside-container adoption (largest to smallest so outer parents settle first).
+  const containerMoves: Array<{ containerId: string; parent: string | null }> = [];
+  const plannedParent = new Map<string, string | null>();
+  const byDescArea = [...rectList].reverse();
+  for (const item of byDescArea) {
+    const allowed = CONTAINER_ALLOWED_PARENTS[item.kind];
+    const cx = item.rect.x + item.rect.w / 2;
+    const cy = item.rect.y + item.rect.h / 2;
+    const myArea = areaOf(item.rect);
+
+    const enclosing = rectList.filter((p) => {
+      if (p.id === item.id || areaOf(p.rect) <= myArea) return false;
+      return cx >= p.rect.x && cx <= p.rect.x + p.rect.w && cy >= p.rect.y && cy <= p.rect.y + p.rect.h;
+    });
+
+    let bestParent: string | null = null;
+    for (const cand of enclosing) {
+      // Prevent cycle: cand cannot have item as an ancestor.
+      let walk: string | null = cand.id;
+      let cycle = false;
+      const seen = new Set<string>();
+      while (walk && !seen.has(walk)) {
+        if (walk === item.id) {
+          cycle = true;
+          break;
+        }
+        seen.add(walk);
+        walk = plannedParent.has(walk) ? (plannedParent.get(walk) ?? null) : (byId.get(walk)?.parent ?? null);
+      }
+      if (cycle) continue;
+      if (allowed === null || allowed === undefined) {
+        bestParent = cand.id;
+        break;
+      }
+      if (allowed.includes(effectiveKind(cand.id, plannedParent))) {
+        bestParent = cand.id;
+        break;
+      }
+    }
+
+    const currentParent = byId.get(item.id)?.parent ?? null;
+    const canBeRoot = allowed === null || allowed === undefined || allowed.includes("root");
+    const resolvedParent = bestParent ?? (canBeRoot ? null : currentParent);
+    plannedParent.set(item.id, resolvedParent);
+    if (resolvedParent !== currentParent) {
+      containerMoves.push({ containerId: item.id, parent: resolvedParent });
+    }
+  }
+
+  // 2. Node-inside-container adoption (evaluates ALL nodes — both unparented and already parented).
+  const nodeMoves: Array<{ nodeId: string; candidates: Array<string | null> }> = [];
+  for (const node of nodes) {
+    const rect = layout.nodes?.[node.id]?.body_rect;
+    if (!rect) continue;
+    const cx = rect.x + rect.w / 2;
+    const cy = rect.y + rect.h / 2;
+    const enclosingIds = rectList
+      .filter((c) => cx >= c.rect.x && cx <= c.rect.x + c.rect.w && cy >= c.rect.y && cy <= c.rect.y + c.rect.h)
+      .map((c) => c.id);
+    const candidates: Array<string | null> = [...enclosingIds, null];
+    const currentParent = node.parent ?? null;
+    if (candidates[0] !== currentParent) {
+      nodeMoves.push({ nodeId: node.id, candidates });
+    }
+  }
+
+  return { containerMoves, nodeMoves };
+}
+
+/** Back-compat helper returning innermost enclosing container for each node that needs adoption. */
+export function findVisuallyContainedNodes(
+  containers: TopologyContainer[],
+  nodes: TopologyNode[],
+  layout: LayoutResult | null
+): Array<{ nodeId: string; containerId: string }> {
+  return planVisualHierarchySync(containers, nodes, layout)
+    .nodeMoves.filter((m): m is { nodeId: string; candidates: [string, ...Array<string | null>] } => m.candidates[0] !== null)
+    .map((m) => ({ nodeId: m.nodeId, containerId: m.candidates[0] }));
+}
+
+/** Builds a `TopologyPatch` adopting visually-contained nodes into their enclosing containers. */
+export function buildAdoptContainedNodesTopologyPatch(
+  pageId: string,
+  expectedRevision: number,
+  baseTopologyFingerprint: string,
+  adoptions: Array<{ nodeId: string; containerId: string | null }>,
+  requestId = `web-adopt-${Date.now()}`
+): TopologyPatchRequestPayload {
+  return {
+    expected_document_revision: expectedRevision,
+    patch: {
+      patch_kind: "topology",
+      patch_version: 1,
+      target_page_id: pageId,
+      base_topology_fingerprint: baseTopologyFingerprint,
+      summary: `Assign ${adoptions.length} node(s) into enclosing container(s) before auto-layout`,
+      source: { actor: "canvas", request_id: requestId },
+      operations: adoptions.map((a) => ({
+        op: "move_node_parent" as const,
+        id: a.nodeId,
+        parent: a.containerId
+      }))
     }
   };
 }
