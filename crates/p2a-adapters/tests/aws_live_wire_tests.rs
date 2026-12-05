@@ -204,6 +204,36 @@ async fn spawn_mock_aws_wire_server() -> (String, u16, Arc<AtomicUsize>) {
                         json!({ "DistributionList": { "Items": [{ "Id": "E123ABC", "DomainName": "d123.cloudfront.net" }] } })
                             .to_string(),
                     )
+                } else if target.contains("Action=GetApis") {
+                    (
+                        "200 OK",
+                        json!({ "Items": [{ "ApiId": "api-gw-1", "Name": "public-http-api" }] })
+                            .to_string(),
+                    )
+                } else if target.contains("Action=ListUserPools") {
+                    (
+                        "200 OK",
+                        json!({ "UserPools": [{ "Id": "us-east-1_pool99", "Name": "customers-pool" }] })
+                            .to_string(),
+                    )
+                } else if target.contains("Action=ListEventBuses") {
+                    (
+                        "200 OK",
+                        json!({ "EventBuses": [{ "Name": "orders-bus", "Arn": "arn:aws:events:us-east-1:123:event-bus/orders-bus" }] })
+                            .to_string(),
+                    )
+                } else if target.contains("Action=ListStateMachines") {
+                    (
+                        "200 OK",
+                        json!({ "stateMachines": [{ "stateMachineArn": "arn:aws:states:us-east-1:123:stateMachine:checkout", "name": "checkout-sm" }] })
+                            .to_string(),
+                    )
+                } else if target.contains("Action=ListGraphqlApis") {
+                    (
+                        "200 OK",
+                        json!({ "graphqlApis": [{ "apiId": "appsync-1", "name": "orders-graphql", "arn": "arn:aws:appsync:us-east-1:123:apis/appsync-1" }] })
+                            .to_string(),
+                    )
                 } else if target.starts_with("/aws/logs") {
                     (
                         "200 OK",
@@ -314,6 +344,79 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
         .resources
         .iter()
         .any(|r| r.resource_kind == "cloudfront" && r.resource_id == "cf:E123ABC"));
+    assert!(graph.resources.iter().any(|r| {
+        r.resource_kind == "apigateway"
+            && r.resource_id == "apigw:api-gw-1"
+            && r.catalog_entry_id.as_deref()
+                == Some("service:networking-content-delivery:amazon-api-gateway")
+    }));
+    assert!(graph.resources.iter().any(|r| {
+        r.resource_kind == "cognito"
+            && r.resource_id == "cognito:us-east-1_pool99"
+            && r.catalog_entry_id.as_deref() == Some("service:security-identity:amazon-cognito")
+    }));
+    assert!(graph.resources.iter().any(|r| {
+        r.resource_kind == "eventbridge"
+            && r.name == "orders-bus"
+            && r.catalog_entry_id.as_deref()
+                == Some("service:application-integration:amazon-eventbridge")
+    }));
+    assert!(graph.resources.iter().any(|r| {
+        r.resource_kind == "stepfunctions"
+            && r.name == "checkout-sm"
+            && r.catalog_entry_id.as_deref()
+                == Some("service:application-integration:aws-step-functions")
+    }));
+    assert!(graph.resources.iter().any(|r| {
+        r.resource_kind == "appsync"
+            && r.name == "orders-graphql"
+            && r.catalog_entry_id.as_deref() == Some("service:application-integration:aws-appsync")
+    }));
+
+    // Verify capabilities + filtered discovery for all 5 extended services via CloudDiscoveryService
+    let caps = p2a_adapters::aws_live_capabilities();
+    for svc_key in [
+        "apigateway",
+        "cognito",
+        "eventbridge",
+        "stepfunctions",
+        "appsync",
+    ] {
+        assert!(
+            caps.get(svc_key).is_some_and(|c| c.can_discover),
+            "aws_live_capabilities must set can_discover=true for '{svc_key}'"
+        );
+    }
+    let catalog = p2a_catalog::CatalogRegistry::from_embedded()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let app_svc = p2a_application::CloudDiscoveryService::new(&catalog);
+    let ext_preview = app_svc
+        .discover_preview(
+            &discovery,
+            DiscoveryRequest {
+                region: "us-east-1".to_string(),
+                requested_services: vec![
+                    "apigateway".to_string(),
+                    "cognito".to_string(),
+                    "eventbridge".to_string(),
+                    "stepfunctions".to_string(),
+                    "appsync".to_string(),
+                ],
+                ..Default::default()
+            },
+            None,
+            "aws_ext_doc",
+            &NeverCancelled,
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(ext_preview.unknown_resource_ids.is_empty());
+    assert_eq!(
+        ext_preview.proposed_document.pages[0].topology.nodes.len(),
+        5
+    );
 
     // 2. Verify max_resources truncation ceiling
     let truncated = discovery

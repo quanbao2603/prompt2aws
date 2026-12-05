@@ -1,0 +1,29 @@
+{
+  "id": "synthetic-eda",
+  "description": "Event-driven serverless order pipeline with API Gateway, EventBridge, SNS fan-out, SQS queue, Lambda worker, and DynamoDB table.",
+  "ground_truth": {
+    "case_id": "synthetic-eda",
+    "containers": [
+      { "kind": "aws_cloud", "label": "AWS Cloud", "aliases": ["AWS"] },
+      { "kind": "component_group", "label": "Order Ingestion", "aliases": ["Ingestion"] },
+      { "kind": "component_group", "label": "Async Workers", "aliases": ["Workers"] }
+    ],
+    "nodes": [
+      { "slug": "users", "label": "Users", "aliases": ["Client"] },
+      { "slug": "amazon-api-gateway", "label": "Amazon API Gateway", "aliases": ["API Gateway"] },
+      { "slug": "amazon-eventbridge", "label": "Amazon EventBridge", "aliases": ["EventBridge"] },
+      { "slug": "amazon-simple-notification-service", "label": "Amazon SNS", "aliases": ["Amazon Simple Notification Service", "SNS"] },
+      { "slug": "amazon-simple-queue-service", "label": "Amazon SQS", "aliases": ["Amazon Simple Queue Service", "SQS", "Order Queue"] },
+      { "slug": "aws-lambda", "label": "Order Worker", "aliases": ["AWS Lambda", "Lambda"] },
+      { "slug": "amazon-dynamodb", "label": "Orders Table", "aliases": ["Amazon DynamoDB", "DynamoDB"] }
+    ],
+    "edges": [
+      { "source_label_or_slug": "Users", "target_label_or_slug": "Amazon API Gateway" },
+      { "source_label_or_slug": "Amazon API Gateway", "target_label_or_slug": "Amazon EventBridge" },
+      { "source_label_or_slug": "Amazon EventBridge", "target_label_or_slug": "Amazon SNS" },
+      { "source_label_or_slug": "Amazon SNS", "target_label_or_slug": "Amazon SQS" },
+      { "source_label_or_slug": "Amazon SQS", "target_label_or_slug": "Order Worker" },
+      { "source_label_or_slug": "Order Worker", "target_label_or_slug": "Orders Table" }
+    ]
+  }
+}

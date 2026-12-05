@@ -6,7 +6,7 @@ use p2a_ports::{DiscoveredRelation, DiscoveredResource};
 use serde_json::Value;
 
 use super::discovery::DiscoveryAction;
-use super::{extract_network, extract_services};
+use super::{extract_extended, extract_network, extract_services};
 
 /// Stateful bounded accumulator collecting discovered AWS resources, relations, and
 /// public-subnet routing hints across paginated `DiscoveryAction` pages.
@@ -83,6 +83,21 @@ impl<'a> ExtractionAccumulator<'a> {
             }
             DiscoveryAction::SqsListQueues => extract_services::extract_sqs_queues(self, val),
             DiscoveryAction::SnsListTopics => extract_services::extract_sns_topics(self, val),
+            DiscoveryAction::ApiGatewayGetApis => {
+                extract_extended::extract_apigateway_apis(self, val);
+            }
+            DiscoveryAction::CognitoListUserPools => {
+                extract_extended::extract_cognito_user_pools(self, val);
+            }
+            DiscoveryAction::EventBridgeListEventBuses => {
+                extract_extended::extract_eventbridge_buses(self, val);
+            }
+            DiscoveryAction::StepFunctionsListStateMachines => {
+                extract_extended::extract_stepfunctions_state_machines(self, val);
+            }
+            DiscoveryAction::AppSyncListGraphqlApis => {
+                extract_extended::extract_appsync_apis(self, val);
+            }
         }
     }
 }

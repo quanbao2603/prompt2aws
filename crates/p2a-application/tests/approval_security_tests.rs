@@ -455,6 +455,7 @@ fn commit_proposal_rejects_unsigned_forged_and_replayed_tokens_cryptographically
             ttl_secs: 600,
             heal_config: SemanticHealConfig::default(),
             layout_options: LayoutOptions::default(),
+            history_context: Vec::new(),
         },
         &NeverCancelled,
     ))??;

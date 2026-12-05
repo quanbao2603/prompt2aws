@@ -80,6 +80,18 @@ pub struct RuntimeRunRecord {
     pub expires_at_epoch_secs: Option<u64>,
 }
 
+/// Persistent redacted per-document AI chat message record (`ai_chat_messages` table).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMessageRecord {
+    pub message_id: String,
+    pub document_id: String,
+    pub role: String,
+    pub content_redacted: String,
+    pub proposal_id: Option<String>,
+    pub model_id: Option<String>,
+    pub created_at: u64,
+}
+
 /// Optimistic-concurrency document repository (`AGENTS.md` §16.0).
 pub trait DocumentRepository: Send + Sync {
     fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError>;
@@ -169,4 +181,15 @@ pub trait RuntimeRunRepository: Send + Sync {
 
     /// Deletes runtime runs whose `expires_at_epoch_secs` is `<= now_epoch_secs` (Refactor R4).
     fn purge_expired_runs(&self, now_epoch_secs: u64) -> Result<usize, PortError>;
+}
+
+/// Per-document redacted AI conversation history repository (`AGENTS.md` §7.3 & Wave U3).
+pub trait ChatHistoryRepository: Send + Sync {
+    fn append_message(&self, msg: &ChatMessageRecord) -> Result<(), PortError>;
+    fn list_messages(
+        &self,
+        document_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ChatMessageRecord>, PortError>;
+    fn clear_messages(&self, document_id: &str) -> Result<usize, PortError>;
 }

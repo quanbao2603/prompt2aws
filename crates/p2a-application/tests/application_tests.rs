@@ -259,6 +259,7 @@ fn ai_architecture_service_enforces_preview_edit_gate_and_approval_token() -> Te
             ttl_secs: 600,
             heal_config: SemanticHealConfig::default(),
             layout_options: LayoutOptions::default(),
+            history_context: Vec::new(),
         },
         &NeverCancelled,
     ))??;
@@ -370,5 +371,196 @@ fn offline_pricing_estimates_golden_aws_without_mutating_document() -> TestResul
     assert!(report.price_source.starts_with("offline_snapshot:"));
     assert!(!report.line_items.is_empty());
     assert_eq!(p2a_schema::fingerprint_full(&doc)?, before_fp);
+    Ok(())
+}
+
+#[test]
+fn patch_topology_formats_six_recent_redacted_bounded_history_turns() -> TestResult {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Mutex;
+    use std::task::{Context, Poll, Waker};
+
+    use p2a_ai::{SemanticHealConfig, SemanticHealStatus};
+    use p2a_application::{
+        AiArchitectureService, ChatHistoryTurn, DefaultApprovalPolicy, PatchTopologyRequest,
+    };
+    use p2a_layout::LayoutOptions;
+    use p2a_ports::{
+        AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
+        ApprovalActor, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
+        TokenUsage,
+    };
+    use p2a_schema::{fingerprint_topology, AiSelection};
+
+    fn poll_ready<F: Future>(fut: F) -> Result<F::Output, Box<dyn std::error::Error>> {
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let mut pinned = Box::pin(fut);
+        match Pin::as_mut(&mut pinned).poll(&mut cx) {
+            Poll::Ready(out) => Ok(out),
+            Poll::Pending => Err("inline mock future must complete immediately".into()),
+        }
+    }
+
+    struct CapturingProvider {
+        response: String,
+        captured_prompts: Mutex<Vec<String>>,
+    }
+    impl AiProviderPort for CapturingProvider {
+        fn provider_id(&self) -> &str {
+            "capturing-mock"
+        }
+        fn capabilities(&self) -> AiProviderCapabilities {
+            AiProviderCapabilities {
+                provider_id: "capturing-mock".to_string(),
+                model_id: "mock-v1".to_string(),
+                supports_structured_json: true,
+                supports_vision: false,
+                supports_tool_calls: false,
+                max_context_bytes: 65536,
+                max_output_tokens: 2048,
+                network_state: NetworkState::LocalOnly,
+                data_residency: "in-memory".to_string(),
+            }
+        }
+        fn complete_structured<'a>(
+            &'a self,
+            request: AiCompletionRequest,
+            _cancel: &'a dyn CancellationCheck,
+        ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+            if let Ok(mut guard) = self.captured_prompts.lock() {
+                guard.push(request.user_prompt.clone());
+            }
+            let content = self.response.clone();
+            Box::pin(async move {
+                Ok(AiCompletionResponse {
+                    provider_id: "capturing-mock".to_string(),
+                    model_id: "mock-v1".to_string(),
+                    request_id: request.request_id,
+                    content,
+                    usage: TokenUsage::default(),
+                })
+            })
+        }
+    }
+
+    let registry = CatalogRegistry::from_embedded()?;
+    let policy = DefaultApprovalPolicy;
+    let svc = AiArchitectureService::new(&registry, &policy);
+    let raw = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
+    let doc = parse_yaml(raw)?;
+    let base_fp = fingerprint_topology(&doc)?;
+
+    let valid_patch = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": base_fp,
+        "summary": "Add SQS queue",
+        "source": { "actor": "ai", "provider": "capturing-mock", "request_id": "req-hist-1" },
+        "operations": [{
+            "op": "add_node",
+            "node": {
+                "id": "sqs_hist",
+                "kind": "service",
+                "label": "History Queue",
+                "parent": "aws_cloud",
+                "catalog_ref": {
+                    "catalog_id": "aws-official",
+                    "entry_id": "service:app-integration:amazon-simple-queue-service",
+                    "kind": "service",
+                    "category": "app-integration",
+                    "slug": "amazon-simple-queue-service"
+                }
+            }
+        }]
+    })
+    .to_string();
+
+    let provider = CapturingProvider {
+        response: valid_patch,
+        captured_prompts: Mutex::new(Vec::new()),
+    };
+
+    let long_tail = "X".repeat(600);
+    let history = vec![
+        ChatHistoryTurn {
+            role: "user".to_string(),
+            content: "TURN_0_OLDEST_DROP".to_string(),
+        },
+        ChatHistoryTurn {
+            role: "assistant".to_string(),
+            content: "TURN_1_DROP".to_string(),
+        },
+        ChatHistoryTurn {
+            role: "user".to_string(),
+            content: "TURN_2_KEEP with AKIAIOSFODNN7EXAMPLE".to_string(),
+        },
+        ChatHistoryTurn {
+            role: "assistant".to_string(),
+            content: "TURN_3_KEEP sk-proj-1234567890abcdef123456".to_string(),
+        },
+        ChatHistoryTurn {
+            role: "user".to_string(),
+            content: format!("TURN_4_LONG_{long_tail}"),
+        },
+        ChatHistoryTurn {
+            role: "assistant".to_string(),
+            content: "TURN_5_KEEP".to_string(),
+        },
+        ChatHistoryTurn {
+            role: "user".to_string(),
+            content: "TURN_6_KEEP".to_string(),
+        },
+        ChatHistoryTurn {
+            role: "assistant".to_string(),
+            content: "TURN_7_LATEST".to_string(),
+        },
+    ];
+
+    let preview = poll_ready(svc.patch_topology(
+        &provider,
+        &doc,
+        &PatchTopologyRequest {
+            page_id: "page_main".to_string(),
+            user_prompt: "Add SQS queue".to_string(),
+            selection: AiSelection::default(),
+            request_id: "req-hist-1".to_string(),
+            actor: ApprovalActor::WebUser,
+            now_epoch_secs: 1_700_000_000,
+            ttl_secs: 600,
+            heal_config: SemanticHealConfig::default(),
+            layout_options: LayoutOptions::default(),
+            history_context: history,
+        },
+        &NeverCancelled,
+    ))??;
+    assert_eq!(preview.status, SemanticHealStatus::ReadyForApproval);
+
+    let prompts = provider
+        .captured_prompts
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    assert_eq!(prompts.len(), 1);
+    let sent = &prompts[0];
+    assert!(sent.contains("RECENT CONVERSATION CONTEXT:"));
+    assert!(!sent.contains("TURN_0_OLDEST_DROP"));
+    assert!(!sent.contains("TURN_1_DROP"));
+    assert!(sent.contains("TURN_2_KEEP"));
+    assert!(sent.contains("TURN_7_LATEST"));
+    assert!(!sent.contains("AKIAIOSFODNN7EXAMPLE"));
+    assert!(!sent.contains("sk-proj-1234567890"));
+    assert!(sent.contains("[REDACTED]"));
+    let turn4_line = sent
+        .lines()
+        .find(|l| l.contains("TURN_4_LONG_"))
+        .ok_or("missing turn 4 line")?;
+    // `- user: ` is 8 chars; content is strictly < 400 chars
+    let content_part = turn4_line
+        .strip_prefix("- user: ")
+        .ok_or("missing role prefix")?;
+    assert!(content_part.chars().count() < 400);
     Ok(())
 }

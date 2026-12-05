@@ -15,7 +15,6 @@ use p2a_adapters::ai::{
     normalize_openai_compatible_endpoint, parse_anthropic_response_body, probe_ai_provider,
     AnthropicCompatibleAdapter, OpenAiCompatibleAdapter,
 };
-use p2a_adapters::cloud::ministack::MINISTACK_DISCOVERY_UNSUPPORTED_CODE;
 use p2a_adapters::{
     classify_http_status, ministack_capabilities, AiHttpConfig, GeminiAdapter,
     MiniStackDiscoveryAdapter, MockAiAdapter, OllamaAdapter, OpenAiAdapter,
@@ -821,21 +820,42 @@ async fn gemini_rejects_path_injection_query_fragment_and_whitespace_in_model_na
 }
 
 #[tokio::test]
-async fn ministack_reports_truthful_capabilities_and_does_not_fake_empty_discovery() {
+async fn ministack_reports_truthful_capabilities_and_blocks_ssrf() {
     let caps = ministack_capabilities();
     assert!(!caps.is_empty());
-    for (service, matrix) in &caps {
+    for svc in [
+        "vpc", "subnet", "ec2", "s3", "dynamodb", "sqs", "lambda", "ecs",
+    ] {
+        let matrix = caps.get(svc).unwrap_or_else(|| unreachable!());
         assert!(
-            !matrix.can_discover,
-            "ministack must truthfully report can_discover=false for '{service}' until resource endpoints exist"
+            matrix.can_discover,
+            "ministack must report can_discover=true for supported '{svc}'"
         );
+        assert!(matrix.supports_local);
         assert!(!matrix.can_read_logs);
         assert!(!matrix.can_deploy);
         assert!(!matrix.can_destroy);
         assert!(!matrix.can_price);
     }
+    for svc in [
+        "sns",
+        "cloudfront",
+        "aurora",
+        "neptune",
+        "fargate",
+        "alb",
+        "rds",
+    ] {
+        let matrix = caps.get(svc).unwrap_or_else(|| unreachable!());
+        assert!(
+            !matrix.can_discover,
+            "ministack must truthfully report can_discover=false for '{svc}'"
+        );
+        assert!(!matrix.can_deploy);
+        assert!(!matrix.can_destroy);
+    }
 
-    // SSRF endpoint is still rejected with PolicyDenied before NotSupported.
+    // SSRF endpoint is rejected with PolicyDenied before any network I/O.
     let ssrf_mini = MiniStackDiscoveryAdapter::new("http://169.254.169.254/latest/meta-data/");
     let ssrf_err = ssrf_mini
         .discover(DiscoveryRequest::default(), &NeverCancelled)
@@ -843,43 +863,75 @@ async fn ministack_reports_truthful_capabilities_and_does_not_fake_empty_discove
         .err()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(ssrf_err.category, PortErrorCategory::PolicyDenied);
-
-    // Valid loopback MiniStack endpoint honestly returns NotSupported (never an empty Ok graph).
-    let mini = MiniStackDiscoveryAdapter::new("http://127.0.0.1:4566");
-    assert!(mini.capabilities().values().all(|m| !m.can_discover));
-    let err = mini
-        .discover(DiscoveryRequest::default(), &NeverCancelled)
-        .await
-        .err()
-        .unwrap_or_else(|| unreachable!());
-    assert_eq!(err.category, PortErrorCategory::NotSupported);
-    assert_eq!(err.code, MINISTACK_DISCOVERY_UNSUPPORTED_CODE);
-    assert!(!err.is_retryable());
 }
 
 #[cfg(feature = "bedrock")]
 #[tokio::test]
-async fn bedrock_adapter_reports_truthful_unsupported_capabilities_and_error_code() {
-    use p2a_adapters::ai::bedrock::BEDROCK_UNSUPPORTED_ERROR_CODE;
+async fn bedrock_adapter_reports_live_capabilities_validates_models_and_blocks_ssrf() {
+    use p2a_adapters::ai::bedrock::{
+        build_bedrock_converse_request_body, parse_bedrock_converse_response_body,
+        validate_bedrock_model_id, BEDROCK_INVALID_MODEL_ERROR_CODE,
+    };
     use p2a_adapters::BedrockAdapter;
 
     let store = Arc::new(InMemorySecretStore::new());
     let _ = store.set_secret(
         &SecretKey::bedrock_api_key(),
-        &SecretString::new("bedrock-test-token"),
+        &SecretString::new("AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
     );
-    let adapter = BedrockAdapter::new("us-east-1", None, store);
+    let adapter = BedrockAdapter::new(
+        "us-east-1",
+        None,
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+    );
     let caps = adapter.capabilities();
-    assert!(!caps.supports_structured_json);
-    assert!(!caps.supports_vision);
-    assert!(!caps.supports_tool_calls);
+    assert!(caps.supports_structured_json);
+    assert!(caps.supports_vision);
+    assert!(caps.supports_tool_calls);
+    assert_eq!(caps.data_residency, "aws-bedrock:us-east-1");
 
-    let err = adapter
+    // Model ID injection protection
+    assert!(validate_bedrock_model_id("anthropic.claude-3-7-sonnet-20250219-v1:0").is_ok());
+    for bad_model in ["", "..", "../other", "model?x=1", "model#frag", "bad model"] {
+        let err = validate_bedrock_model_id(bad_model)
+            .err()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(err.code, BEDROCK_INVALID_MODEL_ERROR_CODE);
+        assert_eq!(err.category, PortErrorCategory::PolicyDenied);
+        assert!(!err.is_retryable());
+    }
+
+    // Request/response wire builders
+    let mut req = sample_req();
+    req.image_attachments.push(AiImageAttachment {
+        mime_type: "image/png".to_string(),
+        base64_data: "iVBORw0KGgo=".to_string(),
+    });
+    let body = build_bedrock_converse_request_body(&req)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(body["messages"][0]["content"][0]["image"]["format"], "png");
+    assert_eq!(
+        body["messages"][0]["content"][0]["image"]["source"]["bytes"],
+        "iVBORw0KGgo="
+    );
+    let parsed = parse_bedrock_converse_response_body(
+        r#"{"output":{"message":{"content":[{"text":"{\"ok\":true}"}]}},"usage":{"inputTokens":11,"outputTokens":7,"totalTokens":18}}"#,
+        "req-b1",
+        "anthropic.claude-3-7-sonnet-20250219-v1:0",
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(parsed.content, "{\"ok\":true}");
+    assert_eq!(parsed.usage.total_tokens, Some(18));
+
+    // SSRF endpoint override is blocked before any network I/O
+    let ssrf_adapter = adapter.with_endpoint_override("http://169.254.169.254/latest/meta-data/");
+    let err = ssrf_adapter
         .complete_structured(sample_req(), &NeverCancelled)
         .await
         .err()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(err.category, PortErrorCategory::NotSupported);
-    assert_eq!(err.code, BEDROCK_UNSUPPORTED_ERROR_CODE);
+    assert_eq!(err.category, PortErrorCategory::PolicyDenied);
     assert!(!err.is_retryable());
 }

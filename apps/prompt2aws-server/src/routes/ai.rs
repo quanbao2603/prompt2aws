@@ -1,22 +1,31 @@
-//! AI proposal, generation preview, and approval-gated commit routes (`AGENTS.md` §7).
+//! AI proposal, generation preview, redacted chat history, and approval-gated commit routes (`AGENTS.md` §7).
 
 use std::sync::Arc;
 
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
-use p2a_ai::{AiProgressEvent, FnProgressSink, SemanticHealConfig, SemanticHealStatus};
+use p2a_ai::{AiProgressEvent, FnProgressSink, SemanticHealConfig};
 use p2a_application::{
-    AiProposalPreview, GenerateTopologyRequest, PatchTopologyRequest, ResolveAiProviderRequest,
+    redact_chat_text, AiProposalPreview, ApplicationError, ChatHistoryTurn,
+    GenerateTopologyRequest, PatchTopologyRequest, ResolveAiProviderRequest, ResolvedAiProvider,
 };
 use p2a_ports::ApprovalActor;
 use p2a_schema::fingerprint_topology;
+use serde::Deserialize;
 
 use crate::dto::{
     AiCommitRequestDto, AiGenerateRequestDto, AiProposeRequestDto, ApiError, API_CONTRACT_VERSION,
 };
 use crate::routes::{doc_not_found_error, server_join_error, unix_now_secs, CancelOnDrop};
-use crate::state::ServerState;
+use crate::state::{
+    append_chat_records, make_chat_record, next_chat_message_id, PendingChatMetadata, ServerState,
+};
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ListAiMessagesQuery {
+    pub limit: Option<usize>,
+}
 
 fn make_progress_sink(
     state: &Arc<ServerState>,
@@ -29,18 +38,97 @@ fn make_progress_sink(
     })
 }
 
-fn cache_and_sign_proposal(state: &ServerState, preview: AiProposalPreview, now: u64) -> String {
-    let token = if preview.status == SemanticHealStatus::ReadyForApproval {
-        state
-            .services
-            .issue_signed_ai_token(&preview, ApprovalActor::WebUser)
-            .ok()
-    } else {
-        None
+fn summarize_preview_for_chat(preview: &AiProposalPreview) -> String {
+    let raw = match &preview.diff {
+        Some(diff) if !diff.patch_summary.trim().is_empty() => diff.patch_summary.clone(),
+        _ => format!("AI proposal status: {:?}", preview.status),
     };
-    let proposal_id = preview.provenance.proposal_id.clone();
-    state.insert_proposal(proposal_id.clone(), preview, token, now);
-    proposal_id
+    redact_chat_text(&raw)
+}
+
+fn preview_response_json(
+    preview: &AiProposalPreview,
+    document_id: &str,
+    topo_fp: Option<Option<String>>,
+) -> serde_json::Value {
+    let mut obj = serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "proposal_id": preview.provenance.proposal_id,
+        "document_id": document_id,
+        "status": preview.status,
+        "provenance": preview.provenance,
+        "rounds_used": preview.rounds_used,
+        "traces": preview.traces,
+        "diff": preview.diff,
+        "validation": preview.validation,
+        "proposed_document": preview.proposed_document,
+        "preview_layout": preview.layout_preview,
+        "requires_approval": preview.requires_approval,
+        "committed": false
+    });
+    if let Some(fp) = topo_fp {
+        obj["proposed_topology_fingerprint"] = serde_json::json!(fp);
+        obj["layout_preview"] = serde_json::json!(preview.layout_preview);
+    }
+    obj
+}
+
+fn resolve_provider(
+    state: &ServerState,
+    model_profile_id: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+) -> Result<ResolvedAiProvider, ApiError> {
+    state
+        .services
+        .models
+        .resolve_provider_for_request(ResolveAiProviderRequest {
+            model_profile_id,
+            provider,
+            model,
+            ..Default::default()
+        })
+        .map_err(ApiError::from_app)
+}
+
+pub async fn list_ai_messages_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<ListAiMessagesQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let services = Arc::clone(&state.services);
+    let doc_id = id.clone();
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let messages =
+        tokio::task::spawn_blocking(move || services.chat_history.list_messages(&doc_id, limit))
+            .await
+            .map_err(server_join_error)?
+            .map_err(|err| ApiError::from_app(ApplicationError::Port(err)))?;
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "document_id": id,
+        "messages": messages
+    })))
+}
+
+pub async fn clear_ai_messages_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let services = Arc::clone(&state.services);
+    let doc_id = id.clone();
+    let cleared =
+        tokio::task::spawn_blocking(move || services.chat_history.clear_messages(&doc_id))
+            .await
+            .map_err(server_join_error)?
+            .map_err(|err| ApiError::from_app(ApplicationError::Port(err)))?;
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "document_id": id,
+        "cleared": cleared
+    })))
 }
 
 pub async fn ai_propose_handler(
@@ -50,16 +138,37 @@ pub async fn ai_propose_handler(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
     let doc_id = id.clone();
-    let doc = tokio::task::spawn_blocking(move || services.workspace().open_document(&doc_id))
-        .await
-        .map_err(server_join_error)?
-        .map_err(ApiError::from_app)?
-        .ok_or_else(doc_not_found_error)?;
+    let (doc, history_rows) = tokio::task::spawn_blocking(move || {
+        let maybe_doc = services
+            .workspace()
+            .open_document(&doc_id)
+            .map_err(ApiError::from_app)?;
+        let Some(doc) = maybe_doc else {
+            return Err(doc_not_found_error());
+        };
+        let history = services
+            .chat_history
+            .list_messages(&doc_id, 6)
+            .map_err(|err| ApiError::from_app(ApplicationError::Port(err)))?;
+        Ok((doc, history))
+    })
+    .await
+    .map_err(server_join_error)??;
 
-    let image_attachments = match req.image {
-        Some(img_dto) => vec![img_dto.into_validated_port()?],
-        None => Vec::new(),
-    };
+    let history_context: Vec<ChatHistoryTurn> = history_rows
+        .into_iter()
+        .map(|m| ChatHistoryTurn {
+            role: m.role,
+            content: m.content_redacted,
+        })
+        .collect();
+
+    let image_attachments = req
+        .image
+        .map(|img| img.into_validated_port())
+        .transpose()?
+        .into_iter()
+        .collect();
     let page_id = req.page_id.unwrap_or_else(|| {
         doc.pages
             .first()
@@ -67,22 +176,14 @@ pub async fn ai_propose_handler(
             .unwrap_or_else(|| "page_main".to_string())
     });
 
-    let resolved = state
-        .services
-        .models
-        .resolve_provider_for_request(ResolveAiProviderRequest {
-            model_profile_id: req.model_profile_id,
-            provider: req.provider,
-            model: req.model,
-            ..Default::default()
-        })
-        .map_err(ApiError::from_app)?;
+    let resolved = resolve_provider(&state, req.model_profile_id, req.provider, req.model)?;
 
     let now = unix_now_secs();
     let request_id = req
         .request_id
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("srv-ai-{now}"));
+    let user_prompt_redacted = redact_chat_text(&req.prompt);
     let progress_sink = make_progress_sink(&state);
     let cancel_guard = CancelOnDrop::new();
 
@@ -106,6 +207,7 @@ pub async fn ai_propose_handler(
                     ..Default::default()
                 },
                 layout_options: Default::default(),
+                history_context,
             },
             cancel_guard.flag(),
             &progress_sink,
@@ -113,22 +215,38 @@ pub async fn ai_propose_handler(
         .await
         .map_err(ApiError::from_app)?;
 
-    let resp = serde_json::json!({
-        "api_version": API_CONTRACT_VERSION,
-        "proposal_id": preview.provenance.proposal_id,
-        "document_id": preview.provenance.document_id,
-        "status": preview.status,
-        "provenance": preview.provenance,
-        "rounds_used": preview.rounds_used,
-        "traces": preview.traces,
-        "diff": preview.diff,
-        "validation": preview.validation,
-        "proposed_document": preview.proposed_document,
-        "preview_layout": preview.layout_preview,
-        "requires_approval": preview.requires_approval,
-        "committed": false
-    });
-    cache_and_sign_proposal(&state, preview, now);
+    let (pid, mid, doc_id_chat) = (
+        preview.provenance.proposal_id.clone(),
+        preview.provenance.model_id.clone(),
+        preview.provenance.document_id.clone(),
+    );
+    let user_msg = make_chat_record(
+        next_chat_message_id()?,
+        &doc_id_chat,
+        "user",
+        user_prompt_redacted,
+        &pid,
+        Some(&mid),
+        now,
+    );
+    let asst_msg = make_chat_record(
+        next_chat_message_id()?,
+        &doc_id_chat,
+        "assistant",
+        summarize_preview_for_chat(&preview),
+        &pid,
+        Some(&mid),
+        now,
+    );
+    let services_for_chat = Arc::clone(&state.services);
+    tokio::task::spawn_blocking(move || {
+        append_chat_records(&services_for_chat, &[user_msg, asst_msg])
+    })
+    .await
+    .map_err(server_join_error)??;
+
+    let resp = preview_response_json(&preview, &doc_id_chat, None);
+    state.cache_and_sign_proposal(preview, now, None);
     Ok(Json(resp))
 }
 
@@ -137,21 +255,14 @@ pub async fn ai_generate_handler(
     State(state): State<Arc<ServerState>>,
     Json(req): Json<AiGenerateRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let image_attachments = match req.image {
-        Some(img_dto) => vec![img_dto.into_validated_port()?],
-        None => Vec::new(),
-    };
+    let image_attachments = req
+        .image
+        .map(|img| img.into_validated_port())
+        .transpose()?
+        .into_iter()
+        .collect();
 
-    let resolved = state
-        .services
-        .models
-        .resolve_provider_for_request(ResolveAiProviderRequest {
-            model_profile_id: req.model_profile_id,
-            provider: req.provider,
-            model: req.model,
-            ..Default::default()
-        })
-        .map_err(ApiError::from_app)?;
+    let resolved = resolve_provider(&state, req.model_profile_id, req.provider, req.model)?;
 
     let now = unix_now_secs();
     let doc_id = req
@@ -166,6 +277,7 @@ pub async fn ai_generate_handler(
         .request_id
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("web-gen-{now}"));
+    let user_prompt_redacted = redact_chat_text(&req.prompt);
     let progress_sink = make_progress_sink(&state);
     let cancel_guard = CancelOnDrop::new();
 
@@ -202,24 +314,15 @@ pub async fn ai_generate_handler(
         .as_ref()
         .and_then(|d| fingerprint_topology(d).ok());
 
-    let resp = serde_json::json!({
-        "api_version": API_CONTRACT_VERSION,
-        "proposal_id": preview.provenance.proposal_id,
-        "document_id": doc_id,
-        "status": preview.status,
-        "rounds_used": preview.rounds_used,
-        "traces": preview.traces,
-        "provenance": preview.provenance,
-        "diff": preview.diff,
-        "validation": preview.validation,
-        "proposed_document": preview.proposed_document,
-        "proposed_topology_fingerprint": topo_fp,
-        "preview_layout": preview.layout_preview,
-        "layout_preview": preview.layout_preview,
-        "requires_approval": preview.requires_approval,
-        "committed": false
-    });
-    cache_and_sign_proposal(&state, preview, now);
+    let pending_chat = PendingChatMetadata {
+        user_prompt_redacted,
+        assistant_summary_redacted: summarize_preview_for_chat(&preview),
+        model_id: Some(preview.provenance.model_id.clone()),
+        user_created_at: now,
+    };
+
+    let resp = preview_response_json(&preview, &doc_id, Some(topo_fp));
+    state.cache_and_sign_proposal(preview, now, Some(pending_chat));
     Ok(Json(resp))
 }
 
@@ -256,23 +359,71 @@ pub async fn ai_commit_handler(
     })?;
 
     let effective_token = req.approval_token.or(cached.token);
+    let pending_chat = cached.pending_chat;
     let proposal_id = req.proposal_id.clone();
+    let proposal_id_for_chat = proposal_id.clone();
+    let user_msg_id = next_chat_message_id()?;
+    let assistant_msg_id = next_chat_message_id()?;
     let services = Arc::clone(&state.services);
     let now = unix_now_secs();
     let (committed, version) = tokio::task::spawn_blocking(move || {
-        services.commit_approved_proposal(
-            &id,
-            &cached.preview,
-            req.expected_document_revision,
-            req.expected_topology_fingerprint,
-            ApprovalActor::WebUser,
-            effective_token,
-            now,
-        )
+        let (committed, version) = services
+            .commit_approved_proposal(
+                &id,
+                &cached.preview,
+                req.expected_document_revision,
+                req.expected_topology_fingerprint,
+                ApprovalActor::WebUser,
+                effective_token,
+                now,
+            )
+            .map_err(ApiError::from_app)?;
+
+        let doc_id = committed.document.meta.id.clone();
+        let rev = committed.document.document_revision;
+        if let Some(chat_meta) = pending_chat {
+            let asst_text = format!(
+                "{} — Committed revision {rev}.",
+                chat_meta.assistant_summary_redacted
+            );
+            let records = [
+                make_chat_record(
+                    user_msg_id,
+                    &doc_id,
+                    "user",
+                    chat_meta.user_prompt_redacted,
+                    &proposal_id_for_chat,
+                    chat_meta.model_id.as_deref(),
+                    chat_meta.user_created_at,
+                ),
+                make_chat_record(
+                    assistant_msg_id,
+                    &doc_id,
+                    "assistant",
+                    asst_text,
+                    &proposal_id_for_chat,
+                    chat_meta.model_id.as_deref(),
+                    now,
+                ),
+            ];
+            append_chat_records(&services, &records)?;
+        } else {
+            let commit_note = make_chat_record(
+                assistant_msg_id,
+                &doc_id,
+                "assistant",
+                format!("Committed proposal {proposal_id_for_chat} (revision {rev})."),
+                &proposal_id_for_chat,
+                Some(&committed.audit_event.model_id),
+                now,
+            );
+            append_chat_records(&services, &[commit_note])?;
+        }
+
+        Ok::<_, ApiError>((committed, version))
     })
     .await
-    .map_err(server_join_error)?
-    .map_err(ApiError::from_app)?;
+    .map_err(server_join_error)??;
 
     // Only remove from pending cache and record replay tombstone AFTER commit succeeds.
     state.mark_proposal_committed(&proposal_id);

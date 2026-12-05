@@ -42,6 +42,11 @@ pub(super) enum DiscoveryAction {
     SqsListQueues,
     SnsListTopics,
     CloudFrontListDistributions,
+    ApiGatewayGetApis,
+    CognitoListUserPools,
+    EventBridgeListEventBuses,
+    StepFunctionsListStateMachines,
+    AppSyncListGraphqlApis,
 }
 
 impl DiscoveryAction {
@@ -63,6 +68,11 @@ impl DiscoveryAction {
         Self::SqsListQueues,
         Self::SnsListTopics,
         Self::CloudFrontListDistributions,
+        Self::ApiGatewayGetApis,
+        Self::CognitoListUserPools,
+        Self::EventBridgeListEventBuses,
+        Self::StepFunctionsListStateMachines,
+        Self::AppSyncListGraphqlApis,
     ];
 
     pub(super) const fn service(self) -> &'static str {
@@ -84,6 +94,20 @@ impl DiscoveryAction {
             Self::SqsListQueues => "sqs",
             Self::SnsListTopics => "sns",
             Self::CloudFrontListDistributions => "cloudfront",
+            Self::ApiGatewayGetApis => "apigateway",
+            Self::CognitoListUserPools => "cognito",
+            Self::EventBridgeListEventBuses => "eventbridge",
+            Self::StepFunctionsListStateMachines => "stepfunctions",
+            Self::AppSyncListGraphqlApis => "appsync",
+        }
+    }
+
+    pub(super) const fn sigv4_service(self) -> &'static str {
+        match self {
+            Self::CognitoListUserPools => "cognito-idp",
+            Self::EventBridgeListEventBuses => "events",
+            Self::StepFunctionsListStateMachines => "states",
+            _ => self.service(),
         }
     }
 
@@ -106,6 +130,11 @@ impl DiscoveryAction {
             Self::SqsListQueues => "ListQueues",
             Self::SnsListTopics => "ListTopics",
             Self::CloudFrontListDistributions => "ListDistributions",
+            Self::ApiGatewayGetApis => "GetApis",
+            Self::CognitoListUserPools => "ListUserPools",
+            Self::EventBridgeListEventBuses => "ListEventBuses",
+            Self::StepFunctionsListStateMachines => "ListStateMachines",
+            Self::AppSyncListGraphqlApis => "ListGraphqlApis",
         }
     }
 }
@@ -115,6 +144,7 @@ struct ServiceJsonCall<'a> {
     client: &'a reqwest::Client,
     creds: &'a AwsCredentials,
     service: &'a str,
+    sigv4_service: &'a str,
     region: &'a str,
     action: &'a str,
     next_token: Option<&'a str>,
@@ -146,10 +176,10 @@ impl AwsLiveDiscoveryAdapter {
             query.push_str(&aws_percent_encode(tok));
         }
 
-        let default_host = if call.service == "cloudfront" {
+        let default_host = if call.sigv4_service == "cloudfront" {
             "cloudfront.amazonaws.com".to_string()
         } else {
-            format!("{}.{}.amazonaws.com", call.service, call.region)
+            format!("{}.{}.amazonaws.com", call.sigv4_service, call.region)
         };
         let override_path = format!("/aws/{}", call.service);
         let (url, host, path) =
@@ -172,7 +202,7 @@ impl AwsLiveDiscoveryAdapter {
             let signed = sign_aws_request(
                 call.creds,
                 &SigV4Request {
-                    service: call.service,
+                    service: call.sigv4_service,
                     region: call.region,
                     method: "GET",
                     host: &host,
@@ -243,6 +273,7 @@ impl AwsLiveDiscoveryAdapter {
         cancel: &dyn CancellationCheck,
     ) -> Result<(), PortError> {
         let service = action_kind.service();
+        let sigv4_service = action_kind.sigv4_service();
         let action = action_kind.action_name();
         let mut next_token: Option<String> = None;
 
@@ -251,6 +282,7 @@ impl AwsLiveDiscoveryAdapter {
                 client,
                 creds,
                 service,
+                sigv4_service,
                 region: acc.region,
                 action,
                 next_token: next_token.as_deref(),
@@ -290,6 +322,7 @@ impl AwsLiveDiscoveryAdapter {
 
 fn extract_next_token(val: &Value) -> Option<String> {
     val.get("NextToken")
+        .or_else(|| val.get("nextToken"))
         .or_else(|| val.get("next_token"))
         .or_else(|| val.get("Marker"))
         .and_then(Value::as_str)

@@ -7,6 +7,7 @@
 //!   `p2a_validator::ArchitectureValidator` before preview.
 //! - Self-healing is strictly bounded (`1..=5`, default `3`) and never auto-commits.
 
+pub mod benchmark;
 pub mod context;
 pub mod diff;
 pub mod error;
@@ -15,6 +16,10 @@ pub mod parser;
 pub mod progress;
 pub mod prompt;
 
+pub use benchmark::{
+    ExpectedContainer, ExpectedEdge, ExpectedNode, PrecisionRecallF1, VisionBenchmarkCase,
+    VisionBenchmarkReport, VisionBenchmarkScorer, VisionGroundTruth,
+};
 pub use context::{
     select_catalog_hints, select_catalog_hints_for_request, DEFAULT_MAX_CATALOG_HINTS,
 };

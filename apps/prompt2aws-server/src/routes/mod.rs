@@ -154,6 +154,10 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
         )
         .route("/documents/{id}/ai/commit", post(ai::ai_commit_handler))
         .route(
+            "/documents/{id}/ai/messages",
+            get(ai::list_ai_messages_handler).delete(ai::clear_ai_messages_handler),
+        )
+        .route(
             "/documents/{id}/mcp-proposals",
             get(list_mcp_proposals_handler),
         )

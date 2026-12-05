@@ -43,9 +43,9 @@ pub use iac::{
 pub use model_profile::{ModelProfileStore, SessionModelProfile};
 pub use network::NetworkState;
 pub use persistence::{
-    AuditEventRecord, AuditLogPort, DocumentRepository, DocumentSummary, DocumentVersionRecord,
-    DocumentVersionSnapshot, DocumentVersionSummary, RuntimeRunRecord, RuntimeRunRepository,
-    VersionRepository,
+    AuditEventRecord, AuditLogPort, ChatHistoryRepository, ChatMessageRecord, DocumentRepository,
+    DocumentSummary, DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary,
+    RuntimeRunRecord, RuntimeRunRepository, VersionRepository,
 };
 pub use policy::{
     ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalToken, ApprovalTokenVerifierPort,

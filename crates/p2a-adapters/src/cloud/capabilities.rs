@@ -1,8 +1,8 @@
 //! Distinct, honest `CapabilityMatrix` tables for AWS Live vs MiniStack (`AGENTS.md` §8, `P1-7`).
 //!
-//! MiniStack NEVER claims capabilities it does not implement: until live MiniStack resource
-//! discovery & log endpoints are wired, ALL services honestly report `can_discover = false`
-//! and `can_read_logs = false` while accurately reflecting local diagram rendering support.
+//! MiniStack reports `can_discover = true` ONLY for services actually enumerated by
+//! `MiniStackDiscoveryAdapter::discover`, and `can_deploy = false`, `can_destroy = false`,
+//! `can_read_logs = false`, `can_price = false` across all services.
 
 use std::collections::BTreeMap;
 
@@ -38,19 +38,34 @@ pub fn aws_live_capabilities() -> BTreeMap<String, CapabilityMatrix> {
         ("ecs", true, false),
         ("fargate", true, false),
         ("cloudfront", false, false),
+        ("apigateway", true, false),
+        ("cognito", false, false),
+        ("eventbridge", false, false),
+        ("stepfunctions", true, false),
+        ("appsync", true, false),
     ] {
         map.insert(svc.to_string(), full_ro(logs, local));
     }
     map
 }
 
-/// Truthful capability matrix for local MiniStack emulation (`AGENTS.md` §8, `P1-7`).
+/// Truthful capability matrix for local MiniStack / LocalStack emulation (`AGENTS.md` §8, `P1-7`).
 ///
-/// Live MiniStack resource enumeration & log query endpoints are not yet implemented
-/// (`MiniStackDiscoveryAdapter` currently provides health-check verification only),
-/// so `can_discover` and `can_read_logs` are strictly `false` for all services.
+/// `can_discover` is `true` for the emulated services enumerated by `MiniStackDiscoveryAdapter`
+/// (`vpc`, `subnet`, `ec2`, `s3`, `dynamodb`, `sqs`, `lambda`, `ecs`), while `can_deploy`,
+/// `can_destroy`, `can_read_logs`, and `can_price` remain strictly `false`.
 pub fn ministack_capabilities() -> BTreeMap<String, CapabilityMatrix> {
     let mut map = BTreeMap::new();
+    let local_discoverable = CapabilityMatrix {
+        can_discover: true,
+        can_render: true,
+        can_deploy: false,
+        can_destroy: false,
+        can_read_logs: false,
+        can_price: false,
+        supports_local: true,
+        requires_approval: true,
+    };
     let local_render_only = CapabilityMatrix {
         can_discover: false,
         can_render: true,
@@ -73,19 +88,12 @@ pub fn ministack_capabilities() -> BTreeMap<String, CapabilityMatrix> {
     };
 
     for svc in [
-        "vpc", "subnet", "ec2", "lambda", "s3", "dynamodb", "sqs", "sns",
+        "vpc", "subnet", "ec2", "s3", "dynamodb", "sqs", "lambda", "ecs",
     ] {
-        map.insert(svc.to_string(), local_render_only.clone());
+        map.insert(svc.to_string(), local_discoverable.clone());
     }
-    for svc in [
-        "cloudfront",
-        "aurora",
-        "neptune",
-        "ecs",
-        "fargate",
-        "alb",
-        "rds",
-    ] {
+    map.insert("sns".to_string(), local_render_only);
+    for svc in ["cloudfront", "aurora", "neptune", "fargate", "alb", "rds"] {
         map.insert(svc.to_string(), unsupported.clone());
     }
     map

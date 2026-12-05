@@ -3,7 +3,7 @@ pub mod aws_live;
 pub mod capabilities;
 pub mod ministack;
 pub mod mock_cloud;
-#[cfg(feature = "aws-live")]
+#[cfg(any(feature = "aws-live", feature = "bedrock"))]
 pub mod sigv4;
 
 #[cfg(feature = "aws-live")]
@@ -13,5 +13,5 @@ pub use aws_live::{
 pub use capabilities::{aws_live_capabilities, ministack_capabilities};
 pub use ministack::MiniStackDiscoveryAdapter;
 pub use mock_cloud::{MockCloudDiscoveryAdapter, MockCloudLogsAdapter};
-#[cfg(feature = "aws-live")]
+#[cfg(any(feature = "aws-live", feature = "bedrock"))]
 pub use sigv4::{resolve_aws_credentials, AwsCredentials};

@@ -195,6 +195,7 @@ pub fn run_edit(args: EditArgs, tokio_rt: &tokio::runtime::Runtime) -> Result<()
             ..Default::default()
         },
         layout_options: LayoutOptions::default(),
+        history_context: Vec::new(),
     };
     let preview = tokio_rt
         .block_on(runtime.services.patch_topology_with_progress(

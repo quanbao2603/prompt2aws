@@ -62,6 +62,18 @@ pub struct GenerateTopologyRequest {
     pub layout_options: LayoutOptions,
 }
 
+/// Bounded semantic conversation turn passed into AI patch prompt context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatHistoryTurn {
+    pub role: String,
+    pub content: String,
+}
+
+/// Redacts secrets from chat message text using the pure WASM `Redactor`.
+pub fn redact_chat_text(input: &str) -> String {
+    p2a_security_core::Redactor::new().redact_text(input).0
+}
+
 /// Request DTO for `PatchTopology` (surgically editing an existing architecture).
 #[derive(Debug, Clone)]
 pub struct PatchTopologyRequest {
@@ -74,6 +86,7 @@ pub struct PatchTopologyRequest {
     pub ttl_secs: u64,
     pub heal_config: SemanticHealConfig,
     pub layout_options: LayoutOptions,
+    pub history_context: Vec<ChatHistoryTurn>,
 }
 
 /// Commit request enforcing Edit Gate + approval token verification (`AGENTS.md` §5.4 & §16.0).

@@ -11,11 +11,13 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use p2a_application::{AiProposalPreview, AppServices};
-use p2a_ports::ApprovalToken;
+use p2a_ai::SemanticHealStatus;
+use p2a_application::{AiProposalPreview, AppServices, ApplicationError};
+use p2a_ports::{ApprovalActor, ApprovalToken, ChatMessageRecord};
 use tokio::sync::broadcast;
 
-use crate::middleware::constant_time_eq;
+use crate::dto::ApiError;
+use crate::middleware::{constant_time_eq, generate_random_nonce};
 
 pub const MAX_CONCURRENT_SSE_STREAMS: usize = 16;
 pub const DEFAULT_SESSION_TOKEN_TTL_SECS: u64 = 12 * 3600;
@@ -71,11 +73,20 @@ fn unix_now_secs() -> u64 {
 }
 
 #[derive(Debug, Clone)]
+pub struct PendingChatMetadata {
+    pub user_prompt_redacted: String,
+    pub assistant_summary_redacted: String,
+    pub model_id: Option<String>,
+    pub user_created_at: u64,
+}
+
+#[derive(Debug, Clone)]
 pub struct CachedProposal {
     pub preview: AiProposalPreview,
     pub token: Option<ApprovalToken>,
     pub created_at_epoch_secs: u64,
     pub sequence: u64,
+    pub pending_chat: Option<PendingChatMetadata>,
 }
 
 /// Thread-safe server application state shared across Axum routes.
@@ -135,6 +146,19 @@ impl ServerState {
         token: Option<ApprovalToken>,
         created_at_epoch_secs: u64,
     ) {
+        self.insert_proposal_with_chat(proposal_id, preview, token, created_at_epoch_secs, None);
+    }
+
+    /// Inserts a proposal paired with optional deferred chat metadata (used by `/documents/generate`
+    /// so `ai_chat_messages.document_id` FK rows are only written once `/ai/commit` saves the document).
+    pub fn insert_proposal_with_chat(
+        &self,
+        proposal_id: String,
+        preview: AiProposalPreview,
+        token: Option<ApprovalToken>,
+        created_at_epoch_secs: u64,
+        pending_chat: Option<PendingChatMetadata>,
+    ) {
         let sequence = self.proposal_seq_counter.fetch_add(1, Ordering::Relaxed) + 1;
         if let Ok(mut map) = self.proposals.write() {
             while map.len() >= MAX_CACHED_PROPOSALS && !map.contains_key(&proposal_id) {
@@ -154,9 +178,28 @@ impl ServerState {
                     token,
                     created_at_epoch_secs,
                     sequence,
+                    pending_chat,
                 },
             );
         }
+    }
+
+    pub fn cache_and_sign_proposal(
+        &self,
+        preview: AiProposalPreview,
+        now: u64,
+        pending_chat: Option<PendingChatMetadata>,
+    ) -> String {
+        let token = if preview.status == SemanticHealStatus::ReadyForApproval {
+            self.services
+                .issue_signed_ai_token(&preview, ApprovalActor::WebUser)
+                .ok()
+        } else {
+            None
+        };
+        let proposal_id = preview.provenance.proposal_id.clone();
+        self.insert_proposal_with_chat(proposal_id.clone(), preview, token, now, pending_chat);
+        proposal_id
     }
 
     /// Clones a pending proposal without removing it (so failed commits / 409 conflicts never burn it).
@@ -243,4 +286,49 @@ impl ServerState {
         });
         let _ = self.events_tx.send(envelope.to_string());
     }
+}
+
+pub(crate) fn next_chat_message_id() -> Result<String, ApiError> {
+    let nonce = generate_random_nonce().map_err(|err| {
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "SECURITY_RNG_ERROR",
+            err,
+            false,
+        )
+    })?;
+    Ok(format!("chat_{nonce}"))
+}
+
+pub(crate) fn make_chat_record(
+    message_id: String,
+    document_id: &str,
+    role: &str,
+    content_redacted: String,
+    proposal_id: &str,
+    model_id: Option<&str>,
+    created_at: u64,
+) -> ChatMessageRecord {
+    ChatMessageRecord {
+        message_id,
+        document_id: document_id.to_string(),
+        role: role.to_string(),
+        content_redacted,
+        proposal_id: Some(proposal_id.to_string()),
+        model_id: model_id.map(str::to_string),
+        created_at,
+    }
+}
+
+pub(crate) fn append_chat_records(
+    services: &AppServices,
+    records: &[ChatMessageRecord],
+) -> Result<(), ApiError> {
+    for record in records {
+        services
+            .chat_history
+            .append_message(record)
+            .map_err(|err| ApiError::from_app(ApplicationError::Port(err)))?;
+    }
+    Ok(())
 }

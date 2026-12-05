@@ -18,8 +18,8 @@ use p2a_catalog::CatalogRegistry;
 use p2a_persistence::{SqliteRepository, WorkspaceProjectStore, WorkspaceWriteLock};
 use p2a_ports::{
     AiProviderFactoryPort, AiProviderProbePort, ApprovalTokenVerifierPort, AuditLogPort,
-    CatalogSyncPort, CloudDiscoveryFactoryPort, CloudPricingPort, DocumentRepository,
-    IacCliValidatorPort, IconAssetResolverPort, ModelProfileStore, PolicyPort,
+    CatalogSyncPort, ChatHistoryRepository, CloudDiscoveryFactoryPort, CloudPricingPort,
+    DocumentRepository, IacCliValidatorPort, IconAssetResolverPort, ModelProfileStore, PolicyPort,
     RuntimeRunRepository, SecretStore, VersionRepository,
 };
 use p2a_security::{
@@ -181,6 +181,8 @@ impl AppContainer {
         let docs: Arc<dyn DocumentRepository> = Arc::clone(&repo) as Arc<dyn DocumentRepository>;
         let versions: Arc<dyn VersionRepository> = Arc::clone(&repo) as Arc<dyn VersionRepository>;
         let audit: Arc<dyn AuditLogPort> = Arc::clone(&repo) as Arc<dyn AuditLogPort>;
+        let chat_history: Arc<dyn ChatHistoryRepository> =
+            Arc::clone(&repo) as Arc<dyn ChatHistoryRepository>;
         let runs: Arc<dyn RuntimeRunRepository> =
             Arc::clone(&repo) as Arc<dyn RuntimeRunRepository>;
         let policy: Arc<dyn PolicyPort> = Arc::new(DefaultApprovalPolicy);
@@ -233,6 +235,7 @@ impl AppContainer {
             docs,
             versions,
             audit,
+            chat_history,
             policy,
             approval_verifier,
             cloud_discovery_factory,

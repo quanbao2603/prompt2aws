@@ -4,6 +4,7 @@
 
 mod audit;
 mod backup;
+mod chat;
 mod documents;
 mod migrations;
 mod runs;

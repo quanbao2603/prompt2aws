@@ -8,8 +8,8 @@ use p2a_persistence::{
     WorkspaceWriteLock, CURRENT_DB_MIGRATION_VERSION,
 };
 use p2a_ports::{
-    AuditEventRecord, AuditLogPort, DocumentRepository, PortErrorCategory, RuntimeRunRecord,
-    RuntimeRunRepository, VersionRepository,
+    AuditEventRecord, AuditLogPort, ChatHistoryRepository, ChatMessageRecord, DocumentRepository,
+    PortErrorCategory, RuntimeRunRecord, RuntimeRunRepository, VersionRepository,
 };
 use p2a_schema::layout::NodeLayoutOverride;
 use p2a_schema::{fingerprint_full, fingerprint_topology, parse_yaml};
@@ -965,5 +965,166 @@ fn project_fs_write_directory_staged_and_concurrent_atomic_writes_never_collide(
         assert!(h.join().is_ok());
     }
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ai_chat_history_v3_redacts_secrets_prunes_100_fifo_clears_and_cascades() {
+    let dir = std::env::temp_dir().join(format!("p2a_u3_chat_history_v3_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let db_path = dir.join("chat_v2_upgrade.sqlite");
+
+    // 1. Seed a genuine v2 SQLite database and upgrade to v3 with pre-migration backup.
+    {
+        let conn = rusqlite::Connection::open(&db_path)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let v1_sql = include_str!("../migrations/0001_init.sql");
+        let v2_sql = include_str!("../migrations/0002_runtime_runs_updated_at.sql");
+        assert!(conn
+            .execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
+            .is_ok());
+        assert!(conn.execute_batch(v1_sql).is_ok());
+        assert!(conn.execute_batch(v2_sql).is_ok());
+        assert!(conn
+            .execute(
+                "INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (2, 'v2', 1000)",
+                [],
+            )
+            .is_ok());
+    }
+
+    let repo = SqliteRepository::open(&db_path)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(repo.migration_version().ok(), Some(3));
+    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 3);
+    let expected_backup = db_path.with_extension("sqlite.bak-pre-v3");
+    assert!(
+        expected_backup.exists(),
+        "pre-migration v3 backup must be created before applying 0003"
+    );
+
+    // 2. Seed two documents to satisfy FK constraint (`documents(id) ON DELETE CASCADE`).
+    let mut doc1 = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let doc1_id = doc1.meta.id.clone();
+    let _ = repo
+        .save_document(None, &doc1, 1_700_000_000)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    doc1.meta.id = "doc_chat_secondary".to_string();
+    let doc2_id = doc1.meta.id.clone();
+    let _ = repo
+        .save_document(None, &doc1, 1_700_000_001)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    // 3. Verify secret redaction happens BEFORE disk write (checked directly in SQLite).
+    assert!(repo
+        .append_message(&ChatMessageRecord {
+            message_id: "msg_secret_1".to_string(),
+            document_id: doc1_id.clone(),
+            role: "user".to_string(),
+            content_redacted:
+                "Add RDS using AKIAIOSFODNN7EXAMPLE and sk-proj-1234567890abcdef123456 password=hunter2secret"
+                    .to_string(),
+            proposal_id: Some("prop_1".to_string()),
+            model_id: Some("mock-v1".to_string()),
+            created_at: 1_700_000_010,
+        })
+        .is_ok());
+    {
+        let raw_conn = rusqlite::Connection::open(&db_path)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let stored_text: String = raw_conn
+            .query_row(
+                "SELECT content_redacted FROM ai_chat_messages WHERE message_id = 'msg_secret_1'",
+                [],
+                |row| row.get(0),
+            )
+            .ok()
+            .unwrap_or_default();
+        assert!(!stored_text.contains("AKIAIOSFODNN7EXAMPLE"));
+        assert!(!stored_text.contains("sk-proj-1234567890"));
+        assert!(!stored_text.contains("hunter2secret"));
+        assert!(stored_text.contains("[REDACTED]"));
+    }
+
+    // 4. Append 104 more messages for doc1 (105 total) -> FIFO prune keeps newest 100 rows.
+    for i in 1..=104u64 {
+        assert!(repo
+            .append_message(&ChatMessageRecord {
+                message_id: format!("msg_fifo_{i:03}"),
+                document_id: doc1_id.clone(),
+                role: if i % 2 == 0 { "assistant" } else { "user" }.to_string(),
+                content_redacted: format!("Turn #{i}"),
+                proposal_id: None,
+                model_id: None,
+                created_at: 1_700_000_010 + i,
+            })
+            .is_ok());
+    }
+    let all_doc1 = repo
+        .list_messages(&doc1_id, 200)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(all_doc1.len(), 100);
+    // msg_secret_1 + msg_fifo_001..=004 (5 oldest) were evicted; msg_fifo_005 is now oldest.
+    assert_eq!(all_doc1[0].message_id, "msg_fifo_005");
+    assert_eq!(all_doc1[99].message_id, "msg_fifo_104");
+
+    // list_messages(..., 6) returns the 6 most recent messages in chronological order.
+    let recent6 = repo
+        .list_messages(&doc1_id, 6)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(recent6.len(), 6);
+    assert_eq!(recent6[0].message_id, "msg_fifo_099");
+    assert_eq!(recent6[5].message_id, "msg_fifo_104");
+
+    // 5. Secondary doc messages remain isolated and survive clear_messages(doc1_id).
+    assert!(repo
+        .append_message(&ChatMessageRecord {
+            message_id: "msg_doc2_1".to_string(),
+            document_id: doc2_id.clone(),
+            role: "user".to_string(),
+            content_redacted: "Keep doc2 message".to_string(),
+            proposal_id: None,
+            model_id: None,
+            created_at: 1_700_000_500,
+        })
+        .is_ok());
+    let cleared = repo
+        .clear_messages(&doc1_id)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(cleared, 100);
+    assert!(repo
+        .list_messages(&doc1_id, 50)
+        .ok()
+        .unwrap_or_default()
+        .is_empty());
+    assert_eq!(
+        repo.list_messages(&doc2_id, 50)
+            .ok()
+            .unwrap_or_default()
+            .len(),
+        1
+    );
+
+    // 6. Deleting document from `documents` triggers ON DELETE CASCADE on `ai_chat_messages`.
+    assert!(repo.delete_document(0, &doc2_id).is_ok());
+    assert!(repo
+        .list_messages(&doc2_id, 50)
+        .ok()
+        .unwrap_or_default()
+        .is_empty());
+
+    drop(repo);
     let _ = std::fs::remove_dir_all(&dir);
 }

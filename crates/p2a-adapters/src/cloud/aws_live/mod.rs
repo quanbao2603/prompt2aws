@@ -16,6 +16,7 @@
 mod client;
 mod discovery;
 mod discovery_extract;
+mod extract_extended;
 mod extract_network;
 mod extract_services;
 mod logs;

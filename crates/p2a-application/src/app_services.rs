@@ -11,9 +11,9 @@ use p2a_ai::AiProgressSink;
 use p2a_export::{DrawioImportOptions, NoIconAssets};
 use p2a_ports::{
     AiProviderPort, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, AuditLogPort,
-    CancellationCheck, CloudDiscoveryFactoryPort, CloudDiscoveryTargetRequest, CloudPricingPort,
-    DiscoveryRequest, DocumentRepository, DocumentVersionSummary, PolicyPort, SecretStore,
-    VersionRepository,
+    CancellationCheck, ChatHistoryRepository, CloudDiscoveryFactoryPort,
+    CloudDiscoveryTargetRequest, CloudPricingPort, DiscoveryRequest, DocumentRepository,
+    DocumentVersionSummary, PolicyPort, SecretStore, VersionRepository,
 };
 use p2a_schema::ArchitectureDocument;
 use p2a_validator::ValidatorOptions;
@@ -131,6 +131,7 @@ pub struct AppServices {
     pub docs: Arc<dyn DocumentRepository>,
     pub versions: Arc<dyn VersionRepository>,
     pub audit: Arc<dyn AuditLogPort>,
+    pub chat_history: Arc<dyn ChatHistoryRepository>,
     pub policy: Arc<dyn PolicyPort>,
     pub approval_verifier: Arc<dyn ApprovalTokenVerifierPort>,
     pub cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort>,
