@@ -1,0 +1,329 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { ApiClientError, isTauriRuntime, LocalCanvasApiClient } from "./client";
+import { TauriTransport } from "./tauriTransport";
+import type { ArchitectureDocument } from "./types";
+
+const SAMPLE_DOC: ArchitectureDocument = {
+  schema_version: 2,
+  document_revision: 1,
+  meta: { id: "doc_desktop", title: "Desktop Architecture" },
+  pages: [
+    {
+      id: "page_main",
+      name: "Main",
+      topology: { containers: [], nodes: [], edges: [] }
+    }
+  ]
+};
+
+function okEnvelope(data: unknown) {
+  return {
+    ipc_version: "v1",
+    ok: true,
+    network_state: "local-only",
+    data
+  };
+}
+
+afterEach(() => {
+  delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("TauriTransport & lazy LocalCanvasApiClient desktop IPC", () => {
+  it("detects Tauri runtime only when window.__TAURI_INTERNALS__.invoke is present", () => {
+    expect(isTauriRuntime()).toBe(false);
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+      invoke: vi.fn()
+    };
+    expect(isTauriRuntime()).toBe(true);
+  });
+
+  it("dispatches document CRUD, catalog icon caching, autofix preview, chat history, and export via __TAURI_INTERNALS__.invoke", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const invokeMock = vi.fn(async (cmd: string, _args?: Record<string, unknown>) => {
+      switch (cmd) {
+        case "cmd_list_documents":
+          return okEnvelope({
+            documents: [
+              {
+                id: "doc_desktop",
+                title: "Desktop Architecture",
+                document_revision: 1,
+                topology_fingerprint: "sha256:t1",
+                full_fingerprint: "sha256:f1"
+              }
+            ]
+          });
+        case "cmd_get_document":
+          return okEnvelope({ document: SAMPLE_DOC });
+        case "cmd_save_document":
+          return okEnvelope({
+            document: {
+              id: "doc_desktop",
+              title: "Desktop Architecture",
+              document_revision: 2,
+              topology_fingerprint: "sha256:t2",
+              full_fingerprint: "sha256:f2"
+            },
+            version: {
+              version_id: "v2",
+              document_revision: 2,
+              actor: "web-user",
+              summary: "Saved",
+              created_at_epoch_secs: 1700000000
+            }
+          });
+        case "cmd_get_catalog_icon":
+          return okEnvelope("<svg xmlns='http://www.w3.org/2000/svg'/>");
+        case "cmd_preview_autofix":
+          return okEnvelope({
+            api_version: "v1",
+            proposal_id: "prop_af_1",
+            document_id: "doc_desktop",
+            document_revision: 1,
+            auto_fix: {
+              finding_id: "f_tls",
+              rule_id: "SEC-TLS-MISSING-001",
+              patch: {
+                target_page_id: "page_main",
+                base_topology_fingerprint: "sha256:t1",
+                summary: "Enable TLS",
+                operations: []
+              },
+              summary: "Enable TLS",
+              rationale: "Encrypt in transit",
+              requires_approval: true
+            },
+            proposed_document: SAMPLE_DOC,
+            guardrail_preview: {
+              committed: false,
+              proposed_review: {},
+              cost_delta: {
+                before_estimate: {},
+                proposed_estimate: {},
+                delta_monthly_usd: 0,
+                percentage_delta: 0,
+                assumptions_changed: []
+              },
+              iac_proposal: {}
+            },
+            after_layout: { validation: { issues: [] }, layouts: [] },
+            edit_gate_fingerprint: "sha256:t1",
+            committed: false
+          });
+        case "cmd_list_chat_messages":
+          return okEnvelope({
+            api_version: "v1",
+            document_id: "doc_desktop",
+            messages: [
+              {
+                message_id: "msg_1",
+                document_id: "doc_desktop",
+                role: "user",
+                content_redacted: "Add WAF [REDACTED_SECRET]",
+                proposal_id: "prop_1",
+                model_id: "mock-v1",
+                created_at: 1700000100
+              }
+            ]
+          });
+        case "cmd_clear_chat_messages":
+          return okEnvelope({ api_version: "v1", document_id: "doc_desktop", cleared: 1 });
+        case "cmd_export_artifact":
+          return okEnvelope({
+            api_version: "v1",
+            format: "svg",
+            mime_type: "image/svg+xml",
+            fidelity: "exact",
+            warnings: [],
+            content: { encoding: "utf-8", data: "<svg/>" }
+          });
+        case "cmd_generate_terraform":
+          return okEnvelope({
+            api_version: "v1",
+            bundle: {
+              provenance: {},
+              files: { "template.yaml": "AWSTemplateFormatVersion: '2010-09-09'\n" },
+              mapped_resources: [],
+              unmapped_ids: [],
+              warnings: [],
+              requires_approval: true
+            }
+          });
+        case "cmd_add_element_atomic":
+          return okEnvelope({
+            api_version: "v1",
+            document: SAMPLE_DOC,
+            summary: {
+              id: "doc_desktop",
+              title: "Desktop Architecture",
+              document_revision: 3,
+              topology_fingerprint: "sha256:t3",
+              full_fingerprint: "sha256:f3"
+            },
+            version: {
+              version_id: "v3",
+              document_revision: 3,
+              actor: "canvas-user",
+              summary: "Add element",
+              created_at_epoch_secs: 1700000200
+            },
+            validation: { issues: [] },
+            topology_fingerprint: "sha256:t3",
+            full_fingerprint: "sha256:f3",
+            layouts: [],
+            added_id: "n_1",
+            added_type: "node",
+            added_edge_id: null
+          });
+        case "cmd_save_session_model":
+          return okEnvelope({
+            api_version: "v1",
+            model: {
+              id: "m_1",
+              provider_preset: "OpenAI",
+              protocol: "openai",
+              model_id: "gpt-4o",
+              base_url: null,
+              has_api_key: true
+            },
+            models: []
+          });
+        case "cmd_ai_propose":
+          return okEnvelope({
+            api_version: "v1",
+            proposal_id: "prop_1",
+            document_id: "doc_desktop",
+            status: "ready_for_approval",
+            rounds_used: 1,
+            requires_approval: true,
+            committed: false,
+            provenance: {
+              document_id: "doc_desktop",
+              base_document_revision: 1,
+              base_topology_fingerprint: "sha256:t1",
+              provider_id: "mock",
+              model_id: "mock-v1"
+            }
+          });
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+      invoke: invokeMock
+    };
+
+    const client = new LocalCanvasApiClient();
+    const docs = await client.listDocuments();
+    expect(docs).toHaveLength(1);
+    expect(docs[0].id).toBe("doc_desktop");
+
+    const doc = await client.getDocument("doc_desktop");
+    expect(doc.meta.title).toBe("Desktop Architecture");
+
+    const saved = await client.saveDocument(SAMPLE_DOC, 1, "Save test");
+    expect(saved.document.document_revision).toBe(2);
+
+    const [icon1, icon2] = await Promise.all([
+      client.fetchIconDataUrl("icons/lambda.svg"),
+      client.fetchIconDataUrl("icons/lambda.svg")
+    ]);
+    expect(icon1).toContain("data:image/svg+xml;charset=utf-8,");
+    expect(icon2).toBe(icon1);
+    expect(invokeMock.mock.calls.filter(([c]) => c === "cmd_get_catalog_icon")).toHaveLength(1);
+
+    const autofix = await client.previewFindingAutofix("doc_desktop", "f_tls", {
+      monthly_budget_usd: 150
+    });
+    expect(autofix.proposal_id).toBe("prop_af_1");
+    expect(autofix.auto_fix.requires_approval).toBe(true);
+
+    const msgs = await client.listChatMessages("doc_desktop", 50);
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0].content_redacted).toContain("[REDACTED_SECRET]");
+
+    const cleared = await client.clearChatMessages("doc_desktop");
+    expect(cleared.cleared).toBe(1);
+
+    const exported = await client.exportArtifact("doc_desktop", "svg", { theme: "light" });
+    expect(exported.content.data).toBe("<svg/>");
+    expect(invokeMock).toHaveBeenCalledWith(
+      "cmd_export_artifact",
+      expect.objectContaining({
+        documentId: "doc_desktop",
+        format: "svg",
+        theme: "aws_official"
+      })
+    );
+
+    const cfn = await client.getIacBundle("doc_desktop", "cloudformation");
+    expect(cfn.files["template.yaml"]).toContain("2010-09-09");
+    expect(invokeMock).toHaveBeenCalledWith("cmd_generate_terraform", {
+      documentId: "doc_desktop",
+      format: "cloudformation",
+      pageId: null
+    });
+
+    await client.addElementAtomic("doc_desktop", {
+      expected_document_revision: 2,
+      element_type: "node",
+      slug: "lambda"
+    });
+    expect(invokeMock).toHaveBeenCalledWith("cmd_add_element_atomic", {
+      documentId: "doc_desktop",
+      request: expect.objectContaining({ element_type: "node", slug: "lambda" })
+    });
+
+    await client.saveSessionModel({
+      provider_preset: "OpenAI",
+      protocol: "openai",
+      model_id: "gpt-4o",
+      api_key: "sk-test"
+    });
+    expect(invokeMock).toHaveBeenCalledWith("cmd_save_session_model", {
+      request: expect.objectContaining({ provider_preset: "OpenAI", model_id: "gpt-4o" })
+    });
+
+    await client.proposeAiEdit("doc_desktop", "Add WAF", "mock");
+    expect(invokeMock).toHaveBeenCalledWith("cmd_ai_propose", {
+      request: expect.objectContaining({
+        document_id: "doc_desktop",
+        is_generate: false,
+        prompt: "Add WAF"
+      })
+    });
+
+    await expect(
+      client.testSessionModel({ protocol: "mock" })
+    ).rejects.toMatchObject({ status: 501, code: "DESKTOP_IPC_UNSUPPORTED" });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("maps failed DesktopIpcResponse envelopes to typed ApiClientError", async () => {
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+      invoke: vi.fn().mockResolvedValue({
+        ipc_version: "v1",
+        ok: false,
+        network_state: "local-only",
+        data: null,
+        error_code: "DOC_NOT_FOUND",
+        error_message: "document missing"
+      })
+    };
+
+    const transport = new TauriTransport();
+    await expect(transport.requestJson("/api/v1/documents/missing")).rejects.toMatchObject({
+      name: "ApiClientError",
+      status: 404,
+      code: "DOC_NOT_FOUND"
+    } satisfies Partial<ApiClientError>);
+  });
+});

@@ -5,13 +5,14 @@ import type {
   AiProgressEvent,
   AiProposalDto,
   ByokTestResult,
+  ChatEntry,
   SaveSessionModelInput,
   SessionModelProfile,
   TestSessionModelInput
 } from "../../api/types";
 import type { AiMode, RunAiProposalInput } from "../../hooks/useAiArchitect";
 import { resolveModelSelection } from "../../hooks/useSessionModels";
-import { ChatHistory, type ChatEntry } from "./ChatHistory";
+import { ChatHistory } from "./ChatHistory";
 import { PromptComposer, type AttachedImageState } from "./PromptComposer";
 import { ProposalDiffCard } from "./ProposalDiffCard";
 import { pickNextVisibleModelKey } from "./providerPresets";
@@ -30,6 +31,7 @@ export interface AiAssistantDrawerProps {
   visualPreviewActive?: boolean;
   selected?: { type: "node" | "container"; id: string } | null;
   progressEvents?: AiProgressEvent[];
+  chatHistory?: ChatEntry[];
   busy: boolean;
   onModeChange: (mode: AiMode) => void;
   onSelectModelKey: (key: string) => void;
@@ -39,6 +41,8 @@ export interface AiAssistantDrawerProps {
   onTestModel: (input: TestSessionModelInput) => Promise<ByokTestResult>;
   onToggleVisualPreview?: (show: boolean) => void;
   onRunProposal: (opts: RunAiProposalInput) => void;
+  onAppendChatEntry?: (entry: ChatEntry) => void;
+  onClearHistory?: () => void;
   onApproveCommit: () => void;
   onDiscardProposal: () => void;
   onClose?: () => void;
@@ -54,6 +58,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   visualPreviewActive = false,
   selected = null,
   progressEvents = [],
+  chatHistory: controlledChatHistory,
   busy,
   onModeChange,
   onSelectModelKey,
@@ -63,6 +68,8 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   onTestModel,
   onToggleVisualPreview,
   onRunProposal,
+  onAppendChatEntry,
+  onClearHistory,
   onApproveCommit,
   onDiscardProposal,
   onClose
@@ -73,7 +80,8 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
     "Add CloudFront CDN in front of ALB and enable Multi-AZ RDS"
   );
   const [attachedImage, setAttachedImage] = useState<AttachedImageState | null>(null);
-  const [chatHistory, setChatHistory] = useState<ChatEntry[]>([]);
+  const [localChatHistory, setLocalChatHistory] = useState<ChatEntry[]>([]);
+  const chatHistory = controlledChatHistory ?? localChatHistory;
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const lastProposalIdRef = useRef<string | null>(null);
@@ -117,19 +125,23 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
     }
     if (proposal.diff?.added_edges?.length) counts.push(`+${proposal.diff.added_edges.length} edges`);
     const detail = counts.length > 0 ? ` (${counts.join(", ")})` : "";
+    const entryId = `a-${proposal.proposal_id}`;
+    if (chatHistory.some((c) => c.id === entryId)) return;
     const ok =
       proposal.status === "ready_for_approval" || proposal.status === "ReadyForApproval";
-    setChatHistory((prev) => [
-      ...prev,
-      {
-        id: `a-${proposal.proposal_id}`,
-        role: "assistant",
-        provider: proposal.provenance.provider_id,
-        text: `${summary}${detail} · ${proposal.rounds_used}r`,
-        ok
-      }
-    ]);
-  }, [proposal]);
+    const entry: ChatEntry = {
+      id: entryId,
+      role: "assistant",
+      provider: proposal.provenance.provider_id,
+      text: `${summary}${detail} · ${proposal.rounds_used}r`,
+      ok
+    };
+    if (onAppendChatEntry) {
+      onAppendChatEntry(entry);
+    } else {
+      setLocalChatHistory((prev) => (prev.some((c) => c.id === entryId) ? prev : [...prev, entry]));
+    }
+  }, [proposal, chatHistory, onAppendChatEntry]);
 
   useEffect(() => {
     if (chatHistory.length > 0 || proposal || progressEvents.length > 0) {
@@ -169,17 +181,19 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
         : "");
     if (!effectivePrompt) return;
     const requestId = `web-ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setChatHistory((prev) => [
-      ...prev,
-      {
-        id: `u-${requestId}`,
-        role: "user",
-        mode,
-        provider: resolvedModel.provider,
-        text: effectivePrompt,
-        imageName: attachedImage?.fileName
-      }
-    ]);
+    const userEntry: ChatEntry = {
+      id: `u-${requestId}`,
+      role: "user",
+      mode,
+      provider: resolvedModel.provider,
+      text: effectivePrompt,
+      imageName: attachedImage?.fileName
+    };
+    if (onAppendChatEntry) {
+      onAppendChatEntry(userEntry);
+    } else {
+      setLocalChatHistory((prev) => [...prev, userEntry]);
+    }
     onRunProposal({
       mode,
       prompt: effectivePrompt,
@@ -305,7 +319,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                   setPrompt(nextPrompt);
                   promptInputRef.current?.focus();
                 }}
-                onClearHistory={() => setChatHistory([])}
+                onClearHistory={onClearHistory ?? (() => setLocalChatHistory([]))}
               />
 
               {proposal ? (

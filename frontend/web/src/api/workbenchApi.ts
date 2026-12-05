@@ -2,7 +2,7 @@
  * Workbench domain API port: Terraform HCL baseline, Pricing, Simulation, and Discovery.
  */
 
-import { LONG_TIMEOUT_MS, type HttpTransport } from "./httpTransport";
+import { LONG_TIMEOUT_MS, type TransportPort } from "./transport";
 import type {
   DiscoveryPreviewResponse,
   IacTargetFormat,
@@ -27,7 +27,7 @@ export interface WorkbenchApiPort {
   }): Promise<DiscoveryPreviewResponse>;
 }
 
-export function createWorkbenchApi(transport: HttpTransport): WorkbenchApiPort {
+export function createWorkbenchApi(transport: TransportPort): WorkbenchApiPort {
   const getIacBundle = async (
     docId: string,
     format: IacTargetFormat = "terraform"

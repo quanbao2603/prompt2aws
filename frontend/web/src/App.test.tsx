@@ -86,6 +86,11 @@ function createStubClient(hasInitialDoc = false): LocalCanvasApiClient {
     catalog_asset_mode: "metadata-only"
   });
   vi.spyOn(client, "listSessionModels").mockResolvedValue([]);
+  vi.spyOn(client, "listChatMessages").mockResolvedValue([]);
+  vi.spyOn(client, "clearChatMessages").mockResolvedValue({
+    document_id: "aws_sample",
+    cleared: 0
+  });
   vi.spyOn(client, "getCatalogMetadata").mockResolvedValue({
     api_version: "1",
     container_allowed_parents: { aws_cloud: [], vpc: ["aws_cloud", "region"] },
@@ -1572,5 +1577,46 @@ describe("App Workbench UI (Sprint 1)", () => {
     fireEvent.click(await screen.findByTestId("preview-fix-finding_rel_1"));
     const badge = await screen.findByTestId("autofix-cost-delta-finding_rel_1");
     expect(badge.textContent).toContain("-$5.00/mo");
+  });
+
+  it("loads persisted redacted SQLite AI chat history for activeDocId and deletes it on Clear click", async () => {
+    const client = createStubClient(true);
+    const listChatSpy = vi.spyOn(client, "listChatMessages").mockResolvedValue([
+      {
+        message_id: "msg_u1",
+        document_id: "aws_sample",
+        role: "user",
+        content_redacted: "Add WAF [REDACTED_SECRET]",
+        proposal_id: "prop_1",
+        model_id: "mock-v1",
+        created_at: 1700000100
+      },
+      {
+        message_id: "msg_a1",
+        document_id: "aws_sample",
+        role: "assistant",
+        content_redacted: "Added AWS WAF in front of ALB",
+        proposal_id: "prop_1",
+        model_id: "mock-v1",
+        created_at: 1700000101
+      }
+    ]);
+    const clearChatSpy = vi.spyOn(client, "clearChatMessages").mockResolvedValue({
+      document_id: "aws_sample",
+      cleared: 2
+    });
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+    await waitFor(() => expect(listChatSpy).toHaveBeenCalledWith("aws_sample"));
+
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    const historyEl = await screen.findByTestId("ai-chat-history");
+    expect(historyEl.textContent).toContain("Add WAF [REDACTED_SECRET]");
+    expect(historyEl.textContent).toContain("Added AWS WAF in front of ALB");
+
+    fireEvent.click(screen.getByTestId("ai-clear-history-btn"));
+    await waitFor(() => expect(clearChatSpy).toHaveBeenCalledWith("aws_sample"));
+    await waitFor(() => expect(screen.queryByTestId("ai-chat-history")).toBeNull());
   });
 });

@@ -3,25 +3,38 @@
 //! Architectural & security invariants:
 //! - Calls `p2a_application::AppServices` in-process without opening any TCP port by default.
 //! - Confines all file exports strictly to the allowlisted workspace root with atomic writes.
+//! - Keeps AI/autofix `ApprovalToken`s strictly in-process behind a CSPRNG `ApprovalTokenGuard`.
 //! - Versioned IPC envelope (`ipc_version = "v1"`) with strict error mapping.
 
-use std::fs;
-use std::io::Write as _;
-use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+mod commands_ai_gov;
+mod commands_docs;
+mod commands_workbench;
+mod workspace_fs;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use p2a_ai::SemanticHealStatus;
 use p2a_application::{
-    AppServices, ExportArchitectureRequest, ExportFormat, RenderArchitectureRequest,
+    AiArchitectureService, AiProposalPreview, AppServices, ApplicationError,
     WorkspaceDocumentService,
 };
 use p2a_infrastructure::AppContainer;
-use p2a_ports::{ApprovalAction, ApprovalActor, NetworkState, NeverCancelled};
-use p2a_schema::{fingerprint_topology, ArchitectureDocument, LayoutPatch};
+use p2a_ports::{ApprovalActor, ApprovalToken, NetworkState, PortError};
+use p2a_schema::AiSelection;
+use p2a_security_core::ApprovalTokenGuard;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+pub use commands_workbench::DesktopSaveSessionModelRequest;
+
 pub const DESKTOP_IPC_VERSION: &str = "v1";
+pub const API_CONTRACT_VERSION: &str = "v1";
+const MAX_CACHED_PROPOSALS: usize = 64;
+const MAX_COMMITTED_PROPOSAL_IDS: usize = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesktopIpcResponse {
@@ -34,7 +47,7 @@ pub struct DesktopIpcResponse {
 }
 
 impl DesktopIpcResponse {
-    fn ok(data: Value) -> Self {
+    pub(crate) fn ok(data: Value) -> Self {
         Self {
             ipc_version: DESKTOP_IPC_VERSION.to_string(),
             ok: true,
@@ -55,454 +68,303 @@ impl DesktopIpcResponse {
             error_message: Some(message.into()),
         }
     }
+
+    pub(crate) fn from_app(err: ApplicationError) -> Self {
+        Self::err(err.error_code(), err.to_string())
+    }
+
+    pub(crate) fn from_res(res: Result<Value, Self>) -> Self {
+        match res {
+            Ok(v) => Self::ok(v),
+            Err(r) => r,
+        }
+    }
 }
 
-/// Stateful in-process desktop command dispatcher backed strictly by `Arc<AppServices>`
-/// and a confined workspace directory allowlist.
+impl From<ApplicationError> for DesktopIpcResponse {
+    fn from(err: ApplicationError) -> Self {
+        Self::from_app(err)
+    }
+}
+
+impl From<PortError> for DesktopIpcResponse {
+    fn from(err: PortError) -> Self {
+        Self::from_app(ApplicationError::Port(err))
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DesktopAiSelectionDto {
+    #[serde(default, alias = "selected_containers")]
+    pub container_ids: Vec<String>,
+    #[serde(default, alias = "selected_nodes")]
+    pub node_ids: Vec<String>,
+    #[serde(default, alias = "selected_edges")]
+    pub edge_ids: Vec<String>,
+}
+
+impl From<DesktopAiSelectionDto> for AiSelection {
+    fn from(d: DesktopAiSelectionDto) -> Self {
+        Self {
+            container_ids: d.container_ids,
+            node_ids: d.node_ids,
+            edge_ids: d.edge_ids,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopAiImageDto {
+    pub mime_type: String,
+    pub base64_data: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DesktopAiProposeRequest {
+    #[serde(default)]
+    pub document_id: Option<String>,
+    #[serde(default)]
+    pub document_title: Option<String>,
+    #[serde(default)]
+    pub is_generate: Option<bool>,
+    #[serde(default)]
+    pub page_id: Option<String>,
+    pub prompt: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub model_profile_id: Option<String>,
+    #[serde(default)]
+    pub selection: DesktopAiSelectionDto,
+    #[serde(default)]
+    pub max_heal_rounds: Option<u8>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub image: Option<DesktopAiImageDto>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingChatMetadata {
+    pub user_prompt_redacted: String,
+    pub assistant_summary_redacted: String,
+    pub model_id: Option<String>,
+    pub user_created_at: u64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CachedDesktopProposal {
+    pub preview: AiProposalPreview,
+    pub guard_token: Option<ApprovalToken>,
+    pub service_token: Option<ApprovalToken>,
+    pub created_at_epoch_secs: u64,
+    pub sequence: u64,
+    pub pending_chat: Option<PendingChatMetadata>,
+}
+
+/// Stateful in-process desktop command dispatcher backed strictly by `Arc<AppServices>`,
+/// an OS-CSPRNG `ApprovalTokenGuard`, and a confined workspace directory allowlist.
 #[derive(Debug)]
 pub struct DesktopIpcBridge {
     services: Arc<AppServices>,
     workspace_dir: PathBuf,
+    approval_guard: Result<ApprovalTokenGuard, String>,
+    proposal_seq_counter: AtomicU64,
+    proposals: Mutex<HashMap<String, CachedDesktopProposal>>,
+    committed_proposals: Mutex<HashMap<String, u64>>,
 }
 
 impl DesktopIpcBridge {
-    /// Builds a desktop IPC bridge from an injected `Arc<AppServices>` and workspace root.
     pub fn new(services: Arc<AppServices>, workspace_dir: PathBuf) -> Self {
+        let approval_guard = ApprovalTokenGuard::new_random().map_err(|err| err.to_string());
         Self {
             services,
             workspace_dir,
+            approval_guard,
+            proposal_seq_counter: AtomicU64::new(0),
+            proposals: Mutex::new(HashMap::new()),
+            committed_proposals: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Convenience constructor wired from the single composition root `AppContainer`.
     pub fn from_container(container: &AppContainer) -> Self {
         Self::new(container.services(), container.config.workspace_dir.clone())
     }
 
-    /// Returns a cloned handle to the underlying `Arc<AppServices>`.
     pub fn services(&self) -> Arc<AppServices> {
         Arc::clone(&self.services)
     }
 
-    fn ws(&self) -> WorkspaceDocumentService<'_> {
+    pub(crate) fn ws(&self) -> WorkspaceDocumentService<'_> {
         self.services.workspace()
     }
 
-    pub fn cmd_list_documents(&self) -> DesktopIpcResponse {
-        match self.ws().list_documents() {
-            Ok(docs) => DesktopIpcResponse::ok(json!({ "documents": docs })),
-            Err(err) => DesktopIpcResponse::err(err.error_code(), err.to_string()),
-        }
+    pub(crate) fn workspace_dir(&self) -> &PathBuf {
+        &self.workspace_dir
     }
 
-    pub fn cmd_restore_version(
+    pub fn cmd_health(&self) -> DesktopIpcResponse {
+        let catalog = self.services.catalog.snapshot();
+        DesktopIpcResponse::ok(json!({
+            "api_version": API_CONTRACT_VERSION,
+            "status": "ok",
+            "mode": "desktop-ipc",
+            "network_state": NetworkState::LocalOnly,
+            "catalog_asset_mode": catalog.asset_mode().as_str(),
+            "catalog_total_icons": catalog.catalog().icons.len(),
+            "catalog_release_date": catalog.catalog().source.release_date,
+        }))
+    }
+
+    pub(crate) fn cache_and_sign_proposal(
         &self,
-        document_id: &str,
-        version_id: &str,
-        expected_revision: u64,
-        approved: bool,
-    ) -> DesktopIpcResponse {
-        if !approved {
-            return DesktopIpcResponse::err(
-                "APP_APPROVAL_REQUIRED",
-                "explicit human approval is required to restore a historical version",
-            );
-        }
-        let doc = match self.ws().open_document(document_id) {
-            Ok(Some(d)) => d,
-            Ok(None) => return DesktopIpcResponse::err("DOC_NOT_FOUND", "document not found"),
-            Err(err) => return DesktopIpcResponse::err(err.error_code(), err.to_string()),
-        };
-        let live_fp = match fingerprint_topology(&doc) {
-            Ok(fp) => fp,
-            Err(err) => return DesktopIpcResponse::err("FINGERPRINT_ERROR", err.to_string()),
-        };
-        let mut nonce_bytes = [0u8; 16];
-        if let Err(err) = getrandom::fill(&mut nonce_bytes) {
-            return DesktopIpcResponse::err(
-                "SECURITY_RNG_ERROR",
-                format!("OS CSPRNG failed while generating restore nonce: {err}"),
-            );
-        }
-        let now = unix_now();
-        let token = match WorkspaceDocumentService::issue_signed_action_token(
-            version_id,
-            ApprovalAction::RestoreVersion,
-            ApprovalActor::WebUser,
-            document_id,
-            expected_revision,
-            &live_fp,
-            now,
-            300,
-            hex::encode(nonce_bytes),
-            self.services.approval_verifier.as_ref(),
-        ) {
-            Ok(tok) => tok,
-            Err(err) => return DesktopIpcResponse::err(err.error_code(), err.to_string()),
-        };
-        match self.ws().restore_version(
-            document_id,
-            version_id,
-            expected_revision,
-            &ApprovalActor::WebUser,
-            &token,
-            self.services.approval_verifier.as_ref(),
-            now,
-        ) {
-            Ok(restored) => DesktopIpcResponse::ok(json!({
-                "document": restored.document,
-                "version": restored.version,
-                "target_version_revision": restored.target_version_revision
-            })),
-            Err(err) => DesktopIpcResponse::err(err.error_code(), err.to_string()),
-        }
-    }
-
-    pub fn cmd_save_document(
-        &self,
-        expected_revision: Option<u64>,
-        doc: &ArchitectureDocument,
-        summary: &str,
-    ) -> DesktopIpcResponse {
-        match self.ws().save_document(
-            expected_revision,
-            doc,
-            &ApprovalActor::WebUser,
-            summary,
-            unix_now(),
-        ) {
-            Ok((sum, ver)) => DesktopIpcResponse::ok(json!({ "document": sum, "version": ver })),
-            Err(err) => DesktopIpcResponse::err(err.error_code(), err.to_string()),
-        }
-    }
-
-    pub fn cmd_layout_document(&self, document_id: &str) -> DesktopIpcResponse {
-        let doc = match self.ws().open_document(document_id) {
-            Ok(Some(d)) => d,
-            Ok(None) => return DesktopIpcResponse::err("DOC_NOT_FOUND", "document not found"),
-            Err(err) => return DesktopIpcResponse::err(err.error_code(), err.to_string()),
-        };
-        match self.services.render_architecture(
-            &doc,
-            &RenderArchitectureRequest::default(),
-            &NeverCancelled,
-        ) {
-            Ok(res) => DesktopIpcResponse::ok(json!({
-                "document_revision": doc.document_revision,
-                "validation": res.validation,
-                "layouts": res.layouts
-            })),
-            Err(err) => DesktopIpcResponse::err(err.error_code(), err.to_string()),
-        }
-    }
-
-    pub fn cmd_apply_layout_patch(
-        &self,
-        document_id: &str,
-        expected_revision: u64,
-        patch: &LayoutPatch,
-    ) -> DesktopIpcResponse {
-        match self.ws().apply_layout_command(
-            document_id,
-            expected_revision,
-            patch,
-            &ApprovalActor::WebUser,
-            unix_now(),
-        ) {
-            Ok(res) => DesktopIpcResponse::ok(json!({
-                "summary": res.summary,
-                "version": res.version
-            })),
-            Err(err) => DesktopIpcResponse::err(err.error_code(), err.to_string()),
-        }
-    }
-
-    pub fn cmd_export_to_workspace(
-        &self,
-        document_id: &str,
-        format: ExportFormat,
-        out_relative_path: &str,
-    ) -> DesktopIpcResponse {
-        let doc = match self.ws().open_document(document_id) {
-            Ok(Some(d)) => d,
-            Ok(None) => return DesktopIpcResponse::err("DOC_NOT_FOUND", "document not found"),
-            Err(err) => return DesktopIpcResponse::err(err.error_code(), err.to_string()),
-        };
-        let exported = match self.services.export_architecture(
-            &doc,
-            &ExportArchitectureRequest {
-                format,
-                ..Default::default()
-            },
-            &NeverCancelled,
-        ) {
-            Ok(r) => r,
-            Err(err) => return DesktopIpcResponse::err(err.error_code(), err.to_string()),
-        };
-        match write_bytes_in_workspace(
-            &self.workspace_dir,
-            Path::new(out_relative_path),
-            &exported.output.bytes,
-        ) {
-            Ok(path) => DesktopIpcResponse::ok(json!({
-                "output_path": path.to_string_lossy(),
-                "byte_len": exported.output.bytes.len(),
-                "provenance": exported.output.provenance
-            })),
-            Err((code, msg)) => DesktopIpcResponse::err(code, msg),
-        }
-    }
-
-    pub fn cmd_generate_terraform(&self, document_id: &str) -> DesktopIpcResponse {
-        let doc = match self.ws().open_document(document_id) {
-            Ok(Some(d)) => d,
-            Ok(None) => return DesktopIpcResponse::err("DOC_NOT_FOUND", "document not found"),
-            Err(err) => return DesktopIpcResponse::err(err.error_code(), err.to_string()),
-        };
-        match self
-            .services
-            .iac
-            .generate_terraform_bundle(&doc, None, Default::default())
+        preview: AiProposalPreview,
+        now: u64,
+        pending_chat: Option<PendingChatMetadata>,
+    ) -> Result<String, DesktopIpcResponse> {
+        let (guard_token, service_token) = if preview.status == SemanticHealStatus::ReadyForApproval
         {
-            Ok(bundle) => DesktopIpcResponse::ok(json!({ "bundle": bundle })),
-            Err(err) => DesktopIpcResponse::err(err.error_code(), err.to_string()),
+            let guard = self
+                .approval_guard
+                .as_ref()
+                .map_err(|e| DesktopIpcResponse::err("SECURITY_RNG_ERROR", e.clone()))?;
+            let g_tok = AiArchitectureService::issue_signed_approval_token(
+                &preview,
+                ApprovalActor::WebUser,
+                guard,
+            )?;
+            let s_tok = self
+                .services
+                .issue_signed_ai_token(&preview, ApprovalActor::WebUser)?;
+            (Some(g_tok), Some(s_tok))
+        } else {
+            (None, None)
+        };
+        let proposal_id = preview.provenance.proposal_id.clone();
+        let sequence = self.proposal_seq_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        let Ok(mut map) = self.proposals.lock() else {
+            return Err(DesktopIpcResponse::err(
+                "DESKTOP_LOCK_POISONED",
+                "proposal cache lock poisoned",
+            ));
+        };
+        while map.len() >= MAX_CACHED_PROPOSALS && !map.contains_key(&proposal_id) {
+            let Some(evict) = map
+                .iter()
+                .min_by_key(|(_, v)| (v.created_at_epoch_secs, v.sequence))
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            map.remove(&evict);
         }
-    }
-
-    pub fn cmd_simulate(&self, document_id: &str, seed: u64) -> DesktopIpcResponse {
-        let doc = match self.ws().open_document(document_id) {
-            Ok(Some(d)) => d,
-            Ok(None) => return DesktopIpcResponse::err("DOC_NOT_FOUND", "document not found"),
-            Err(err) => return DesktopIpcResponse::err(err.error_code(), err.to_string()),
-        };
-        let sim_cfg = match serde_json::from_value(json!({
-            "page_id": Value::Null,
-            "seed": seed,
-            "initial_requests": 200u32,
-            "max_events": 50_000u64,
-            "mode": "pure"
-        })) {
-            Ok(cfg) => cfg,
-            Err(err) => return DesktopIpcResponse::err("SIM_INVALID_CONFIG", err.to_string()),
-        };
-        match self.services.simulation.simulate_architecture(
-            &doc,
-            &sim_cfg,
-            Default::default(),
-            &NeverCancelled,
-        ) {
-            Ok(outcome) => DesktopIpcResponse::ok(json!({
-                "provenance": outcome.provenance,
-                "run": outcome.run
-            })),
-            Err(err) => DesktopIpcResponse::err(err.error_code(), err.to_string()),
-        }
-    }
-
-    pub fn cmd_workbench_snapshot(&self, document_id: &str, seed: u64) -> DesktopIpcResponse {
-        let doc = match self.ws().open_document(document_id) {
-            Ok(Some(d)) => d,
-            Ok(None) => return DesktopIpcResponse::err("DOC_NOT_FOUND", "document not found"),
-            Err(err) => return DesktopIpcResponse::err(err.error_code(), err.to_string()),
-        };
-        let sim_cfg = match serde_json::from_value(json!({
-            "page_id": Value::Null,
-            "seed": seed,
-            "initial_requests": 200u32,
-            "max_events": 50_000u64,
-            "mode": "pure"
-        })) {
-            Ok(cfg) => cfg,
-            Err(err) => return DesktopIpcResponse::err("SIM_INVALID_CONFIG", err.to_string()),
-        };
-        let tf = self
-            .services
-            .iac
-            .generate_terraform_bundle(&doc, None, Default::default());
-        let pricing = self.services.pricing.estimate_offline(&doc, None);
-        let sim = self.services.simulation.simulate_architecture(
-            &doc,
-            &sim_cfg,
-            Default::default(),
-            &NeverCancelled,
+        map.insert(
+            proposal_id.clone(),
+            CachedDesktopProposal {
+                preview,
+                guard_token,
+                service_token,
+                created_at_epoch_secs: now,
+                sequence,
+                pending_chat,
+            },
         );
-        match (tf, pricing, sim) {
-            (Ok(t), Ok(p), Ok(s)) => DesktopIpcResponse::ok(json!({
-                "terraform_files": t.files.keys().collect::<Vec<_>>(),
-                "pricing": p,
-                "simulation": s.run,
-                "simulation_provenance": s.provenance
-            })),
-            (Err(e), _, _) => DesktopIpcResponse::err(e.error_code(), e.to_string()),
-            (_, Err(e), _) => DesktopIpcResponse::err(e.error_code(), e.to_string()),
-            (_, _, Err(e)) => DesktopIpcResponse::err(e.error_code(), e.to_string()),
+        Ok(proposal_id)
+    }
+
+    pub(crate) fn get_proposal(&self, proposal_id: &str) -> Option<CachedDesktopProposal> {
+        self.proposals
+            .lock()
+            .ok()
+            .and_then(|map| map.get(proposal_id).cloned())
+    }
+
+    pub(crate) fn is_proposal_committed(&self, proposal_id: &str) -> bool {
+        self.committed_proposals
+            .lock()
+            .ok()
+            .is_some_and(|map| map.contains_key(proposal_id))
+    }
+
+    pub(crate) fn mark_proposal_committed(&self, proposal_id: &str) {
+        if let Ok(mut map) = self.proposals.lock() {
+            map.remove(proposal_id);
         }
-    }
-}
-
-/// Resolves a workspace-relative path strictly inside `workspace_root` (blocking traversal,
-/// absolute paths, control characters, and symlink escapes) and writes bytes atomically.
-fn write_bytes_in_workspace(
-    workspace_root: &Path,
-    rel: &Path,
-    bytes: &[u8],
-) -> Result<PathBuf, (&'static str, String)> {
-    let raw_str = rel.to_string_lossy();
-    if raw_str.is_empty() || raw_str.chars().any(|c| c.is_control()) {
-        return Err((
-            "DESKTOP_PATH_TRAVERSAL",
-            "path must be non-empty and free of control characters".to_string(),
-        ));
-    }
-    if rel.is_absolute() {
-        return Err((
-            "DESKTOP_PATH_TRAVERSAL",
-            "absolute paths are forbidden; supply a workspace-relative path".to_string(),
-        ));
-    }
-    fs::create_dir_all(workspace_root).map_err(|err| {
-        (
-            "DESKTOP_IO_FAILED",
-            format!(
-                "failed creating workspace root '{}': {err}",
-                workspace_root.display()
-            ),
-        )
-    })?;
-    let canonical_root = fs::canonicalize(workspace_root).map_err(|err| {
-        (
-            "DESKTOP_IO_FAILED",
-            format!("failed canonicalizing workspace root: {err}"),
-        )
-    })?;
-
-    let mut normalized = canonical_root.clone();
-    for comp in rel.components() {
-        match comp {
-            Component::Normal(seg) => {
-                normalized.push(seg);
-                if let Ok(meta) = fs::symlink_metadata(&normalized) {
-                    if meta.file_type().is_symlink() {
-                        return Err((
-                            "DESKTOP_PATH_TRAVERSAL",
-                            format!(
-                                "symlink/reparse traversal rejected at '{}'",
-                                normalized.display()
-                            ),
-                        ));
-                    }
-                    if let Ok(canon) = fs::canonicalize(&normalized) {
-                        if !canon.starts_with(&canonical_root) {
-                            return Err((
-                                "DESKTOP_PATH_TRAVERSAL",
-                                "path component escapes workspace root allowlist".to_string(),
-                            ));
-                        }
-                    }
-                }
+        let seq = self.proposal_seq_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Ok(mut committed) = self.committed_proposals.lock() {
+            while committed.len() >= MAX_COMMITTED_PROPOSAL_IDS
+                && !committed.contains_key(proposal_id)
+            {
+                let Some(evict) = committed
+                    .iter()
+                    .min_by_key(|(_, s)| *s)
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                committed.remove(&evict);
             }
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err((
-                    "DESKTOP_PATH_TRAVERSAL",
-                    format!("path traversal rejected for '{}'", rel.display()),
-                ));
-            }
+            committed.insert(proposal_id.to_string(), seq);
         }
     }
 
-    let mut check = normalized.as_path();
-    while !check.exists() {
-        let Some(parent) = check.parent() else {
-            break;
+    pub(crate) fn verify_and_consume_guard_token(
+        &self,
+        token: Option<&ApprovalToken>,
+        proposal_id: &str,
+        document_id: &str,
+        expected_revision: u64,
+        expected_topology_fingerprint: &str,
+        now: u64,
+    ) -> Result<(), DesktopIpcResponse> {
+        let guard = self
+            .approval_guard
+            .as_ref()
+            .map_err(|e| DesktopIpcResponse::err("SECURITY_RNG_ERROR", e.clone()))?;
+        let Some(tok) = token else {
+            return Err(DesktopIpcResponse::err(
+                "APP_APPROVAL_REJECTED",
+                "in-process ApprovalToken is missing for proposal",
+            ));
         };
-        check = parent;
-    }
-    if check.exists() {
-        let canon_ancestor = fs::canonicalize(check).map_err(|err| {
-            (
-                "DESKTOP_IO_FAILED",
-                format!("failed checking ancestor path: {err}"),
+        guard
+            .verify_and_consume(
+                tok,
+                proposal_id,
+                "commit_ai_proposal",
+                &ApprovalActor::WebUser,
+                document_id,
+                expected_revision,
+                expected_topology_fingerprint,
+                now,
             )
-        })?;
-        if !canon_ancestor.starts_with(&canonical_root) {
-            return Err((
-                "DESKTOP_PATH_TRAVERSAL",
-                "resolved path escapes workspace root allowlist".to_string(),
-            ));
-        }
+            .map_err(|err| DesktopIpcResponse::err("APP_APPROVAL_REJECTED", err.to_string()))
     }
-
-    if let Some(parent) = normalized.parent() {
-        fs::create_dir_all(parent).map_err(|err| {
-            (
-                "DESKTOP_IO_FAILED",
-                format!("failed creating parent directory: {err}"),
-            )
-        })?;
-    }
-
-    let fname = normalized
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("p2a-export");
-    let pid = std::process::id();
-    let tmp = normalized.with_file_name(format!(".{fname}.{pid}.p2a-tmp"));
-    let bak = normalized.with_file_name(format!(".{fname}.{pid}.p2a-bak"));
-
-    {
-        let mut file = fs::File::create(&tmp).map_err(|err| {
-            (
-                "DESKTOP_IO_FAILED",
-                format!("failed staging atomic write: {err}"),
-            )
-        })?;
-        file.write_all(bytes).map_err(|err| {
-            let _ = fs::remove_file(&tmp);
-            (
-                "DESKTOP_IO_FAILED",
-                format!("failed writing staged bytes: {err}"),
-            )
-        })?;
-        file.sync_all().map_err(|err| {
-            let _ = fs::remove_file(&tmp);
-            (
-                "DESKTOP_IO_FAILED",
-                format!("failed fsyncing staged write: {err}"),
-            )
-        })?;
-    }
-
-    let had_existing = normalized.exists();
-    if had_existing {
-        let _ = fs::remove_file(&bak);
-        if let Err(err) = fs::rename(&normalized, &bak) {
-            let _ = fs::remove_file(&tmp);
-            return Err((
-                "DESKTOP_IO_FAILED",
-                format!("failed backing up target before atomic swap: {err}"),
-            ));
-        }
-    }
-    if let Err(err) = fs::rename(&tmp, &normalized) {
-        if had_existing {
-            let _ = fs::rename(&bak, &normalized);
-        }
-        let _ = fs::remove_file(&tmp);
-        return Err((
-            "DESKTOP_IO_FAILED",
-            format!("failed finalizing atomic rename: {err}"),
-        ));
-    }
-    if had_existing {
-        let _ = fs::remove_file(&bak);
-    }
-    Ok(normalized)
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+pub(crate) fn unix_now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+pub(crate) fn next_random_nonce() -> Result<String, DesktopIpcResponse> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|err| {
+        DesktopIpcResponse::err(
+            "SECURITY_RNG_ERROR",
+            format!("OS CSPRNG failed while generating nonce: {err}"),
+        )
+    })?;
+    Ok(hex::encode(bytes))
 }

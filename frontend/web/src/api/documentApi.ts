@@ -2,7 +2,7 @@
  * Document, atomic canvas command, layout/topology patch, version history, and export API port.
  */
 
-import type { HttpTransport } from "./httpTransport";
+import type { SseSubscriptionOptions, TransportPort } from "./transport";
 import type {
   AddElementRequest,
   AddElementResponse,
@@ -24,7 +24,6 @@ import type {
   ValidationReport,
   VersionSummary
 } from "./types";
-import type { SseSubscriptionOptions } from "./sseClient";
 
 export interface DocumentMutationResult {
   document: ArchitectureDocument;
@@ -98,7 +97,7 @@ export interface DocumentApiPort {
   ): () => void;
 }
 
-export function createDocumentApi(transport: HttpTransport) {
+export function createDocumentApi(transport: TransportPort) {
   return {
     getHealth: () => transport.requestJson<HealthResponse>("/api/v1/health"),
 

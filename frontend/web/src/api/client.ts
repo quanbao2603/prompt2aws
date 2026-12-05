@@ -1,7 +1,7 @@
 /**
  * Thin facade composing all narrow domain API ports (`DocumentApiPort`, `CatalogApiPort`,
  * `AiApiPort`, `WorkbenchApiPort`, `GovernanceApiPort`, `IconLoaderPort`) over a shared
- * RAM-only `HttpTransport` and reconnecting SSE stream.
+ * `TransportPort` (`HttpTransport` on Web, lazy `TauriTransport` on Desktop).
  */
 
 import { createAiApi, type AiApiPort, type GenerateAiArchitectureOptions, type ProposeAiEditOptions } from "./aiApi";
@@ -11,6 +11,11 @@ import { createDocumentApi, type DocumentApiPort } from "./documentApi";
 import { createGovernanceApi, type GovernanceApiPort } from "./governanceApi";
 import { ApiClientError, HttpTransport } from "./httpTransport";
 import { subscribeSseEvents, type SseSubscriptionOptions } from "./sseClient";
+import {
+  isTauriRuntime,
+  type TransportPort,
+  type TransportRequestInit
+} from "./transport";
 import type {
   AddElementRequest,
   AiProposalDto,
@@ -29,15 +34,52 @@ import type {
 } from "./types";
 import { createWorkbenchApi, type WorkbenchApiPort } from "./workbenchApi";
 
-export { ApiClientError, downloadBlob, downloadTextFile, triggerArtifactDownload };
+export { ApiClientError, downloadBlob, downloadTextFile, isTauriRuntime, triggerArtifactDownload };
 export type {
   AiApiPort,
   CatalogApiPort,
   DocumentApiPort,
   GovernanceApiPort,
   IconLoaderPort,
+  TransportPort,
   WorkbenchApiPort
 };
+
+function createLazyTauriTransport(): TransportPort {
+  let pending: Promise<TransportPort> | null = null;
+  const load = (): Promise<TransportPort> => {
+    if (!pending) {
+      pending = import("./tauriTransport").then((m) => new m.TauriTransport());
+    }
+    return pending;
+  };
+  return {
+    requestJson<T>(path: string, init?: TransportRequestInit): Promise<T> {
+      return load().then((t) => t.requestJson<T>(path, init));
+    },
+    fetchIconDataUrl(assetPath: string): Promise<string | null> {
+      return load().then((t) => t.fetchIconDataUrl(assetPath));
+    },
+    invalidateIcons(): void {
+      if (pending) {
+        void pending.then((t) => t.invalidateIcons?.());
+      }
+    },
+    subscribeEvents(onEvent: (envelope: SseEnvelope) => void, options?: SseSubscriptionOptions) {
+      let unsub: (() => void) | undefined;
+      let cancelled = false;
+      void load().then((t) => {
+        if (!cancelled) {
+          unsub = t.subscribeEvents?.(onEvent, options);
+        }
+      });
+      return () => {
+        cancelled = true;
+        unsub?.();
+      };
+    }
+  };
+}
 
 export type LocalCanvasApiPort = DocumentApiPort &
   CatalogApiPort &
@@ -46,7 +88,7 @@ export type LocalCanvasApiPort = DocumentApiPort &
   GovernanceApiPort;
 
 export class LocalCanvasApiClient implements LocalCanvasApiPort {
-  private readonly transport: HttpTransport;
+  private readonly transport: TransportPort;
   private readonly docs: ReturnType<typeof createDocumentApi>;
   private readonly catalog: CatalogApiPort;
   private readonly ai: AiApiPort;
@@ -54,7 +96,10 @@ export class LocalCanvasApiClient implements LocalCanvasApiPort {
   private readonly governance: GovernanceApiPort;
 
   constructor(baseUrl = "", sessionToken?: string) {
-    this.transport = new HttpTransport(baseUrl, sessionToken);
+    this.transport =
+      !baseUrl && !sessionToken && isTauriRuntime()
+        ? createLazyTauriTransport()
+        : new HttpTransport(baseUrl, sessionToken);
     this.docs = createDocumentApi(this.transport);
     this.catalog = createCatalogApi(this.transport);
     this.ai = createAiApi(this.transport);
@@ -185,6 +230,14 @@ export class LocalCanvasApiClient implements LocalCanvasApiPort {
 
   testSessionModel(input: TestSessionModelInput) {
     return this.ai.testSessionModel(input);
+  }
+
+  listChatMessages(docId: string, limit?: number) {
+    return this.ai.listChatMessages(docId, limit);
+  }
+
+  clearChatMessages(docId: string) {
+    return this.ai.clearChatMessages(docId);
   }
 
   getTerraformBundle(docId: string) {

@@ -8,28 +8,19 @@
  * - Deduplicates concurrent icon fetches in-flight with a bounded RAM LRU cache.
  */
 
-export const CRUD_TIMEOUT_MS = 15_000;
-export const LONG_TIMEOUT_MS = 120_000;
+import {
+  ApiClientError,
+  CRUD_TIMEOUT_MS,
+  LONG_TIMEOUT_MS,
+  type TransportPort,
+  type TransportRequestInit
+} from "./transport";
+
+export { ApiClientError, CRUD_TIMEOUT_MS, LONG_TIMEOUT_MS, type TransportRequestInit };
+
 const MAX_ICON_CACHE_ENTRIES = 500;
 
-export class ApiClientError extends Error {
-  readonly status: number;
-  readonly code: string;
-
-  constructor(status: number, code: string, message: string) {
-    super(`${code}: ${message}`);
-    this.name = "ApiClientError";
-    this.status = status;
-    this.code = code;
-  }
-}
-
-export interface TransportRequestInit extends RequestInit {
-  timeoutMs?: number;
-  includeJsonContentType?: boolean;
-}
-
-export class HttpTransport {
+export class HttpTransport implements TransportPort {
   readonly baseUrl: string;
   private readonly sessionToken: string;
   private readonly iconCache = new Map<string, string>();

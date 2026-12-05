@@ -2,7 +2,7 @@
  * AWS Catalog search, authoritative metadata, official icon sync, and deduped icon loading port.
  */
 
-import { LONG_TIMEOUT_MS, type HttpTransport } from "./httpTransport";
+import { LONG_TIMEOUT_MS, type TransportPort } from "./transport";
 import type {
   CatalogMetadataResponse,
   CatalogSearchResponse,
@@ -19,7 +19,7 @@ export interface CatalogApiPort extends IconLoaderPort {
   syncCatalog(): Promise<CatalogSyncResponse>;
 }
 
-export function createCatalogApi(transport: HttpTransport): CatalogApiPort {
+export function createCatalogApi(transport: TransportPort): CatalogApiPort {
   return {
     searchCatalog(q: string, limit = 30) {
       const params = new URLSearchParams({ q, limit: String(limit) });
@@ -37,7 +37,7 @@ export function createCatalogApi(transport: HttpTransport): CatalogApiPort {
         method: "POST",
         timeoutMs: LONG_TIMEOUT_MS
       });
-      transport.invalidateIcons();
+      transport.invalidateIcons?.();
       return res;
     },
 

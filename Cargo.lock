@@ -1318,14 +1318,18 @@ dependencies = [
 name = "prompt2aws-desktop"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "getrandom 0.4.3",
  "hex",
+ "p2a-ai",
  "p2a-application",
  "p2a-infrastructure",
  "p2a-ports",
  "p2a-schema",
+ "p2a-security-core",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

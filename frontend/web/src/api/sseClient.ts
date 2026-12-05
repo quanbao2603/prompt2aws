@@ -3,14 +3,22 @@
  * and bounded exponential reconnect backoff with jitter.
  */
 
-import type { HttpTransport } from "./httpTransport";
+import type { SseSubscriptionOptions, TransportPort } from "./transport";
 import type { AiProgressEvent, SseEnvelope } from "./types";
+
+export type { SseSubscriptionOptions };
 
 const INITIAL_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
 
-export interface SseSubscriptionOptions {
-  onAiProgress?: (event: AiProgressEvent) => void;
+interface HttpHeaderCapableTransport extends TransportPort {
+  readonly baseUrl: string;
+  headers(includeJsonContentType?: boolean): Record<string, string>;
+}
+
+function isHttpCapable(transport: TransportPort): transport is HttpHeaderCapableTransport {
+  const candidate = transport as Partial<HttpHeaderCapableTransport>;
+  return typeof candidate.baseUrl === "string" && typeof candidate.headers === "function";
 }
 
 function parseSseFrames(
@@ -50,10 +58,17 @@ function parseSseFrames(
 }
 
 export function subscribeSseEvents(
-  transport: HttpTransport,
+  transport: TransportPort,
   onEvent: (envelope: SseEnvelope) => void,
   options?: SseSubscriptionOptions
 ): () => void {
+  if (transport.subscribeEvents) {
+    return transport.subscribeEvents(onEvent, options);
+  }
+  if (!isHttpCapable(transport)) {
+    return () => undefined;
+  }
+
   let active = true;
   let controller: AbortController | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;

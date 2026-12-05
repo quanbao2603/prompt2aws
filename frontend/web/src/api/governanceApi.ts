@@ -2,7 +2,7 @@
  * Governance domain API port: Well-Architected review, offline IaC validation, and Drift compare.
  */
 
-import type { HttpTransport } from "./httpTransport";
+import type { TransportPort } from "./transport";
 import type {
   AiProposalDto,
   ArchitectureReviewBundle,
@@ -36,7 +36,7 @@ export interface GovernanceApiPort {
   }>;
 }
 
-export function createGovernanceApi(transport: HttpTransport): GovernanceApiPort {
+export function createGovernanceApi(transport: TransportPort): GovernanceApiPort {
   return {
     getReview(docId, options) {
       const qs = new URLSearchParams();

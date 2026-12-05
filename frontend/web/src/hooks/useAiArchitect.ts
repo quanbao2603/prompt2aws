@@ -3,13 +3,15 @@
  * visual diff preview sets, approve/commit, and discard (`AGENTS.md` §7).
  */
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AiApiPort } from "../api/client";
 import type {
   AiImageAttachment,
   AiProgressEvent,
   AiProposalDto,
+  ChatEntry,
+  ChatMessageDto,
   SessionModelProfile,
   WorkbenchTab
 } from "../api/types";
@@ -62,7 +64,52 @@ export function useAiArchitect({
   const [proposal, setProposal] = useState<AiProposalDto | null>(null);
   const [visualPreviewActive, setVisualPreviewActive] = useState(false);
   const [aiProgressEvents, setAiProgressEvents] = useState<AiProgressEvent[]>([]);
+  const [chatHistory, setChatHistory] = useState<ChatEntry[]>([]);
   const aiRequestIdRef = useRef<string | null>(null);
+
+  const mapRowsToEntries = useCallback(
+    (rows: ChatMessageDto[]): ChatEntry[] =>
+      rows.map((m) => ({
+        id: m.message_id,
+        role: m.role === "assistant" ? "assistant" : "user",
+        provider: m.model_id ?? undefined,
+        text: m.content_redacted
+      })),
+    []
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeDocId || typeof api.listChatMessages !== "function") {
+      setChatHistory([]);
+      return;
+    }
+    api
+      .listChatMessages(activeDocId)
+      .then((rows) => {
+        if (!cancelled) setChatHistory(mapRowsToEntries(rows ?? []));
+      })
+      .catch(() => {
+        if (!cancelled) setChatHistory([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, activeDocId, mapRowsToEntries]);
+
+  const appendChatEntry = useCallback((entry: ChatEntry) => {
+    setChatHistory((prev) => (prev.some((c) => c.id === entry.id) ? prev : [...prev, entry]));
+  }, []);
+
+  const clearHistory = useCallback(async () => {
+    setChatHistory([]);
+    if (!activeDocId || typeof api.clearChatMessages !== "function") return;
+    try {
+      await api.clearChatMessages(activeDocId);
+    } catch (err) {
+      showError(err);
+    }
+  }, [api, activeDocId, showError]);
 
   const clearProposal = useCallback(() => {
     setProposal(null);
@@ -156,6 +203,10 @@ export function useAiArchitect({
       clearProposal();
       setRedoStack([]);
       await refreshAll(res.document.meta.id);
+      if (res.document.meta.id === activeDocId && typeof api.listChatMessages === "function") {
+        const rows = await api.listChatMessages(res.document.meta.id).catch(() => []);
+        if (rows.length > 0) setChatHistory(mapRowsToEntries(rows));
+      }
       setActiveTab("canvas");
       showInfo(
         `Approved & committed AI proposal to "${res.document.meta.title}" (rev ${res.document.document_revision}).`
@@ -172,6 +223,7 @@ export function useAiArchitect({
     clearProposal,
     setRedoStack,
     refreshAll,
+    mapRowsToEntries,
     setActiveTab,
     setBusy,
     showInfo,
@@ -209,6 +261,9 @@ export function useAiArchitect({
     visualPreviewActive,
     setVisualPreviewActive,
     aiProgressEvents,
+    chatHistory,
+    appendChatEntry,
+    clearHistory,
     handleSseAiProgress,
     clearProposal,
     handleRunAiProposal,

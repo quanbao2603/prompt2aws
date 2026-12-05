@@ -61,6 +61,7 @@ export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
           visualPreviewActive={ai.visualPreviewActive}
           selected={selected}
           progressEvents={ai.aiProgressEvents}
+          chatHistory={ai.chatHistory}
           busy={ws.busy}
           onModeChange={ai.setAiMode}
           onSelectModelKey={models.setSelectedModelKey}
@@ -70,6 +71,8 @@ export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
           onTestModel={models.handleTestSessionModel}
           onToggleVisualPreview={ai.setVisualPreviewActive}
           onRunProposal={(opts) => void ai.handleRunAiProposal(opts)}
+          onAppendChatEntry={ai.appendChatEntry}
+          onClearHistory={() => void ai.clearHistory()}
           onApproveCommit={() => void ai.handleApproveCommit()}
           onDiscardProposal={ai.clearProposal}
           onClose={onClose}

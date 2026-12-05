@@ -1,19 +1,31 @@
 //! Integration tests for `prompt2aws-desktop` in-process IPC bridge & workspace confinement.
 
-use p2a_application::ExportFormat;
+use p2a_application::{AddElementRequest, AddElementType, AutoLayoutRequest, ExportFormat};
 use p2a_infrastructure::AppContainer;
-use p2a_schema::parse_yaml;
-use prompt2aws_desktop::DesktopIpcBridge;
+use p2a_schema::patch::CURRENT_PATCH_VERSION;
+use p2a_schema::{
+    fingerprint_full, fingerprint_topology, parse_yaml, ArchitectureDocument, LayoutPatch,
+    PatchActor, PatchSource, TopologyOperation, TopologyPatch,
+};
+use prompt2aws_desktop::{
+    DesktopAiProposeRequest, DesktopIpcBridge, DesktopSaveSessionModelRequest,
+};
 
 const GOLDEN_AWS: &str = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
+const SAMPLE_DRAWIO: &str = r#"<mxfile host="app.diagrams.net"><diagram id="p1" name="Page-1"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="n1" value="API" style="rounded=1;" vertex="1" parent="1"><mxGeometry x="40" y="40" width="120" height="60" as="geometry"/></mxCell></root></mxGraphModel></diagram></mxfile>"#;
+
+fn temp_test_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("p2a_desktop_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
 
 #[test]
 fn desktop_ipc_runs_offline_in_process_and_blocks_path_traversal() {
     fn assert_tauri_state_compatible<T: Send + Sync + 'static>() {}
     assert_tauri_state_compatible::<DesktopIpcBridge>();
 
-    let dir = std::env::temp_dir().join("p2a_phase9_desktop_ipc_tests");
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = temp_test_dir("offline_base");
     let container = AppContainer::in_memory_with_workspace(&dir)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -22,6 +34,7 @@ fn desktop_ipc_runs_offline_in_process_and_blocks_path_traversal() {
         .ok()
         .unwrap_or_else(|| unreachable!());
 
+    assert!(bridge.cmd_health().ok);
     let saved = bridge.cmd_save_document(None, &doc, "Desktop open");
     assert!(saved.ok);
     let ver0_id = saved
@@ -32,17 +45,26 @@ fn desktop_ipc_runs_offline_in_process_and_blocks_path_traversal() {
         .to_string();
     assert!(!ver0_id.is_empty());
 
-    let listed = bridge.cmd_list_documents();
-    assert!(listed.ok);
+    assert!(bridge.cmd_list_documents().ok);
+    let fetched = bridge.cmd_get_document(&doc.meta.id);
+    assert!(fetched.ok);
+    assert_eq!(
+        fetched
+            .data
+            .as_ref()
+            .and_then(|d| d["document"]["meta"]["id"].as_str()),
+        Some(doc.meta.id.as_str())
+    );
 
-    // Save a second revision so we can verify signed restore_version & target_version_revision.
     let mut doc_v1 = doc.clone();
     doc_v1.document_revision = 1;
     doc_v1.meta.title = "Updated Desktop Title".to_string();
-    let saved_v1 = bridge.cmd_save_document(Some(0), &doc_v1, "Desktop rename");
-    assert!(saved_v1.ok);
+    assert!(
+        bridge
+            .cmd_save_document(Some(0), &doc_v1, "Desktop rename")
+            .ok
+    );
 
-    // Unapproved restore MUST be rejected!
     let unapproved_restore = bridge.cmd_restore_version(&doc.meta.id, &ver0_id, 1, false);
     assert!(!unapproved_restore.ok);
     assert_eq!(
@@ -50,7 +72,6 @@ fn desktop_ipc_runs_offline_in_process_and_blocks_path_traversal() {
         Some("APP_APPROVAL_REQUIRED")
     );
 
-    // Approved restore signs & verifies ApprovalToken via services.approval_verifier and returns target_version_revision=0.
     let ok_restore = bridge.cmd_restore_version(&doc.meta.id, &ver0_id, 1, true);
     assert!(ok_restore.ok);
     assert_eq!(
@@ -61,12 +82,16 @@ fn desktop_ipc_runs_offline_in_process_and_blocks_path_traversal() {
         Some(0)
     );
 
-    let laid_out = bridge.cmd_layout_document(&doc.meta.id);
-    assert!(laid_out.ok);
+    let versions = bridge.cmd_list_versions(&doc.meta.id);
+    assert!(versions.ok);
+    assert!(versions
+        .data
+        .as_ref()
+        .and_then(|d| d["versions"].as_array())
+        .is_some_and(|v| v.len() >= 3));
 
-    let tf = bridge.cmd_generate_terraform(&doc.meta.id);
-    assert!(tf.ok);
-
+    assert!(bridge.cmd_layout_document(&doc.meta.id).ok);
+    assert!(bridge.cmd_generate_terraform(&doc.meta.id).ok);
     let sim = bridge.cmd_simulate(&doc.meta.id, 42);
     assert!(sim.ok);
     assert!(sim
@@ -74,11 +99,8 @@ fn desktop_ipc_runs_offline_in_process_and_blocks_path_traversal() {
         .as_ref()
         .and_then(|d| d["provenance"]["catalog_content_hash"].as_str())
         .is_some());
+    assert!(bridge.cmd_workbench_snapshot(&doc.meta.id, 42).ok);
 
-    let workbench = bridge.cmd_workbench_snapshot(&doc.meta.id, 42);
-    assert!(workbench.ok);
-
-    // Path traversal outside workspace MUST be blocked.
     let bad_export = bridge.cmd_export_to_workspace(&doc.meta.id, ExportFormat::Svg, "../evil.svg");
     assert!(!bad_export.ok);
     assert_eq!(
@@ -89,6 +111,464 @@ fn desktop_ipc_runs_offline_in_process_and_blocks_path_traversal() {
     let ok_export =
         bridge.cmd_export_to_workspace(&doc.meta.id, ExportFormat::Svg, "out/desktop.svg");
     assert!(ok_export.ok);
+
+    let svg_art =
+        bridge.cmd_export_artifact(&doc.meta.id, ExportFormat::Svg, None, None, None, false);
+    assert!(svg_art.ok);
+    assert_eq!(
+        svg_art
+            .data
+            .as_ref()
+            .and_then(|d| d["content"]["encoding"].as_str()),
+        Some("utf-8")
+    );
+    let png_art = bridge.cmd_export_artifact(
+        &doc.meta.id,
+        ExportFormat::Png,
+        None,
+        None,
+        Some(1.0),
+        false,
+    );
+    assert!(png_art.ok);
+    assert_eq!(
+        png_art
+            .data
+            .as_ref()
+            .and_then(|d| d["content"]["encoding"].as_str()),
+        Some("base64")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn desktop_ipc_samples_import_canvas_and_catalog_roundtrips() {
+    let dir = temp_test_dir("samples_catalog");
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let bridge = DesktopIpcBridge::from_container(&container);
+
+    let sample = bridge.cmd_create_from_sample("ha_three_tier", None, None);
+    assert!(sample.ok, "sample failed: {:?}", sample.error_message);
+    let doc_id = sample
+        .data
+        .as_ref()
+        .and_then(|d| d["summary"]["id"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    assert!(!doc_id.is_empty());
+
+    let copy = bridge.cmd_save_copy(&doc_id);
+    assert!(copy.ok);
+    assert!(bridge.cmd_reset_sample(&doc_id).ok);
+
+    let fetched = bridge.cmd_get_document(&doc_id);
+    assert!(fetched.ok);
+    let rev = fetched
+        .data
+        .as_ref()
+        .and_then(|d| d["document"]["document_revision"].as_u64())
+        .unwrap_or(0);
+    let page_id = fetched
+        .data
+        .as_ref()
+        .and_then(|d| d["document"]["pages"][0]["id"].as_str())
+        .unwrap_or("page_main")
+        .to_string();
+
+    let added = bridge.cmd_add_element_atomic(
+        &doc_id,
+        &AddElementRequest {
+            expected_document_revision: rev,
+            page_id: Some(page_id.clone()),
+            element_type: AddElementType::Node,
+            catalog_entry_id: Some("service:storage:amazon-simple-storage-service".to_string()),
+            slug: Some("amazon-simple-storage-service".to_string()),
+            container_kind: None,
+            label: Some("Orders Bucket".to_string()),
+            subtitle: None,
+            preferred_parent_id: None,
+            quick_connect_from: None,
+            pin_position: None,
+            request_id: Some("req_add_sqs".to_string()),
+        },
+    );
+    assert!(added.ok, "add_element failed: {:?}", added.error_message);
+    let added_rev = added
+        .data
+        .as_ref()
+        .and_then(|d| d["summary"]["document_revision"].as_u64())
+        .unwrap_or(0);
+    let added_id = added
+        .data
+        .as_ref()
+        .and_then(|d| d["added_id"].as_str())
+        .unwrap_or_default()
+        .to_string();
+
+    let auto = bridge.cmd_auto_layout_atomic(
+        &doc_id,
+        &AutoLayoutRequest {
+            expected_document_revision: added_rev,
+            page_id: Some(page_id.clone()),
+            adopt_visual_containment: true,
+            request_id: Some("req_auto".to_string()),
+        },
+    );
+    assert!(auto.ok, "auto_layout failed: {:?}", auto.error_message);
+
+    let after_auto_doc = bridge.cmd_get_document(&doc_id);
+    let parsed_doc: ArchitectureDocument = serde_json::from_value(
+        after_auto_doc
+            .data
+            .as_ref()
+            .map(|d| d["document"].clone())
+            .unwrap_or_default(),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let topo_fp = fingerprint_topology(&parsed_doc).unwrap_or_default();
+
+    let patch = TopologyPatch {
+        patch_kind: "topology".to_string(),
+        patch_version: CURRENT_PATCH_VERSION,
+        document_revision: Some(parsed_doc.document_revision),
+        target_page_id: page_id,
+        base_topology_fingerprint: topo_fp,
+        base_full_fingerprint: None,
+        summary: "Remove added SQS node".to_string(),
+        source: PatchSource {
+            actor: PatchActor::Canvas,
+            provider: None,
+            request_id: "req_del_node".to_string(),
+        },
+        operations: vec![TopologyOperation::DeleteNode {
+            id: added_id,
+            cascade: false,
+        }],
+    };
+    let patched =
+        bridge.cmd_apply_topology_patch(&doc_id, parsed_doc.document_revision, &patch, false);
+    assert!(
+        patched.ok,
+        "topology patch failed: {:?}",
+        patched.error_message
+    );
+
+    // Layout patch keeps topology_fingerprint invariant.
+    let after_patch_doc = bridge.cmd_get_document(&doc_id);
+    let p_doc: ArchitectureDocument = serde_json::from_value(
+        after_patch_doc
+            .data
+            .as_ref()
+            .map(|d| d["document"].clone())
+            .unwrap_or_default(),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let lp = LayoutPatch {
+        patch_kind: "layout".to_string(),
+        patch_version: CURRENT_PATCH_VERSION,
+        document_revision: Some(p_doc.document_revision),
+        target_page_id: p_doc.pages[0].id.clone(),
+        base_full_fingerprint: fingerprint_full(&p_doc).unwrap_or_default(),
+        source: PatchSource {
+            actor: PatchActor::Canvas,
+            provider: None,
+            request_id: "req_lp".to_string(),
+        },
+        operations: vec![],
+    };
+    assert!(
+        bridge
+            .cmd_apply_layout_patch(&doc_id, p_doc.document_revision, &lp)
+            .ok
+    );
+
+    // YAML & Draw.io import
+    let yaml_imp = bridge.cmd_import_yaml(
+        GOLDEN_AWS,
+        Some("yaml".to_string()),
+        Some("imported_yaml_doc".to_string()),
+        true,
+    );
+    assert!(
+        yaml_imp.ok,
+        "import_yaml failed: {:?}",
+        yaml_imp.error_message
+    );
+    assert!(
+        bridge
+            .cmd_import_drawio(SAMPLE_DRAWIO, Some("drawio_preview".to_string()), None)
+            .ok
+    );
+
+    // Catalog search, metadata, icon lookup & traversal protection
+    let cat_search = bridge.cmd_search_catalog("lambda", Some(5));
+    assert!(cat_search.ok);
+    assert!(cat_search
+        .data
+        .as_ref()
+        .and_then(|d| d["results"].as_array())
+        .is_some_and(|r| !r.is_empty()));
+    assert!(bridge.cmd_get_catalog_metadata().ok);
+
+    let bad_icon = bridge.cmd_get_catalog_icon("../escape.svg");
+    assert!(!bad_icon.ok);
+    assert_eq!(
+        bad_icon.error_code.as_deref(),
+        Some("SECURITY_PATH_TRAVERSAL")
+    );
+    let missing_icon = bridge.cmd_get_catalog_icon("compute/nonexistent.svg");
+    assert!(!missing_icon.ok);
+    assert_eq!(missing_icon.error_code.as_deref(), Some("ICON_NOT_FOUND"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn desktop_ipc_governance_autofix_iac_drift_pricing_and_models() {
+    let dir = temp_test_dir("gov_iac");
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let bridge = DesktopIpcBridge::from_container(&container);
+
+    let sample = bridge.cmd_create_from_sample("aws_workload_discovery", None, None);
+    assert!(sample.ok);
+    let doc_id = sample
+        .data
+        .as_ref()
+        .and_then(|d| d["summary"]["id"].as_str())
+        .unwrap_or_default()
+        .to_string();
+
+    // Pricing & multi-format IaC starter
+    let pricing = bridge.cmd_estimate_pricing(&doc_id);
+    assert!(pricing.ok);
+    assert!(pricing
+        .data
+        .as_ref()
+        .and_then(|d| d["pricing"]["total_monthly_usd_est"].as_f64())
+        .is_some());
+    assert!(
+        bridge
+            .cmd_generate_iac(&doc_id, Some("cloudformation"), None)
+            .ok
+    );
+    assert!(bridge.cmd_generate_iac(&doc_id, Some("cdk"), None).ok);
+
+    // IaC static validation (default + invalid HCL)
+    let iac_ok = bridge.cmd_validate_iac(&doc_id, None, None);
+    assert!(iac_ok.ok);
+    let mut bad_files = std::collections::BTreeMap::new();
+    bad_files.insert(
+        "main.tf".to_string(),
+        "resource \"aws_s3_bucket\" \"b\" { acl = \"public-read\" }".to_string(),
+    );
+    let iac_bad = bridge.cmd_validate_iac(&doc_id, Some(bad_files), None);
+    assert!(iac_bad.ok);
+
+    // Drift compare
+    let tf_hcl = "resource \"aws_s3_bucket\" \"uploads\" { bucket = \"my-uploads\" }\n";
+    let drift = bridge.cmd_compare_drift(&doc_id, "terraform", Some("main.tf"), tf_hcl, None);
+    assert!(drift.ok, "drift failed: {:?}", drift.error_message);
+    assert_eq!(
+        drift
+            .data
+            .as_ref()
+            .and_then(|d| d["requires_approval"].as_bool()),
+        Some(true)
+    );
+
+    // Well-Architected Review -> AutoFix Preview -> Commit (with replay rejection)
+    let review = bridge.cmd_review_document(&doc_id, Some(500.0), false, false);
+    assert!(review.ok);
+    let findings = review
+        .data
+        .as_ref()
+        .and_then(|d| d["bundle"]["review"]["findings"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let fixable_id = findings
+        .iter()
+        .find(|f| f["autofix_available"].as_bool() == Some(true))
+        .and_then(|f| f["finding_id"].as_str())
+        .map(str::to_string)
+        .unwrap_or_default();
+    assert!(
+        !fixable_id.is_empty(),
+        "expected at least one autofixable finding"
+    );
+
+    let af = bridge.cmd_preview_autofix(&doc_id, &fixable_id, Some(500.0), None);
+    assert!(af.ok, "autofix preview failed: {:?}", af.error_message);
+    let af_json = af.data.as_ref().unwrap_or(&serde_json::Value::Null);
+    assert_eq!(af_json["requires_approval"].as_bool(), Some(true));
+    assert_eq!(af_json["committed"].as_bool(), Some(false));
+    // Raw HMAC token signature must NEVER leak to WebView.
+    assert!(af_json.get("approval_token").is_none());
+
+    let pid = af_json["proposal_id"].as_str().unwrap_or_default();
+    let rev = af_json["provenance"]["base_document_revision"]
+        .as_u64()
+        .unwrap_or(0);
+    let fp = af_json["provenance"]["base_topology_fingerprint"]
+        .as_str()
+        .unwrap_or_default();
+
+    let unapproved = bridge.cmd_ai_commit(&doc_id, pid, rev, fp, false);
+    assert!(!unapproved.ok);
+    assert_eq!(
+        unapproved.error_code.as_deref(),
+        Some("APP_APPROVAL_REQUIRED")
+    );
+
+    let committed = bridge.cmd_ai_commit(&doc_id, pid, rev, fp, true);
+    assert!(
+        committed.ok,
+        "autofix commit failed: {:?}",
+        committed.error_message
+    );
+
+    let replay = bridge.cmd_ai_commit(&doc_id, pid, rev, fp, true);
+    assert!(!replay.ok);
+    assert_eq!(
+        replay.error_code.as_deref(),
+        Some("PROPOSAL_ALREADY_COMMITTED")
+    );
+
+    // Session models (API key never serialized)
+    let saved_model = bridge.cmd_save_session_model(DesktopSaveSessionModelRequest {
+        id: Some("custom_openai".to_string()),
+        provider_preset: "openai".to_string(),
+        protocol: "openai".to_string(),
+        model_id: "gpt-4o-mini".to_string(),
+        api_key: Some("sk-proj-testsecret1234567890".to_string()),
+        base_url: None,
+    });
+    assert!(saved_model.ok);
+    let dumped = serde_json::to_string(&saved_model).unwrap_or_default();
+    assert!(!dumped.contains("sk-proj-testsecret1234567890"));
+    assert_eq!(
+        saved_model
+            .data
+            .as_ref()
+            .and_then(|d| d["model"]["has_api_key"].as_bool()),
+        Some(true)
+    );
+    assert!(bridge.cmd_list_session_models().ok);
+    assert!(bridge.cmd_delete_session_model("custom_openai").ok);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn desktop_ipc_ai_propose_commit_and_redacted_chat_history() {
+    let dir = temp_test_dir("ai_chat");
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let bridge = DesktopIpcBridge::from_container(&container);
+
+    // 1. Generate new document preview (defers chat until commit).
+    let gen_resp = bridge
+        .cmd_ai_propose(DesktopAiProposeRequest {
+            document_id: Some("desktop_gen_doc".to_string()),
+            document_title: Some("Desktop AI Gen".to_string()),
+            is_generate: Some(true),
+            prompt: "Create serverless API with sk-proj-secretkeyvalue123456789012".to_string(),
+            provider: Some("mock".to_string()),
+            ..Default::default()
+        })
+        .await;
+    assert!(
+        gen_resp.ok,
+        "ai_propose generate failed: {:?}",
+        gen_resp.error_message
+    );
+    let gen_data = gen_resp.data.as_ref().unwrap_or(&serde_json::Value::Null);
+    let gen_pid = gen_data["proposal_id"].as_str().unwrap_or_default();
+    let gen_rev = gen_data["provenance"]["base_document_revision"]
+        .as_u64()
+        .unwrap_or(0);
+    let gen_fp = gen_data["provenance"]["base_topology_fingerprint"]
+        .as_str()
+        .unwrap_or_default();
+
+    let gen_commit = bridge.cmd_ai_commit("desktop_gen_doc", gen_pid, gen_rev, gen_fp, true);
+    assert!(
+        gen_commit.ok,
+        "ai_commit generate failed: {:?}",
+        gen_commit.error_message
+    );
+
+    // Chat history should exist and have secret redacted.
+    let chat1 = bridge.cmd_list_chat_messages("desktop_gen_doc", None);
+    assert!(chat1.ok);
+    let chat1_json = serde_json::to_string(&chat1).unwrap_or_default();
+    assert!(!chat1_json.contains("sk-proj-secretkeyvalue123456789012"));
+    assert!(chat1
+        .data
+        .as_ref()
+        .and_then(|d| d["messages"].as_array())
+        .is_some_and(|m| m.len() == 2));
+
+    // 2. Patch existing document via cmd_ai_propose -> cmd_ai_commit.
+    let patch_resp = bridge
+        .cmd_ai_propose(DesktopAiProposeRequest {
+            document_id: Some("desktop_gen_doc".to_string()),
+            is_generate: Some(false),
+            prompt: "Add SQS queue".to_string(),
+            provider: Some("mock".to_string()),
+            ..Default::default()
+        })
+        .await;
+    assert!(
+        patch_resp.ok,
+        "ai_propose patch failed: {:?}",
+        patch_resp.error_message
+    );
+    let p_data = patch_resp.data.as_ref().unwrap_or(&serde_json::Value::Null);
+    let p_pid = p_data["proposal_id"].as_str().unwrap_or_default();
+    let p_rev = p_data["provenance"]["base_document_revision"]
+        .as_u64()
+        .unwrap_or(0);
+    let p_fp = p_data["provenance"]["base_topology_fingerprint"]
+        .as_str()
+        .unwrap_or_default();
+
+    // Wrong revision triggers EditGateConflict without burning proposal.
+    let stale = bridge.cmd_ai_commit("desktop_gen_doc", p_pid, p_rev + 99, p_fp, true);
+    assert!(!stale.ok);
+    assert_eq!(stale.error_code.as_deref(), Some("APP_EDIT_GATE_CONFLICT"));
+
+    let p_commit = bridge.cmd_ai_commit("desktop_gen_doc", p_pid, p_rev, p_fp, true);
+    assert!(
+        p_commit.ok,
+        "ai_commit patch failed: {:?}",
+        p_commit.error_message
+    );
+
+    let cleared = bridge.cmd_clear_chat_messages("desktop_gen_doc");
+    assert!(cleared.ok);
+    assert!(
+        cleared
+            .data
+            .as_ref()
+            .and_then(|d| d["cleared"].as_u64())
+            .unwrap_or(0)
+            >= 4
+    );
+
+    let after_clear = bridge.cmd_list_chat_messages("desktop_gen_doc", None);
+    assert!(after_clear
+        .data
+        .as_ref()
+        .and_then(|d| d["messages"].as_array())
+        .is_some_and(|m| m.is_empty()));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

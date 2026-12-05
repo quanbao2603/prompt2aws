@@ -1,19 +1,11 @@
 import React from "react";
 import { ArrowUpRight, CheckCircle2, Loader2, Sparkles, XCircle } from "lucide-react";
 
-import type { AiProgressEvent } from "../../api/types";
+import type { AiProgressEvent, ChatEntry } from "../../api/types";
 import type { AiMode } from "../../hooks/useAiArchitect";
 import { formatProgressText, GENERATE_TEMPLATES, PATCH_TEMPLATES } from "./providerPresets";
 
-export interface ChatEntry {
-  id: string;
-  role: "user" | "assistant";
-  mode?: AiMode;
-  provider?: string;
-  text: string;
-  imageName?: string;
-  ok?: boolean;
-}
+export type { ChatEntry };
 
 interface ChatHistoryProps {
   mode: AiMode;
@@ -109,8 +101,11 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
             </span>
             <button
               type="button"
+              data-testid="ai-clear-history-btn"
+              aria-label="Clear chat history"
+              disabled={busy}
               onClick={onClearHistory}
-              className="rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--p2a-text-muted)] transition hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)]"
+              className="rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--p2a-text-muted)] transition hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)] disabled:opacity-40"
             >
               Clear
             </button>

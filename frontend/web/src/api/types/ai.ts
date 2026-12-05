@@ -125,3 +125,23 @@ export interface AiProposalDto {
   };
   diff?: AiProposalDiff | null;
 }
+
+export interface ChatMessageDto {
+  message_id: string;
+  document_id: string;
+  role: "user" | "assistant" | string;
+  content_redacted: string;
+  proposal_id?: string | null;
+  model_id?: string | null;
+  created_at: number;
+}
+
+export interface ChatEntry {
+  id: string;
+  role: "user" | "assistant";
+  mode?: "patch" | "generate";
+  provider?: string;
+  text: string;
+  imageName?: string;
+  ok?: boolean;
+}

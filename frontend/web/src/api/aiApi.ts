@@ -2,13 +2,14 @@
  * AI Architect proposal/generate/commit and RAM-only session model profile API port.
  */
 
-import { LONG_TIMEOUT_MS, type HttpTransport } from "./httpTransport";
+import { LONG_TIMEOUT_MS, type TransportPort } from "./transport";
 import type {
   AiImageAttachment,
   AiProposalDto,
   AiSelectionPayload,
   ArchitectureDocument,
   ByokTestResult,
+  ChatMessageDto,
   ModelProtocol,
   SaveSessionModelInput,
   SessionModelProfile,
@@ -57,6 +58,8 @@ export interface AiApiPort {
     id: string
   ): Promise<{ deleted_id: string; models: SessionModelProfile[] }>;
   testSessionModel(input: TestSessionModelInput): Promise<ByokTestResult>;
+  listChatMessages(docId: string, limit?: number): Promise<ChatMessageDto[]>;
+  clearChatMessages(docId: string): Promise<{ document_id: string; cleared: number }>;
 }
 
 function normalizeProposal(raw: AiProposalDto): AiProposalDto {
@@ -71,7 +74,7 @@ function normalizeProposal(raw: AiProposalDto): AiProposalDto {
   };
 }
 
-export function createAiApi(transport: HttpTransport): AiApiPort {
+export function createAiApi(transport: TransportPort): AiApiPort {
   return {
     async proposeAiEdit(docId, prompt, provider = "mock", model, opts) {
       const raw = await transport.requestJson<AiProposalDto>(
@@ -185,6 +188,25 @@ export function createAiApi(transport: HttpTransport): AiApiPort {
           ...(input.base_url !== undefined ? { base_url: input.base_url } : {})
         })
       });
+    },
+
+    async listChatMessages(docId, limit) {
+      const qs = limit !== undefined && Number.isFinite(limit) ? `?limit=${limit}` : "";
+      const body = await transport.requestJson<{ messages?: ChatMessageDto[] }>(
+        `/api/v1/documents/${encodeURIComponent(docId)}/ai/messages${qs}`
+      );
+      return body.messages ?? [];
+    },
+
+    async clearChatMessages(docId) {
+      const body = await transport.requestJson<{ document_id?: string; cleared?: number }>(
+        `/api/v1/documents/${encodeURIComponent(docId)}/ai/messages`,
+        { method: "DELETE" }
+      );
+      return {
+        document_id: body.document_id ?? docId,
+        cleared: body.cleared ?? 0
+      };
     }
   };
 }
