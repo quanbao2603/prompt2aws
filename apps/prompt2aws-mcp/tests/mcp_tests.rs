@@ -83,7 +83,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
     );
     assert_eq!(unknown["error"]["code"], -32601);
 
-    // 3. tools/list returns all 24 versioned tools with valid JSON schemas.
+    // 3. tools/list returns all 25 versioned tools with valid JSON schemas.
     let tools = call(
         &mut session,
         json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
@@ -92,7 +92,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
         tools["result"]["x-p2a-schema-version"],
         MCP_TOOL_SCHEMA_VERSION
     );
-    assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(24));
+    assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(25));
 
     // 4. p2a_get_topology strictly omits layout_overrides & raw XML.
     let topo = call(
@@ -633,4 +633,83 @@ fn mcp_cancelled_request_id_propagates_to_tool_dispatch() {
         .contains("cancel"));
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn mcp_preview_finding_autofix_never_commits_or_leaks_secrets() {
+    let (mut session, services, _topo_fp, _ver0_id) = setup_session();
+    let _ = call(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "clientInfo": { "name": "autofix-test", "version": "1.0" } }
+        }),
+    );
+
+    let review = call(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_review_architecture",
+                "arguments": { "document_id": "golden_aws_workload_discovery" }
+            }
+        }),
+    );
+    let findings = review["result"]["structuredContent"]["bundle"]["review"]["findings"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let autofix_finding_id = findings
+        .iter()
+        .find(|f| f["autofix_available"] == true)
+        .and_then(|f| f["finding_id"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        !autofix_finding_id.is_empty(),
+        "expected at least one autofix-eligible finding in golden fixture"
+    );
+
+    let preview = call(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_preview_finding_autofix",
+                "arguments": {
+                    "document_id": "golden_aws_workload_discovery",
+                    "finding_id": autofix_finding_id
+                }
+            }
+        }),
+    );
+    let sc = &preview["result"]["structuredContent"];
+    assert_eq!(sc["requires_approval"], true);
+    assert_eq!(sc["committed"], false);
+    assert!(sc.get("approval_token").is_none());
+    assert!(sc.get("token_id").is_none());
+    assert!(!preview.to_string().contains("\"signature\""));
+    assert!(sc["auto_fix"]["patch"]["operations"]
+        .as_array()
+        .is_some_and(|ops| !ops.is_empty()));
+    assert!(sc["guardrail_preview"]["cost_delta"].is_object());
+    assert!(!sc["edit_gate_fingerprint"]
+        .as_str()
+        .unwrap_or_default()
+        .is_empty());
+
+    let stored = services
+        .workspace()
+        .open_document("golden_aws_workload_discovery")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(stored.document_revision, 0);
 }

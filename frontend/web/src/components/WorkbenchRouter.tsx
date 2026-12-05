@@ -1,7 +1,7 @@
 import React, { Suspense, lazy } from "react";
 
 import type { GovernanceApiPort, WorkbenchApiPort } from "../api/client";
-import type { ArchitectureDocument, WorkbenchTab } from "../api/types";
+import type { ArchitectureDocument, FindingAutoFixPreview, WorkbenchTab } from "../api/types";
 
 const TerraformView = lazy(() => import("./workbench/TerraformView"));
 const PricingView = lazy(() => import("./workbench/PricingView"));
@@ -18,6 +18,7 @@ interface WorkbenchRouterProps {
   onHighlightNodes: (ids: string[]) => void;
   onJumpToCanvas: () => void;
   onApproveDiscoveredDoc: (doc: ArchitectureDocument) => Promise<void>;
+  onPreviewAutofix?: (preview: FindingAutoFixPreview) => void;
 }
 
 export const WorkbenchRouter: React.FC<WorkbenchRouterProps> = ({
@@ -27,7 +28,8 @@ export const WorkbenchRouter: React.FC<WorkbenchRouterProps> = ({
   bottleneckNodeIds,
   onHighlightNodes,
   onJumpToCanvas,
-  onApproveDiscoveredDoc
+  onApproveDiscoveredDoc,
+  onPreviewAutofix
 }) => (
   <Suspense
     fallback={
@@ -42,6 +44,7 @@ export const WorkbenchRouter: React.FC<WorkbenchRouterProps> = ({
         docId={activeDocId}
         onHighlightAffected={onHighlightNodes}
         onJumpToCanvas={onJumpToCanvas}
+        onPreviewAutofix={onPreviewAutofix}
       />
     ) : activeTab === "drift" ? (
       <DriftView api={api} docId={activeDocId} />

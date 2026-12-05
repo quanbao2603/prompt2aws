@@ -5,11 +5,11 @@
 use std::collections::BTreeMap;
 
 use p2a_application::{
-    ExportArchitectureRequest, ExportFormat, PureAppServices, RenderArchitectureRequest,
-    SampleDocumentService,
+    ExportArchitectureRequest, ExportFormat, IacTargetFormat, PureAppServices,
+    RenderArchitectureRequest, SampleDocumentService,
 };
 use p2a_ports::NeverCancelled;
-use p2a_schema::parse_yaml;
+use p2a_schema::{parse_yaml, ArchitectureDocument};
 use serde_json::{json, Value};
 
 /// Strict browser input size ceiling (`1 MiB`) preventing DoS in client-side WASM.
@@ -47,18 +47,20 @@ fn pure_services() -> Result<PureAppServices, String> {
     PureAppServices::from_embedded().map_err(|err| err.to_string())
 }
 
+fn parse_doc_and_services(yaml: &str) -> Result<(ArchitectureDocument, PureAppServices), String> {
+    if let Err(msg) = check_budget(yaml) {
+        return Err(err_envelope("WASM_INPUT_LIMIT", &msg));
+    }
+    let doc = parse_yaml(yaml).map_err(|err| err_envelope("WASM_PARSE_ERROR", &err.to_string()))?;
+    let services = pure_services().map_err(|msg| err_envelope("WASM_CATALOG_ERROR", &msg))?;
+    Ok((doc, services))
+}
+
 /// Validates a `.p2a.yaml` document and returns a canonical JSON validation envelope.
 pub fn validate_yaml_json(yaml: &str, strict_aws: bool) -> String {
-    if let Err(msg) = check_budget(yaml) {
-        return err_envelope("WASM_INPUT_LIMIT", &msg);
-    }
-    let doc = match parse_yaml(yaml) {
-        Ok(d) => d,
-        Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
-    };
-    let services = match pure_services() {
-        Ok(s) => s,
-        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
+    let (doc, services) = match parse_doc_and_services(yaml) {
+        Ok(pair) => pair,
+        Err(env) => return env,
     };
     let mut render_req = RenderArchitectureRequest::default();
     render_req.validator_options.strict_aws = strict_aws;
@@ -76,16 +78,9 @@ pub fn validate_yaml_json(yaml: &str, strict_aws: bool) -> String {
 
 /// Validates and lays out a `.p2a.yaml` document, returning canonical `LayoutResult` JSON.
 pub fn layout_yaml_json(yaml: &str, page_id: Option<&str>) -> String {
-    if let Err(msg) = check_budget(yaml) {
-        return err_envelope("WASM_INPUT_LIMIT", &msg);
-    }
-    let doc = match parse_yaml(yaml) {
-        Ok(d) => d,
-        Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
-    };
-    let services = match pure_services() {
-        Ok(s) => s,
-        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
+    let (doc, services) = match parse_doc_and_services(yaml) {
+        Ok(pair) => pair,
+        Err(env) => return env,
     };
     let res = match services.render_architecture(
         &doc,
@@ -109,9 +104,6 @@ pub fn layout_yaml_json(yaml: &str, page_id: Option<&str>) -> String {
 
 /// Exports pure SVG (zero `<foreignObject>`), Draw.io XML, or Mermaid directly in browser WASM.
 pub fn export_yaml_json(yaml: &str, format: &str, page_id: Option<&str>) -> String {
-    if let Err(msg) = check_budget(yaml) {
-        return err_envelope("WASM_INPUT_LIMIT", &msg);
-    }
     let fmt = match format.trim().to_ascii_lowercase().as_str() {
         "svg" => ExportFormat::Svg,
         "drawio" => ExportFormat::Drawio,
@@ -123,13 +115,9 @@ pub fn export_yaml_json(yaml: &str, format: &str, page_id: Option<&str>) -> Stri
             );
         }
     };
-    let doc = match parse_yaml(yaml) {
-        Ok(d) => d,
-        Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
-    };
-    let services = match pure_services() {
-        Ok(s) => s,
-        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
+    let (doc, services) = match parse_doc_and_services(yaml) {
+        Ok(pair) => pair,
+        Err(env) => return env,
     };
     let res = match services.export_architecture(
         &doc,
@@ -157,24 +145,34 @@ pub fn export_yaml_json(yaml: &str, format: &str, page_id: Option<&str>) -> Stri
 
 /// Generates offline deterministic Terraform HCL preview JSON directly in WASM.
 pub fn generate_terraform_yaml_json(yaml: &str) -> String {
-    if let Err(msg) = check_budget(yaml) {
-        return err_envelope("WASM_INPUT_LIMIT", &msg);
-    }
-    let doc = match parse_yaml(yaml) {
-        Ok(d) => d,
-        Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
+    generate_iac_yaml_json(yaml, "terraform")
+}
+
+/// Generates offline deterministic IaC (`terraform` | `cloudformation` | `cdk`) bundle JSON in WASM.
+pub fn generate_iac_yaml_json(yaml: &str, format: &str) -> String {
+    let target = match format.trim().to_ascii_lowercase().as_str() {
+        "" | "terraform" | "tf" => IacTargetFormat::Terraform,
+        "cloudformation" | "cfn" | "cfn_yaml" => IacTargetFormat::CloudFormation,
+        "cdk" | "cdk_typescript" | "cdk_ts" => IacTargetFormat::CdkTypeScript,
+        other => {
+            return err_envelope(
+                "WASM_UNSUPPORTED_FORMAT",
+                &format!("WASM IaC generator supports terraform|cloudformation|cdk, got '{other}'"),
+            );
+        }
     };
-    let services = match pure_services() {
-        Ok(s) => s,
-        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
+    let (doc, services) = match parse_doc_and_services(yaml) {
+        Ok(pair) => pair,
+        Err(env) => return env,
     };
     match services
         .iac
-        .generate_terraform_bundle(&doc, None, Default::default())
+        .generate_iac_bundle(&doc, None, target, Default::default())
     {
         Ok(bundle) => json!({
             "ok": true,
             "contract_version": WASM_CONTRACT_VERSION,
+            "format": target,
             "bundle": bundle
         })
         .to_string(),
@@ -184,16 +182,9 @@ pub fn generate_terraform_yaml_json(yaml: &str) -> String {
 
 /// Runs deterministic offline cost estimation in WASM.
 pub fn estimate_cost_yaml_json(yaml: &str, region: Option<&str>) -> String {
-    if let Err(msg) = check_budget(yaml) {
-        return err_envelope("WASM_INPUT_LIMIT", &msg);
-    }
-    let doc = match parse_yaml(yaml) {
-        Ok(d) => d,
-        Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
-    };
-    let services = match pure_services() {
-        Ok(s) => s,
-        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
+    let (doc, services) = match parse_doc_and_services(yaml) {
+        Ok(pair) => pair,
+        Err(env) => return env,
     };
     match services.pricing.estimate_offline(&doc, region) {
         Ok(report) => json!({
@@ -208,16 +199,9 @@ pub fn estimate_cost_yaml_json(yaml: &str, region: Option<&str>) -> String {
 
 /// Runs bounded, seeded pure discrete-event simulation in WASM.
 pub fn simulate_yaml_json(yaml: &str, seed: u64, max_events: u64) -> String {
-    if let Err(msg) = check_budget(yaml) {
-        return err_envelope("WASM_INPUT_LIMIT", &msg);
-    }
-    let doc = match parse_yaml(yaml) {
-        Ok(d) => d,
-        Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
-    };
-    let services = match pure_services() {
-        Ok(s) => s,
-        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
+    let (doc, services) = match parse_doc_and_services(yaml) {
+        Ok(pair) => pair,
+        Err(env) => return env,
     };
     let sim_config = match serde_json::from_value(json!({
         "page_id": Value::Null,
@@ -252,16 +236,9 @@ pub fn review_yaml_json(
     monthly_budget_usd: Option<f64>,
     strict_guardrails: bool,
 ) -> String {
-    if let Err(msg) = check_budget(yaml) {
-        return err_envelope("WASM_INPUT_LIMIT", &msg);
-    }
-    let doc = match parse_yaml(yaml) {
-        Ok(d) => d,
-        Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
-    };
-    let services = match pure_services() {
-        Ok(s) => s,
-        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
+    let (doc, services) = match parse_doc_and_services(yaml) {
+        Ok(pair) => pair,
+        Err(env) => return env,
     };
     match services.governance.review_document(
         &doc,
@@ -281,18 +258,38 @@ pub fn review_yaml_json(
     }
 }
 
+/// Generates a deterministic 1-click Well-Architected Auto-Fix preview JSON in WASM (never mutates input).
+pub fn preview_finding_autofix_yaml_json(yaml: &str, finding_id: &str, strict: bool) -> String {
+    let _ = strict;
+    let (doc, services) = match parse_doc_and_services(yaml) {
+        Ok(pair) => pair,
+        Err(env) => return env,
+    };
+    let snap = services.catalog.snapshot();
+    match services.governance.preview_finding_autofix(
+        &doc,
+        &snap,
+        finding_id,
+        None,
+        0,
+        &NeverCancelled,
+    ) {
+        Ok(preview) => json!({
+            "ok": true,
+            "contract_version": WASM_CONTRACT_VERSION,
+            "requires_approval": true,
+            "preview": preview
+        })
+        .to_string(),
+        Err(err) => err_envelope(err.error_code(), &err.to_string()),
+    }
+}
+
 /// Generates Terraform from `.p2a.yaml` and validates it offline with pure static HCL security checks.
 pub fn validate_iac_yaml_json(yaml: &str) -> String {
-    if let Err(msg) = check_budget(yaml) {
-        return err_envelope("WASM_INPUT_LIMIT", &msg);
-    }
-    let doc = match parse_yaml(yaml) {
-        Ok(d) => d,
-        Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
-    };
-    let services = match pure_services() {
-        Ok(s) => s,
-        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
+    let (doc, services) = match parse_doc_and_services(yaml) {
+        Ok(pair) => pair,
+        Err(env) => return env,
     };
     match services
         .iac
@@ -389,6 +386,16 @@ mod wasm_exports {
     #[wasm_bindgen]
     pub fn wasm_generate_terraform(yaml: &str) -> String {
         crate::generate_terraform_yaml_json(yaml)
+    }
+
+    #[wasm_bindgen]
+    pub fn wasm_generate_iac(yaml: &str, format: &str) -> String {
+        crate::generate_iac_yaml_json(yaml, format)
+    }
+
+    #[wasm_bindgen]
+    pub fn wasm_preview_finding_autofix(yaml: &str, finding_id: &str, strict: bool) -> String {
+        crate::preview_finding_autofix_yaml_json(yaml, finding_id, strict)
     }
 
     #[wasm_bindgen]

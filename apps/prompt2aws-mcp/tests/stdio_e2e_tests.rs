@@ -156,10 +156,10 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
     assert_eq!(resps1.len(), proc1_reqs.len());
     assert!(stderr1.contains("stdio transport ready"));
 
-    // Verify 24 tools registered (15 core/workbench + 9 ECA tools)
+    // Verify 25 tools registered (15 core/workbench + 10 ECA/AutoFix tools)
     assert_eq!(
         resps1[1]["result"]["tools"].as_array().map(Vec::len),
-        Some(24)
+        Some(25)
     );
     assert_eq!(
         resps1[2]["result"]["structuredContent"]["status"],
@@ -421,7 +421,7 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
     assert_eq!(resps[0]["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(
         resps[1]["result"]["tools"].as_array().map(Vec::len),
-        Some(24)
+        Some(25)
     );
     assert_eq!(resps[2]["result"]["structuredContent"]["status"], "created");
     assert!(resps[3]["result"]["resources"].is_array());
@@ -537,6 +537,27 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
         eca_resps[4]["result"]["structuredContent"]["requires_approval"],
         true
     );
+
+    if let Some(autofix_fid) = eca_resps[1]["result"]["structuredContent"]["bundle"]["review"]
+        ["findings"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|f| f["autofix_available"] == true))
+        .and_then(|f| f["finding_id"].as_str())
+    {
+        let (af_resps, _) = run_mcp_session_script(
+            &ws_dir,
+            &db_path,
+            &[
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"eca-e2e"}}}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"p2a_preview_finding_autofix","arguments":{"document_id":"replay_doc","finding_id":autofix_fid}}}),
+            ],
+        );
+        let af_sc = &af_resps[1]["result"]["structuredContent"];
+        assert_eq!(af_sc["requires_approval"], true);
+        assert_eq!(af_sc["committed"], false);
+        assert!(af_sc.get("approval_token").is_none());
+        assert!(!af_resps[1].to_string().contains("\"signature\""));
+    }
 
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -17,6 +17,7 @@ import type {
   ArchitectureDocument,
   AutoLayoutRequest,
   ExportFormat,
+  IacTargetFormat,
   LayoutPatchRequestPayload,
   ResolvedTheme,
   SampleId,
@@ -190,6 +191,10 @@ export class LocalCanvasApiClient implements LocalCanvasApiPort {
     return this.workbench.getTerraformBundle(docId);
   }
 
+  getIacBundle(docId: string, format?: IacTargetFormat) {
+    return this.workbench.getIacBundle(docId, format);
+  }
+
   getPricingReport(docId: string) {
     return this.workbench.getPricingReport(docId);
   }
@@ -212,6 +217,14 @@ export class LocalCanvasApiClient implements LocalCanvasApiPort {
 
   getReview(docId: string, options?: { budget?: number; strict?: boolean }) {
     return this.governance.getReview(docId, options);
+  }
+
+  previewFindingAutofix(
+    docId: string,
+    findingId: string,
+    options?: { monthly_budget_usd?: number; page_id?: string }
+  ) {
+    return this.governance.previewFindingAutofix(docId, findingId, options);
   }
 
   validateIac(docId: string, files?: Record<string, string>) {

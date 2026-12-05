@@ -260,6 +260,9 @@ impl McpSession {
             "p2a_propose_diagram_to_iac" => self.tool_propose_diagram_to_iac(parse_args(args)?),
             "p2a_propose_iac_to_diagram" => self.tool_propose_iac_to_diagram(parse_args(args)?),
             "p2a_get_drift_report" => self.tool_get_drift_report(parse_args(args)?),
+            "p2a_preview_finding_autofix" => {
+                self.tool_preview_finding_autofix(parse_args(args)?, cancel)
+            }
             unknown => Err((-32601, format!("unknown MCP tool '{unknown}'"))),
         }
     }

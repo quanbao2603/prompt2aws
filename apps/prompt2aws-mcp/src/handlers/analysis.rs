@@ -1,13 +1,15 @@
 //! Validation, Well-Architected review, Security/Cost guardrails, and IaC drift/sync analysis MCP tools.
 
 use p2a_application::{parse_guardrail_policy, RenderArchitectureRequest, SourceComparisonBundle};
+use p2a_ports::CancellationCheck;
 use serde_json::{json, Value};
 
 use crate::protocol::rpc_framing::{map_app_err_to_rpc, unix_now_secs};
 use crate::protocol::McpSession;
 use crate::tools::{
-    CompareSourcesArgs, EvaluateGuardrailsArgs, GetDriftReportArgs, ProposeDiagramToIacArgs,
-    ProposeIacToDiagramArgs, ReviewArchitectureArgs, ValidateArchitectureArgs,
+    CompareSourcesArgs, EvaluateGuardrailsArgs, GetDriftReportArgs, PreviewFindingAutofixArgs,
+    ProposeDiagramToIacArgs, ProposeIacToDiagramArgs, ReviewArchitectureArgs,
+    ValidateArchitectureArgs,
 };
 
 impl McpSession {
@@ -188,6 +190,50 @@ impl McpSession {
         Ok(json!({
             "document_id": doc_id,
             "drift": comparison.drift
+        }))
+    }
+
+    pub(crate) fn tool_preview_finding_autofix(
+        &self,
+        args: PreviewFindingAutofixArgs,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<Value, (i32, String)> {
+        let doc = self.open_document_or_not_found(&args.document_id)?;
+        let snap = self.services.catalog.snapshot();
+        let now = unix_now_secs();
+        let preview = self
+            .services
+            .governance
+            .preview_finding_autofix(
+                &doc,
+                &snap,
+                &args.finding_id,
+                args.monthly_budget_usd,
+                now,
+                cancel,
+            )
+            .map_err(map_app_err_to_rpc)?;
+        self.audit(
+            Some(&doc.meta.id),
+            "eca_preview_finding_autofix",
+            "preview_ready",
+            json!({
+                "finding_id": preview.auto_fix.finding_id,
+                "rule_id": preview.auto_fix.rule_id,
+                "edit_gate_fingerprint": preview.edit_gate_fingerprint
+            }),
+            now,
+        )?;
+        Ok(json!({
+            "document_id": doc.meta.id,
+            "document_revision": doc.document_revision,
+            "requires_approval": true,
+            "committed": preview.committed,
+            "auto_fix": preview.auto_fix,
+            "proposed_document": preview.proposed_document,
+            "guardrail_preview": preview.guardrail_preview,
+            "after_layout": preview.after_layout,
+            "edit_gate_fingerprint": preview.edit_gate_fingerprint
         }))
     }
 }

@@ -22,6 +22,18 @@ pub struct IacProvenance {
     pub catalog_content_hash: String,
 }
 
+/// Target Infrastructure-as-Code output format for [`crate::generate_iac_bundle`].
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum IacTargetFormat {
+    #[default]
+    Terraform,
+    CloudFormation,
+    CdkTypeScript,
+}
+
 /// Deterministic Terraform HCL preview bundle (always `requires_approval = true`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerraformBundle {

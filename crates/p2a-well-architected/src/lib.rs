@@ -5,10 +5,13 @@
 //! - Deterministic across repeated runs; missing security/cost metadata produces `Unknown`, never silent `Pass`.
 //! - Never mutates `ArchitectureDocument` or executes cloud/IaC actions.
 
+pub mod autofix;
 pub mod error;
 pub mod model;
 pub mod report;
 pub mod rules;
+
+pub use autofix::{is_autofix_supported, propose_finding_autofix, AutoFixPlan};
 
 pub use error::{well_architected_error_codes, WellArchitectedError};
 pub use model::{

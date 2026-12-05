@@ -1,6 +1,8 @@
-import React, { Suspense, lazy, useMemo, useRef } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { LocalCanvasApiClient, type LocalCanvasApiPort } from "./api/client";
+import type { AiProposalDto, FindingAutoFixPreview } from "./api/types";
+import type { PreviewDiffSets } from "./canvas/layoutAdapter";
 import { ArchitectureCanvas } from "./components/canvas/ArchitectureCanvas";
 import { CanvasToolDock } from "./components/canvas/CanvasToolDock";
 import { LeftPanelDrawer } from "./components/LeftPanelDrawer";
@@ -19,6 +21,86 @@ const VersionHistoryModal = lazy(() =>
 
 interface AppProps {
   client?: LocalCanvasApiPort;
+}
+
+function formatAutofixDelta(delta: number): string {
+  if (!Number.isFinite(delta) || Math.abs(delta) < 0.005) return "$0.00/mo";
+  return `${delta > 0 ? "+" : "-"}$${Math.abs(delta).toFixed(2)}/mo`;
+}
+
+function buildAutofixDiff(preview: FindingAutoFixPreview): PreviewDiffSets {
+  const addedNodes = new Set<string>();
+  const updatedNodes = new Set<string>();
+  const deletedNodes = new Set<string>();
+  const addedContainers = new Set<string>();
+  const updatedContainers = new Set<string>();
+  const deletedContainers = new Set<string>();
+  const addedEdges = new Set<string>();
+  const updatedEdges = new Set<string>();
+  const deletedEdges = new Set<string>();
+  for (const op of preview.auto_fix.patch.operations ?? []) {
+    const kind = typeof op.op === "string" ? op.op : "";
+    const id = typeof op.id === "string" ? op.id : "";
+    const node = op.node as { id?: string } | undefined;
+    const container = op.container as { id?: string } | undefined;
+    const edge = op.edge as { id?: string } | undefined;
+    if (kind === "add_node" && node?.id) addedNodes.add(node.id);
+    else if ((kind === "update_node" || kind === "move_node_parent") && id) updatedNodes.add(id);
+    else if (kind === "delete_node" && id) deletedNodes.add(id);
+    else if (kind === "add_container" && container?.id) addedContainers.add(container.id);
+    else if (kind === "update_container" && id) updatedContainers.add(id);
+    else if (kind === "delete_container" && id) deletedContainers.add(id);
+    else if (kind === "add_edge" && edge?.id) addedEdges.add(edge.id);
+    else if (kind === "update_edge" && id) updatedEdges.add(id);
+    else if (kind === "delete_edge" && id) deletedEdges.add(id);
+  }
+  return {
+    addedNodes,
+    updatedNodes,
+    deletedNodes,
+    addedContainers,
+    updatedContainers,
+    deletedContainers,
+    addedEdges,
+    updatedEdges,
+    deletedEdges
+  };
+}
+
+function toAutofixCommitProposal(
+  preview: FindingAutoFixPreview,
+  activeDocId: string,
+  revision: number,
+  topoFp: string
+): AiProposalDto {
+  if (preview.proposal) {
+    const p = preview.proposal;
+    return {
+      ...p,
+      proposal_id: p.proposal_id || preview.proposal_id || "",
+      document_id: p.document_id ?? preview.document_id ?? p.provenance?.document_id ?? activeDocId
+    };
+  }
+  const docId = preview.document_id ?? preview.proposed_document.meta.id ?? activeDocId;
+  return {
+    proposal_id: preview.proposal_id ?? `autofix_${preview.auto_fix.finding_id}`,
+    document_id: docId,
+    status: "ready_for_approval",
+    rounds_used: 1,
+    requires_approval: true,
+    committed: false,
+    proposed_document: preview.proposed_document,
+    preview_layout: preview.after_layout?.layouts?.[0] ?? null,
+    provenance: {
+      document_id: docId,
+      base_document_revision:
+        preview.document_revision ?? preview.auto_fix.patch.document_revision ?? revision,
+      base_topology_fingerprint:
+        preview.auto_fix.patch.base_topology_fingerprint || preview.edit_gate_fingerprint || topoFp,
+      provider_id: "p2a-well-architected",
+      model_id: preview.auto_fix.rule_id
+    }
+  };
 }
 
 export const App: React.FC<AppProps> = ({ client }) => {
@@ -50,6 +132,95 @@ export const App: React.FC<AppProps> = ({ client }) => {
     openAiGenerate,
     previewOverlay
   } = useWorkbenchState(api, viewportCenterRef);
+
+  const [autofixPreview, setAutofixPreview] = useState<FindingAutoFixPreview | null>(null);
+
+  useEffect(() => {
+    setAutofixPreview(null);
+  }, [ws.activeDocId]);
+
+  useEffect(() => {
+    if (ai.isVisualPreview) setAutofixPreview(null);
+  }, [ai.isVisualPreview]);
+
+  const { clearProposal } = ai;
+  const {
+    activeDocId: wsDocId,
+    revision: wsRevision,
+    topoFp: wsTopoFp,
+    setBusy: wsSetBusy,
+    setRedoStack: wsSetRedoStack,
+    refreshAll: wsRefreshAll,
+    triggerFit: wsTriggerFit,
+    showInfo: wsShowInfo,
+    showError: wsShowError
+  } = ws;
+
+  const handlePreviewAutofix = useCallback(
+    (preview: FindingAutoFixPreview) => {
+      clearProposal();
+      setAutofixPreview(preview);
+      setActiveTab("canvas");
+      wsTriggerFit();
+    },
+    [clearProposal, setActiveTab, wsTriggerFit]
+  );
+
+  const handleApproveAutofix = useCallback(async () => {
+    if (!autofixPreview) return;
+    wsSetBusy(true);
+    try {
+      const proposalDto = toAutofixCommitProposal(
+        autofixPreview,
+        wsDocId,
+        wsRevision,
+        wsTopoFp
+      );
+      const targetId = proposalDto.document_id ?? proposalDto.provenance.document_id ?? wsDocId;
+      const res = await api.commitAiProposal(targetId, proposalDto);
+      setAutofixPreview(null);
+      wsSetRedoStack([]);
+      await wsRefreshAll(res.document.meta.id);
+      wsShowInfo(
+        `Committed Well-Architected fix to "${res.document.meta.title}" (rev ${res.document.document_revision}).`
+      );
+    } catch (err) {
+      wsShowError(err);
+    } finally {
+      wsSetBusy(false);
+    }
+  }, [
+    api,
+    autofixPreview,
+    wsDocId,
+    wsRevision,
+    wsTopoFp,
+    wsSetBusy,
+    wsSetRedoStack,
+    wsRefreshAll,
+    wsShowInfo,
+    wsShowError
+  ]);
+
+  const autofixLayout = autofixPreview?.after_layout?.layouts?.[0] ?? ws.layout;
+  const autofixActive = Boolean(
+    !ai.isVisualPreview && autofixPreview && autofixLayout && autofixPreview.proposed_document
+  );
+  const autofixDiff = useMemo(
+    () => (autofixActive && autofixPreview ? buildAutofixDiff(autofixPreview) : undefined),
+    [autofixActive, autofixPreview]
+  );
+  const activePreviewOverlay = ai.isVisualPreview
+    ? previewOverlay
+    : autofixActive && autofixPreview
+      ? {
+          active: true,
+          summary: `${formatAutofixDelta(autofixPreview.guardrail_preview?.cost_delta?.delta_monthly_usd ?? 0)} · ${autofixPreview.auto_fix.summary}`,
+          busy: ws.busy,
+          onApprove: () => void handleApproveAutofix(),
+          onDiscard: () => setAutofixPreview(null)
+        }
+      : undefined;
 
   return (
     <div
@@ -117,8 +288,16 @@ export const App: React.FC<AppProps> = ({ client }) => {
             <>
               <ArchitectureCanvas
                 api={api}
-                document={ai.isVisualPreview ? ai.proposal!.proposed_document! : ws.activeDoc}
-                layout={ai.isVisualPreview ? ai.previewLayout : ws.layout}
+                document={
+                  ai.isVisualPreview
+                    ? ai.proposal!.proposed_document!
+                    : autofixActive
+                      ? autofixPreview!.proposed_document
+                      : ws.activeDoc
+                }
+                layout={
+                  ai.isVisualPreview ? ai.previewLayout : autofixActive ? autofixLayout : ws.layout
+                }
                 theme={theme}
                 resolvedTheme={resolvedTheme}
                 selected={selected}
@@ -128,8 +307,8 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 catalogMetadata={ws.catalogMetadata}
                 fitSignal={ws.fitSignal}
                 showMiniMap={showMiniMap}
-                previewDiff={ai.previewDiff}
-                previewOverlay={previewOverlay}
+                previewDiff={ai.isVisualPreview ? ai.previewDiff : autofixDiff}
+                previewOverlay={activePreviewOverlay}
                 viewportCenterRef={viewportCenterRef}
                 onSelect={setSelected}
                 onPinElements={(items) => void mutations.handlePinElements(items)}
@@ -188,6 +367,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
               onHighlightNodes={(ids) => setBottleneckNodeIds(new Set(ids))}
               onJumpToCanvas={() => setActiveTab("canvas")}
               onApproveDiscoveredDoc={ws.handleApproveDiscoveredDoc}
+              onPreviewAutofix={handlePreviewAutofix}
             />
           )}
         </main>

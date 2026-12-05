@@ -24,8 +24,8 @@ use p2a_ports::AtomicCancelFlag;
 
 use crate::dto::ApiError;
 use crate::eca_routes::{
-    drift_compare_handler, import_iac_preview_handler, review_document_handler,
-    validate_document_iac_handler,
+    drift_compare_handler, import_iac_preview_handler, review_autofix_preview_handler,
+    review_document_handler, validate_document_iac_handler,
 };
 use crate::middleware::{host_guard, security_guard};
 use crate::state::ServerState;
@@ -178,6 +178,10 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
             post(workbench_simulate_handler),
         )
         .route("/documents/{id}/review", get(review_document_handler))
+        .route(
+            "/documents/{id}/review/autofix-preview",
+            post(review_autofix_preview_handler),
+        )
         .route(
             "/documents/{id}/iac/validate",
             post(validate_document_iac_handler),

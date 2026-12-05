@@ -4,7 +4,9 @@
 
 import type { HttpTransport } from "./httpTransport";
 import type {
+  AiProposalDto,
   ArchitectureReviewBundle,
+  FindingAutoFixPreview,
   HclValidationReport,
   SourceComparisonBundle
 } from "./types";
@@ -14,6 +16,11 @@ export interface GovernanceApiPort {
     docId: string,
     options?: { budget?: number; strict?: boolean }
   ): Promise<{ document_id: string; document_revision: number; bundle: ArchitectureReviewBundle }>;
+  previewFindingAutofix(
+    docId: string,
+    findingId: string,
+    options?: { monthly_budget_usd?: number; page_id?: string }
+  ): Promise<FindingAutoFixPreview>;
   validateIac(
     docId: string,
     files?: Record<string, string>
@@ -43,6 +50,41 @@ export function createGovernanceApi(transport: HttpTransport): GovernanceApiPort
       return transport.requestJson(
         `/api/v1/documents/${encodeURIComponent(docId)}/review${suffix}`
       );
+    },
+
+    async previewFindingAutofix(docId, findingId, options) {
+      const raw = await transport.requestJson<Record<string, unknown>>(
+        `/api/v1/documents/${encodeURIComponent(docId)}/review/autofix-preview`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            finding_id: findingId,
+            ...(options?.monthly_budget_usd !== undefined &&
+            Number.isFinite(options.monthly_budget_usd) &&
+            options.monthly_budget_usd > 0
+              ? { monthly_budget_usd: options.monthly_budget_usd }
+              : {}),
+            ...(options?.page_id ? { page_id: options.page_id } : {})
+          })
+        }
+      );
+      const base = (
+        raw.preview && typeof raw.preview === "object" && "auto_fix" in raw.preview
+          ? raw.preview
+          : raw
+      ) as FindingAutoFixPreview;
+      return {
+        ...base,
+        ...(typeof raw.api_version === "string" ? { api_version: raw.api_version } : {}),
+        ...(typeof raw.document_id === "string" ? { document_id: raw.document_id } : {}),
+        ...(typeof raw.document_revision === "number"
+          ? { document_revision: raw.document_revision }
+          : {}),
+        ...(typeof raw.proposal_id === "string" ? { proposal_id: raw.proposal_id } : {}),
+        ...(raw.proposal && typeof raw.proposal === "object"
+          ? { proposal: raw.proposal as AiProposalDto }
+          : {})
+      };
     },
 
     validateIac(docId, files) {

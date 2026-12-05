@@ -5,6 +5,7 @@
 import { LONG_TIMEOUT_MS, type HttpTransport } from "./httpTransport";
 import type {
   DiscoveryPreviewResponse,
+  IacTargetFormat,
   PricingReport,
   SimulationRun,
   TerraformBundle
@@ -12,6 +13,7 @@ import type {
 
 export interface WorkbenchApiPort {
   getTerraformBundle(docId: string): Promise<TerraformBundle>;
+  getIacBundle(docId: string, format?: IacTargetFormat): Promise<TerraformBundle>;
   getPricingReport(docId: string): Promise<PricingReport>;
   runSimulation(
     docId: string,
@@ -26,12 +28,22 @@ export interface WorkbenchApiPort {
 }
 
 export function createWorkbenchApi(transport: HttpTransport): WorkbenchApiPort {
+  const getIacBundle = async (
+    docId: string,
+    format: IacTargetFormat = "terraform"
+  ): Promise<TerraformBundle> => {
+    const qs = format && format !== "terraform" ? `?format=${encodeURIComponent(format)}` : "";
+    const body = await transport.requestJson<{ bundle: TerraformBundle }>(
+      `/api/v1/documents/${encodeURIComponent(docId)}/workbench/terraform${qs}`
+    );
+    return body.bundle;
+  };
+
   return {
-    async getTerraformBundle(docId) {
-      const body = await transport.requestJson<{ bundle: TerraformBundle }>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/workbench/terraform`
-      );
-      return body.bundle;
+    getIacBundle,
+
+    getTerraformBundle(docId) {
+      return getIacBundle(docId, "terraform");
     },
 
     async getPricingReport(docId) {

@@ -147,6 +147,8 @@ pub struct ArchitectureFinding {
     pub active_waiver_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiver_note: Option<String>,
+    #[serde(default)]
+    pub autofix_available: bool,
 }
 
 /// Time-bounded policy exception (§3.2). Expired waivers revert findings to `Open` without deletion.

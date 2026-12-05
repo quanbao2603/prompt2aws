@@ -3,22 +3,34 @@ import { CheckCircle2, Download, RefreshCw, ShieldAlert, ShieldCheck } from "luc
 
 import { downloadTextFile } from "../../api/artifactDownload";
 import type { GovernanceApiPort } from "../../api/client";
-import type { ArchitectureReviewBundle, HclValidationReport } from "../../api/types";
+import type {
+  ArchitectureReviewBundle,
+  FindingAutoFixPreview,
+  HclValidationReport
+} from "../../api/types";
 
 export interface FindingsViewProps {
   api: GovernanceApiPort;
   docId: string;
   onHighlightAffected: (ids: string[]) => void;
   onJumpToCanvas: () => void;
+  onPreviewAutofix?: (preview: FindingAutoFixPreview) => void;
 }
 
 const BUDGET_DEBOUNCE_MS = 300;
+
+function formatCostDelta(delta: number): string {
+  if (!Number.isFinite(delta) || Math.abs(delta) < 0.005) return "$0.00/mo";
+  const sign = delta > 0 ? "+" : "-";
+  return `${sign}$${Math.abs(delta).toFixed(2)}/mo`;
+}
 
 export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
   api,
   docId,
   onHighlightAffected,
-  onJumpToCanvas
+  onJumpToCanvas,
+  onPreviewAutofix
 }) => {
   const [bundle, setBundle] = useState<ArchitectureReviewBundle | null>(null);
   const [hclReport, setHclReport] = useState<HclValidationReport | null>(null);
@@ -26,6 +38,8 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
   const [debouncedBudget, setDebouncedBudget] = useState("");
   const [strict, setStrict] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [autofixBusyId, setAutofixBusyId] = useState<string | null>(null);
+  const [autofixDeltas, setAutofixDeltas] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
 
   // Debounce budget input by 300ms to prevent API storm while typing (`P2-3`).
@@ -57,8 +71,32 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
   );
 
   useEffect(() => {
+    setAutofixDeltas({});
     void executeReview(debouncedBudget);
   }, [executeReview, debouncedBudget]);
+
+  const handlePreviewAutofix = async (findingId: string) => {
+    if (!docId) return;
+    setAutofixBusyId(findingId);
+    setError(null);
+    try {
+      const parsed = budget.trim() ? Number(budget) : undefined;
+      const opts =
+        parsed !== undefined && Number.isFinite(parsed) && parsed > 0
+          ? { monthly_budget_usd: parsed }
+          : undefined;
+      const preview = opts
+        ? await api.previewFindingAutofix(docId, findingId, opts)
+        : await api.previewFindingAutofix(docId, findingId);
+      const delta = preview.guardrail_preview?.cost_delta?.delta_monthly_usd ?? 0;
+      setAutofixDeltas((prev) => ({ ...prev, [findingId]: delta }));
+      onPreviewAutofix?.(preview);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAutofixBusyId(null);
+    }
+  };
 
   if (!docId) {
     return (
@@ -247,18 +285,39 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
                       <h3 className="text-xs font-bold">{f.title}</h3>
                       <p className="text-xs text-[var(--p2a-text-secondary)]">{f.rationale}</p>
                     </div>
-                    {f.affected_ids.length > 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onHighlightAffected(f.affected_ids);
-                          onJumpToCanvas();
-                        }}
-                        className="p2a-btn-accent shrink-0 rounded border px-2 py-1 text-[11px] font-medium hover:opacity-85"
-                      >
-                        Highlight ({f.affected_ids.length})
-                      </button>
-                    ) : null}
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      {autofixDeltas[f.finding_id] !== undefined ? (
+                        <span
+                          data-testid={`autofix-cost-delta-${f.finding_id}`}
+                          className="rounded border border-[var(--p2a-border)] bg-[var(--p2a-surface-chip)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--p2a-text)]"
+                        >
+                          Cost Delta: {formatCostDelta(autofixDeltas[f.finding_id])}
+                        </span>
+                      ) : null}
+                      {f.autofix_available ? (
+                        <button
+                          type="button"
+                          disabled={autofixBusyId === f.finding_id}
+                          data-testid={`preview-fix-${f.finding_id}`}
+                          onClick={() => void handlePreviewAutofix(f.finding_id)}
+                          className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          {autofixBusyId === f.finding_id ? "Previewing..." : "Preview Fix"}
+                        </button>
+                      ) : null}
+                      {f.affected_ids.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onHighlightAffected(f.affected_ids);
+                            onJumpToCanvas();
+                          }}
+                          className="p2a-btn-accent shrink-0 rounded border px-2 py-1 text-[11px] font-medium hover:opacity-85"
+                        >
+                          Highlight ({f.affected_ids.length})
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                   {f.remediation.length > 0 ? (
                     <div className="mt-2 rounded bg-[var(--p2a-surface-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--p2a-text-secondary)]">

@@ -2,8 +2,11 @@
  * Workbench & Governance DTOs: Terraform, Pricing, Simulation, Discovery, Well-Architected, Drift.
  */
 
+import type { AiProposalDto } from "./ai";
 import type { ArchitectureDocument, ValidationReport } from "./document";
 import type { LayoutResult } from "./layout";
+
+export type IacTargetFormat = "terraform" | "cloudformation" | "cdk";
 
 export interface TerraformBundle {
   provenance: {
@@ -131,6 +134,58 @@ export interface ArchitectureFinding {
   rule_version: string;
   active_waiver_id?: string | null;
   waiver_note?: string | null;
+  autofix_available?: boolean;
+}
+
+export interface AutoFixPlan {
+  finding_id: string;
+  rule_id: string;
+  patch: {
+    patch_kind?: string;
+    patch_version?: number;
+    document_revision?: number | null;
+    target_page_id: string;
+    base_topology_fingerprint: string;
+    base_full_fingerprint?: string | null;
+    summary: string;
+    source?: unknown;
+    operations: Array<Record<string, unknown>>;
+  };
+  summary: string;
+  rationale: string;
+  requires_approval: boolean;
+}
+
+export interface CostDeltaReport {
+  before_estimate: PricingReport;
+  proposed_estimate: PricingReport;
+  delta_monthly_usd: number;
+  percentage_delta: number;
+  assumptions_changed: string[];
+}
+
+export interface PatchGuardrailPreview {
+  committed: boolean;
+  proposed_review: ArchitectureReviewReport;
+  cost_delta: CostDeltaReport;
+  iac_proposal: unknown;
+}
+
+export interface FindingAutoFixPreview {
+  api_version?: string;
+  document_id?: string;
+  document_revision?: number;
+  proposal_id?: string;
+  proposal?: AiProposalDto;
+  auto_fix: AutoFixPlan;
+  proposed_document: ArchitectureDocument;
+  guardrail_preview: PatchGuardrailPreview;
+  after_layout: {
+    validation: ValidationReport;
+    layouts: LayoutResult[];
+  };
+  edit_gate_fingerprint: string;
+  committed: boolean;
 }
 
 export interface ReviewSummary {

@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use p2a_catalog::CatalogRegistry;
 use p2a_drift::{
     compare_diagram_with_source, normalize_document_to_source_graph, propose_diagram_to_iac_patch,
     propose_source_to_diagram_patch, ArchitectureSourceKind, DiagramToIacProposal, DriftReport,
@@ -17,18 +18,21 @@ use p2a_iac::{
 };
 use p2a_ports::{
     CancellationCheck, IacCliValidationOutcome, IacCliValidationRequest, IacCliValidatorPort,
-    NeverCancelled,
+    NeverCancelled, PortError,
 };
 use p2a_schema::patch::{apply_topology_patch, TopologyPatch};
-use p2a_schema::ArchitectureDocument;
+use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument};
 use p2a_well_architected::{
-    evaluate_guardrails, render_review_markdown, review_architecture, ArchitectureReviewReport,
-    PolicyWaiver, ReviewOptions,
+    evaluate_guardrails, propose_finding_autofix, render_review_markdown, review_architecture,
+    ArchitectureReviewReport, AutoFixPlan, PolicyWaiver, ReviewOptions,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::pricing_service::{
     compute_cost_delta, estimate_architecture_cost_offline, CostDeltaReport, PricingReport,
+};
+use crate::render_export_service::{
+    LayoutService, RenderArchitectureRequest, RenderArchitectureResult,
 };
 use crate::ApplicationError;
 
@@ -65,6 +69,17 @@ pub struct PatchGuardrailPreview {
     pub proposed_review: ArchitectureReviewReport,
     pub cost_delta: CostDeltaReport,
     pub iac_proposal: DiagramToIacProposal,
+}
+
+/// Preview-only evaluation of a 1-click Well-Architected Auto-Fix (never mutates `doc`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FindingAutoFixPreview {
+    pub auto_fix: AutoFixPlan,
+    pub proposed_document: ArchitectureDocument,
+    pub guardrail_preview: PatchGuardrailPreview,
+    pub after_layout: RenderArchitectureResult,
+    pub edit_gate_fingerprint: String,
+    pub committed: bool,
 }
 
 /// Result of comparing a diagram against an external IaC source (preview + directional proposals).
@@ -154,6 +169,73 @@ impl ArchitectureGovernanceService {
             proposed_review,
             cost_delta,
             iac_proposal,
+        })
+    }
+
+    /// Generates a deterministic 1-click Auto-Fix preview for `finding_id` without mutating `doc`,
+    /// returning the candidate `AutoFixPlan`, patched document, Cost Delta + Guardrails preview,
+    /// deterministic Rust layout preview, and Edit Gate base topology fingerprint.
+    pub fn preview_finding_autofix(
+        &self,
+        doc: &ArchitectureDocument,
+        registry: &CatalogRegistry,
+        finding_id: &str,
+        monthly_budget_usd: Option<f64>,
+        now_epoch_secs: u64,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<FindingAutoFixPreview, ApplicationError> {
+        if cancel.is_cancelled() {
+            return Err(ApplicationError::Port(PortError::cancelled()));
+        }
+
+        let edit_gate_fingerprint = fingerprint_topology(doc)?;
+        let baseline_pricing = estimate_architecture_cost_offline(doc, None)?;
+        let review_opts = ReviewOptions {
+            now_epoch_secs,
+            monthly_budget_usd,
+            estimated_monthly_usd: Some(baseline_pricing.total_monthly_usd_est),
+            unpriced_node_ids: baseline_pricing.unpriced_node_ids,
+            waivers: Vec::new(),
+            include_not_applicable: false,
+            strict_guardrails: false,
+        };
+        let auto_fix = propose_finding_autofix(doc, finding_id, &review_opts)?;
+
+        let proposed_document = match apply_topology_patch(doc, &auto_fix.patch)? {
+            p2a_schema::patch::PatchApplyOutcome::Applied { document, .. } => {
+                canonicalize_document(&document)
+            }
+            p2a_schema::patch::PatchApplyOutcome::Conflict { conflict } => {
+                return Err(ApplicationError::Conflict {
+                    code: "PATCH_CONFLICT",
+                    message: format!("[{}] {}", conflict.code, conflict.message),
+                });
+            }
+        };
+
+        let guardrail_preview = self.preview_patch_guardrails(
+            doc,
+            &auto_fix.patch,
+            monthly_budget_usd,
+            Vec::new(),
+            now_epoch_secs,
+        )?;
+        let after_layout = LayoutService::new(registry).render_architecture_cancellable(
+            &proposed_document,
+            &RenderArchitectureRequest {
+                page_id: Some(auto_fix.patch.target_page_id.clone()),
+                ..Default::default()
+            },
+            cancel,
+        )?;
+
+        Ok(FindingAutoFixPreview {
+            auto_fix,
+            proposed_document,
+            guardrail_preview,
+            after_layout,
+            edit_gate_fingerprint,
+            committed: false,
         })
     }
 

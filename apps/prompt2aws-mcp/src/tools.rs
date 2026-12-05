@@ -1,7 +1,7 @@
 //! MCP tool definitions with JSON Schemas auto-generated from Rust types via `schemars`.
 //!
-//! Exposes 24 versioned tools (`x-p2a-schema-version = 1`): 9 core document/patch/export tools,
-//! 6 Sprint 3 Workbench & Creation tools (`T3.1`), and 9 Executable Cloud Architecture (`ECA-7`)
+//! Exposes 25 versioned tools (`x-p2a-schema-version = 1`): 9 core document/patch/export tools,
+//! 6 Sprint 3 Workbench & Creation tools (`T3.1`), and 10 Executable Cloud Architecture (`ECA-7` + AutoFix)
 //! Well-Architected, IaC Verification/Import, and Drift/Bi-directional Sync tools.
 
 use schemars::{schema_for, JsonSchema};
@@ -258,6 +258,15 @@ pub struct GetDriftReportArgs {
     pub policy: Option<String>,
 }
 
+/// U2-B Tool #25: Preview a deterministic 1-click Well-Architected Auto-Fix (`requires_approval: true`).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PreviewFindingAutofixArgs {
+    pub document_id: String,
+    pub finding_id: String,
+    #[serde(default)]
+    pub monthly_budget_usd: Option<f64>,
+}
+
 fn schema_value<T: JsonSchema>() -> Value {
     serde_json::to_value(schema_for!(T)).unwrap_or_else(|_| serde_json::json!({ "type": "object" }))
 }
@@ -379,10 +388,14 @@ fn eca_tools() -> Vec<McpToolDescriptor> {
             "p2a_get_drift_report",
             "Compute a read-only DriftReport between a stored diagram and an external IaC source using stable identity matching.",
         ),
+        tool_desc::<PreviewFindingAutofixArgs>(
+            "p2a_preview_finding_autofix",
+            "Preview a deterministic 1-click Well-Architected Auto-Fix TopologyPatch + Cost Delta + Guardrails (always requires_approval=true; never auto-commits or returns approval secrets).",
+        ),
     ]
 }
 
-/// Returns the complete versioned catalog of 24 MCP tools exposed by `prompt2aws-mcp`.
+/// Returns the complete versioned catalog of 25 MCP tools exposed by `prompt2aws-mcp`.
 pub fn registered_tools() -> Vec<McpToolDescriptor> {
     let mut tools = core_tools();
     tools.extend(workbench_tools());

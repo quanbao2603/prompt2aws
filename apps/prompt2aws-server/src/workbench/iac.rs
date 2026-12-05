@@ -2,18 +2,54 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::StatusCode;
 use axum::Json;
+use p2a_application::IacTargetFormat;
+use serde::Deserialize;
 
 use crate::dto::{ApiError, API_CONTRACT_VERSION};
 use crate::routes::{doc_not_found_error, server_join_error};
 use crate::state::ServerState;
 
-/// `GET /api/v1/documents/{id}/workbench/terraform` — Pure offline deterministic HCL baseline preview.
+#[derive(Debug, Default, Deserialize)]
+pub struct WorkbenchIacQuery {
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub page_id: Option<String>,
+}
+
+fn parse_iac_target_format(raw: Option<&str>) -> Result<IacTargetFormat, ApiError> {
+    match raw
+        .unwrap_or("terraform")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "" | "terraform" | "tf" => Ok(IacTargetFormat::Terraform),
+        "cloudformation" | "cfn" | "cfn_yaml" => Ok(IacTargetFormat::CloudFormation),
+        "cdk" | "cdk_typescript" | "cdk_ts" => Ok(IacTargetFormat::CdkTypeScript),
+        other => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "IAC_UNSUPPORTED_FORMAT",
+            format!("unsupported IaC format '{other}' (expected terraform|cloudformation|cdk)"),
+            false,
+        )),
+    }
+}
+
+/// `GET /api/v1/documents/{id}/workbench/terraform` — Pure offline deterministic IaC starter preview.
 pub async fn workbench_terraform_handler(
     State(state): State<Arc<ServerState>>,
     AxumPath(id): AxumPath<String>,
+    Query(q): Query<WorkbenchIacQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let format = parse_iac_target_format(q.format.as_deref())?;
+    let page_id = q
+        .page_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let services = Arc::clone(&state.services);
     let bundle = tokio::task::spawn_blocking(move || {
         let Some(doc) = services
@@ -25,7 +61,7 @@ pub async fn workbench_terraform_handler(
         };
         services
             .iac
-            .generate_terraform_bundle(&doc, None, Default::default())
+            .generate_iac_bundle(&doc, page_id.as_deref(), format, Default::default())
             .map_err(ApiError::from_app)
     })
     .await

@@ -7,10 +7,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+pub use p2a_iac::IacTargetFormat;
 use p2a_iac::{
-    generate_terraform_bundle, import_cloudformation_template, import_terraform_hcl,
-    import_terraform_json, validate_hcl_files, HclValidationReport, IacError, IacImportPreview,
-    TerraformBundle,
+    generate_iac_bundle, generate_terraform_bundle, import_cloudformation_template,
+    import_terraform_hcl, import_terraform_json, validate_hcl_files, HclValidationReport, IacError,
+    IacImportPreview, TerraformBundle,
 };
 use p2a_ports::{
     CancellationCheck, IacCliValidationOutcome, IacCliValidationRequest, IacCliValidatorPort,
@@ -63,12 +64,29 @@ impl IacService {
         page_id: Option<&str>,
         validator_options: ValidatorOptions,
     ) -> Result<TerraformBundle, ApplicationError> {
+        self.generate_iac_bundle(doc, page_id, IacTargetFormat::Terraform, validator_options)
+    }
+
+    /// Generates a deterministic offline IaC bundle (`Terraform`, `CloudFormation`, or `CdkTypeScript`)
+    /// after verifying 4-layer architecture validation against the live `CatalogService` snapshot.
+    pub fn generate_iac_bundle(
+        &self,
+        doc: &ArchitectureDocument,
+        page_id: Option<&str>,
+        format: IacTargetFormat,
+        validator_options: ValidatorOptions,
+    ) -> Result<TerraformBundle, ApplicationError> {
         let snap = self.catalog.snapshot();
         let report = ArchitectureValidator::new(&snap).validate(doc, validator_options);
         if report.has_errors() {
             return Err(ApplicationError::ValidationBlocked { report });
         }
-        generate_terraform_bundle(doc, &snap, page_id, validator_options).map_err(map_iac_error)
+        if matches!(format, IacTargetFormat::Terraform) {
+            generate_terraform_bundle(doc, &snap, page_id, validator_options).map_err(map_iac_error)
+        } else {
+            generate_iac_bundle(doc, &snap, page_id, format, validator_options)
+                .map_err(map_iac_error)
+        }
     }
 
     /// Runs pure offline HCL parser & static security rules (`p2a_iac::validate_hcl_files`).

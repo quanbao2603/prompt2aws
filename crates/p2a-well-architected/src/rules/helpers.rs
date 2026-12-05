@@ -202,6 +202,7 @@ impl FindingDraft {
             rule_version: "1.0".to_string(),
             active_waiver_id: None,
             waiver_note: None,
+            autofix_available: false,
         }
     }
 }

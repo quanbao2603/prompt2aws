@@ -2,8 +2,14 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LocalCanvasApiClient } from "./api/client";
-import type { ArchitectureDocument, LayoutResult, SseEnvelope } from "./api/types";
+import type {
+  ArchitectureDocument,
+  LayoutResult,
+  SseEnvelope,
+  TerraformBundle
+} from "./api/types";
 import { App } from "./App";
+import { FindingsWorkbenchView } from "./components/governance/FindingsView";
 
 // Minimal ResizeObserver mock for @xyflow/react inside jsdom.
 class MockResizeObserver {
@@ -1139,5 +1145,432 @@ describe("App Workbench UI (Sprint 1)", () => {
       expect(screen.getByTestId("ai-image-meta").textContent).toContain("1280×720")
     );
     expect(screen.queryByTestId("ai-image-lowres-warning")).toBeNull();
+  });
+
+  it("switches IaC target format between Terraform HCL, CloudFormation, and AWS CDK (TS) in TerraformView", async () => {
+    const client = createStubClient(true);
+    const tfSpy = vi.spyOn(client, "getTerraformBundle").mockResolvedValue({
+      provenance: {
+        generator_version: "p2a-iac/1",
+        document_id: "aws_sample",
+        document_revision: 1,
+        page_id: "page_main",
+        topology_fingerprint: "sha256:topo-1",
+        catalog_content_hash: "sha256:cat"
+      },
+      files: { "main.tf": 'resource "aws_vpc" "vpc_1" {}\n' },
+      mapped_resources: ["aws_vpc.vpc_1"],
+      unmapped_ids: [],
+      warnings: [],
+      requires_approval: true
+    });
+    const iacSpy = vi
+      .spyOn(client, "getIacBundle")
+      .mockImplementation(async (_docId, format): Promise<TerraformBundle> => {
+      if (format === "cloudformation") {
+        return {
+          provenance: {
+            generator_version: "p2a-iac/1",
+            document_id: "aws_sample",
+            document_revision: 1,
+            page_id: "page_main",
+            topology_fingerprint: "sha256:topo-1",
+            catalog_content_hash: "sha256:cat"
+          },
+          files: {
+            "template.yaml": "AWSTemplateFormatVersion: '2010-09-09'\nResources: {}\n"
+          },
+          mapped_resources: ["AWS::EC2::VPC.ResVpc1"],
+          unmapped_ids: [],
+          warnings: [],
+          requires_approval: true
+        };
+      }
+      return {
+        provenance: {
+          generator_version: "p2a-iac/1",
+          document_id: "aws_sample",
+          document_revision: 1,
+          page_id: "page_main",
+          topology_fingerprint: "sha256:topo-1",
+          catalog_content_hash: "sha256:cat"
+        },
+        files: {
+          "lib/architecture-stack.ts": "import * as cdk from 'aws-cdk-lib';\n",
+          "bin/app.ts": "new cdk.App();\n"
+        },
+        mapped_resources: ["ec2.Vpc.vpc1"],
+        unmapped_ids: [],
+        warnings: [],
+        requires_approval: true
+      };
+    });
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    fireEvent.click(screen.getByTestId("workbench-tools-trigger"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Terraform/i }));
+    expect(await screen.findByText(/resource "aws_vpc" "vpc_1"/)).toBeTruthy();
+    expect(tfSpy).toHaveBeenCalledWith("aws_sample");
+
+    // Switch to CloudFormation YAML
+    fireEvent.click(screen.getByTestId("iac-format-cloudformation"));
+    await waitFor(() => expect(iacSpy).toHaveBeenCalledWith("aws_sample", "cloudformation"));
+    expect(await screen.findByText(/AWSTemplateFormatVersion: '2010-09-09'/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Download template\.yaml/i })).toBeTruthy();
+
+    // Switch to AWS CDK (TS) and switch file tabs
+    fireEvent.click(screen.getByTestId("iac-format-cdk"));
+    await waitFor(() => expect(iacSpy).toHaveBeenCalledWith("aws_sample", "cdk"));
+    expect(await screen.findByText(/import \* as cdk from 'aws-cdk-lib';/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "bin/app.ts" }));
+    expect(await screen.findByText(/new cdk\.App\(\);/)).toBeTruthy();
+  });
+
+  it("previews Well-Architected 1-click Auto-Fix on Canvas Preview Overlay with Cost Delta and commits only on Approve & Commit", async () => {
+    const client = createStubClient(true);
+    const fixedDoc: ArchitectureDocument = {
+      ...MOCK_DOC,
+      pages: [
+        {
+          ...MOCK_DOC.pages[0],
+          topology: {
+            ...MOCK_DOC.pages[0].topology,
+            nodes: [
+              {
+                ...MOCK_DOC.pages[0].topology.nodes[0],
+                label: "Application LB (TLS)"
+              }
+            ]
+          }
+        }
+      ]
+    };
+
+    vi.spyOn(client, "getReview").mockResolvedValue({
+      document_id: "aws_sample",
+      document_revision: 1,
+      bundle: {
+        review: {
+          engine_version: "wa/1",
+          ruleset_version: "wa-rules/1",
+          ruleset_hash: "sha256:rules12345678901234567890",
+          document_id: "aws_sample",
+          document_revision: 1,
+          topology_fingerprint: "sha256:topo-1",
+          strict_guardrails: false,
+          guardrail_passed: false,
+          summary: {
+            total_findings: 2,
+            open_count: 2,
+            unknown_count: 0,
+            waived_count: 0,
+            expired_waivers_count: 0,
+            not_applicable_count: 0,
+            blocking_guardrails: 1,
+            by_severity: { high: 1, medium: 1 },
+            by_pillar: { security: 1, cost_optimization: 1 }
+          },
+          findings: [
+            {
+              finding_id: "finding_tls_alb",
+              rule_id: "SEC-TLS-MISSING-001",
+              pillar: "security",
+              severity: "high",
+              status: "open",
+              affected_ids: ["alb"],
+              title: "Enable HTTPS/TLS in transit on ALB",
+              rationale: "ALB lacks HTTPS enforcement",
+              evidence: [],
+              remediation: [{ step: "Enable HTTPS only", target_id: "alb" }],
+              confidence: "high",
+              source_fingerprint: "sha256:topo-1",
+              rule_version: "1",
+              autofix_available: true
+            },
+            {
+              finding_id: "finding_unpriced",
+              rule_id: "COST-UNKNOWN-PRICING-001",
+              pillar: "cost_optimization",
+              severity: "medium",
+              status: "open",
+              affected_ids: [],
+              title: "Unpriced resource",
+              rationale: "Missing pricing metadata",
+              evidence: [],
+              remediation: [],
+              confidence: "low",
+              source_fingerprint: "sha256:topo-1",
+              rule_version: "1",
+              autofix_available: false
+            }
+          ]
+        },
+        pricing: {
+          engine_version: "p2a-pricing/1",
+          price_source: "offline",
+          effective_date: "2026-12-01",
+          ttl_days: 30,
+          confidence: "estimate",
+          currency: "USD",
+          region: "us-east-1",
+          document_id: "aws_sample",
+          document_revision: 1,
+          topology_fingerprint: "sha256:topo-1",
+          line_items: [],
+          totals_by_container: {},
+          total_monthly_usd_min: 18,
+          total_monthly_usd_est: 24,
+          total_monthly_usd_max: 35,
+          unpriced_node_ids: []
+        },
+        markdown_report: "# Review"
+      }
+    });
+    vi.spyOn(client, "validateIac").mockResolvedValue({
+      document_id: "aws_sample",
+      files_validated: 1,
+      report: {
+        valid: true,
+        mode: "offline",
+        files_hashes: {},
+        block_count: 1,
+        resource_addresses: ["aws_vpc.vpc_1"],
+        diagnostics: []
+      }
+    });
+    const previewSpy = vi.spyOn(client, "previewFindingAutofix").mockResolvedValue({
+      document_id: "aws_sample",
+      document_revision: 1,
+      proposal_id: "prop_autofix_tls",
+      auto_fix: {
+        finding_id: "finding_tls_alb",
+        rule_id: "SEC-TLS-MISSING-001",
+        patch: {
+          target_page_id: "page_main",
+          base_topology_fingerprint: "sha256:topo-1",
+          summary: "Enable TLS/HTTPS on alb",
+          operations: [{ op: "update_node", id: "alb", changes: {} }]
+        },
+        summary: "Enable TLS/HTTPS on alb",
+        rationale: "Enforces encrypted transport",
+        requires_approval: true
+      },
+      proposed_document: fixedDoc,
+      guardrail_preview: {
+        committed: false,
+        proposed_review: {
+          engine_version: "wa/1",
+          ruleset_version: "wa-rules/1",
+          ruleset_hash: "sha256:rules",
+          document_id: "aws_sample",
+          document_revision: 1,
+          topology_fingerprint: "sha256:topo-2",
+          strict_guardrails: true,
+          guardrail_passed: true,
+          summary: {
+            total_findings: 0,
+            open_count: 0,
+            unknown_count: 0,
+            waived_count: 0,
+            expired_waivers_count: 0,
+            not_applicable_count: 0,
+            blocking_guardrails: 0,
+            by_severity: {},
+            by_pillar: {}
+          },
+          findings: []
+        },
+        cost_delta: {
+          before_estimate: {} as never,
+          proposed_estimate: {} as never,
+          delta_monthly_usd: 15.5,
+          percentage_delta: 64.58,
+          assumptions_changed: []
+        },
+        iac_proposal: {}
+      },
+      after_layout: {
+        validation: { issues: [] },
+        layouts: [MOCK_LAYOUT]
+      },
+      edit_gate_fingerprint: "sha256:topo-1",
+      committed: false
+    });
+    const commitSpy = vi.spyOn(client, "commitAiProposal").mockResolvedValue({
+      document: { ...fixedDoc, document_revision: 2 },
+      version: {
+        version_id: "ver_fix",
+        document_revision: 2,
+        actor: "web-user",
+        summary: "Enable TLS/HTTPS on alb",
+        created_at_epoch_secs: 1700000500
+      }
+    });
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    fireEvent.click(screen.getByTestId("workbench-tools-trigger"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Findings/i }));
+
+    const previewBtn = await screen.findByTestId("preview-fix-finding_tls_alb");
+    expect(previewBtn.textContent).toContain("Preview Fix");
+    expect(screen.queryByTestId("preview-fix-finding_unpriced")).toBeNull();
+
+    // First click -> previews on canvas with Cost Delta, zero auto-commit; Discard exits cleanly.
+    fireEvent.click(previewBtn);
+    await waitFor(() => expect(previewSpy).toHaveBeenCalledWith("aws_sample", "finding_tls_alb"));
+    expect(commitSpy).not.toHaveBeenCalled();
+
+    const banner = await screen.findByTestId("canvas-preview-banner");
+    expect(banner.textContent).toContain("+$15.50/mo");
+    expect(banner.textContent).toContain("Enable TLS/HTTPS on alb");
+
+    fireEvent.click(within(banner).getByRole("button", { name: /^Discard$/i }));
+    await waitFor(() => expect(screen.queryByTestId("canvas-preview-banner")).toBeNull());
+    expect(commitSpy).not.toHaveBeenCalled();
+
+    // Second click -> Approve & Commit calls /ai/commit via commitAiProposal.
+    fireEvent.click(screen.getByTestId("workbench-tools-trigger"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Findings/i }));
+    fireEvent.click(await screen.findByTestId("preview-fix-finding_tls_alb"));
+    const banner2 = await screen.findByTestId("canvas-preview-banner");
+    fireEvent.click(within(banner2).getByRole("button", { name: /Approve & Commit/i }));
+
+    await waitFor(() => expect(commitSpy).toHaveBeenCalledTimes(1));
+    expect(commitSpy.mock.calls[0]?.[0]).toBe("aws_sample");
+    expect(commitSpy.mock.calls[0]?.[1]).toMatchObject({
+      proposal_id: "prop_autofix_tls",
+      provenance: {
+        base_document_revision: 1,
+        base_topology_fingerprint: "sha256:topo-1"
+      }
+    });
+  });
+
+  it("FindingsWorkbenchView displays Cost Delta badge inline after clicking Preview Fix", async () => {
+    const client = createStubClient(true);
+    vi.spyOn(client, "getReview").mockResolvedValue({
+      document_id: "aws_sample",
+      document_revision: 1,
+      bundle: {
+        review: {
+          engine_version: "wa/1",
+          ruleset_version: "wa-rules/1",
+          ruleset_hash: "sha256:rules12345678901234567890",
+          document_id: "aws_sample",
+          document_revision: 1,
+          topology_fingerprint: "sha256:topo-1",
+          strict_guardrails: false,
+          guardrail_passed: false,
+          summary: {
+            total_findings: 1,
+            open_count: 1,
+            unknown_count: 0,
+            waived_count: 0,
+            expired_waivers_count: 0,
+            not_applicable_count: 0,
+            blocking_guardrails: 1,
+            by_severity: { high: 1 },
+            by_pillar: { reliability: 1 }
+          },
+          findings: [
+            {
+              finding_id: "finding_rel_1",
+              rule_id: "REL-MULTI-AZ-MISSING-001",
+              pillar: "reliability",
+              severity: "high",
+              status: "open",
+              affected_ids: ["db"],
+              title: "Enable Multi-AZ",
+              rationale: "Single-AZ DB",
+              evidence: [],
+              remediation: [],
+              confidence: "high",
+              source_fingerprint: "sha256:topo-1",
+              rule_version: "1",
+              autofix_available: true
+            }
+          ]
+        },
+        pricing: {
+          engine_version: "p2a-pricing/1",
+          price_source: "offline",
+          effective_date: "2026-12-01",
+          ttl_days: 30,
+          confidence: "estimate",
+          currency: "USD",
+          region: "us-east-1",
+          document_id: "aws_sample",
+          document_revision: 1,
+          topology_fingerprint: "sha256:topo-1",
+          line_items: [],
+          totals_by_container: {},
+          total_monthly_usd_min: 18,
+          total_monthly_usd_est: 24,
+          total_monthly_usd_max: 35,
+          unpriced_node_ids: []
+        },
+        markdown_report: "# Review"
+      }
+    });
+    vi.spyOn(client, "validateIac").mockResolvedValue({
+      document_id: "aws_sample",
+      files_validated: 1,
+      report: {
+        valid: true,
+        mode: "offline",
+        files_hashes: {},
+        block_count: 1,
+        resource_addresses: [],
+        diagnostics: []
+      }
+    });
+    vi.spyOn(client, "previewFindingAutofix").mockResolvedValue({
+      auto_fix: {
+        finding_id: "finding_rel_1",
+        rule_id: "REL-MULTI-AZ-MISSING-001",
+        patch: {
+          target_page_id: "page_main",
+          base_topology_fingerprint: "sha256:topo-1",
+          summary: "Enable Multi-AZ",
+          operations: []
+        },
+        summary: "Enable Multi-AZ",
+        rationale: "Improves HA",
+        requires_approval: true
+      },
+      proposed_document: MOCK_DOC,
+      guardrail_preview: {
+        committed: false,
+        proposed_review: {} as never,
+        cost_delta: {
+          before_estimate: {} as never,
+          proposed_estimate: {} as never,
+          delta_monthly_usd: -5,
+          percentage_delta: -10,
+          assumptions_changed: []
+        },
+        iac_proposal: {}
+      },
+      after_layout: { validation: { issues: [] }, layouts: [MOCK_LAYOUT] },
+      edit_gate_fingerprint: "sha256:topo-1",
+      committed: false
+    });
+
+    render(
+      <FindingsWorkbenchView
+        api={client}
+        docId="aws_sample"
+        onHighlightAffected={() => undefined}
+        onJumpToCanvas={() => undefined}
+      />
+    );
+
+    fireEvent.click(await screen.findByTestId("preview-fix-finding_rel_1"));
+    const badge = await screen.findByTestId("autofix-cost-delta-finding_rel_1");
+    expect(badge.textContent).toContain("-$5.00/mo");
   });
 });

@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use clap::Args;
+use clap::{Args, ValueEnum};
+use p2a_application::IacTargetFormat;
 use p2a_ports::NeverCancelled;
 
 use crate::commands::output::load_document;
@@ -11,14 +12,35 @@ use crate::commands::CliFailure;
 use crate::composition::{self, CliRuntimeOptions};
 use crate::eca_cmd;
 
+#[derive(Debug, Clone, Copy, Default, ValueEnum)]
+pub enum IacOutputFormatArg {
+    #[default]
+    Terraform,
+    Cloudformation,
+    Cdk,
+}
+
+impl IacOutputFormatArg {
+    pub fn to_target_format(self) -> IacTargetFormat {
+        match self {
+            Self::Terraform => IacTargetFormat::Terraform,
+            Self::Cloudformation => IacTargetFormat::CloudFormation,
+            Self::Cdk => IacTargetFormat::CdkTypeScript,
+        }
+    }
+}
+
 #[derive(Debug, Args)]
 pub struct TerraformArgs {
     /// Path to the architecture document file.
     pub file: PathBuf,
-    /// Target output directory for .tf files (omit or use --dry-run to preview).
+    /// Target output directory for generated IaC files (omit or use --dry-run to preview).
     #[arg(long)]
     pub out: Option<PathBuf>,
-    /// Preview only without writing .tf files.
+    /// Target IaC output format (`terraform` | `cloudformation` | `cdk`).
+    #[arg(long, value_enum, default_value_t = IacOutputFormatArg::Terraform)]
+    pub format: IacOutputFormatArg,
+    /// Preview only without writing generated files.
     #[arg(long)]
     pub dry_run: bool,
     /// Approve writing Terraform bundle files.
@@ -96,7 +118,12 @@ pub fn run_terraform(args: TerraformArgs) -> Result<(), CliFailure> {
     let bundle = runtime
         .services
         .iac
-        .generate_terraform_bundle(&doc, None, Default::default())
+        .generate_iac_bundle(
+            &doc,
+            None,
+            args.format.to_target_format(),
+            Default::default(),
+        )
         .map_err(|err| CliFailure::validation(err.to_string()))?;
 
     if let Some(dir) = args.out.as_deref() {

@@ -322,7 +322,7 @@ jobs:
             db_migration_version = 2
             api_contract_version = "1"
             mcp_schema_version = 1
-            mcp_tools_count = 24
+            mcp_tools_count = 25
             eca_ruleset_version = "aws-wa-guardrails/1.0"
             artifacts = $entries
           } | ConvertTo-Json -Depth 5 | Set-Content -Path release-artifacts/release-manifest-v1.0.json

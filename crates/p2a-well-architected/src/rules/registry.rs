@@ -145,6 +145,10 @@ impl RuleRegistry {
         }
 
         let expired_waivers_count = apply_waivers(&mut findings, options);
+        for f in &mut findings {
+            f.autofix_available = matches!(f.status, FindingStatus::Open | FindingStatus::Unknown)
+                && crate::autofix::is_autofix_supported(&f.rule_id);
+        }
         findings.sort_by(|a, b| {
             a.severity
                 .cmp(&b.severity)
@@ -212,6 +216,7 @@ fn append_not_applicable(
             rule_version: def.version,
             active_waiver_id: None,
             waiver_note: None,
+            autofix_available: false,
         });
     }
 }

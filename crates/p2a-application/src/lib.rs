@@ -41,9 +41,9 @@ pub use cloud_service::{
 pub use error::ApplicationError;
 pub use governance_service::{
     parse_guardrail_policy, ArchitectureGovernanceService, ArchitectureReviewBundle,
-    PatchGuardrailPreview, SourceComparisonBundle,
+    FindingAutoFixPreview, PatchGuardrailPreview, SourceComparisonBundle,
 };
-pub use iac_service::{IacService, SandboxHclValidationResult};
+pub use iac_service::{IacService, IacTargetFormat, SandboxHclValidationResult};
 pub use model_profile_service::{
     byok_provider_secret_key, is_supported_model_protocol, ByokProviderReadiness, ByokStatus,
     ModelProfileService, ProbeModelRequest, ResolveAiProviderRequest, ResolvedAiProvider,
@@ -52,6 +52,7 @@ pub use model_profile_service::{
 pub use p2a_export::{
     DrawioImportOptions, ExportOutput, IconAssetProvider, ImportOutput, NoIconAssets,
 };
+pub use p2a_well_architected::AutoFixPlan;
 pub use policy::DefaultApprovalPolicy;
 pub use pricing_service::{
     compare_pricing_reports, compute_cost_delta, estimate_architecture_cost_offline,
