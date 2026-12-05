@@ -12,10 +12,10 @@ pub mod eca_routes;
 pub mod middleware;
 pub mod routes;
 pub mod state;
-pub mod workbench_routes;
+pub mod workbench;
 
 pub use middleware::{
-    constant_time_eq, generate_session_token, is_allowed_host, is_allowed_origin,
+    constant_time_eq, generate_session_token, host_guard, is_allowed_host, is_allowed_origin,
 };
 pub use routes::build_router;
 pub use state::ServerState;

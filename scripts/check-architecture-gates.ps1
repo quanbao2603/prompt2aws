@@ -1,13 +1,210 @@
-# Automated Hexagonal Dependency Direction & Static Security Gate (Refactor R2)
-# Cross-platform (Windows PowerShell 5.1+, PowerShell 7 / pwsh on Linux & macOS).
-# Fails with non-zero exit code if any architecture invariant is violated.
+﻿# Architecture Gates 2.0 — 10 Automated Hexagonal, Security, Boundary & Quality Gates (Wave R16)
+# Cross-platform: Windows PowerShell 5.1+ AND PowerShell 7+ (`pwsh`) on Linux/macOS.
+# Fails with non-zero exit code if ANY architecture invariant is violated.
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
+
+function Get-RelPath {
+    param(
+        [string]$Root,
+        [string]$FullPath
+    )
+    $normRoot = $Root.TrimEnd('\', '/').Replace('\', '/')
+    $normPath = $FullPath.Replace('\', '/')
+    if ($normPath.StartsWith($normRoot + "/", [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $normPath.Substring($normRoot.Length + 1)
+    }
+    return $normPath
+}
+
+# Compiled regex stripping Rust comments, raw/normal/byte/c strings, and char literals while preserving newlines.
+$script:RustNonCodeRegex = [regex]::new(
+    '(?s)//[^\r\n]*|/\*[\s\S]*?\*/|(?<![A-Za-z0-9_])(?:b|c)?r(#*)"[\s\S]*?"\1|(?<![A-Za-z0-9_])(?:b|c)?"(?:\\.|[^"\\])*"|(?<![A-Za-z0-9_])b?''(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^''\\\r\n])''',
+    [System.Text.RegularExpressions.RegexOptions]::Compiled
+)
+
+# Compiled regex stripping Rust comments only (leaving string literals intact for SQL inspection).
+$script:RustCommentsRegex = [regex]::new(
+    '(?s)(?<str>(?<![A-Za-z0-9_])(?:b|c)?r(#*)"[\s\S]*?"\2|(?<![A-Za-z0-9_])(?:b|c)?"(?:\\.|[^"\\])*")|//[^\r\n]*|/\*[\s\S]*?\*/',
+    [System.Text.RegularExpressions.RegexOptions]::Compiled
+)
+
+# Compiled regex extracting Rust string literals (normal & raw) from comment-free source.
+$script:RustStringLiteralRegex = [regex]::new(
+    '(?s)(?<![A-Za-z0-9_])(?:b|c)?r(#*)"([\s\S]*?)"\1|(?<![A-Za-z0-9_])(?:b|c)?"((?:\\.|[^"\\])*)"',
+    [System.Text.RegularExpressions.RegexOptions]::Compiled
+)
+
+# Compiled regex stripping JS/TS comments while preserving strings & newlines.
+$script:JsCommentsRegex = [regex]::new(
+    '(?s)(?<str>"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)|//[^\r\n]*|/\*[\s\S]*?\*/',
+    [System.Text.RegularExpressions.RegexOptions]::Compiled
+)
+
+function Strip-RustNonCode {
+    param([string]$Source)
+    if ([string]::IsNullOrEmpty($Source)) { return "" }
+    return $script:RustNonCodeRegex.Replace($Source, {
+        param($m)
+        return [regex]::Replace($m.Value, '[^\r\n]', ' ')
+    })
+}
+
+function Strip-RustCommentsOnly {
+    param([string]$Source)
+    if ([string]::IsNullOrEmpty($Source)) { return "" }
+    return $script:RustCommentsRegex.Replace($Source, {
+        param($m)
+        if ($m.Groups["str"].Success) { return $m.Value }
+        return [regex]::Replace($m.Value, '[^\r\n]', ' ')
+    })
+}
+
+function Strip-JsComments {
+    param([string]$Source)
+    if ([string]::IsNullOrEmpty($Source)) { return "" }
+    return $script:JsCommentsRegex.Replace($Source, {
+        param($m)
+        if ($m.Groups["str"].Success) { return $m.Value }
+        return [regex]::Replace($m.Value, '[^\r\n]', ' ')
+    })
+}
+
+# Brace-tracked #[cfg(test)] filter over comment/string-stripped Rust source.
+# Tracks brace depth `{`/`}` (and `[`/`]` + `(`/`)` before `{` or `;`) so scanning
+# immediately resumes after any `#[cfg(test)]` block or inline item closes.
+function Get-RustProductionLines {
+    param([string]$StrippedSource)
+    if ([string]::IsNullOrEmpty($StrippedSource)) { return @() }
+    if ($StrippedSource -match '#!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]') {
+        return @()
+    }
+
+    $lines = $StrippedSource -split "\r?\n"
+    $result = New-Object System.Collections.Generic.List[object]
+    $cfgTestPending = $false
+    $cfgTestBraceDepth = 0
+    $pendingBracketDepth = 0
+    $pendingParenDepth = 0
+
+    for ($idx = 0; $idx -lt $lines.Count; $idx++) {
+        $line = $lines[$idx]
+        if (-not $cfgTestPending -and $cfgTestBraceDepth -eq 0 -and ($line -notmatch '#\[\s*cfg\s*\(\s*test\s*\)\s*\]')) {
+            if ($line.Trim().Length -gt 0) {
+                $result.Add([PSCustomObject]@{ LineNumber = ($idx + 1); Text = $line })
+            }
+            continue
+        }
+
+        $sb = New-Object System.Text.StringBuilder
+        $len = $line.Length
+        $p = 0
+        while ($p -lt $len) {
+            if (-not $cfgTestPending -and $cfgTestBraceDepth -eq 0) {
+                if ($line[$p] -eq '#') {
+                    $sub = $line.Substring($p)
+                    $m = [regex]::Match($sub, '^#\[\s*cfg\s*\(\s*test\s*\)\s*\]')
+                    if ($m.Success) {
+                        $cfgTestPending = $true
+                        $pendingBracketDepth = 0
+                        $pendingParenDepth = 0
+                        $p += $m.Length
+                        continue
+                    }
+                }
+                [void]$sb.Append($line[$p])
+                $p++
+            } elseif ($cfgTestPending) {
+                $ch = $line[$p]
+                if ($ch -eq '[') {
+                    $pendingBracketDepth++
+                } elseif ($ch -eq ']') {
+                    if ($pendingBracketDepth -gt 0) { $pendingBracketDepth-- }
+                } elseif ($ch -eq '(') {
+                    $pendingParenDepth++
+                } elseif ($ch -eq ')') {
+                    if ($pendingParenDepth -gt 0) { $pendingParenDepth-- }
+                } elseif ($ch -eq '{' -and $pendingBracketDepth -eq 0 -and $pendingParenDepth -eq 0) {
+                    $cfgTestPending = $false
+                    $cfgTestBraceDepth = 1
+                } elseif ($ch -eq ';' -and $pendingBracketDepth -eq 0 -and $pendingParenDepth -eq 0) {
+                    $cfgTestPending = $false
+                }
+                $p++
+            } else {
+                $ch = $line[$p]
+                if ($ch -eq '{') {
+                    $cfgTestBraceDepth++
+                } elseif ($ch -eq '}') {
+                    $cfgTestBraceDepth--
+                }
+                $p++
+            }
+        }
+
+        $prodText = $sb.ToString()
+        if ($prodText.Trim().Length -gt 0) {
+            $result.Add([PSCustomObject]@{ LineNumber = ($idx + 1); Text = $prodText })
+        }
+    }
+    return $result
+}
+
+function Get-LineNumberAtOffset {
+    param(
+        [string]$Text,
+        [int]$Offset
+    )
+    if ($Offset -le 0) { return 1 }
+    $prefix = $Text.Substring(0, [Math]::Min($Offset, $Text.Length))
+    return ([regex]::Matches($prefix, "`n").Count + 1)
+}
+
 Push-Location $repoRoot
 try {
-    Write-Output "=== [Gate 1/6] Cargo Metadata Dependency Direction Check ==="
-    $metaJson = cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
+    # Discover Rust production source files once (includes crates/*/src, apps/*/src, apps/prompt2aws-desktop/src-tauri/src).
+    $allRustSrcFiles = @(Get-ChildItem -Path crates, apps -Recurse -Filter *.rs | Where-Object {
+        $rel = Get-RelPath $repoRoot $_.FullName
+        ($rel -match '(^|/)src/') -and ($rel -notmatch '(^|/)target/') -and ($_.Name -notmatch '_test\.rs$')
+    } | Sort-Object FullName)
+    if ($allRustSrcFiles.Count -eq 0) {
+        throw "ARCHITECTURE GATE ERROR: No production Rust source files discovered under crates/ or apps/"
+    }
+
+    $appRustSrcFiles = @($allRustSrcFiles | Where-Object {
+        (Get-RelPath $repoRoot $_.FullName).StartsWith("apps/")
+    })
+    if ($appRustSrcFiles.Count -eq 0) {
+        throw "ARCHITECTURE GATE ERROR: No inbound app source files discovered under apps/"
+    }
+
+    # Pre-strip and filter production code per Rust file for fast multi-gate analysis.
+    $rustCache = @{}
+    foreach ($f in $allRustSrcFiles) {
+        $raw = Get-Content -Path $f.FullName -Raw
+        if ($null -eq $raw) { $raw = "" }
+        $stripped = Strip-RustNonCode $raw
+        $prodLines = Get-RustProductionLines $stripped
+        $prodText = ($prodLines | ForEach-Object { $_.Text }) -join "`n"
+        $rustCache[$f.FullName] = [PSCustomObject]@{
+            RelPath   = Get-RelPath $repoRoot $f.FullName
+            Raw       = $raw
+            Stripped  = $stripped
+            ProdLines = $prodLines
+            ProdText  = $prodText
+        }
+    }
+
+    # =========================================================================
+    # GATE 1/10 — Strict Cargo Dependency Graph (incl. src-tauri)
+    # =========================================================================
+    Write-Output "=== [Gate 1/10] Strict Cargo Dependency Graph (incl. src-tauri) ==="
+    $metaRaw = cargo metadata --format-version 1 --no-deps
+    if ($LASTEXITCODE -ne 0) {
+        throw "Gate 1 FAILED: cargo metadata exited with code $LASTEXITCODE"
+    }
+    $metaJson = ($metaRaw -join "`n") | ConvertFrom-Json
     $pkgMap = @{}
     foreach ($p in $metaJson.packages) {
         $pkgMap[$p.name] = $p
@@ -15,124 +212,424 @@ try {
 
     $pureCrates = @(
         "p2a-schema", "p2a-catalog", "p2a-validator", "p2a-layout",
-        "p2a-export", "p2a-iac", "p2a-well-architected", "p2a-drift",
-        "p2a-simulation", "p2a-ports", "p2a-security", "p2a-ai",
-        "p2a-application", "p2a-wasm"
+        "p2a-export", "p2a-ai", "p2a-ports", "p2a-application",
+        "p2a-iac", "p2a-simulation", "p2a-security-core", "p2a-drift",
+        "p2a-well-architected", "p2a-wasm"
     )
-    $forbiddenInPure = @("tokio", "axum", "rusqlite", "reqwest", "ureq", "p2a-adapters", "p2a-persistence", "p2a-infrastructure")
+    $forbiddenInPure = @(
+        "tokio", "axum", "rusqlite", "reqwest", "ureq", "keyring",
+        "p2a-security", "p2a-adapters", "p2a-persistence", "p2a-infrastructure"
+    )
 
     foreach ($crateName in $pureCrates) {
         $pkg = $pkgMap[$crateName]
         if (-not $pkg) {
-            throw "Expected workspace crate '$crateName' not found in cargo metadata"
+            throw "Gate 1 FAILED: Expected pure workspace crate '$crateName' not found in cargo metadata"
         }
         foreach ($dep in $pkg.dependencies) {
             if ($dep.kind -eq "dev") { continue }
-            if ($forbiddenInPure -contains $dep.name -or $dep.name -like "aws-sdk-*") {
-                throw "HEXAGONAL VIOLATION: Pure crate '$crateName' depends on forbidden runtime/adapter dependency '$($dep.name)'"
+            if (($forbiddenInPure -contains $dep.name) -or ($dep.name -like "aws-sdk-*")) {
+                throw "Gate 1 FAILED (HEXAGONAL): Pure/WASM crate '$crateName' depends on forbidden dependency '$($dep.name)'"
             }
         }
     }
 
-    # R2.5: p2a-layout workspace dependency MUST only be p2a-schema
+    # p2a-layout workspace isolation: may only depend on p2a-schema within workspace
     $layoutPkg = $pkgMap["p2a-layout"]
     foreach ($dep in $layoutPkg.dependencies) {
         if ($dep.kind -eq "dev") { continue }
         if ($dep.name -like "p2a-*" -and $dep.name -ne "p2a-schema") {
-            throw "HEXAGONAL VIOLATION: p2a-layout may only depend on p2a-schema within workspace, found '$($dep.name)'"
+            throw "Gate 1 FAILED (HEXAGONAL): p2a-layout may only depend on p2a-schema within workspace, found '$($dep.name)'"
         }
     }
 
-    # R2.1 / R2.2: Inbound apps MUST NOT depend directly on p2a-adapters (must wire via p2a-infrastructure)
-    $inboundApps = @("prompt2aws-cli", "prompt2aws-server", "prompt2aws-mcp", "prompt2aws-desktop")
+    # p2a-adapters MUST NOT depend on p2a-iac or p2a-application
+    $adaptersPkg = $pkgMap["p2a-adapters"]
+    if (-not $adaptersPkg) {
+        throw "Gate 1 FAILED: Expected crate 'p2a-adapters' not found in cargo metadata"
+    }
+    foreach ($dep in $adaptersPkg.dependencies) {
+        if ($dep.kind -eq "dev") { continue }
+        if ($dep.name -eq "p2a-iac" -or $dep.name -eq "p2a-application") {
+            throw "Gate 1 FAILED (REVERSE DEP): p2a-adapters must not depend on '$($dep.name)'"
+        }
+    }
+
+    # p2a-infrastructure MUST depend on p2a-application (Single Composition Root)
+    $infraPkg = $pkgMap["p2a-infrastructure"]
+    if (-not $infraPkg) {
+        throw "Gate 1 FAILED: Expected crate 'p2a-infrastructure' not found in cargo metadata"
+    }
+    $infraHasApp = $false
+    foreach ($dep in $infraPkg.dependencies) {
+        if ($dep.kind -eq "dev") { continue }
+        if ($dep.name -eq "p2a-application") { $infraHasApp = $true; break }
+    }
+    if (-not $infraHasApp) {
+        throw "Gate 1 FAILED (COMPOSITION ROOT): p2a-infrastructure MUST depend on p2a-application"
+    }
+
+    # Inbound apps + p2a-wasm + src-tauri MUST NOT depend on outer/domain-bypass crates
+    $forbiddenInInbound = @("p2a-adapters", "p2a-persistence", "p2a-security", "ureq", "p2a-simulation", "p2a-iac")
+    $inboundApps = @("prompt2aws-server", "prompt2aws-cli", "prompt2aws-mcp", "prompt2aws-desktop", "p2a-wasm")
     foreach ($appName in $inboundApps) {
         $pkg = $pkgMap[$appName]
-        if (-not $pkg) { continue }
+        if (-not $pkg) {
+            throw "Gate 1 FAILED: Expected inbound crate '$appName' not found in cargo metadata"
+        }
         foreach ($dep in $pkg.dependencies) {
             if ($dep.kind -eq "dev") { continue }
-            if ($dep.name -eq "p2a-adapters") {
-                throw "COMPOSITION ROOT VIOLATION: Inbound app '$appName' depends directly on 'p2a-adapters'; wire via 'p2a-infrastructure' instead"
+            if ($forbiddenInInbound -contains $dep.name) {
+                throw "Gate 1 FAILED (INBOUND BOUNDARY): '$appName' depends on forbidden crate '$($dep.name)'"
             }
         }
     }
-    Write-Output "PASS: All $($pureCrates.Count) pure crates, p2a-layout isolation, and inbound app composition roots verified."
 
-    Write-Output "=== [Gate 2/6] Production Panic/Unsafe Hygiene Check ==="
-    $srcFiles = @(Get-ChildItem -Path crates, apps -Recurse -Filter *.rs | Where-Object {
-        $_.FullName -match '[/\\]src[/\\]' -and $_.Name -notmatch '_test\.rs$'
-    })
-    if ($srcFiles.Count -eq 0) {
-        throw "ARCHITECTURE GATE ERROR: No production Rust source files discovered under crates/ or apps/"
+    # Check excluded Tauri manifest (apps/prompt2aws-desktop/src-tauri/Cargo.toml)
+    $tauriManifest = Join-Path (Join-Path (Join-Path "apps" "prompt2aws-desktop") "src-tauri") "Cargo.toml"
+    if (-not (Test-Path $tauriManifest)) {
+        throw "Gate 1 FAILED: Expected Tauri manifest at '$tauriManifest'"
     }
-    $forbiddenCalls = '\.unwrap\(\)|\.expect\(|panic!\(|unsafe\s*\{'
-    $violations = @()
-    foreach ($f in $srcFiles) {
-        $lines = Get-Content $f.FullName
-        $inTestMod = $false
-        for ($i = 0; $i -lt $lines.Count; $i++) {
-            if ($lines[$i] -match '#\[cfg\(test\)\]') { $inTestMod = $true }
-            if ($inTestMod) { continue }
-            $trimmed = $lines[$i].TrimStart()
-            if ($trimmed.StartsWith("//")) { continue }
-            if ($lines[$i] -match $forbiddenCalls) {
-                $violations += "$($f.FullName):$($i + 1): $trimmed"
+    $tauriMetaRaw = cargo metadata --format-version 1 --no-deps --manifest-path $tauriManifest
+    if ($LASTEXITCODE -ne 0) {
+        throw "Gate 1 FAILED: cargo metadata for src-tauri exited with code $LASTEXITCODE"
+    }
+    $tauriMeta = ($tauriMetaRaw -join "`n") | ConvertFrom-Json
+    $tauriPkg = $tauriMeta.packages | Where-Object { $_.name -eq "prompt2aws-tauri-app" } | Select-Object -First 1
+    if (-not $tauriPkg) {
+        throw "Gate 1 FAILED: Package 'prompt2aws-tauri-app' not found in $tauriManifest"
+    }
+    foreach ($dep in $tauriPkg.dependencies) {
+        if ($dep.kind -eq "dev") { continue }
+        if ($forbiddenInInbound -contains $dep.name) {
+            throw "Gate 1 FAILED (TAURI BOUNDARY): 'prompt2aws-tauri-app' depends on forbidden crate '$($dep.name)'"
+        }
+    }
+    $tauriToml = Get-Content -Path $tauriManifest -Raw
+    $hasWorkspaceLints = $tauriToml -match '(?m)^\[lints\]\s*\r?\n\s*workspace\s*=\s*true'
+    if (-not $hasWorkspaceLints) {
+        $requiredTauriLints = @(
+            'unsafe_code\s*=\s*"forbid"',
+            'unwrap_used\s*=\s*"deny"',
+            'expect_used\s*=\s*"deny"',
+            'panic\s*=\s*"deny"'
+        )
+        foreach ($lintPat in $requiredTauriLints) {
+            if ($tauriToml -notmatch $lintPat) {
+                throw "Gate 1 FAILED (TAURI LINTS): '$tauriManifest' is missing required lint matching '$lintPat'"
             }
         }
     }
-    if ($violations.Count -gt 0) {
-        throw ("FORBIDDEN PRODUCTION CALLS:`n" + ($violations -join "`n"))
-    }
-    Write-Output "PASS: Zero .unwrap()/.expect()/panic!/unsafe in $($srcFiles.Count) production src files."
+    Write-Output "PASS [Gate 1/10]: 14 pure/WASM crates, p2a-layout isolation, p2a-adapters/infrastructure direction, 5 inbound crates + src-tauri lints verified."
 
-    Write-Output "=== [Gate 3/6] Zero Direct SQL in Inbound Apps ==="
-    $appSrc = @(Get-ChildItem -Path apps -Recurse -Filter *.rs | Where-Object { $_.FullName -match '[/\\]src[/\\]' })
-    if ($appSrc.Count -eq 0) {
-        throw "ARCHITECTURE GATE ERROR: No inbound app source files discovered under apps/"
-    }
-    $sqlHits = Select-String -Path ($appSrc | ForEach-Object { $_.FullName }) -Pattern 'rusqlite|SELECT\s+.*\s+FROM|INSERT\s+INTO|UPDATE\s+.*\s+SET' -CaseSensitive:$false
-    if ($sqlHits) {
-        throw "DIRECT SQL VIOLATION in apps: $($sqlHits | Out-String)"
-    }
-    Write-Output "PASS: Zero direct SQL queries in $($appSrc.Count) files under apps/*/src."
-
-    Write-Output "=== [Gate 4/6] Zero Terraform Shell Execution ==="
-    $srcPaths = @($srcFiles | ForEach-Object { $_.FullName })
-    $tfExecHits = Select-String -Path $srcPaths -Pattern 'Command::new\("terraform"\)'
-    if ($tfExecHits) {
-        throw "TERRAFORM EXEC VIOLATION: $($tfExecHits | Out-String)"
-    }
-    Write-Output "PASS: Zero terraform CLI shell executions."
-
-    Write-Output "=== [Gate 5/6] Zero Legacy archflow Identifiers in Rust Code ==="
-    $legacyHits = Select-String -Path $srcPaths -Pattern 'archflow' -CaseSensitive:$false
-    if ($legacyHits) {
-        throw "LEGACY NAMING VIOLATION: $($legacyHits | Out-String)"
-    }
-    Write-Output "PASS: Zero legacy archflow names in crates/*/src and apps/*/src."
-
-    Write-Output "=== [Gate 6/6] Frontend Zero Browser Storage Secret/State Leak ==="
-    $feSrcDir = Join-Path (Join-Path "frontend" "web") "src"
-    if (Test-Path $feSrcDir) {
-        $feFiles = @(Get-ChildItem -Path $feSrcDir -Recurse -File | Where-Object {
-            ($_.Extension -eq ".ts" -or $_.Extension -eq ".tsx") -and $_.Name -notmatch '\.test\.ts$'
-        })
-        $feViolations = @()
-        foreach ($f in $feFiles) {
-            $lines = Get-Content $f.FullName
-            for ($i = 0; $i -lt $lines.Count; $i++) {
-                $t = $lines[$i].TrimStart()
-                if ($t.StartsWith("//") -or $t.StartsWith("*") -or $t.StartsWith("/*")) { continue }
-                if ($t -match '\blocalStorage\b|\bsessionStorage\b') {
-                    $feViolations += "$($f.FullName):$($i + 1): $t"
+    # =========================================================================
+    # GATE 2/10 — Single Composition Root Guard (File-Level)
+    # =========================================================================
+    Write-Output "=== [Gate 2/10] Single Composition Root Guard (File-Level) ==="
+    $compositionRootAllowlist = @(
+        "apps/prompt2aws-server/src/main.rs",
+        "apps/prompt2aws-cli/src/composition.rs",
+        "apps/prompt2aws-mcp/src/main.rs",
+        "apps/prompt2aws-desktop/src/main.rs",
+        "apps/prompt2aws-desktop/src-tauri/src/main.rs"
+    )
+    $g2Violations = @()
+    foreach ($f in $appRustSrcFiles) {
+        $entry = $rustCache[$f.FullName]
+        $rel = $entry.RelPath
+        $isRoot = $compositionRootAllowlist -contains $rel
+        $isDesktopLib = ($rel -eq "apps/prompt2aws-desktop/src/lib.rs")
+        foreach ($pl in $entry.ProdLines) {
+            if ($pl.Text -match 'wiring\.repo\.|\bRuntimeWiring\b|\bSqliteRepository\b') {
+                $g2Violations += "${rel}:$($pl.LineNumber): forbidden legacy/concrete persistence symbol: $($pl.Text.Trim())"
+            }
+            if ($isDesktopLib) {
+                # Only `use p2a_infrastructure::AppContainer;` is permitted in desktop lib.rs (for from_container).
+                if (($pl.Text -match 'p2a_infrastructure::') -and ($pl.Text -notmatch '^\s*use\s+p2a_infrastructure::AppContainer\s*;\s*$')) {
+                    $g2Violations += "${rel}:$($pl.LineNumber): only 'use p2a_infrastructure::AppContainer;' is permitted in desktop lib.rs: $($pl.Text.Trim())"
                 }
+            } elseif ((-not $isRoot) -and ($pl.Text -match 'p2a_infrastructure::')) {
+                $g2Violations += "${rel}:$($pl.LineNumber): p2a_infrastructure:: outside composition root allowlist: $($pl.Text.Trim())"
             }
         }
-        if ($feViolations.Count -gt 0) {
-            throw ("FRONTEND STORAGE VIOLATION:`n" + ($feViolations -join "`n"))
+    }
+    $infraSrcFiles = @($allRustSrcFiles | Where-Object {
+        (Get-RelPath $repoRoot $_.FullName).StartsWith("crates/p2a-infrastructure/src/")
+    })
+    foreach ($f in $infraSrcFiles) {
+        $entry = $rustCache[$f.FullName]
+        foreach ($pl in $entry.ProdLines) {
+            if ($pl.Text -match '\bpub\s+use\s+p2a_adapters\b') {
+                $g2Violations += "$($entry.RelPath):$($pl.LineNumber): forbidden 'pub use p2a_adapters' re-export in p2a-infrastructure"
+            }
         }
     }
-    Write-Output "PASS: Zero localStorage/sessionStorage usage in frontend/web/src."
-    Write-Output "ALL_ARCHITECTURE_GATES_PASSED"
+    if ($g2Violations.Count -gt 0) {
+        throw ("Gate 2 FAILED (COMPOSITION ROOT VIOLATION):`n" + ($g2Violations -join "`n"))
+    }
+    Write-Output "PASS [Gate 2/10]: Single Composition Root enforced across $($appRustSrcFiles.Count) app files and $($infraSrcFiles.Count) infrastructure files."
+
+    # =========================================================================
+    # GATE 3/10 — Production Panic/Unsafe Hygiene (Brace-Tracked, incl. src-tauri)
+    # =========================================================================
+    Write-Output "=== [Gate 3/10] Production Panic/Unsafe Hygiene (Brace-Tracked) ==="
+    $g3Pattern = '\.unwrap\s*\(|\.expect\s*\(|\bpanic!\s*\(|\btodo!\s*\(|\bunimplemented!\s*\(|\bunreachable!\s*\(|\bunsafe\b'
+    $g3Violations = @()
+    foreach ($f in $allRustSrcFiles) {
+        $entry = $rustCache[$f.FullName]
+        foreach ($pl in $entry.ProdLines) {
+            if ($pl.Text -match $g3Pattern) {
+                $g3Violations += "$($entry.RelPath):$($pl.LineNumber): $($pl.Text.Trim())"
+            }
+        }
+    }
+    if ($g3Violations.Count -gt 0) {
+        throw ("Gate 3 FAILED (FORBIDDEN PRODUCTION PANIC/UNSAFE):`n" + ($g3Violations -join "`n"))
+    }
+    Write-Output "PASS [Gate 3/10]: Zero .unwrap()/.expect()/panic!/todo!/unimplemented!/unreachable!/unsafe across $($allRustSrcFiles.Count) production Rust files (brace-tracked)."
+
+    # =========================================================================
+    # GATE 4/10 — Zero Direct SQL & Concrete Repo in Inbound Apps
+    # =========================================================================
+    Write-Output "=== [Gate 4/10] Zero Direct SQL & Concrete Repo in Inbound Apps ==="
+    $sqlLiteralRegex = [regex]::new(
+        '(?is)\bSELECT\s+[\s\S]*?\s+FROM\b|\bINSERT\s+INTO\b|\bUPDATE\s+[A-Za-z_][A-Za-z0-9_]*\s+SET\b|\bDELETE\s+FROM\b|\bCREATE\s+TABLE\b|\bDROP\s+TABLE\b|\bPRAGMA\s+[A-Za-z_]',
+        [System.Text.RegularExpressions.RegexOptions]::Compiled
+    )
+    $g4Violations = @()
+    foreach ($f in $appRustSrcFiles) {
+        $entry = $rustCache[$f.FullName]
+        foreach ($pl in $entry.ProdLines) {
+            if ($pl.Text -match '\brusqlite\b|\.repo\.') {
+                $g4Violations += "$($entry.RelPath):$($pl.LineNumber): forbidden rusqlite/.repo. reference: $($pl.Text.Trim())"
+            }
+        }
+        $noComments = Strip-RustCommentsOnly $entry.Raw
+        $litMatches = $script:RustStringLiteralRegex.Matches($noComments)
+        foreach ($lm in $litMatches) {
+            $litBody = if ($lm.Groups[2].Success) { $lm.Groups[2].Value } else { $lm.Groups[3].Value }
+            if ($sqlLiteralRegex.IsMatch($litBody)) {
+                $ln = Get-LineNumberAtOffset $noComments $lm.Index
+                $snippet = ($litBody -replace '\s+', ' ').Trim()
+                if ($snippet.Length -gt 80) { $snippet = $snippet.Substring(0, 80) + "..." }
+                $g4Violations += "$($entry.RelPath):${ln}: direct SQL statement detected in string literal: `"$snippet`""
+            }
+        }
+    }
+    if ($g4Violations.Count -gt 0) {
+        throw ("Gate 4 FAILED (DIRECT SQL / CONCRETE REPO IN APPS):`n" + ($g4Violations -join "`n"))
+    }
+    Write-Output "PASS [Gate 4/10]: Zero direct SQL queries, rusqlite, or .repo. references across $($appRustSrcFiles.Count) files under apps/*/src & src-tauri/src."
+
+    # =========================================================================
+    # GATE 5/10 — Shell / Subprocess Execution Boundary
+    # =========================================================================
+    Write-Output "=== [Gate 5/10] Shell / Subprocess Execution Boundary ==="
+    $subprocessAllowlist = @("crates/p2a-adapters/src/iac_sandbox.rs")
+    $g5Pattern = '\bCommand::new\b|std::process::Command\b|tokio::process::Command\b|\bprocess::Command\b'
+    $g5Violations = @()
+    foreach ($f in $allRustSrcFiles) {
+        $entry = $rustCache[$f.FullName]
+        if ($subprocessAllowlist -contains $entry.RelPath) { continue }
+        foreach ($pl in $entry.ProdLines) {
+            if ($pl.Text -match $g5Pattern) {
+                $g5Violations += "$($entry.RelPath):$($pl.LineNumber): forbidden subprocess execution outside iac_sandbox.rs: $($pl.Text.Trim())"
+            }
+        }
+    }
+    if ($g5Violations.Count -gt 0) {
+        throw ("Gate 5 FAILED (SUBPROCESS BOUNDARY VIOLATION):`n" + ($g5Violations -join "`n"))
+    }
+    Write-Output "PASS [Gate 5/10]: Subprocess execution strictly confined to crates/p2a-adapters/src/iac_sandbox.rs."
+
+    # =========================================================================
+    # GATE 6/10 — Typed Error Boundary Guard
+    # =========================================================================
+    Write-Output "=== [Gate 6/10] Typed Error Boundary Guard ==="
+    $typedErrorRegex = [regex]::new(
+        '(?s)\bpub\s+(?:async\s+)?fn\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:<[^>{;]*>)?\s*\([^;{]*\)\s*->\s*(?:[A-Za-z0-9_:]+::)?Result\s*<[^;{}]*?,\s*String\s*,?\s*>',
+        [System.Text.RegularExpressions.RegexOptions]::Compiled
+    )
+    $crateRustSrcFiles = @($allRustSrcFiles | Where-Object {
+        (Get-RelPath $repoRoot $_.FullName) -match '^crates/p2a-[^/]+/src/'
+    })
+    $g6Violations = @()
+    foreach ($f in $crateRustSrcFiles) {
+        $entry = $rustCache[$f.FullName]
+        $matches = $typedErrorRegex.Matches($entry.ProdText)
+        foreach ($m in $matches) {
+            $sig = ($m.Value -replace '\s+', ' ').Trim()
+            $g6Violations += "$($entry.RelPath): public boundary returns Result<..., String>: $sig"
+        }
+    }
+    if ($g6Violations.Count -gt 0) {
+        throw ("Gate 6 FAILED (UNTYPED STRING ERROR AT CRATE BOUNDARY):`n" + ($g6Violations -join "`n"))
+    }
+    Write-Output "PASS [Gate 6/10]: Zero 'pub fn ... -> Result<..., String>' signatures across $($crateRustSrcFiles.Count) files in crates/p2a-*/src/."
+
+    # =========================================================================
+    # GATE 7/10 — Legacy Naming Hygiene (Full Repo Scope)
+    # =========================================================================
+    Write-Output "=== [Gate 7/10] Legacy Naming Hygiene (Full Repo Scope) ==="
+    $g7Files = New-Object System.Collections.Generic.List[string]
+    $g7Files.Add((Join-Path $repoRoot "Cargo.toml"))
+    foreach ($toml in (Get-ChildItem -Path crates, apps -Recurse -Filter Cargo.toml | Where-Object { (Get-RelPath $repoRoot $_.FullName) -notmatch '(^|/)target/' })) {
+        $g7Files.Add($toml.FullName)
+    }
+    $tauriConf = Join-Path (Join-Path (Join-Path "apps" "prompt2aws-desktop") "src-tauri") "tauri.conf.json"
+    if (Test-Path $tauriConf) { $g7Files.Add((Join-Path $repoRoot $tauriConf)) }
+    foreach ($rs in $allRustSrcFiles) {
+        $g7Files.Add($rs.FullName)
+    }
+    $feWebSrc = Join-Path (Join-Path "frontend" "web") "src"
+    if (Test-Path $feWebSrc) {
+        foreach ($fe in (Get-ChildItem -Path $feWebSrc -Recurse -File)) {
+            $g7Files.Add($fe.FullName)
+        }
+    }
+    $feWasmDir = Join-Path "frontend" "wasm-demo"
+    if (Test-Path $feWasmDir) {
+        foreach ($wd in (Get-ChildItem -Path $feWasmDir -File | Where-Object { $_.Extension -in @('.html', '.js', '.mjs', '.css', '.json', '.md') })) {
+            $g7Files.Add($wd.FullName)
+        }
+    }
+    $g7Hits = Select-String -Path $g7Files.ToArray() -Pattern 'archflow|openarchflow' -CaseSensitive:$false
+    if ($g7Hits) {
+        $formatted = $g7Hits | ForEach-Object { "$(Get-RelPath $repoRoot $_.Path):$($_.LineNumber): $($_.Line.Trim())" }
+        throw ("Gate 7 FAILED (LEGACY NAMING VIOLATION):`n" + ($formatted -join "`n"))
+    }
+    Write-Output "PASS [Gate 7/10]: Zero legacy archflow/openarchflow identifiers across $($g7Files.Count) repo files."
+
+    # =========================================================================
+    # GATE 8/10 — Frontend Security & Core-Boundary Guard
+    # =========================================================================
+    Write-Output "=== [Gate 8/10] Frontend Security & Core-Boundary Guard ==="
+    $g8Files = New-Object System.Collections.Generic.List[object]
+    if (Test-Path $feWebSrc) {
+        foreach ($f in (Get-ChildItem -Path $feWebSrc -Recurse -File | Where-Object {
+            ($_.Extension -eq ".ts" -or $_.Extension -eq ".tsx") -and $_.Name -notmatch '\.(test|spec)\.tsx?$'
+        })) {
+            $g8Files.Add($f)
+        }
+    }
+    if (Test-Path $feWasmDir) {
+        foreach ($f in (Get-ChildItem -Path $feWasmDir -File | Where-Object {
+            $_.Extension -in @('.js', '.mjs', '.html')
+        })) {
+            $g8Files.Add($f)
+        }
+    }
+    $g8Pattern = '\blocalStorage\b|\bsessionStorage\b|\bdocument\.cookie\b|\bindexedDB\b|\bdangerouslySetInnerHTML\b|\.innerHTML\b|\bCONTAINER_ALLOWED_PARENTS\b|\bplanVisualHierarchySync\b|\bcollectUnpinnedLayoutAnchors\b'
+    $g8Violations = @()
+    foreach ($f in $g8Files) {
+        $raw = Get-Content -Path $f.FullName -Raw
+        if ([string]::IsNullOrEmpty($raw)) { continue }
+        $clean = if ($f.Extension -eq ".html") { $raw } else { Strip-JsComments $raw }
+        $lines = $clean -split "\r?\n"
+        $rel = Get-RelPath $repoRoot $f.FullName
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -cmatch $g8Pattern) {
+                $g8Violations += "${rel}:$($i + 1): $($lines[$i].Trim())"
+            }
+        }
+    }
+    if ($g8Violations.Count -gt 0) {
+        throw ("Gate 8 FAILED (FRONTEND SECURITY / CORE-BOUNDARY VIOLATION):`n" + ($g8Violations -join "`n"))
+    }
+    Write-Output "PASS [Gate 8/10]: Zero browser storage, innerHTML/dangerouslySetInnerHTML, or duplicated AWS core rules across $($g8Files.Count) frontend files."
+
+    # =========================================================================
+    # GATE 9/10 — Structural Size Guard (Anti-God-File)
+    # =========================================================================
+    Write-Output "=== [Gate 9/10] Structural Size Guard (Anti-God-File: soft >450, hard >600 LOC) ==="
+    $softLocLimit = 450
+    $hardLocLimit = 600
+    $g9Files = New-Object System.Collections.Generic.List[object]
+    foreach ($rs in $allRustSrcFiles) {
+        if ($rs.Name -notmatch '\.generated\.') { $g9Files.Add($rs) }
+    }
+    if (Test-Path $feWebSrc) {
+        foreach ($f in (Get-ChildItem -Path $feWebSrc -Recurse -File | Where-Object {
+            ($_.Extension -eq ".ts" -or $_.Extension -eq ".tsx") -and $_.Name -notmatch '\.(test|spec)\.tsx?$' -and $_.Name -notmatch '\.generated\.'
+        })) {
+            $g9Files.Add($f)
+        }
+    }
+    if (Test-Path $feWasmDir) {
+        foreach ($f in (Get-ChildItem -Path $feWasmDir -File | Where-Object {
+            $_.Extension -eq ".js" -and $_.Name -notmatch '\.generated\.'
+        })) {
+            $g9Files.Add($f)
+        }
+    }
+
+    $g9HardViolations = @()
+    $g9SoftWarnings = @()
+    $maxLoc = 0
+    $maxLocFile = ""
+    foreach ($f in $g9Files) {
+        $lineCount = @(Get-Content -Path $f.FullName).Count
+        $rel = Get-RelPath $repoRoot $f.FullName
+        if ($lineCount -gt $maxLoc) {
+            $maxLoc = $lineCount
+            $maxLocFile = $rel
+        }
+        if ($lineCount -gt $hardLocLimit) {
+            $g9HardViolations += "${rel}: $lineCount LOC (exceeds hard limit $hardLocLimit LOC)"
+        } elseif ($lineCount -gt $softLocLimit) {
+            $g9SoftWarnings += "${rel}: $lineCount LOC (soft warning > $softLocLimit LOC)"
+        }
+    }
+    if ($g9SoftWarnings.Count -gt 0) {
+        Write-Output "WARN [Gate 9/10]: $($g9SoftWarnings.Count) file(s) between $($softLocLimit + 1)-$hardLocLimit LOC (soft threshold):"
+        foreach ($w in ($g9SoftWarnings | Sort-Object)) {
+            Write-Output "  - $w"
+        }
+    }
+    if ($g9HardViolations.Count -gt 0) {
+        throw ("Gate 9 FAILED (GOD-FILE HARD LIMIT > $hardLocLimit LOC):`n" + ($g9HardViolations -join "`n"))
+    }
+    Write-Output "PASS [Gate 9/10]: All $($g9Files.Count) production files <= $hardLocLimit LOC (largest: $maxLocFile at $maxLoc LOC)."
+
+    # =========================================================================
+    # GATE 10/10 — Bundle Budget & Pure WASM Config Guard
+    # =========================================================================
+    Write-Output "=== [Gate 10/10] Bundle Budget & Pure WASM Config Guard ==="
+    $budgetScript = Join-Path (Join-Path (Join-Path "frontend" "web") "scripts") "check-bundle-budget.mjs"
+    if (-not (Test-Path $budgetScript)) {
+        throw "Gate 10 FAILED: Missing bundle budget script '$budgetScript'"
+    }
+    $budgetSource = Get-Content -Path $budgetScript -Raw
+    if ($budgetSource -notmatch 'VENDOR_CHUNK_PREFIXES\s*=\s*\[\s*"react-vendor-"\s*,\s*"react-flow-"\s*,\s*"icons-vendor-"\s*\]') {
+        throw "Gate 10 FAILED: '$budgetScript' must enforce exact VENDOR_CHUNK_PREFIXES allowlist ['react-vendor-', 'react-flow-', 'icons-vendor-']"
+    }
+
+    $wasmCargo = Join-Path (Join-Path "crates" "p2a-wasm") "Cargo.toml"
+    if (-not (Test-Path $wasmCargo)) {
+        throw "Gate 10 FAILED: Missing '$wasmCargo'"
+    }
+    $wasmCargoRaw = Get-Content -Path $wasmCargo -Raw
+    if ($wasmCargoRaw -notmatch '(?m)^\s*wasm-opt\s*=\s*false\b') {
+        throw "Gate 10 FAILED: '$wasmCargo' must set 'wasm-opt = false' under [package.metadata.wasm-pack.profile.release]"
+    }
+
+    $distAssetsDir = Join-Path (Join-Path (Join-Path "frontend" "web") "dist") "assets"
+    if (Test-Path $distAssetsDir) {
+        $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+        if (-not $nodeCmd) {
+            throw "Gate 10 FAILED: '$distAssetsDir' exists but 'node' is not installed to run '$budgetScript'"
+        }
+        & node $budgetScript
+        if ($LASTEXITCODE -ne 0) {
+            throw "Gate 10 FAILED: Bundle budget check failed (exit code $LASTEXITCODE)"
+        }
+        Write-Output "PASS [Gate 10/10]: Strict vendor-chunk allowlist, p2a-wasm wasm-opt=false, and live dist/ bundle budget verified."
+    } else {
+        Write-Output "INFO [Gate 10/10]: frontend/web/dist/assets not built yet in this job; verified check-bundle-budget.mjs strict vendor allowlist & p2a-wasm wasm-opt=false."
+        Write-Output "PASS [Gate 10/10]: Bundle budget policy & pure WASM config verified."
+    }
+
+    Write-Output "ALL_ARCHITECTURE_GATES_PASSED (10/10)"
 } finally {
     Pop-Location
 }

@@ -19,6 +19,16 @@ pub fn place_labels_and_annotations(
     limits: &LayoutLimits,
     diagnostics: &mut Vec<ValidationIssue>,
 ) -> Result<BTreeMap<String, AnnotationGeometry>, LayoutError> {
+    let mut occupied = collect_initial_occupied(containers, nodes);
+    let annotations = place_annotations(scene, containers, nodes, &mut occupied, limits)?;
+    place_edge_labels(scene, edges, &mut occupied, limits, diagnostics)?;
+    Ok(annotations)
+}
+
+fn collect_initial_occupied(
+    containers: &BTreeMap<String, ContainerGeometry>,
+    nodes: &BTreeMap<String, NodeGeometry>,
+) -> Vec<IntRect> {
     let mut occupied: Vec<IntRect> = Vec::new();
     for n in nodes.values() {
         occupied.push(n.body_rect);
@@ -29,8 +39,16 @@ pub fn place_labels_and_annotations(
     for c in containers.values() {
         occupied.push(c.header_rect);
     }
+    occupied
+}
 
-    // 1) Place annotations (pinned first, then attach_to, then container/page fallback).
+fn place_annotations(
+    scene: &Scene,
+    containers: &BTreeMap<String, ContainerGeometry>,
+    nodes: &BTreeMap<String, NodeGeometry>,
+    occupied: &mut Vec<IntRect>,
+    limits: &LayoutLimits,
+) -> Result<BTreeMap<String, AnnotationGeometry>, LayoutError> {
     let mut annotations: BTreeMap<String, AnnotationGeometry> = BTreeMap::new();
     let mut page_cursor_y = containers
         .values()
@@ -45,10 +63,10 @@ pub fn place_labels_and_annotations(
             if let (Some(px), Some(py)) = (sa.ov.x, sa.ov.y) {
                 IntRect::new_checked(px, py, sa.size.w, sa.size.h, limits.coord_bound)?
             } else {
-                place_annotation_auto(sa, containers, nodes, &occupied, &mut page_cursor_y, limits)?
+                place_annotation_auto(sa, containers, nodes, occupied, &mut page_cursor_y, limits)?
             }
         } else {
-            place_annotation_auto(sa, containers, nodes, &occupied, &mut page_cursor_y, limits)?
+            place_annotation_auto(sa, containers, nodes, occupied, &mut page_cursor_y, limits)?
         };
         occupied.push(rect);
         annotations.insert(
@@ -63,8 +81,16 @@ pub fn place_labels_and_annotations(
             },
         );
     }
+    Ok(annotations)
+}
 
-    // 2) Place edge labels at first-free candidate along the longest segment (+ label_offset).
+fn place_edge_labels(
+    scene: &Scene,
+    edges: &mut BTreeMap<String, EdgeRoute>,
+    occupied: &mut Vec<IntRect>,
+    limits: &LayoutLimits,
+    diagnostics: &mut Vec<ValidationIssue>,
+) -> Result<(), LayoutError> {
     for (eid, route) in edges.iter_mut() {
         let Some(se) = scene.edges.get(eid) else {
             continue;
@@ -136,8 +162,7 @@ pub fn place_labels_and_annotations(
         occupied.push(best_rect);
         route.label_rect = Some(best_rect);
     }
-
-    Ok(annotations)
+    Ok(())
 }
 
 fn place_annotation_auto(

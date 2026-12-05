@@ -1,0 +1,206 @@
+//! Bootstrap HTML shell, static asset serving, health endpoint, and CSP/security headers (`P3-4`).
+
+use std::sync::Arc;
+
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
+use axum::Json;
+use p2a_ports::NetworkState;
+
+use crate::dto::{ApiError, API_CONTRACT_VERSION};
+use crate::middleware::generate_random_nonce;
+use crate::state::ServerState;
+
+mod embedded_web {
+    include!(concat!(env!("OUT_DIR"), "/embedded_web.rs"));
+}
+
+/// Validates and normalizes a static web asset relative path, rejecting traversal (`..`),
+/// backslashes, control characters, drive prefixes, or leading slashes (`AGENTS.md` §15.5).
+fn sanitize_static_asset_rel_path(raw: &str) -> Option<String> {
+    if raw.is_empty()
+        || raw.len() > 512
+        || raw.starts_with('/')
+        || raw.contains('\\')
+        || raw.contains(':')
+        || raw.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for seg in raw.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return None;
+        }
+        parts.push(seg);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+pub async fn static_asset_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(asset_path): AxumPath<String>,
+) -> Response {
+    let rel = format!("assets/{asset_path}");
+    let Some(safe_rel) = sanitize_static_asset_rel_path(&rel) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+
+    let content_type = match asset_path
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "wasm" => "application/wasm",
+        "json" | "map" => "application/json; charset=utf-8",
+        "html" => "text/html; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+
+    if let Some(web_dir) = state.static_web_dir.clone() {
+        let safe_clone = safe_rel.clone();
+        let read_res = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
+            let canon_root = std::fs::canonicalize(&web_dir).ok()?;
+            let candidate = std::fs::canonicalize(canon_root.join(&safe_clone)).ok()?;
+            if !candidate.starts_with(&canon_root) || !candidate.is_file() {
+                return None;
+            }
+            std::fs::read(&candidate).ok()
+        })
+        .await;
+        if let Ok(Some(bytes)) = read_res {
+            return (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, content_type),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                bytes,
+            )
+                .into_response();
+        }
+    }
+
+    if let Some(bytes) = embedded_web::embedded_asset(safe_rel.as_str()) {
+        return (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            bytes,
+        )
+            .into_response();
+    }
+
+    StatusCode::NOT_FOUND.into_response()
+}
+
+fn build_bootstrap_headers(nonce: &str) -> Result<HeaderMap, ApiError> {
+    let csp = format!(
+        "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+    );
+    let csp_value = HeaderValue::from_str(&csp).map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SECURITY_HEADER_ERROR",
+            err.to_string(),
+            false,
+        )
+    })?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(header::CONTENT_SECURITY_POLICY, csp_value);
+    Ok(headers)
+}
+
+fn inject_bootstrap_script(raw: &str, bootstrap_script: &str) -> String {
+    if raw.contains("</head>") {
+        raw.replacen("</head>", &format!("{bootstrap_script}</head>"), 1)
+    } else {
+        format!("{bootstrap_script}{raw}")
+    }
+}
+
+pub async fn index_bootstrap_handler(State(state): State<Arc<ServerState>>) -> Response {
+    // Inject ephemeral per-process session token ONLY into volatile JS memory (never localStorage),
+    // guarded by a fresh CSPRNG CSP nonce (`P3-4`) and strict anti-framing/anti-caching headers.
+    let nonce = match generate_random_nonce() {
+        Ok(n) => n,
+        Err(err) => {
+            return ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "SECURITY_RNG_ERROR",
+                err,
+                false,
+            )
+            .into_response();
+        }
+    };
+    let headers = match build_bootstrap_headers(&nonce) {
+        Ok(h) => h,
+        Err(err) => return err.into_response(),
+    };
+    let active_token = state.active_session_token();
+    let bootstrap_script = format!(
+        "<script nonce=\"{nonce}\">window.__P2A_BOOTSTRAP__={{apiVersion:\"{API_CONTRACT_VERSION}\",token:\"{active_token}\"}};</script>",
+    );
+
+    if let Some(dir) = &state.static_web_dir {
+        let index_path = dir.join("index.html");
+        if let Ok(Ok(raw)) =
+            tokio::task::spawn_blocking(move || std::fs::read_to_string(&index_path)).await
+        {
+            return (
+                headers,
+                Html(inject_bootstrap_script(&raw, &bootstrap_script)),
+            )
+                .into_response();
+        }
+    }
+    if let Some(raw) = embedded_web::embedded_index_html() {
+        return (
+            headers,
+            Html(inject_bootstrap_script(raw, &bootstrap_script)),
+        )
+            .into_response();
+    }
+    (
+        headers,
+        Html(format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>prompt2aws Local Canvas</title>{bootstrap_script}</head><body><div id=\"root\">prompt2aws local server running (build frontend/web to load full canvas UI).</div></body></html>"
+        )),
+    )
+        .into_response()
+}
+
+pub async fn health_handler(State(state): State<Arc<ServerState>>) -> Json<serde_json::Value> {
+    let catalog = state.services.catalog.snapshot();
+    Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "status": "ok",
+        "network_state": NetworkState::LocalOnly,
+        "catalog_asset_mode": catalog.asset_mode().as_str(),
+        "catalog_total_icons": catalog.catalog().icons.len(),
+        "catalog_release_date": catalog.catalog().source.release_date,
+    }))
+}

@@ -12,6 +12,8 @@ use crate::error::{persistence_error_codes, PersistenceError};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WriteLockLease {
     pub owner: String,
+    #[serde(default)]
+    pub owner_token: String,
     pub pid: u32,
     pub acquired_at_epoch_secs: u64,
     pub expires_at_epoch_secs: u64,
@@ -46,8 +48,18 @@ impl WorkspaceWriteLock {
             }
         }
 
+        let mut token_bytes = [0u8; 16];
+        getrandom::fill(&mut token_bytes).map_err(|err| {
+            PersistenceError::coded(
+                persistence_error_codes::IO_FAILED,
+                format!("OS CSPRNG failed while generating workspace write-lock token: {err}"),
+            )
+        })?;
+        let owner_token = hex::encode(token_bytes);
+
         let lease = WriteLockLease {
             owner: owner.to_string(),
+            owner_token,
             pid: std::process::id(),
             acquired_at_epoch_secs: now_epoch_secs,
             expires_at_epoch_secs: now_epoch_secs.saturating_add(lease_ttl_secs.max(5)),
@@ -61,13 +73,22 @@ impl WorkspaceWriteLock {
             {
                 Ok(mut file) => {
                     let payload = serde_json::to_string(&lease).map_err(|err| {
+                        let _ = fs::remove_file(lock_path);
                         PersistenceError::coded(
                             persistence_error_codes::SERIALIZATION_FAILED,
                             err.to_string(),
                         )
                     })?;
-                    let _ = file.write_all(payload.as_bytes());
-                    let _ = file.sync_all();
+                    if let Err(err) = file
+                        .write_all(payload.as_bytes())
+                        .and_then(|()| file.sync_all())
+                    {
+                        let _ = fs::remove_file(lock_path);
+                        return Err(PersistenceError::coded(
+                            persistence_error_codes::IO_FAILED,
+                            format!("failed writing workspace lock lease: {err}"),
+                        ));
+                    }
                     return Ok(Self {
                         lock_path: lock_path.to_path_buf(),
                         lease,
@@ -107,6 +128,10 @@ impl WorkspaceWriteLock {
         &self.lease
     }
 
+    pub fn owner_token(&self) -> &str {
+        &self.lease.owner_token
+    }
+
     pub fn lock_path(&self) -> &Path {
         &self.lock_path
     }
@@ -114,7 +139,17 @@ impl WorkspaceWriteLock {
 
 impl Drop for WorkspaceWriteLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.lock_path);
+        // Verify ownership token before unlinking so a stale/expired lock reclaimed by a newer
+        // writer is NEVER accidentally deleted when the superseded handle drops (`P1-5`).
+        let Ok(raw) = fs::read_to_string(&self.lock_path) else {
+            return;
+        };
+        let Ok(existing) = serde_json::from_str::<WriteLockLease>(&raw) else {
+            return;
+        };
+        if !self.lease.owner_token.is_empty() && existing.owner_token == self.lease.owner_token {
+            let _ = fs::remove_file(&self.lock_path);
+        }
     }
 }
 

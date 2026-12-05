@@ -107,3 +107,52 @@ pages:
     .unwrap_or_else(|| unreachable!());
     assert!(r_fail.metrics["errors"].as_u64().unwrap_or(0) > 0);
 }
+
+#[test]
+fn simulation_error_exposes_stable_codes_and_non_retryable_classification() {
+    use p2a_simulation::{simulation_error_codes, SimulationError};
+
+    let doc = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    let bad_cfg = simulate_architecture(
+        &doc,
+        &SimulationConfig {
+            max_events: 0,
+            ..Default::default()
+        },
+        &NeverCancelled,
+    );
+    assert!(matches!(
+        bad_cfg,
+        Err(SimulationError::InvalidConfig { .. })
+    ));
+    if let Err(err) = bad_cfg {
+        assert_eq!(err.code(), simulation_error_codes::INVALID_CONFIG);
+        assert!(!err.is_retryable());
+    }
+
+    let bad_page = simulate_architecture(
+        &doc,
+        &SimulationConfig {
+            page_id: Some("does_not_exist".to_string()),
+            ..Default::default()
+        },
+        &NeverCancelled,
+    );
+    assert!(matches!(
+        bad_page,
+        Err(SimulationError::PageNotFound { .. })
+    ));
+    if let Err(err) = bad_page {
+        assert_eq!(err.code(), simulation_error_codes::PAGE_NOT_FOUND);
+        assert!(!err.is_retryable());
+    }
+
+    let internal = SimulationError::Internal {
+        message: "test".to_string(),
+    };
+    assert_eq!(internal.code(), simulation_error_codes::INTERNAL);
+    assert!(!internal.is_retryable());
+}

@@ -1,11 +1,11 @@
-//! Canonical parity and input-budget tests for `p2a-wasm` (`phase-9` §1 & §4).
+//! Canonical parity and input-budget tests for `p2a-wasm` (`phase-9` §1 & §4, Wave R12c).
 
-use p2a_application::{ArchitectureGovernanceService, LayoutService, RenderArchitectureRequest};
-use p2a_catalog::CatalogRegistry;
+use p2a_application::{PureAppServices, RenderArchitectureRequest};
+use p2a_ports::NeverCancelled;
 use p2a_schema::parse_yaml;
 use p2a_wasm::{
     compare_iac_yaml_json, estimate_cost_yaml_json, export_yaml_json, generate_terraform_yaml_json,
-    layout_yaml_json, review_yaml_json, simulate_yaml_json, validate_hcl_text_json,
+    layout_yaml_json, review_yaml_json, sample_yaml, simulate_yaml_json, validate_hcl_text_json,
     validate_iac_yaml_json, validate_yaml_json, MAX_WASM_INPUT_BYTES,
 };
 
@@ -18,7 +18,7 @@ fn wasm_facade_matches_native_canonical_layout_and_enforces_input_budget() {
         .unwrap_or_else(|| unreachable!());
     assert_eq!(val["ok"], true);
 
-    // Canonical output parity with native LayoutService
+    // Canonical output parity with PureAppServices
     let wasm_layout_val: serde_json::Value =
         serde_json::from_str(&layout_yaml_json(GOLDEN_AWS, Some("page_main")))
             .ok()
@@ -28,16 +28,17 @@ fn wasm_facade_matches_native_canonical_layout_and_enforces_input_budget() {
     let doc = parse_yaml(GOLDEN_AWS)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let reg = CatalogRegistry::from_embedded()
+    let pure = PureAppServices::from_embedded()
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let native = LayoutService::new(&reg)
+    let native = pure
         .render_architecture(
             &doc,
             &RenderArchitectureRequest {
                 page_id: Some("page_main".to_string()),
                 ..Default::default()
             },
+            &NeverCancelled,
         )
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -46,7 +47,7 @@ fn wasm_facade_matches_native_canonical_layout_and_enforces_input_budget() {
         .unwrap_or_else(|| unreachable!());
     assert_eq!(wasm_layout_val["layouts"], native_json);
 
-    // Pure SVG export (zero <foreignObject>), Terraform, Pricing, Simulation all work offline.
+    // Pure SVG export (zero <foreignObject>), Draw.io, Terraform, Pricing, Simulation all work offline.
     let svg_val: serde_json::Value =
         serde_json::from_str(&export_yaml_json(GOLDEN_AWS, "svg", Some("page_main")))
             .ok()
@@ -55,6 +56,16 @@ fn wasm_facade_matches_native_canonical_layout_and_enforces_input_budget() {
     let svg_text = svg_val["data"].as_str().unwrap_or_default();
     assert!(svg_text.contains("<svg "));
     assert!(!svg_text.contains("foreignObject"));
+
+    let drawio_val: serde_json::Value =
+        serde_json::from_str(&export_yaml_json(GOLDEN_AWS, "drawio", Some("page_main")))
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+    assert_eq!(drawio_val["ok"], true);
+    assert!(drawio_val["data"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("<mxfile"));
 
     let tf_val: serde_json::Value = serde_json::from_str(&generate_terraform_yaml_json(GOLDEN_AWS))
         .ok()
@@ -72,6 +83,12 @@ fn wasm_facade_matches_native_canonical_layout_and_enforces_input_budget() {
             .ok()
             .unwrap_or_else(|| unreachable!());
     assert_eq!(sim_val["ok"], true);
+    assert!(sim_val["provenance"]["catalog_content_hash"].is_string());
+
+    // Sample lookup works for canonical IDs and aliases.
+    assert!(sample_yaml("logical_architecture").contains("schema_version"));
+    assert!(sample_yaml("ha_three_tier").contains("sample_ha_three_tier"));
+    assert!(sample_yaml("unknown").contains("schema_version"));
 
     // Oversized input rejected by WASM budget guard.
     let huge = "a".repeat(MAX_WASM_INPUT_BYTES + 16);
@@ -87,7 +104,11 @@ fn wasm_eca_review_iac_validation_and_drift_match_native_core() {
     let doc = parse_yaml(GOLDEN_AWS)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let native_review = ArchitectureGovernanceService::new()
+    let pure = PureAppServices::from_embedded()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let native_review = pure
+        .governance
         .review_document(&doc, Some(300.0), Vec::new(), 0, false, false)
         .ok()
         .unwrap_or_else(|| unreachable!());

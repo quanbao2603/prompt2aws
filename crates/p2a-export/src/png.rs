@@ -1,12 +1,28 @@
 //! Optional PNG rasterization via `resvg` (MPL-2.0 — E1 approved by project owner).
 //!
 //! Rasterizes an already-produced pure SVG document; it never re-renders geometry.
-//! Output size is bounded by `max_pixels` to prevent OOM on hostile inputs.
+//! Input SVG bytes and output pixel counts are bounded to prevent OOM/DoS on hostile inputs,
+//! and the system font database is cached process-wide via `OnceLock`.
+
+use std::sync::{Arc, OnceLock};
 
 use resvg::tiny_skia;
 use resvg::usvg;
 
 use crate::error::ExportError;
+
+/// Default maximum SVG input size in bytes before parsing into `usvg`.
+pub const DEFAULT_MAX_PNG_SVG_BYTES: usize = 16 * 1024 * 1024;
+
+static SYSTEM_FONTDB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+
+fn cached_system_fontdb() -> Arc<usvg::fontdb::Database> {
+    Arc::clone(SYSTEM_FONTDB.get_or_init(|| {
+        let mut db = usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        Arc::new(db)
+    }))
+}
 
 /// Options for PNG rasterization.
 #[derive(Debug, Clone, PartialEq)]
@@ -15,6 +31,8 @@ pub struct PngExportOptions {
     pub scale: f32,
     /// Maximum output pixel count; exceeding it returns `ExportError::LimitExceeded`.
     pub max_pixels: u64,
+    /// Maximum SVG input size in bytes before parsing into `usvg`; exceeding it returns `ExportError::LimitExceeded`.
+    pub max_svg_bytes: usize,
 }
 
 impl Default for PngExportOptions {
@@ -22,6 +40,7 @@ impl Default for PngExportOptions {
         Self {
             scale: 1.0,
             max_pixels: 32_000_000,
+            max_svg_bytes: DEFAULT_MAX_PNG_SVG_BYTES,
         }
     }
 }
@@ -33,12 +52,16 @@ pub fn export_png(svg: &str, options: &PngExportOptions) -> Result<Vec<u8>, Expo
             reason: "png scale must be a finite value within 1.0..=4.0".to_string(),
         });
     }
-
-    let mut fontdb = resvg::usvg::fontdb::Database::new();
-    fontdb.load_system_fonts();
+    if svg.len() > options.max_svg_bytes {
+        return Err(ExportError::LimitExceeded {
+            limit: "max_svg_bytes",
+            actual: svg.len(),
+            max: options.max_svg_bytes,
+        });
+    }
 
     let opt = usvg::Options {
-        fontdb: std::sync::Arc::new(fontdb),
+        fontdb: cached_system_fontdb(),
         ..usvg::Options::default()
     };
 

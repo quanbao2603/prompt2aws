@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Save, Trash2, X } from "lucide-react";
 
 import type { ArchitectureDocument } from "../api/types";
-import type { SelectedElement } from "./ArchitectureCanvas";
+import { collectDescendantContainerIds } from "../canvas/layoutAdapter";
+import type { SelectedElement } from "./canvas/ArchitectureCanvas";
 
 interface PropertiesPanelProps {
   document: ArchitectureDocument | null;
@@ -33,9 +34,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   const pageContainers = page?.topology?.containers ?? [];
   const pageNodes = page?.topology?.nodes ?? [];
   const node =
-    selected?.type === "node"
-      ? pageNodes.find((n) => n.id === selected.id) ?? null
-      : null;
+    selected?.type === "node" ? pageNodes.find((n) => n.id === selected.id) ?? null : null;
   const container =
     selected?.type === "container"
       ? pageContainers.find((c) => c.id === selected.id) ?? null
@@ -58,6 +57,12 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
       setParent(container.parent ?? "");
     }
   }, [node, container]);
+
+  const availableParents = useMemo(() => {
+    if (!container) return pageContainers;
+    const disallowed = collectDescendantContainerIds(container.id, pageContainers);
+    return pageContainers.filter((c) => !disallowed.has(c.id));
+  }, [container, pageContainers]);
 
   if (!selected || (!node && !container) || !page) {
     return null;
@@ -102,64 +107,50 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
     }
   };
 
-  const handleSave = (e: React.FormEvent) => {
-    e.preventDefault();
-    commitIfDirty(label, subtitle, parent);
-  };
-
-  // Prevent selecting self or any descendant container as parent (avoids cycle errors).
-  const disallowedParentIds = new Set<string>();
-  if (container) {
-    disallowedParentIds.add(container.id);
-    let added = true;
-    while (added) {
-      added = false;
-      for (const c of pageContainers) {
-        if (c.parent && disallowedParentIds.has(c.parent) && !disallowedParentIds.has(c.id)) {
-          disallowedParentIds.add(c.id);
-          added = true;
-        }
-      }
-    }
-  }
-  const availableParents = pageContainers.filter((c) => !disallowedParentIds.has(c.id));
-
   return (
-    <div className="border-b border-slate-200 bg-white p-3 text-xs">
+    <div className="p2a-panel border-b p-3 text-xs">
       <div className="mb-2 flex items-center justify-between">
         <div>
-          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-600">
+          <span className="rounded bg-[var(--p2a-surface-chip)] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[var(--p2a-text-secondary)]">
             {selected.type}
           </span>
-          <span className="ml-1.5 font-mono text-[11px] font-semibold text-slate-800">
-            {selected.id}
-          </span>
+          <span className="ml-1.5 font-mono text-[11px] font-semibold">{selected.id}</span>
         </div>
         <button
           type="button"
           onClick={onClose}
           aria-label="Close inspector"
-          className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          className="rounded p-0.5 text-[var(--p2a-text-muted)] hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)]"
         >
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      <form onSubmit={handleSave} className="space-y-2">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          commitIfDirty(label, subtitle, parent);
+        }}
+        className="space-y-2"
+      >
         <div>
-          <label className="mb-0.5 block text-[11px] font-medium text-slate-600">Label</label>
+          <label className="mb-0.5 block text-[11px] font-medium text-[var(--p2a-text-secondary)]">
+            Label
+          </label>
           <input
             type="text"
             aria-label="Label"
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             onBlur={() => commitIfDirty(label, subtitle, parent)}
-            className="w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-[#FF9900] focus:outline-none"
+            className="p2a-input w-full rounded border px-2 py-1 text-xs"
           />
         </div>
 
         <div>
-          <label className="mb-0.5 block text-[11px] font-medium text-slate-600">Subtitle</label>
+          <label className="mb-0.5 block text-[11px] font-medium text-[var(--p2a-text-secondary)]">
+            Subtitle
+          </label>
           <input
             type="text"
             aria-label="Subtitle"
@@ -167,12 +158,12 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
             onChange={(e) => setSubtitle(e.target.value)}
             onBlur={() => commitIfDirty(label, subtitle, parent)}
             placeholder="Optional CIDR, port, tier..."
-            className="w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-[#FF9900] focus:outline-none"
+            className="p2a-input w-full rounded border px-2 py-1 text-xs placeholder:text-[var(--p2a-text-muted)]"
           />
         </div>
 
         <div>
-          <label className="mb-0.5 block text-[11px] font-medium text-slate-600">
+          <label className="mb-0.5 block text-[11px] font-medium text-[var(--p2a-text-secondary)]">
             Parent Container
           </label>
           <select
@@ -183,11 +174,13 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               setParent(nextParent);
               commitIfDirty(label, subtitle, nextParent);
             }}
-            className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs focus:border-[#FF9900] focus:outline-none"
+            className="p2a-input w-full rounded border px-2 py-1 text-xs"
           >
-            <option value="">(Top-level)</option>
+            <option value="" className="p2a-option">
+              (Top-level)
+            </option>
             {availableParents.map((c) => (
-              <option key={c.id} value={c.id}>
+              <option key={c.id} value={c.id} className="p2a-option">
                 {c.label} ({c.kind})
               </option>
             ))}
@@ -208,7 +201,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               type="button"
               disabled={busy}
               onClick={() => setConfirmDelete(true)}
-              className="ml-auto inline-flex items-center gap-1 rounded border border-red-200 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50"
+              className="p2a-btn-danger ml-auto inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium hover:opacity-85"
             >
               <Trash2 className="h-3 w-3" /> Delete
             </button>
@@ -216,7 +209,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
         </div>
 
         {confirmDelete ? (
-          <div className="rounded-md border border-red-200 bg-red-50 p-2 text-[11px] text-red-800">
+          <div className="p2a-badge-danger rounded-md border p-2 text-[11px]">
             <p className="font-semibold">Confirm destructive delete (cascade edges/children)?</p>
             <div className="mt-1.5 flex gap-1.5">
               <button
@@ -233,7 +226,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setConfirmDelete(false)}
-                className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-700 hover:bg-slate-50"
+                className="p2a-card rounded border px-2 py-0.5 hover:bg-[var(--p2a-surface-hover)]"
               >
                 Cancel
               </button>

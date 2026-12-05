@@ -1,7 +1,8 @@
 //! Bounded BYOK & local provider connectivity probe (`POST /api/v1/session/byok/test`).
 //!
-//! Strictly enforces SSRF policy, tiny bounded timeouts, zero retries, and redaction of all
-//! error payloads so API keys never leak into HTTP responses or logs (`AGENTS.md` §7.3 & §15).
+//! Strictly enforces SSRF policy, tiny bounded timeouts, zero retries, non-blocking secret
+//! lookups, and redaction of all error payloads so API keys never leak into HTTP responses
+//! or logs (`AGENTS.md` §7.3 & §15, `P1-6`, `P2-2`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,8 +18,11 @@ use serde::{Deserialize, Serialize};
 use crate::ai::anthropic_compatible::{
     normalize_anthropic_endpoint, AnthropicCompatibleAdapter, DEFAULT_ANTHROPIC_COMPATIBLE_ENDPOINT,
 };
-use crate::ai::common::{build_http_client, get_bounded, AiHttpConfig};
 use crate::ai::gemini::GeminiAdapter;
+use crate::ai::http_transport::{
+    build_http_client, get_bounded, get_secret_nonblocking, validate_url_with_dns_async,
+    AiHttpConfig,
+};
 use crate::ai::openai::OpenAiAdapter;
 use crate::ai::openai_compatible::{
     normalize_openai_compatible_endpoint, OpenAiCompatibleAdapter,
@@ -41,30 +45,93 @@ pub struct AiProbeResult {
     pub latency_ms: u64,
 }
 
-fn elapsed_ms(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+struct ProbeContext {
+    model: Option<String>,
+    secret_store: Arc<dyn SecretStore>,
+    policy_override: Option<OutboundNetPolicy>,
+    started: Instant,
+}
+
+impl ProbeContext {
+    fn result(
+        &self,
+        provider: &str,
+        ok: bool,
+        status: &str,
+        message: impl Into<String>,
+    ) -> AiProbeResult {
+        AiProbeResult {
+            provider: provider.to_string(),
+            ok,
+            status: status.to_string(),
+            message: message.into(),
+            latency_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
+    fn classify_error(&self, provider: &str, err: &PortError) -> AiProbeResult {
+        let status = match err.category {
+            PortErrorCategory::Auth => "auth_failed",
+            PortErrorCategory::NotConfigured => "missing_key",
+            PortErrorCategory::PolicyDenied => "invalid_url",
+            _ => "unreachable",
+        };
+        self.result(provider, false, status, redact_message(&err.message))
+    }
+
+    async fn check_key(
+        &self,
+        key: SecretKey,
+        provider: &str,
+        missing_message: &str,
+    ) -> Result<Option<AiProbeResult>, PortError> {
+        let has_key = get_secret_nonblocking(&self.secret_store, key)
+            .await?
+            .is_some();
+        if !has_key {
+            return Ok(Some(self.result(
+                provider,
+                false,
+                "missing_key",
+                missing_message,
+            )));
+        }
+        Ok(None)
+    }
+
+    async fn run_adapter(
+        &self,
+        provider: &str,
+        connected_prefix: &str,
+        adapter: &dyn AiProviderPort,
+    ) -> AiProbeResult {
+        let req = build_tiny_probe_request(provider, self.model.clone());
+        match adapter.complete_structured(req, &NeverCancelled).await {
+            Ok(resp) => self.result(
+                provider,
+                true,
+                "connected",
+                format!("{connected_prefix} ({}).", resp.model_id),
+            ),
+            Err(err) => self.classify_error(provider, &err),
+        }
+    }
+}
+
+struct CompatibleProbeSpec<'a> {
+    provider: &'static str,
+    connected_prefix: &'static str,
+    missing_key_message: &'static str,
+    secret_key: SecretKey,
+    raw_base_url: Option<&'a str>,
+    default_endpoint: &'static str,
+    normalize_fn: fn(&str) -> String,
 }
 
 fn redact_message(raw: &str) -> String {
     let redactor = Redactor::new();
     let (clean, _) = redactor.redact_text(raw);
     clean
-}
-
-fn classify_probe_error(provider: &str, err: &PortError, started: Instant) -> AiProbeResult {
-    let status = match err.category {
-        PortErrorCategory::Auth => "auth_failed",
-        PortErrorCategory::NotConfigured => "missing_key",
-        PortErrorCategory::PolicyDenied => "invalid_url",
-        _ => "unreachable",
-    };
-    AiProbeResult {
-        provider: provider.to_string(),
-        ok: false,
-        status: status.to_string(),
-        message: redact_message(&err.message),
-        latency_ms: elapsed_ms(started),
-    }
 }
 
 fn build_tiny_probe_request(provider: &str, model: Option<String>) -> AiCompletionRequest {
@@ -77,6 +144,15 @@ fn build_tiny_probe_request(provider: &str, model: Option<String>) -> AiCompleti
         temperature_tenths: 0,
         expect_json: false,
         image_attachments: Vec::new(),
+    }
+}
+
+fn cloud_probe_http_cfg() -> AiHttpConfig {
+    AiHttpConfig {
+        connect_timeout: Duration::from_secs(5),
+        total_timeout: Duration::from_secs(CLOUD_PROBE_TIMEOUT_SECS),
+        max_retries: 0,
+        max_response_bytes: PROBE_MAX_RESPONSE_BYTES,
     }
 }
 
@@ -96,6 +172,196 @@ fn derive_ollama_tags_url(ollama_endpoint: Option<&str>) -> String {
     format!("{}/api/tags", raw.trim_end_matches('/'))
 }
 
+async fn probe_compatible_provider(
+    ctx: &ProbeContext,
+    spec: CompatibleProbeSpec<'_>,
+) -> Result<AiProbeResult, PortError> {
+    let candidate_url = match spec.raw_base_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => (spec.normalize_fn)(raw),
+        None => spec.default_endpoint.to_string(),
+    };
+    let policy = ctx
+        .policy_override
+        .clone()
+        .unwrap_or_else(OutboundNetPolicy::for_openai_compatible);
+    if let Err(err) = policy.validate_url(&candidate_url) {
+        return Ok(ctx.result(
+            spec.provider,
+            false,
+            "invalid_url",
+            redact_message(&err.to_string()),
+        ));
+    }
+    if let Some(missing) = ctx
+        .check_key(spec.secret_key, spec.provider, spec.missing_key_message)
+        .await?
+    {
+        return Ok(missing);
+    }
+    if let Err(err) = validate_url_with_dns_async(&policy, &candidate_url).await {
+        return Ok(ctx.classify_error(spec.provider, &err));
+    }
+
+    let cfg = cloud_probe_http_cfg();
+    let store = Arc::clone(&ctx.secret_store);
+    let built: Result<Box<dyn AiProviderPort>, PortError> =
+        if spec.provider == "anthropic_compatible" {
+            AnthropicCompatibleAdapter::new_with_policy(
+                store,
+                Some(candidate_url),
+                ctx.model.clone(),
+                cfg,
+                policy,
+            )
+            .map(|a| Box::new(a) as Box<dyn AiProviderPort>)
+        } else {
+            OpenAiCompatibleAdapter::new_with_policy(
+                store,
+                Some(candidate_url),
+                ctx.model.clone(),
+                cfg,
+                policy,
+            )
+            .map(|a| Box::new(a) as Box<dyn AiProviderPort>)
+        };
+    let adapter = match built {
+        Ok(a) => a,
+        Err(err) => return Ok(ctx.classify_error(spec.provider, &err)),
+    };
+    Ok(ctx
+        .run_adapter(spec.provider, spec.connected_prefix, adapter.as_ref())
+        .await)
+}
+
+async fn probe_ollama(
+    ctx: &ProbeContext,
+    ollama_endpoint: Option<&str>,
+) -> Result<AiProbeResult, PortError> {
+    let tags_url = derive_ollama_tags_url(ollama_endpoint);
+    let policy = ctx
+        .policy_override
+        .clone()
+        .unwrap_or_else(OutboundNetPolicy::for_local_ollama);
+    if let Err(err) = validate_url_with_dns_async(&policy, &tags_url).await {
+        return Ok(ctx.classify_error("ollama", &err));
+    }
+    let cfg = AiHttpConfig {
+        connect_timeout: Duration::from_secs(OLLAMA_PROBE_TIMEOUT_SECS),
+        total_timeout: Duration::from_secs(OLLAMA_PROBE_TIMEOUT_SECS),
+        max_retries: 0,
+        max_response_bytes: PROBE_MAX_RESPONSE_BYTES,
+    };
+    let client = build_http_client(&cfg)?;
+    match get_bounded(
+        "ollama",
+        &client,
+        &policy,
+        &cfg,
+        &tags_url,
+        HeaderMap::new(),
+        &NeverCancelled,
+    )
+    .await
+    {
+        Ok(body) => {
+            let count = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.get("models").and_then(|m| m.as_array()).map(Vec::len));
+            let msg = match count {
+                Some(n) => format!("Connected to local Ollama ({n} model(s) available)."),
+                None => "Connected to local Ollama server.".to_string(),
+            };
+            Ok(ctx.result("ollama", true, "connected", msg))
+        }
+        Err(err) => Ok(ctx.classify_error("ollama", &err)),
+    }
+}
+
+async fn probe_openai(ctx: &ProbeContext) -> Result<AiProbeResult, PortError> {
+    if let Some(missing) = ctx
+        .check_key(
+            SecretKey::openai_api_key(),
+            "openai",
+            "OpenAI API key is not configured.",
+        )
+        .await?
+    {
+        return Ok(missing);
+    }
+    let adapter = OpenAiAdapter::new(
+        Arc::clone(&ctx.secret_store),
+        ctx.model.clone(),
+        cloud_probe_http_cfg(),
+    )?;
+    Ok(ctx
+        .run_adapter("openai", "Connected to OpenAI", &adapter)
+        .await)
+}
+
+async fn probe_gemini(ctx: &ProbeContext) -> Result<AiProbeResult, PortError> {
+    if let Some(missing) = ctx
+        .check_key(
+            SecretKey::gemini_api_key(),
+            "gemini",
+            "Gemini API key is not configured.",
+        )
+        .await?
+    {
+        return Ok(missing);
+    }
+    let adapter = match GeminiAdapter::new(
+        Arc::clone(&ctx.secret_store),
+        ctx.model.clone(),
+        cloud_probe_http_cfg(),
+    ) {
+        Ok(a) => a,
+        Err(err) => return Ok(ctx.classify_error("gemini", &err)),
+    };
+    Ok(ctx
+        .run_adapter("gemini", "Connected to Gemini", &adapter)
+        .await)
+}
+
+async fn probe_bedrock(
+    ctx: &ProbeContext,
+    aws_region: Option<String>,
+) -> Result<AiProbeResult, PortError> {
+    if let Some(missing) = ctx
+        .check_key(
+            SecretKey::bedrock_api_key(),
+            "bedrock",
+            "AWS Bedrock API key/credentials are not configured.",
+        )
+        .await?
+    {
+        return Ok(missing);
+    }
+    #[cfg(feature = "bedrock")]
+    {
+        let region = aws_region
+            .or_else(|| std::env::var("AWS_REGION").ok())
+            .unwrap_or_else(|| "us-east-1".to_string());
+        let adapter = crate::ai::BedrockAdapter::new(
+            region,
+            ctx.model.clone(),
+            Arc::clone(&ctx.secret_store),
+        );
+        Ok(ctx
+            .run_adapter("bedrock", "Connected to AWS Bedrock", &adapter)
+            .await)
+    }
+    #[cfg(not(feature = "bedrock"))]
+    {
+        let _ = aws_region;
+        Ok(ctx.result(
+            "bedrock",
+            false,
+            "unreachable",
+            "AWS Bedrock adapter feature is disabled in this build.",
+        ))
+    }
+}
+
 /// Runs a bounded connectivity test for the given AI provider without mutating any state.
 pub async fn probe_ai_provider(
     provider: &str,
@@ -105,297 +371,76 @@ pub async fn probe_ai_provider(
     aws_region: Option<String>,
     secret_store: Arc<dyn SecretStore>,
 ) -> Result<AiProbeResult, PortError> {
-    let started = Instant::now();
-    let normalized = provider.trim().to_ascii_lowercase();
+    probe_ai_provider_with_policy(
+        provider,
+        model,
+        ollama_endpoint,
+        openai_compatible_base_url,
+        aws_region,
+        secret_store,
+        None,
+    )
+    .await
+}
 
-    match normalized.as_str() {
-        "mock" => Ok(AiProbeResult {
-            provider: "mock".to_string(),
-            ok: true,
-            status: "connected".to_string(),
-            message: "Offline deterministic mock provider is ready.".to_string(),
-            latency_ms: elapsed_ms(started),
-        }),
-        "ollama" => {
-            let tags_url = derive_ollama_tags_url(ollama_endpoint.as_deref());
-            let policy = OutboundNetPolicy::for_local_ollama();
-            if let Err(err) = policy.validate_url(&tags_url) {
-                return Ok(AiProbeResult {
-                    provider: "ollama".to_string(),
-                    ok: false,
-                    status: "invalid_url".to_string(),
-                    message: redact_message(&err.to_string()),
-                    latency_ms: elapsed_ms(started),
-                });
-            }
-            let cfg = AiHttpConfig {
-                connect_timeout: Duration::from_secs(OLLAMA_PROBE_TIMEOUT_SECS),
-                total_timeout: Duration::from_secs(OLLAMA_PROBE_TIMEOUT_SECS),
-                max_retries: 0,
-                max_response_bytes: PROBE_MAX_RESPONSE_BYTES,
-            };
-            let client = build_http_client(&cfg)?;
-            match get_bounded(
-                "ollama",
-                &client,
-                &policy,
-                &cfg,
-                &tags_url,
-                HeaderMap::new(),
-                &NeverCancelled,
+/// Runs a bounded connectivity test with an optional explicit `OutboundNetPolicy` override
+/// (e.g., `OutboundNetPolicy::for_loopback_test(port)` for offline loopback contract tests).
+pub async fn probe_ai_provider_with_policy(
+    provider: &str,
+    model: Option<String>,
+    ollama_endpoint: Option<String>,
+    openai_compatible_base_url: Option<String>,
+    aws_region: Option<String>,
+    secret_store: Arc<dyn SecretStore>,
+    policy_override: Option<OutboundNetPolicy>,
+) -> Result<AiProbeResult, PortError> {
+    let ctx = ProbeContext {
+        model,
+        secret_store,
+        policy_override,
+        started: Instant::now(),
+    };
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "mock" => Ok(ctx.result(
+            "mock",
+            true,
+            "connected",
+            "Offline deterministic mock provider is ready.",
+        )),
+        "ollama" => probe_ollama(&ctx, ollama_endpoint.as_deref()).await,
+        "openai" => probe_openai(&ctx).await,
+        "gemini" => probe_gemini(&ctx).await,
+        "openai_compatible" => {
+            probe_compatible_provider(
+                &ctx,
+                CompatibleProbeSpec {
+                    provider: "openai_compatible",
+                    connected_prefix: "Connected to OpenAI-compatible endpoint",
+                    missing_key_message: "OpenAI-compatible API key is not configured.",
+                    secret_key: SecretKey::openai_compatible_api_key(),
+                    raw_base_url: openai_compatible_base_url.as_deref(),
+                    default_endpoint: DEFAULT_OPENAI_COMPATIBLE_ENDPOINT,
+                    normalize_fn: normalize_openai_compatible_endpoint,
+                },
             )
             .await
-            {
-                Ok(body) => {
-                    let count = serde_json::from_str::<serde_json::Value>(&body)
-                        .ok()
-                        .and_then(|v| v.get("models").and_then(|m| m.as_array()).map(Vec::len));
-                    let msg = match count {
-                        Some(n) => format!("Connected to local Ollama ({n} model(s) available)."),
-                        None => "Connected to local Ollama server.".to_string(),
-                    };
-                    Ok(AiProbeResult {
-                        provider: "ollama".to_string(),
-                        ok: true,
-                        status: "connected".to_string(),
-                        message: msg,
-                        latency_ms: elapsed_ms(started),
-                    })
-                }
-                Err(err) => Ok(classify_probe_error("ollama", &err, started)),
-            }
-        }
-        "openai" => {
-            let has_key = secret_store
-                .get_secret(&SecretKey::openai_api_key())?
-                .is_some();
-            if !has_key {
-                return Ok(AiProbeResult {
-                    provider: "openai".to_string(),
-                    ok: false,
-                    status: "missing_key".to_string(),
-                    message: "OpenAI API key is not configured.".to_string(),
-                    latency_ms: elapsed_ms(started),
-                });
-            }
-            let cfg = AiHttpConfig {
-                connect_timeout: Duration::from_secs(5),
-                total_timeout: Duration::from_secs(CLOUD_PROBE_TIMEOUT_SECS),
-                max_retries: 0,
-                max_response_bytes: PROBE_MAX_RESPONSE_BYTES,
-            };
-            let adapter = OpenAiAdapter::new(secret_store, model.clone(), cfg)?;
-            let req = build_tiny_probe_request("openai", model);
-            match adapter.complete_structured(req, &NeverCancelled).await {
-                Ok(resp) => Ok(AiProbeResult {
-                    provider: "openai".to_string(),
-                    ok: true,
-                    status: "connected".to_string(),
-                    message: format!("Connected to OpenAI ({}).", resp.model_id),
-                    latency_ms: elapsed_ms(started),
-                }),
-                Err(err) => Ok(classify_probe_error("openai", &err, started)),
-            }
-        }
-        "gemini" => {
-            let has_key = secret_store
-                .get_secret(&SecretKey::gemini_api_key())?
-                .is_some();
-            if !has_key {
-                return Ok(AiProbeResult {
-                    provider: "gemini".to_string(),
-                    ok: false,
-                    status: "missing_key".to_string(),
-                    message: "Gemini API key is not configured.".to_string(),
-                    latency_ms: elapsed_ms(started),
-                });
-            }
-            let cfg = AiHttpConfig {
-                connect_timeout: Duration::from_secs(5),
-                total_timeout: Duration::from_secs(CLOUD_PROBE_TIMEOUT_SECS),
-                max_retries: 0,
-                max_response_bytes: PROBE_MAX_RESPONSE_BYTES,
-            };
-            let adapter = GeminiAdapter::new(secret_store, model.clone(), cfg)?;
-            let req = build_tiny_probe_request("gemini", model);
-            match adapter.complete_structured(req, &NeverCancelled).await {
-                Ok(resp) => Ok(AiProbeResult {
-                    provider: "gemini".to_string(),
-                    ok: true,
-                    status: "connected".to_string(),
-                    message: format!("Connected to Gemini ({}).", resp.model_id),
-                    latency_ms: elapsed_ms(started),
-                }),
-                Err(err) => Ok(classify_probe_error("gemini", &err, started)),
-            }
-        }
-        "openai_compatible" => {
-            let candidate_url = match openai_compatible_base_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(raw) => normalize_openai_compatible_endpoint(raw),
-                None => DEFAULT_OPENAI_COMPATIBLE_ENDPOINT.to_string(),
-            };
-            let policy = OutboundNetPolicy::for_openai_compatible();
-            if let Err(err) = policy.validate_url(&candidate_url) {
-                return Ok(AiProbeResult {
-                    provider: "openai_compatible".to_string(),
-                    ok: false,
-                    status: "invalid_url".to_string(),
-                    message: redact_message(&err.to_string()),
-                    latency_ms: elapsed_ms(started),
-                });
-            }
-
-            let has_key = secret_store
-                .get_secret(&SecretKey::openai_compatible_api_key())?
-                .is_some();
-            if !has_key {
-                return Ok(AiProbeResult {
-                    provider: "openai_compatible".to_string(),
-                    ok: false,
-                    status: "missing_key".to_string(),
-                    message: "OpenAI-compatible API key is not configured.".to_string(),
-                    latency_ms: elapsed_ms(started),
-                });
-            }
-            let cfg = AiHttpConfig {
-                connect_timeout: Duration::from_secs(5),
-                total_timeout: Duration::from_secs(CLOUD_PROBE_TIMEOUT_SECS),
-                max_retries: 0,
-                max_response_bytes: PROBE_MAX_RESPONSE_BYTES,
-            };
-            let adapter = match OpenAiCompatibleAdapter::new(
-                secret_store,
-                Some(candidate_url),
-                model.clone(),
-                cfg,
-            ) {
-                Ok(a) => a,
-                Err(err) => return Ok(classify_probe_error("openai_compatible", &err, started)),
-            };
-            let req = build_tiny_probe_request("openai_compatible", model);
-            match adapter.complete_structured(req, &NeverCancelled).await {
-                Ok(resp) => Ok(AiProbeResult {
-                    provider: "openai_compatible".to_string(),
-                    ok: true,
-                    status: "connected".to_string(),
-                    message: format!("Connected to OpenAI-compatible endpoint ({}).", resp.model_id),
-                    latency_ms: elapsed_ms(started),
-                }),
-                Err(err) => Ok(classify_probe_error("openai_compatible", &err, started)),
-            }
         }
         "anthropic_compatible" => {
-            let candidate_url = match openai_compatible_base_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(raw) => normalize_anthropic_endpoint(raw),
-                None => DEFAULT_ANTHROPIC_COMPATIBLE_ENDPOINT.to_string(),
-            };
-            let policy = OutboundNetPolicy::for_openai_compatible();
-            if let Err(err) = policy.validate_url(&candidate_url) {
-                return Ok(AiProbeResult {
-                    provider: "anthropic_compatible".to_string(),
-                    ok: false,
-                    status: "invalid_url".to_string(),
-                    message: redact_message(&err.to_string()),
-                    latency_ms: elapsed_ms(started),
-                });
-            }
-
-            let has_key = secret_store
-                .get_secret(&SecretKey::anthropic_compatible_api_key())?
-                .is_some();
-            if !has_key {
-                return Ok(AiProbeResult {
-                    provider: "anthropic_compatible".to_string(),
-                    ok: false,
-                    status: "missing_key".to_string(),
-                    message: "Anthropic-compatible API key is not configured.".to_string(),
-                    latency_ms: elapsed_ms(started),
-                });
-            }
-            let cfg = AiHttpConfig {
-                connect_timeout: Duration::from_secs(5),
-                total_timeout: Duration::from_secs(CLOUD_PROBE_TIMEOUT_SECS),
-                max_retries: 0,
-                max_response_bytes: PROBE_MAX_RESPONSE_BYTES,
-            };
-            let adapter = match AnthropicCompatibleAdapter::new(
-                secret_store,
-                Some(candidate_url),
-                model.clone(),
-                cfg,
-            ) {
-                Ok(a) => a,
-                Err(err) => {
-                    return Ok(classify_probe_error("anthropic_compatible", &err, started))
-                }
-            };
-            let req = build_tiny_probe_request("anthropic_compatible", model);
-            match adapter.complete_structured(req, &NeverCancelled).await {
-                Ok(resp) => Ok(AiProbeResult {
-                    provider: "anthropic_compatible".to_string(),
-                    ok: true,
-                    status: "connected".to_string(),
-                    message: format!(
-                        "Connected to Anthropic-compatible endpoint ({}).",
-                        resp.model_id
-                    ),
-                    latency_ms: elapsed_ms(started),
-                }),
-                Err(err) => Ok(classify_probe_error("anthropic_compatible", &err, started)),
-            }
+            probe_compatible_provider(
+                &ctx,
+                CompatibleProbeSpec {
+                    provider: "anthropic_compatible",
+                    connected_prefix: "Connected to Anthropic-compatible endpoint",
+                    missing_key_message: "Anthropic-compatible API key is not configured.",
+                    secret_key: SecretKey::anthropic_compatible_api_key(),
+                    raw_base_url: openai_compatible_base_url.as_deref(),
+                    default_endpoint: DEFAULT_ANTHROPIC_COMPATIBLE_ENDPOINT,
+                    normalize_fn: normalize_anthropic_endpoint,
+                },
+            )
+            .await
         }
-        "bedrock" => {
-            let has_key = secret_store
-                .get_secret(&SecretKey::bedrock_api_key())?
-                .is_some();
-            if !has_key {
-                return Ok(AiProbeResult {
-                    provider: "bedrock".to_string(),
-                    ok: false,
-                    status: "missing_key".to_string(),
-                    message: "AWS Bedrock API key/credentials are not configured.".to_string(),
-                    latency_ms: elapsed_ms(started),
-                });
-            }
-            #[cfg(feature = "bedrock")]
-            {
-                let region = aws_region
-                    .or_else(|| std::env::var("AWS_REGION").ok())
-                    .unwrap_or_else(|| "us-east-1".to_string());
-                let adapter =
-                    crate::ai::BedrockAdapter::new(region, model.clone(), secret_store);
-                let req = build_tiny_probe_request("bedrock", model);
-                match adapter.complete_structured(req, &NeverCancelled).await {
-                    Ok(resp) => Ok(AiProbeResult {
-                        provider: "bedrock".to_string(),
-                        ok: true,
-                        status: "connected".to_string(),
-                        message: format!("Connected to AWS Bedrock ({}).", resp.model_id),
-                        latency_ms: elapsed_ms(started),
-                    }),
-                    Err(err) => Ok(classify_probe_error("bedrock", &err, started)),
-                }
-            }
-            #[cfg(not(feature = "bedrock"))]
-            {
-                let _ = aws_region;
-                Ok(AiProbeResult {
-                    provider: "bedrock".to_string(),
-                    ok: false,
-                    status: "unreachable".to_string(),
-                    message: "AWS Bedrock adapter feature is disabled in this build.".to_string(),
-                    latency_ms: elapsed_ms(started),
-                })
-            }
-        }
+        "bedrock" => probe_bedrock(&ctx, aws_region).await,
         other => Err(PortError::not_supported(format!(
             "unsupported AI provider '{other}'; expected mock | ollama | openai | gemini | bedrock | openai_compatible | anthropic_compatible"
         ))),

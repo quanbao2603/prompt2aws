@@ -3,20 +3,26 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use p2a_adapters::ai::gemini::{build_gemini_request_body, parse_gemini_response_body};
+use p2a_adapters::ai::gemini::{
+    build_gemini_request_body, parse_gemini_response_body, validate_gemini_model_id,
+    GEMINI_INVALID_MODEL_ERROR_CODE,
+};
 use p2a_adapters::ai::ollama::{build_ollama_request_body, parse_ollama_response_body};
 use p2a_adapters::ai::openai::{build_openai_request_body, parse_openai_response_body};
+use p2a_adapters::ai::probe::probe_ai_provider_with_policy;
 use p2a_adapters::ai::{
     build_anthropic_request_body, normalize_anthropic_endpoint,
     normalize_openai_compatible_endpoint, parse_anthropic_response_body, probe_ai_provider,
     AnthropicCompatibleAdapter, OpenAiCompatibleAdapter,
 };
+use p2a_adapters::cloud::ministack::MINISTACK_DISCOVERY_UNSUPPORTED_CODE;
 use p2a_adapters::{
-    classify_http_status, AiHttpConfig, MockAiAdapter, OllamaAdapter, OpenAiAdapter,
+    classify_http_status, ministack_capabilities, AiHttpConfig, GeminiAdapter,
+    MiniStackDiscoveryAdapter, MockAiAdapter, OllamaAdapter, OpenAiAdapter,
 };
 use p2a_ports::{
-    AiCompletionRequest, AiImageAttachment, AiProviderPort, NeverCancelled, PortErrorCategory,
-    SecretKey, SecretStore, SecretString,
+    AiCompletionRequest, AiImageAttachment, AiProviderPort, CloudDiscoveryPort, DiscoveryRequest,
+    NeverCancelled, PortErrorCategory, SecretKey, SecretStore, SecretString,
 };
 use p2a_security::{InMemorySecretStore, OutboundNetPolicy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -172,7 +178,23 @@ async fn cloud_adapter_blocks_ssrf_and_ollama_enforces_size_limit_and_retries_50
     };
     let ollama = OllamaAdapter::new(Some(format!("http://{addr}/api/chat")), None, cfg)
         .ok()
+        .unwrap_or_else(|| unreachable!())
+        .with_policy(OutboundNetPolicy::for_loopback_test(addr.port()));
+
+    // Default OllamaAdapter policy MUST block unauthorized loopback ports (e.g., local server 47831).
+    let blocked_ollama = OllamaAdapter::new(
+        Some("http://127.0.0.1:47831/api/chat".to_string()),
+        None,
+        AiHttpConfig::default(),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let blocked_err = blocked_ollama
+        .complete_structured(sample_req(), &NeverCancelled)
+        .await
+        .err()
         .unwrap_or_else(|| unreachable!());
+    assert_eq!(blocked_err.category, PortErrorCategory::PolicyDenied);
 
     let ok_resp = ollama
         .complete_structured(sample_req(), &NeverCancelled)
@@ -249,11 +271,12 @@ async fn vision_multimodal_wire_payloads_and_mock_vision_architecture_conform_to
         &SecretKey::openai_compatible_api_key(),
         &SecretString::new("sk-compat-vision-test-key"),
     );
-    let compat_adapter = OpenAiCompatibleAdapter::new(
+    let compat_adapter = OpenAiCompatibleAdapter::new_with_policy(
         compat_store,
         Some(format!("http://{addr}/v1")),
         Some("gpt-4o".to_string()),
         AiHttpConfig::default(),
+        OutboundNetPolicy::for_loopback_test(addr.port()),
     )
     .ok()
     .unwrap_or_else(|| unreachable!());
@@ -301,9 +324,11 @@ async fn vision_multimodal_wire_payloads_and_mock_vision_architecture_conform_to
 async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_safely() {
     let store = Arc::new(InMemorySecretStore::new());
 
-    // 1. SSRF URLs blocked immediately on OpenAiCompatibleAdapter construction
+    // 1. SSRF URLs (including default loopback!) blocked immediately on OpenAiCompatibleAdapter construction
     for bad in [
         "http://169.254.169.254/latest/meta-data/",
+        "http://127.0.0.1:47831/v1",
+        "http://localhost:47831/v1",
         "http://openrouter.ai/api/v1/chat/completions",
         "https://10.0.0.5/v1/chat/completions",
         "https://metadata.google.internal/v1/chat/completions",
@@ -318,6 +343,35 @@ async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_sa
         .unwrap_or_else(|| unreachable!());
         assert_eq!(err.category, PortErrorCategory::PolicyDenied);
     }
+
+    // Default probe_ai_provider MUST reject loopback on openai_compatible and non-11434 on ollama!
+    let loopback_compat_probe = probe_ai_provider(
+        "openai_compatible",
+        None,
+        None,
+        Some("http://127.0.0.1:47831/v1".to_string()),
+        None,
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+    )
+    .await
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(!loopback_compat_probe.ok);
+    assert_eq!(loopback_compat_probe.status, "invalid_url");
+
+    let wrong_port_ollama_probe = probe_ai_provider(
+        "ollama",
+        None,
+        Some("http://127.0.0.1:47831/api/chat".to_string()),
+        None,
+        None,
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+    )
+    .await
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(!wrong_port_ollama_probe.ok);
+    assert_eq!(wrong_port_ollama_probe.status, "invalid_url");
 
     // 2. Probe mock (connected) & missing keys (missing_key) & invalid URL (invalid_url)
     let mock_probe = probe_ai_provider(
@@ -413,13 +467,15 @@ async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_sa
         &SecretString::new("sk-proj-99998888777766665555"),
     );
 
-    let auth_fail = probe_ai_provider(
+    let test_loopback = OutboundNetPolicy::for_loopback_test(addr.port());
+    let auth_fail = probe_ai_provider_with_policy(
         "openai_compatible",
         Some("deepseek-chat".to_string()),
         None,
         Some(format!("http://{addr}/v1")),
         None,
         Arc::clone(&store) as Arc<dyn SecretStore>,
+        Some(test_loopback.clone()),
     )
     .await
     .ok()
@@ -428,13 +484,14 @@ async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_sa
     assert_eq!(auth_fail.status, "auth_failed");
     assert!(!auth_fail.message.contains("sk-proj-99998888777766665555"));
 
-    let ok_compat = probe_ai_provider(
+    let ok_compat = probe_ai_provider_with_policy(
         "openai_compatible",
         Some("deepseek-chat".to_string()),
         None,
         Some(format!("http://{addr}/v1")),
         None,
         Arc::clone(&store) as Arc<dyn SecretStore>,
+        Some(test_loopback.clone()),
     )
     .await
     .ok()
@@ -442,13 +499,14 @@ async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_sa
     assert!(ok_compat.ok);
     assert_eq!(ok_compat.status, "connected");
 
-    let ok_ollama = probe_ai_provider(
+    let ok_ollama = probe_ai_provider_with_policy(
         "ollama",
         None,
         Some(format!("http://{addr}/api/chat")),
         None,
         None,
         Arc::clone(&store) as Arc<dyn SecretStore>,
+        Some(test_loopback),
     )
     .await
     .ok()
@@ -562,9 +620,10 @@ fn anthropic_compatible_endpoint_normalization_wire_vision_and_response_parser()
 async fn anthropic_compatible_adapter_ssrf_headers_probe_and_secret_redaction() {
     let store = Arc::new(InMemorySecretStore::new());
 
-    // 1. SSRF URLs blocked immediately
+    // 1. SSRF URLs (including loopback by default!) blocked immediately
     for bad in [
         "http://169.254.169.254/v1/messages",
+        "http://127.0.0.1:47831/v1",
         "http://api.anthropic.com/v1/messages",
         "https://10.0.0.5/v1/messages",
         "https://metadata.google.internal/v1/messages",
@@ -656,13 +715,15 @@ async fn anthropic_compatible_adapter_ssrf_headers_probe_and_secret_redaction() 
         &SecretString::new("sk-ant-test-9999888877776666"),
     );
 
-    let auth_fail = probe_ai_provider(
+    let test_loopback = OutboundNetPolicy::for_loopback_test(addr.port());
+    let auth_fail = probe_ai_provider_with_policy(
         "anthropic_compatible",
         Some("claude-3-7-sonnet-20250219".to_string()),
         None,
         Some(format!("http://{addr}")),
         None,
         Arc::clone(&store) as Arc<dyn SecretStore>,
+        Some(test_loopback.clone()),
     )
     .await
     .ok()
@@ -671,13 +732,14 @@ async fn anthropic_compatible_adapter_ssrf_headers_probe_and_secret_redaction() 
     assert_eq!(auth_fail.status, "auth_failed");
     assert!(!auth_fail.message.contains("sk-ant-test-9999888877776666"));
 
-    let ok_probe = probe_ai_provider(
+    let ok_probe = probe_ai_provider_with_policy(
         "anthropic_compatible",
         Some("claude-3-7-sonnet-20250219".to_string()),
         None,
         Some(format!("http://{addr}/v1")),
         None,
         Arc::clone(&store) as Arc<dyn SecretStore>,
+        Some(test_loopback),
     )
     .await
     .ok()
@@ -687,4 +749,137 @@ async fn anthropic_compatible_adapter_ssrf_headers_probe_and_secret_redaction() 
     assert!(ok_probe.message.contains("claude-3-7-sonnet-20250219"));
 
     let _ = server.await;
+}
+
+#[tokio::test]
+async fn gemini_rejects_path_injection_query_fragment_and_whitespace_in_model_name() {
+    for valid in [
+        "gemini-2.5-flash",
+        "gemini-2.0-pro_exp.1",
+        "models_v2-beta.0",
+    ] {
+        assert!(
+            validate_gemini_model_id(valid).is_ok(),
+            "valid Gemini model '{valid}' should be accepted"
+        );
+    }
+
+    let store = Arc::new(InMemorySecretStore::new());
+    let _ = store.set_secret(
+        &SecretKey::gemini_api_key(),
+        &SecretString::new("AIzaSyDummyKeyValue1234567890abcdefghijk"),
+    );
+    let adapter = GeminiAdapter::new(
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Some("gemini-2.5-flash".to_string()),
+        AiHttpConfig::default(),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+
+    for hostile in [
+        "",
+        ".",
+        "..",
+        "../v1/other",
+        "gemini-2.5-flash?key=exfil",
+        "gemini-2.5-flash#fragment",
+        "models/gemini-2.5-flash",
+        "gemini 2.5 flash",
+        "gemini\nheader",
+        "foo..bar",
+    ] {
+        // 1. Direct validator check
+        let v_err = validate_gemini_model_id(hostile)
+            .err()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(v_err.code, GEMINI_INVALID_MODEL_ERROR_CODE);
+        assert!(!v_err.is_retryable());
+
+        // 2. Constructor rejects hostile default_model
+        let ctor_err = GeminiAdapter::new(
+            Arc::clone(&store) as Arc<dyn SecretStore>,
+            Some(hostile.to_string()),
+            AiHttpConfig::default(),
+        )
+        .err()
+        .unwrap_or_else(|| unreachable!());
+        assert_eq!(ctor_err.code, GEMINI_INVALID_MODEL_ERROR_CODE);
+        assert!(!ctor_err.is_retryable());
+
+        // 3. Per-request override rejects hostile model before any network I/O
+        let mut req = sample_req();
+        req.model = Some(hostile.to_string());
+        let call_err = adapter
+            .complete_structured(req, &NeverCancelled)
+            .await
+            .err()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(call_err.code, GEMINI_INVALID_MODEL_ERROR_CODE);
+        assert!(!call_err.is_retryable());
+    }
+}
+
+#[tokio::test]
+async fn ministack_reports_truthful_capabilities_and_does_not_fake_empty_discovery() {
+    let caps = ministack_capabilities();
+    assert!(!caps.is_empty());
+    for (service, matrix) in &caps {
+        assert!(
+            !matrix.can_discover,
+            "ministack must truthfully report can_discover=false for '{service}' until resource endpoints exist"
+        );
+        assert!(!matrix.can_read_logs);
+        assert!(!matrix.can_deploy);
+        assert!(!matrix.can_destroy);
+        assert!(!matrix.can_price);
+    }
+
+    // SSRF endpoint is still rejected with PolicyDenied before NotSupported.
+    let ssrf_mini = MiniStackDiscoveryAdapter::new("http://169.254.169.254/latest/meta-data/");
+    let ssrf_err = ssrf_mini
+        .discover(DiscoveryRequest::default(), &NeverCancelled)
+        .await
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(ssrf_err.category, PortErrorCategory::PolicyDenied);
+
+    // Valid loopback MiniStack endpoint honestly returns NotSupported (never an empty Ok graph).
+    let mini = MiniStackDiscoveryAdapter::new("http://127.0.0.1:4566");
+    assert!(mini.capabilities().values().all(|m| !m.can_discover));
+    let err = mini
+        .discover(DiscoveryRequest::default(), &NeverCancelled)
+        .await
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(err.category, PortErrorCategory::NotSupported);
+    assert_eq!(err.code, MINISTACK_DISCOVERY_UNSUPPORTED_CODE);
+    assert!(!err.is_retryable());
+}
+
+#[cfg(feature = "bedrock")]
+#[tokio::test]
+async fn bedrock_adapter_reports_truthful_unsupported_capabilities_and_error_code() {
+    use p2a_adapters::ai::bedrock::BEDROCK_UNSUPPORTED_ERROR_CODE;
+    use p2a_adapters::BedrockAdapter;
+
+    let store = Arc::new(InMemorySecretStore::new());
+    let _ = store.set_secret(
+        &SecretKey::bedrock_api_key(),
+        &SecretString::new("bedrock-test-token"),
+    );
+    let adapter = BedrockAdapter::new("us-east-1", None, store);
+    let caps = adapter.capabilities();
+    assert!(!caps.supports_structured_json);
+    assert!(!caps.supports_vision);
+    assert!(!caps.supports_tool_calls);
+
+    let err = adapter
+        .complete_structured(sample_req(), &NeverCancelled)
+        .await
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(err.category, PortErrorCategory::NotSupported);
+    assert_eq!(err.code, BEDROCK_UNSUPPORTED_ERROR_CODE);
+    assert!(!err.is_retryable());
 }

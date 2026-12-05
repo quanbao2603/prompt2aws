@@ -5,6 +5,8 @@
 //! - `prompt2aws iac import <path> --kind terraform|tfjson|cloudformation [--out <file>]`
 //! - `prompt2aws sync diff --diagram <doc> --source <path> [--kind terraform|tfjson|cloudformation] [--json]`
 //! - `prompt2aws sync propose --diagram <doc> --source <path> [--kind ...] [--direction diagram-to-iac|iac-to-diagram]`
+//!
+//! Strictly depends on `p2a_application::AppServices` — ZERO `p2a_infrastructure` imports.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -12,9 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Subcommand, ValueEnum};
-use p2a_application::ArchitectureGovernanceService;
-use p2a_drift::SourceOfTruthPolicy;
-use p2a_infrastructure::build_iac_cli_validator;
+use p2a_application::AppServices;
+use p2a_ports::NeverCancelled;
 use p2a_schema::{parse_json, parse_yaml, to_canonical_yaml, ArchitectureDocument};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -66,8 +67,8 @@ pub enum IacCommands {
         /// IaC source format.
         #[arg(long, value_enum, default_value_t = IacSourceKindArg::Terraform)]
         kind: IacSourceKindArg,
-        /// Dry-run preview only (never overwrites existing files without explicit --out).
-        #[arg(long, default_value_t = true)]
+        /// Dry-run preview only (skips writing --out file).
+        #[arg(long)]
         dry_run: bool,
         /// Optional output path for preview `.p2a.yaml`.
         #[arg(long)]
@@ -193,14 +194,17 @@ fn read_source_concat(path: &Path, kind: IacSourceKindArg) -> Result<(String, St
 }
 
 pub fn handle_review(
+    services: &AppServices,
     file: &Path,
     budget: Option<f64>,
     format: ReviewFormat,
     include_na: bool,
 ) -> Result<(), String> {
     let doc = load_arch_doc(file)?;
-    let gov = ArchitectureGovernanceService::new();
-    let bundle = gov.review_document(&doc, budget, Vec::new(), now_epoch(), false, include_na)?;
+    let bundle = services
+        .governance
+        .review_document(&doc, budget, Vec::new(), now_epoch(), false, include_na)
+        .map_err(|e| e.to_string())?;
     match format {
         ReviewFormat::Markdown => print!("{}", bundle.markdown_report),
         ReviewFormat::Json => {
@@ -212,14 +216,17 @@ pub fn handle_review(
 }
 
 pub fn handle_guardrails(
+    services: &AppServices,
     file: &Path,
     strict: bool,
     budget: Option<f64>,
     json_out: bool,
 ) -> Result<bool, String> {
     let doc = load_arch_doc(file)?;
-    let gov = ArchitectureGovernanceService::new();
-    let bundle = gov.review_document(&doc, budget, Vec::new(), now_epoch(), strict, false)?;
+    let bundle = services
+        .governance
+        .review_document(&doc, budget, Vec::new(), now_epoch(), strict, false)
+        .map_err(|e| e.to_string())?;
     if json_out {
         let out = serde_json::to_string_pretty(&bundle.review).map_err(|e| e.to_string())?;
         println!("{out}");
@@ -251,8 +258,13 @@ pub fn handle_guardrails(
     Ok(bundle.review.guardrail_passed)
 }
 
-pub fn handle_iac_command(cmd: IacCommands) -> Result<bool, String> {
-    let gov = ArchitectureGovernanceService::new();
+pub type AtomicWriteFn<'a> = &'a dyn Fn(&Path, &[u8]) -> Result<PathBuf, String>;
+
+pub fn handle_iac_command(
+    services: &AppServices,
+    cmd: IacCommands,
+    write_atomic: AtomicWriteFn<'_>,
+) -> Result<bool, String> {
     match cmd {
         IacCommands::Validate {
             path,
@@ -260,14 +272,16 @@ pub fn handle_iac_command(cmd: IacCommands) -> Result<bool, String> {
             json,
         } => {
             let files = load_hcl_files(&path)?;
-            if let Some(bin) = terraform_cli {
-                let runner = build_iac_cli_validator(&bin).map_err(|e| e.to_string())?;
-                let (offline, cli_out) = gov.validate_iac_with_cli(&files, runner.as_ref())?;
-                let passed = offline.valid && cli_out.valid;
+            if terraform_cli.is_some() {
+                let res = services
+                    .iac
+                    .validate_hcl_with_sandbox(&files, None, &NeverCancelled)
+                    .map_err(|e| e.to_string())?;
+                let passed = res.offline.valid && res.cli.valid;
                 if json {
                     let payload = serde_json::json!({
-                        "offline": offline,
-                        "cli": cli_out,
+                        "offline": res.offline,
+                        "cli": res.cli,
                         "passed": passed
                     });
                     println!(
@@ -278,13 +292,13 @@ pub fn handle_iac_command(cmd: IacCommands) -> Result<bool, String> {
                     println!(
                         "IaC Validate (offline + CLI): {} | blocks={} | cli_exit={}",
                         if passed { "PASS" } else { "FAIL" },
-                        offline.block_count,
-                        cli_out.exit_code
+                        res.offline.block_count,
+                        res.cli.exit_code
                     );
                 }
                 Ok(passed)
             } else {
-                let rep = gov.validate_iac_offline(&files);
+                let rep = services.iac.validate_hcl_offline(&files);
                 if json {
                     println!(
                         "{}",
@@ -309,16 +323,20 @@ pub fn handle_iac_command(cmd: IacCommands) -> Result<bool, String> {
         IacCommands::Import {
             path,
             kind,
-            dry_run: _,
+            dry_run,
             out,
             json,
         } => {
             let (source_id, content) = read_source_concat(&path, kind)?;
-            let preview = gov.import_iac_preview(kind.as_str(), &source_id, &content)?;
-            if let Some(target) = out {
-                let yaml = to_canonical_yaml(&preview.document).map_err(|e| e.to_string())?;
-                fs::write(&target, yaml)
-                    .map_err(|e| format!("failed writing '{}': {e}", target.display()))?;
+            let preview = services
+                .governance
+                .import_iac_preview(kind.as_str(), &source_id, &content)
+                .map_err(|e| e.to_string())?;
+            if !dry_run {
+                if let Some(target) = out {
+                    let yaml = to_canonical_yaml(&preview.document).map_err(|e| e.to_string())?;
+                    write_atomic(&target, yaml.as_bytes())?;
+                }
             }
             if json {
                 println!(
@@ -340,8 +358,7 @@ pub fn handle_iac_command(cmd: IacCommands) -> Result<bool, String> {
     }
 }
 
-pub fn handle_sync_command(cmd: SyncCommands) -> Result<(), String> {
-    let gov = ArchitectureGovernanceService::new();
+pub fn handle_sync_command(services: &AppServices, cmd: SyncCommands) -> Result<(), String> {
     match cmd {
         SyncCommands::Diff {
             diagram,
@@ -351,14 +368,17 @@ pub fn handle_sync_command(cmd: SyncCommands) -> Result<(), String> {
         } => {
             let doc = load_arch_doc(&diagram)?;
             let (source_id, content) = read_source_concat(&source, kind)?;
-            let bundle = gov.compare_diagram_against_iac(
-                &doc,
-                kind.as_str(),
-                &source_id,
-                &content,
-                SourceOfTruthPolicy::ManualApprovalMerge,
-                &format!("epoch:{}", now_epoch()),
-            )?;
+            let bundle = services
+                .governance
+                .compare_diagram_against_iac(
+                    &doc,
+                    kind.as_str(),
+                    &source_id,
+                    &content,
+                    Default::default(),
+                    &format!("epoch:{}", now_epoch()),
+                )
+                .map_err(|e| e.to_string())?;
             if json {
                 println!(
                     "{}",
@@ -394,14 +414,17 @@ pub fn handle_sync_command(cmd: SyncCommands) -> Result<(), String> {
         } => {
             let doc = load_arch_doc(&diagram)?;
             let (source_id, content) = read_source_concat(&source, kind)?;
-            let bundle = gov.compare_diagram_against_iac(
-                &doc,
-                kind.as_str(),
-                &source_id,
-                &content,
-                SourceOfTruthPolicy::ManualApprovalMerge,
-                &format!("epoch:{}", now_epoch()),
-            )?;
+            let bundle = services
+                .governance
+                .compare_diagram_against_iac(
+                    &doc,
+                    kind.as_str(),
+                    &source_id,
+                    &content,
+                    Default::default(),
+                    &format!("epoch:{}", now_epoch()),
+                )
+                .map_err(|e| e.to_string())?;
             match direction {
                 SyncDirectionArg::IacToDiagram => {
                     println!(

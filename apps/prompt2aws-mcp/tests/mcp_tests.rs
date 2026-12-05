@@ -2,34 +2,28 @@
 
 use std::sync::Arc;
 
-use p2a_application::WorkspaceDocumentService;
-use p2a_infrastructure::RuntimeWiring;
-use p2a_ports::{ApprovalActor, AuditLogPort};
+use p2a_application::AppServices;
+use p2a_infrastructure::AppContainer;
+use p2a_ports::ApprovalActor;
 use p2a_schema::{fingerprint_topology, parse_yaml};
-use prompt2aws_mcp::{McpSession, MCP_PROTOCOL_VERSION, MCP_TOOL_SCHEMA_VERSION};
+use prompt2aws_mcp::{ExportWriteFn, McpSession, MCP_PROTOCOL_VERSION, MCP_TOOL_SCHEMA_VERSION};
 use serde_json::{json, Value};
 
 const GOLDEN_AWS: &str = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
 
-fn setup_session() -> (McpSession, Arc<RuntimeWiring>, String, String) {
+fn setup_session() -> (McpSession, Arc<AppServices>, String, String) {
     let dir = std::env::temp_dir().join("p2a_phase6_mcp_tests");
     let _ = std::fs::remove_dir_all(&dir);
-    let wiring = Arc::new(
-        RuntimeWiring::initialize_in_memory(&dir)
-            .ok()
-            .unwrap_or_else(|| unreachable!()),
-    );
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let services = container.services();
     let doc = parse_yaml(GOLDEN_AWS)
         .ok()
         .unwrap_or_else(|| unreachable!());
     let topo_fp = fingerprint_topology(&doc).ok().unwrap_or_default();
-    let ws = WorkspaceDocumentService::new(
-        wiring.repo.as_ref(),
-        wiring.repo.as_ref(),
-        wiring.repo.as_ref(),
-        &wiring.policy,
-    );
-    let (_sum, ver) = ws
+    let (_sum, ver) = services
+        .workspace()
         .save_document(
             None,
             &doc,
@@ -39,8 +33,14 @@ fn setup_session() -> (McpSession, Arc<RuntimeWiring>, String, String) {
         )
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let session = McpSession::new(Arc::clone(&wiring));
-    (session, wiring, topo_fp, ver.version_id)
+    let workspace_fs = container.workspace_fs.clone();
+    let export_writer: ExportWriteFn = Arc::new(move |rel, bytes| {
+        workspace_fs
+            .write_bytes_atomic(rel, bytes)
+            .map_err(|e| e.to_string())
+    });
+    let session = McpSession::new(Arc::clone(&services), export_writer);
+    (session, services, topo_fp, ver.version_id)
 }
 
 fn call(session: &mut McpSession, req: Value) -> Value {
@@ -54,7 +54,7 @@ fn call(session: &mut McpSession, req: Value) -> Value {
 
 #[test]
 fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
-    let (mut session, wiring, topo_fp, ver0_id) = setup_session();
+    let (mut session, services, topo_fp, ver0_id) = setup_session();
 
     // 1. Initialize captures clientInfo.name for mcp-agent:<client> audit trail.
     let init = call(
@@ -126,7 +126,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
     );
     assert!(bad_patch.get("error").is_some());
 
-    // 6. Valid proposal returns requires_approval + bound one-time token (does NOT commit).
+    // 6. Valid proposal returns pending_approval (NO approval_token/token_id leaked to agent, P0-2).
     let valid_patch = json!({
         "patch_kind": "topology",
         "patch_version": 1,
@@ -142,7 +142,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
                 "label": "MCP Queue",
                 "parent": "aws_cloud",
                 "catalog_ref": {
-                    "catalog_id": "aws-official",
+                    "catalog_id": "aws-icons",
                     "entry_id": "service:application-integration:amazon-simple-queue-service",
                     "kind": "service",
                     "category": "application-integration",
@@ -169,16 +169,19 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
         }),
     );
     let sc = &proposed["result"]["structuredContent"];
-    assert_eq!(sc["status"], "requires_approval");
+    assert_eq!(sc["status"], "pending_approval");
     assert_eq!(sc["committed"], false);
+    assert_eq!(sc["requires_human_approval"], true);
+    assert!(sc.get("approval_token").is_none());
+    assert!(sc.get("token_id").is_none());
+    assert!(sc["diff_summary"].is_string());
+    assert!(sc["approval_instructions"].is_string());
+    assert!(!proposed.to_string().contains("signature"));
     let proposal_id = sc["proposal_id"].as_str().unwrap_or_default().to_string();
-    let token_id = sc["approval_token"]["token_id"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
+    assert!(!proposal_id.is_empty());
 
-    // 7. Commit without token returns requires_approval.
-    let unapproved = call(
+    // 7. Agent attempting self-approval on `pending_approval` (without token or with forged token) MUST BE REJECTED!
+    let self_approve_no_tok = call(
         &mut session,
         json!({
             "jsonrpc": "2.0",
@@ -194,12 +197,103 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
             }
         }),
     );
-    assert_eq!(
-        unapproved["result"]["structuredContent"]["status"],
-        "requires_approval"
+    assert!(
+        self_approve_no_tok.get("error").is_some(),
+        "MCP self-approval on pending_approval MUST be rejected"
     );
 
-    // 8. Commit with bound one-time token succeeds & tags actor mcp-agent:claude-code.
+    let self_approve_forged = call(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 70,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_commit_proposal",
+                "arguments": {
+                    "document_id": "golden_aws_workload_discovery",
+                    "proposal_id": proposal_id,
+                    "expected_document_revision": 0,
+                    "approval_token_id": "tok_forged_by_agent"
+                }
+            }
+        }),
+    );
+    assert!(
+        self_approve_forged.get("error").is_some(),
+        "forged token self-approval MUST be rejected"
+    );
+
+    // 7b. Even if status is flipped to approved_by_human, a tampered HMAC signature MUST BE REJECTED!
+    let mut run = services
+        .runtime_runs
+        .get_run(&proposal_id)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(run.status, "pending_approval");
+    let valid_token_id = run.artifact["approval_binding"]["token_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let orig_sig = run.artifact["approval_binding"]["signature"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(!valid_token_id.is_empty());
+    assert!(!orig_sig.is_empty());
+
+    run.status = "approved_by_human".to_string();
+    run.artifact["approval_binding"]["signature"] = Value::String("00".repeat(32));
+    assert!(services.runtime_runs.save_run(&run).is_ok());
+
+    let forged_sig_commit = call(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 71,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_commit_proposal",
+                "arguments": {
+                    "document_id": "golden_aws_workload_discovery",
+                    "proposal_id": proposal_id,
+                    "expected_document_revision": 0,
+                    "approval_token_id": valid_token_id
+                }
+            }
+        }),
+    );
+    assert!(
+        forged_sig_commit.get("error").is_some(),
+        "tampered HMAC signature MUST be rejected"
+    );
+
+    // Restore authentic signed token for human-approved commit.
+    run.artifact["approval_binding"]["signature"] = Value::String(orig_sig);
+    assert!(services.runtime_runs.save_run(&run).is_ok());
+
+    // Mismatched approval_token_id MUST be rejected even when status == approved_by_human.
+    let wrong_tok_id = call(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 72,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_commit_proposal",
+                "arguments": {
+                    "document_id": "golden_aws_workload_discovery",
+                    "proposal_id": proposal_id,
+                    "expected_document_revision": 0,
+                    "approval_token_id": "tok_wrong_id"
+                }
+            }
+        }),
+    );
+    assert!(wrong_tok_id.get("error").is_some());
+
+    // 8. Human-approved proposal (`approved_by_human` + signed token) commits cleanly once & tags mcp-agent:claude-code.
     let committed = call(
         &mut session,
         json!({
@@ -212,7 +306,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
                     "document_id": "golden_aws_workload_discovery",
                     "proposal_id": proposal_id,
                     "expected_document_revision": 0,
-                    "approval_token_id": token_id
+                    "approval_token_id": valid_token_id
                 }
             }
         }),
@@ -236,7 +330,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
                     "document_id": "golden_aws_workload_discovery",
                     "proposal_id": proposal_id,
                     "expected_document_revision": 1,
-                    "approval_token_id": token_id
+                    "approval_token_id": valid_token_id
                 }
             }
         }),
@@ -283,7 +377,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
         "exported"
     );
 
-    // 11. Restore version requires explicit approval first.
+    // 11. Restore version requires human approval first (NO approval_token returned to agent!).
     let restore_req = call(
         &mut session,
         json!({
@@ -300,15 +394,103 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
             }
         }),
     );
-    assert_eq!(
-        restore_req["result"]["structuredContent"]["status"],
-        "requires_approval"
+    let rsc = &restore_req["result"]["structuredContent"];
+    assert_eq!(rsc["status"], "pending_approval");
+    assert_eq!(rsc["requires_human_approval"], true);
+    assert!(rsc.get("approval_token").is_none());
+    assert!(rsc.get("token_id").is_none());
+    let restore_prop_id = rsc["proposal_id"].as_str().unwrap_or_default().to_string();
+    assert!(!restore_prop_id.is_empty());
+
+    // Self-approval attempt on pending_approval restore request MUST be rejected!
+    let mut restore_run = services
+        .runtime_runs
+        .get_run(&restore_prop_id)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| unreachable!());
+    let restore_tok_id = restore_run.artifact["approval_binding"]["token_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let restore_self = call(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 120,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_request_restore_version",
+                "arguments": {
+                    "document_id": "golden_aws_workload_discovery",
+                    "version_id": ver0_id,
+                    "expected_document_revision": 1,
+                    "approval_token_id": restore_tok_id
+                }
+            }
+        }),
     );
+    assert!(restore_self.get("error").is_some());
+
+    // After human marks restore request approved_by_human, commit succeeds once and rejects replay!
+    restore_run.status = "approved_by_human".to_string();
+    assert!(services.runtime_runs.save_run(&restore_run).is_ok());
+    let restore_ok = call(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 121,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_request_restore_version",
+                "arguments": {
+                    "document_id": "golden_aws_workload_discovery",
+                    "version_id": ver0_id,
+                    "expected_document_revision": 1,
+                    "approval_token_id": restore_tok_id
+                }
+            }
+        }),
+    );
+    assert_eq!(
+        restore_ok["result"]["structuredContent"]["status"],
+        "restored"
+    );
+    assert_eq!(
+        restore_ok["result"]["structuredContent"]["target_version_revision"],
+        0
+    );
+    let committed_restore_run = services
+        .runtime_runs
+        .get_run(&restore_prop_id)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(committed_restore_run.status, "committed");
+
+    let restore_replay = call(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 122,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_request_restore_version",
+                "arguments": {
+                    "document_id": "golden_aws_workload_discovery",
+                    "version_id": ver0_id,
+                    "expected_document_revision": 2,
+                    "approval_token_id": restore_tok_id
+                }
+            }
+        }),
+    );
+    assert!(restore_replay.get("error").is_some());
 
     // 12. Verify audit_events distinguishes mcp-agent:claude-code cleanly.
-    let events = wiring
-        .repo
-        .list_events(Some("golden_aws_workload_discovery"), 20)
+    let events = services
+        .workspace()
+        .list_audit_events(Some("golden_aws_workload_discovery"), 20)
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert!(events.iter().any(|e| e.actor == "mcp-agent:claude-code"));
@@ -355,4 +537,100 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
         json!({ "jsonrpc": "2.0", "id": 15, "method": "ping" }),
     );
     assert!(after_shut.get("error").is_some());
+}
+
+#[test]
+fn mcp_read_bounded_line_enforces_limit_and_recovers_stream() {
+    use std::io::Cursor;
+
+    use prompt2aws_mcp::{
+        json_rpc_line_too_long_error, read_bounded_line, BoundedLine, MAX_MCP_LINE_BYTES,
+    };
+
+    assert_eq!(MAX_MCP_LINE_BYTES, 4 * 1024 * 1024);
+
+    // Build a stream with: normal line -> oversized line -> next valid line.
+    let mut raw = Vec::new();
+    raw.extend_from_slice(b"{\"id\":1}\r\n");
+    raw.extend_from_slice(&[b'x'; 128]);
+    raw.push(b'\n');
+    raw.extend_from_slice(b"{\"id\":2}\n");
+
+    let mut cursor = Cursor::new(raw);
+    assert_eq!(
+        read_bounded_line(&mut cursor, 32).ok(),
+        Some(BoundedLine::Line("{\"id\":1}".to_string()))
+    );
+    assert_eq!(
+        read_bounded_line(&mut cursor, 32).ok(),
+        Some(BoundedLine::TooLong)
+    );
+    assert_eq!(
+        read_bounded_line(&mut cursor, 32).ok(),
+        Some(BoundedLine::Line("{\"id\":2}".to_string()))
+    );
+    assert_eq!(
+        read_bounded_line(&mut cursor, 32).ok(),
+        Some(BoundedLine::Eof)
+    );
+
+    let err_json = json_rpc_line_too_long_error(MAX_MCP_LINE_BYTES);
+    let parsed: serde_json::Value = serde_json::from_str(&err_json)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(parsed["error"]["code"], -32000);
+    assert!(parsed["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("4194304"));
+}
+
+#[test]
+fn mcp_cancelled_request_id_propagates_to_tool_dispatch() {
+    let tmp = std::env::temp_dir().join(format!("p2a_mcp_cancel_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let _ = std::fs::create_dir_all(&tmp);
+    let container = AppContainer::in_memory_with_workspace(&tmp)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let ws = container.workspace_fs.clone();
+    let writer: ExportWriteFn =
+        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let mut session = McpSession::new(container.services(), writer);
+
+    // Pre-cancel requestId 777 via MCP notification, then send tools/call with id 777.
+    assert!(session
+        .handle_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": { "requestId": 777 }
+            })
+            .to_string()
+        )
+        .is_none());
+
+    let reply = call(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 777,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_discover_preview",
+                "arguments": { "target": "mock", "region": "us-east-1" }
+            }
+        }),
+    );
+    assert!(
+        reply.get("error").is_some(),
+        "pre-cancelled request must return cancellation error: {reply}"
+    );
+    assert!(reply["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .contains("cancel"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

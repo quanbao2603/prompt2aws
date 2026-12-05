@@ -23,8 +23,9 @@ pub use error::{ai_error_codes, AiError};
 pub use healer::{
     canonicalize_patch_catalog_refs, find_disconnected_component_groups,
     find_isolated_vision_nodes, find_suspicious_aws_edge_anomalies, run_semantic_healing,
-    run_semantic_healing_with_progress, AiEgressPolicy, DisconnectedComponentGroup,
-    HealRoundOutcome, HealRoundTrace, SemanticHealConfig, SemanticHealOutcome, SemanticHealStatus,
+    run_semantic_healing_request, run_semantic_healing_with_progress, AiEgressPolicy,
+    DisconnectedComponentGroup, HealRoundOutcome, HealRoundTrace, SemanticHealConfig,
+    SemanticHealOutcome, SemanticHealRequest, SemanticHealStatus,
     AI_VISION_DISCONNECTED_GROUP_CODE, AI_VISION_EDGE_AUDIT_CODE, AI_VISION_EDGE_SANITY_CODE,
     AI_VISION_ISOLATED_NODE_CODE, MAX_ALLOWED_HEAL_ROUNDS,
 };

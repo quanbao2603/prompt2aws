@@ -17,6 +17,7 @@ aws-live = ["p2a-adapters/aws-live"]
 
 [dependencies]
 p2a-adapters = { workspace = true, features = ["bedrock"] }
+p2a-application.workspace = true
 p2a-catalog.workspace = true
 p2a-persistence.workspace = true
 p2a-ports.workspace = true
@@ -25,3 +26,9 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 ureq.workspace = true
+
+[dev-dependencies]
+p2a-schema.workspace = true
+p2a-simulation.workspace = true
+p2a-validator.workspace = true
+tokio.workspace = true

@@ -1,0 +1,221 @@
+/**
+ * AI Architect proposal workflow hook: SSE progress feed, propose/generate,
+ * visual diff preview sets, approve/commit, and discard (`AGENTS.md` §7).
+ */
+
+import { useCallback, useMemo, useRef, useState } from "react";
+
+import type { AiApiPort } from "../api/client";
+import type {
+  AiImageAttachment,
+  AiProgressEvent,
+  AiProposalDto,
+  SessionModelProfile,
+  WorkbenchTab
+} from "../api/types";
+import type { PreviewDiffSets } from "../canvas/layoutAdapter";
+import type { SelectedElement } from "./useCanvasMutations";
+
+export type AiMode = "patch" | "generate";
+
+export interface RunAiProposalInput {
+  mode: AiMode;
+  prompt: string;
+  provider: string;
+  model?: string;
+  modelProfileId?: string;
+  title?: string;
+  requestId?: string;
+  image?: AiImageAttachment | null;
+}
+
+export interface UseAiArchitectOptions {
+  api: AiApiPort;
+  activeDocId: string;
+  selected: SelectedElement | null;
+  selectedModelKey: string;
+  sessionModels: SessionModelProfile[];
+  setRedoStack: React.Dispatch<React.SetStateAction<string[]>>;
+  refreshAll: (preferredDocId?: string) => Promise<void>;
+  triggerFit: () => void;
+  setActiveTab: (tab: WorkbenchTab) => void;
+  setBusy: (busy: boolean) => void;
+  showInfo: (msg: string) => void;
+  showError: (err: unknown) => void;
+}
+
+export function useAiArchitect({
+  api,
+  activeDocId,
+  selected,
+  selectedModelKey,
+  sessionModels,
+  setRedoStack,
+  refreshAll,
+  triggerFit,
+  setActiveTab,
+  setBusy,
+  showInfo,
+  showError
+}: UseAiArchitectOptions) {
+  const [aiMode, setAiMode] = useState<AiMode>("patch");
+  const [proposal, setProposal] = useState<AiProposalDto | null>(null);
+  const [visualPreviewActive, setVisualPreviewActive] = useState(false);
+  const [aiProgressEvents, setAiProgressEvents] = useState<AiProgressEvent[]>([]);
+  const aiRequestIdRef = useRef<string | null>(null);
+
+  const clearProposal = useCallback(() => {
+    setProposal(null);
+    setVisualPreviewActive(false);
+    setAiProgressEvents([]);
+    aiRequestIdRef.current = null;
+  }, []);
+
+  const handleSseAiProgress = useCallback((ev: AiProgressEvent) => {
+    const activeReq = aiRequestIdRef.current;
+    if (!activeReq || !ev.request_id || ev.request_id === activeReq) {
+      setAiProgressEvents((prev) => [...prev.slice(-19), ev]);
+    }
+  }, []);
+
+  const handleRunAiProposal = useCallback(
+    async (opts: RunAiProposalInput) => {
+      const reqId = opts.requestId || `web-ai-${Date.now()}`;
+      aiRequestIdRef.current = reqId;
+      setAiProgressEvents([]);
+      setBusy(true);
+      try {
+        let resolvedProvider = opts.provider;
+        let resolvedModel = opts.model;
+        let resolvedProfileId = opts.modelProfileId;
+        if (!resolvedProfileId && selectedModelKey.startsWith("profile:")) {
+          const profileId = selectedModelKey.slice("profile:".length);
+          const profile = sessionModels.find((m) => m.id === profileId);
+          if (profile) {
+            resolvedProvider = profile.protocol;
+            resolvedModel = profile.model_id;
+            resolvedProfileId = profile.id;
+          }
+        }
+        const selection =
+          opts.mode === "patch" && selected
+            ? selected.type === "node"
+              ? { selected_nodes: [selected.id] }
+              : { selected_containers: [selected.id] }
+            : undefined;
+        const res =
+          opts.mode === "generate" || !activeDocId
+            ? await api.generateAiArchitecture(opts.prompt, {
+                provider: resolvedProvider,
+                model: resolvedModel,
+                model_profile_id: resolvedProfileId,
+                documentTitle: opts.title,
+                requestId: reqId,
+                image: opts.image ?? null
+              })
+            : await api.proposeAiEdit(activeDocId, opts.prompt, resolvedProvider, resolvedModel, {
+                requestId: reqId,
+                selection,
+                image: opts.image ?? null,
+                model_profile_id: resolvedProfileId
+              });
+        const hasPreview = Boolean(
+          (res.preview_layout ?? res.layout_preview) && res.proposed_document
+        );
+        setProposal(res);
+        setVisualPreviewActive(hasPreview);
+        if (hasPreview) triggerFit();
+        showInfo(
+          `AI proposal "${res.proposal_id}" ready (${res.status}). Review diff before committing.`
+        );
+      } catch (err) {
+        showError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [
+      api,
+      activeDocId,
+      selected,
+      selectedModelKey,
+      sessionModels,
+      triggerFit,
+      setBusy,
+      showInfo,
+      showError
+    ]
+  );
+
+  const handleApproveCommit = useCallback(async () => {
+    if (!proposal) return;
+    setBusy(true);
+    try {
+      const targetId = proposal.document_id ?? proposal.provenance.document_id ?? activeDocId;
+      const res = await api.commitAiProposal(targetId, proposal);
+      clearProposal();
+      setRedoStack([]);
+      await refreshAll(res.document.meta.id);
+      setActiveTab("canvas");
+      showInfo(
+        `Approved & committed AI proposal to "${res.document.meta.title}" (rev ${res.document.document_revision}).`
+      );
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy(false);
+    }
+  }, [
+    api,
+    activeDocId,
+    proposal,
+    clearProposal,
+    setRedoStack,
+    refreshAll,
+    setActiveTab,
+    setBusy,
+    showInfo,
+    showError
+  ]);
+
+  const previewLayout = proposal?.preview_layout ?? proposal?.layout_preview ?? null;
+  const isVisualPreview = Boolean(
+    proposal && visualPreviewActive && previewLayout && proposal.proposed_document
+  );
+  const canCommitProposal =
+    proposal !== null &&
+    (proposal.status === "ready_for_approval" || proposal.status === "ReadyForApproval");
+
+  const previewDiff = useMemo<PreviewDiffSets | undefined>(() => {
+    if (!isVisualPreview || !proposal?.diff) return undefined;
+    const d = proposal.diff;
+    return {
+      addedNodes: new Set(d.added_nodes ?? []),
+      updatedNodes: new Set([...(d.updated_nodes ?? []), ...(d.moved_nodes ?? [])]),
+      deletedNodes: new Set(d.deleted_nodes ?? []),
+      addedContainers: new Set(d.added_containers ?? []),
+      updatedContainers: new Set(d.updated_containers ?? []),
+      deletedContainers: new Set(d.deleted_containers ?? []),
+      addedEdges: new Set(d.added_edges ?? []),
+      updatedEdges: new Set(d.updated_edges ?? []),
+      deletedEdges: new Set(d.deleted_edges ?? [])
+    };
+  }, [isVisualPreview, proposal]);
+
+  return {
+    aiMode,
+    setAiMode,
+    proposal,
+    visualPreviewActive,
+    setVisualPreviewActive,
+    aiProgressEvents,
+    handleSseAiProgress,
+    clearProposal,
+    handleRunAiProposal,
+    handleApproveCommit,
+    previewLayout,
+    isVisualPreview,
+    canCommitProposal,
+    previewDiff
+  };
+}

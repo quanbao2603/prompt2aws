@@ -1,0 +1,109 @@
+import React, { useContext } from "react";
+import { Handle, NodeResizer, Position, type NodeProps } from "@xyflow/react";
+import { Cloud, Layers, Lock, Network, Shield } from "lucide-react";
+
+import { getContainerStyle, type AwsContainerNodeData } from "../../canvas/layoutAdapter";
+import { useAwsIcon } from "../../hooks/useAwsIcon";
+import {
+  CanvasIconContext,
+  CanvasResizeContext,
+  CanvasThemeContext
+} from "./canvasContext";
+
+const PREVIEW_BADGE_BG: Record<string, string> = {
+  added: "bg-emerald-500",
+  updated: "bg-amber-500",
+  deleted: "bg-rose-600"
+};
+
+const PREVIEW_BADGE_LABEL: Record<string, string> = {
+  added: "+ NEW",
+  updated: "MOD",
+  deleted: "DEL"
+};
+
+const PREVIEW_RING: Record<string, string> = {
+  added: "ring-2 ring-emerald-400",
+  updated: "ring-2 ring-amber-400",
+  deleted: "ring-2 ring-rose-500/70 opacity-50"
+};
+
+function ContainerFallbackIcon({ kind }: { kind: string }) {
+  const k = kind.toLowerCase();
+  if (k.includes("cloud")) return <Cloud className="h-3.5 w-3.5 shrink-0" />;
+  if (k.includes("security")) return <Shield className="h-3.5 w-3.5 shrink-0" />;
+  if (k.includes("private")) return <Lock className="h-3.5 w-3.5 shrink-0" />;
+  if (k.includes("vpc") || k.includes("subnet")) return <Network className="h-3.5 w-3.5 shrink-0" />;
+  return <Layers className="h-3.5 w-3.5 shrink-0" />;
+}
+
+export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) => {
+  const d = data as AwsContainerNodeData;
+  const { resolvedTheme } = useContext(CanvasThemeContext);
+  const isDark = resolvedTheme === "dark";
+  const spec = getContainerStyle(d.kind, isDark);
+  const iconLoader = useContext(CanvasIconContext);
+  const onResizeContainer = useContext(CanvasResizeContext);
+  const groupIconUrl = useAwsIcon(iconLoader, d.iconAsset);
+
+  const previewRing = (d.previewStatus && PREVIEW_RING[d.previewStatus]) || "";
+
+  return (
+    <div
+      data-preview-status={d.previewStatus ?? undefined}
+      className={`pointer-events-none h-full w-full rounded-sm transition-shadow ${spec.border} ${spec.bg} ${previewRing} ${
+        selected ? "shadow-sm" : "shadow-2xs"
+      }`}
+    >
+      <NodeResizer
+        isVisible={Boolean(selected && onResizeContainer)}
+        minWidth={160}
+        minHeight={96}
+        lineClassName="!border !border-sky-400/85"
+        handleClassName="!h-2 !w-2 !rounded-full !border !border-sky-500 !bg-white"
+        onResizeEnd={(_ev, params) => {
+          onResizeContainer?.(id, params.x, params.y, params.width, params.height);
+        }}
+      />
+      <div
+        className={`p2a-container-drag-handle pointer-events-auto flex cursor-grab items-center justify-between gap-2 px-2 py-1 text-xs font-semibold active:cursor-grabbing ${spec.headerBg} ${spec.headerText}`}
+        style={{ minHeight: Math.max(24, Math.min(d.headerHeight || 28, 36)) }}
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          {spec.minimalHeader ? null : groupIconUrl ? (
+            <img
+              src={groupIconUrl}
+              alt={d.label}
+              className="h-5 w-5 shrink-0 object-contain"
+              draggable={false}
+            />
+          ) : (
+            <ContainerFallbackIcon kind={d.kind} />
+          )}
+          <span className="truncate">{d.label}</span>
+          {d.subtitle ? (
+            <span className="truncate text-[10px] font-normal opacity-80">({d.subtitle})</span>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {d.previewStatus ? (
+            <span
+              data-preview-badge={d.previewStatus}
+              className={`rounded px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-white ${PREVIEW_BADGE_BG[d.previewStatus] ?? "bg-rose-600"}`}
+            >
+              {PREVIEW_BADGE_LABEL[d.previewStatus] ?? "DEL"}
+            </span>
+          ) : null}
+          {!spec.minimalHeader &&
+          d.label.trim().toLowerCase() !== spec.badge.trim().toLowerCase() ? (
+            <span className={`rounded px-1.5 py-0.5 text-[9px] uppercase tracking-wider ${spec.badgeBg}`}>
+              {spec.badge}
+            </span>
+          ) : null}
+        </div>
+      </div>
+      <Handle type="target" position={Position.Left} className="!h-1 !w-1 !border-0 !bg-transparent" />
+      <Handle type="source" position={Position.Right} className="!h-1 !w-1 !border-0 !bg-transparent" />
+    </div>
+  );
+};

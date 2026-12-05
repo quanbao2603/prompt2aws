@@ -15,6 +15,10 @@ pub mod context;
 use p2a_catalog::CatalogRegistry;
 use p2a_schema::{validate_document, ArchitectureDocument, ValidationReport};
 
+pub use aws_scope::{
+    allowed_parent_kinds_for, container_allowed_parent_kinds, resolve_valid_container_parent,
+    ContainerParentResolutionError,
+};
 pub use codes::validator_codes;
 
 /// Configuration toggles for `ArchitectureValidator`.
@@ -88,7 +92,12 @@ impl<'a> ArchitectureValidator<'a> {
                     &mut report,
                 );
                 if options.include_best_practices {
-                    best_practices::validate_best_practices(&ctx, &page_path, &mut report);
+                    best_practices::validate_best_practices_with_registry(
+                        &ctx,
+                        &page_path,
+                        self.registry,
+                        &mut report,
+                    );
                 }
             }
         }

@@ -1,17 +1,26 @@
 //! Infrastructure composition, configuration, and secret-safe stderr logging (`AGENTS.md` §4 & §16.0).
 
+pub mod ai_adapters;
+pub mod catalog_adapters;
+pub mod cloud_adapters;
 pub mod config;
+pub mod container;
 pub mod icon_sync;
 pub mod logging;
-pub mod wiring;
+pub mod port_adapters;
+mod wiring;
 
 pub use config::{P2aConfig, DEFAULT_BIND_HOST, DEFAULT_MAX_BODY_BYTES, DEFAULT_SERVER_PORT};
+pub use container::{AppContainer, AppContainerConfig};
 pub use icon_sync::{
-    default_icon_cache_dir, load_catalog_from_dir, sync_official_aws_icons, IconSyncSummary,
+    default_icon_cache_dir, load_catalog_from_dir, load_catalog_with_assets_from_dir,
+    sync_official_aws_icons, sync_official_aws_icons_cancellable, write_staged_catalog,
+    IconSyncSummary, GENERATED_CATALOG_FILENAME,
 };
 pub use logging::log_redacted_stderr;
-pub use wiring::{
-    build_ai_provider_by_name, build_ai_provider_with_options, build_cloud_discovery_by_target,
-    build_cloud_discovery_by_target_with_profile, build_default_secret_store,
-    build_iac_cli_validator, InfraError, RuntimeWiring,
+pub use p2a_persistence::{WorkspaceProjectStore, WorkspaceWriteLock, WriteLockLease};
+pub use port_adapters::{
+    DefaultAiProviderFactory, DefaultAiProviderProbe, DefaultCloudDiscoveryFactory,
+    FsIconAssetResolver, InMemoryModelProfileStore, OfficialCatalogSyncAdapter,
 };
+pub use wiring::InfraError;

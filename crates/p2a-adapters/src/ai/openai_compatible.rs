@@ -9,10 +9,9 @@ use p2a_ports::{
     SecretKey, SecretStore,
 };
 use p2a_security::OutboundNetPolicy;
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 
-use crate::ai::common::{build_http_client, post_json_bounded, AiHttpConfig};
-use crate::ai::openai::{build_openai_request_body, parse_openai_response_body_with_provider};
+use crate::ai::http_transport::AiHttpConfig;
+use crate::ai::openai::{OpenAiWireClient, OpenAiWireConfig};
 
 pub const DEFAULT_OPENAI_COMPATIBLE_ENDPOINT: &str =
     "https://openrouter.ai/api/v1/chat/completions";
@@ -44,19 +43,14 @@ pub fn normalize_openai_compatible_endpoint(raw: &str) -> String {
 }
 
 pub struct OpenAiCompatibleAdapter {
-    endpoint: String,
-    default_model: String,
-    secret_store: Arc<dyn SecretStore>,
-    policy: OutboundNetPolicy,
-    http_cfg: AiHttpConfig,
-    client: reqwest::Client,
+    wire: OpenAiWireClient,
 }
 
 impl std::fmt::Debug for OpenAiCompatibleAdapter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OpenAiCompatibleAdapter")
-            .field("endpoint", &self.endpoint)
-            .field("default_model", &self.default_model)
+            .field("endpoint", &self.wire.endpoint)
+            .field("default_model", &self.wire.default_model)
             .finish()
     }
 }
@@ -68,11 +62,28 @@ impl OpenAiCompatibleAdapter {
         default_model: Option<String>,
         http_cfg: AiHttpConfig,
     ) -> Result<Self, PortError> {
+        Self::new_with_policy(
+            secret_store,
+            base_url,
+            default_model,
+            http_cfg,
+            OutboundNetPolicy::for_openai_compatible(),
+        )
+    }
+
+    /// Constructs the adapter using an explicit SSRF `OutboundNetPolicy`
+    /// (e.g., `OutboundNetPolicy::for_loopback_test(port)` for offline loopback contract tests).
+    pub fn new_with_policy(
+        secret_store: Arc<dyn SecretStore>,
+        base_url: Option<String>,
+        default_model: Option<String>,
+        http_cfg: AiHttpConfig,
+        policy: OutboundNetPolicy,
+    ) -> Result<Self, PortError> {
         let endpoint = match base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(raw) => normalize_openai_compatible_endpoint(raw),
             None => DEFAULT_OPENAI_COMPATIBLE_ENDPOINT.to_string(),
         };
-        let policy = OutboundNetPolicy::for_openai_compatible();
         policy.validate_url(&endpoint).map_err(|err| {
             PortError::new(
                 port_error_codes::POLICY_DENIED,
@@ -81,38 +92,43 @@ impl OpenAiCompatibleAdapter {
                 false,
             )
         })?;
-        let client = build_http_client(&http_cfg)?;
-        Ok(Self {
+        let wire = OpenAiWireClient::new(OpenAiWireConfig {
+            provider_id: "openai_compatible",
             endpoint,
             default_model: default_model
                 .filter(|m| !m.trim().is_empty())
                 .unwrap_or_else(|| DEFAULT_OPENAI_COMPATIBLE_MODEL.to_string()),
             secret_store,
+            secret_key: SecretKey::openai_compatible_api_key(),
+            missing_key_message:
+                "OpenAI-compatible API key missing; configure P2A_OPENAI_COMPATIBLE_API_KEY or session BYOK",
+            invalid_key_message: "OpenAI-compatible API key contains invalid header characters",
             policy,
             http_cfg,
-            client,
-        })
+        })?;
+        Ok(Self { wire })
     }
 
     pub fn endpoint(&self) -> &str {
-        &self.endpoint
+        &self.wire.endpoint
     }
 }
 
 impl AiProviderPort for OpenAiCompatibleAdapter {
     fn provider_id(&self) -> &str {
-        "openai_compatible"
+        self.wire.provider_id
     }
 
     fn capabilities(&self) -> AiProviderCapabilities {
         let is_local = self
+            .wire
             .policy
-            .validate_url(&self.endpoint)
+            .validate_url(&self.wire.endpoint)
             .map(|v| v.is_local_loopback)
             .unwrap_or(false);
         AiProviderCapabilities {
-            provider_id: "openai_compatible".to_string(),
-            model_id: self.default_model.clone(),
+            provider_id: self.wire.provider_id.to_string(),
+            model_id: self.wire.default_model.clone(),
             supports_structured_json: true,
             supports_vision: true,
             supports_tool_calls: true,
@@ -136,48 +152,6 @@ impl AiProviderPort for OpenAiCompatibleAdapter {
         request: AiCompletionRequest,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        Box::pin(async move {
-            let api_key = self
-                .secret_store
-                .get_secret(&SecretKey::openai_compatible_api_key())?
-                .ok_or_else(|| {
-                    PortError::not_configured(
-                        "OpenAI-compatible API key missing; configure P2A_OPENAI_COMPATIBLE_API_KEY or session BYOK",
-                    )
-                })?;
-
-            let mut headers = HeaderMap::new();
-            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-            let auth_val = HeaderValue::from_str(&format!("Bearer {}", api_key.expose_secret()))
-                .map_err(|_| {
-                    PortError::new(
-                        port_error_codes::AUTH_FAILED,
-                        PortErrorCategory::Auth,
-                        "OpenAI-compatible API key contains invalid header characters",
-                        false,
-                    )
-                })?;
-            headers.insert(AUTHORIZATION, auth_val);
-
-            let body = build_openai_request_body(&request, &self.default_model);
-            let raw = post_json_bounded(
-                "openai_compatible",
-                &self.client,
-                &self.policy,
-                &self.http_cfg,
-                &self.endpoint,
-                headers,
-                &body,
-                cancel,
-            )
-            .await?;
-
-            parse_openai_response_body_with_provider(
-                "openai_compatible",
-                &raw,
-                &request.request_id,
-                &self.default_model,
-            )
-        })
+        Box::pin(async move { self.wire.complete_structured(request, cancel).await })
     }
 }

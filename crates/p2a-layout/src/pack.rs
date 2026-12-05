@@ -9,16 +9,12 @@ use crate::codes;
 use crate::error::LayoutError;
 use crate::geometry::{snap_up_to_grid, IntPoint, IntRect, IntSize};
 use crate::hierarchy::{Hierarchy, ScopeKey};
-use crate::layered::{layout_scope_components, ComponentPlacement};
+use crate::layered::{layout_scope_components, ComponentPlacement, ScopeLayoutRequest};
 use crate::limits::{CancelGuard, LayoutLimits};
+use crate::metrics::LayoutMetrics;
 use crate::result::{ContainerGeometry, NodeGeometry};
-use crate::scene::{place_label_relative_to_body, Scene};
-
-#[derive(Debug, Clone)]
-pub struct PackedScope {
-    pub size: IntSize,
-    pub child_positions: BTreeMap<String, IntPoint>,
-}
+use crate::scene::{place_label_relative_to_body, Scene, SceneContainer};
+use crate::shelf::{pack_components_shelf, PackedScope};
 
 #[derive(Debug, Clone)]
 pub struct PlacedGeometry {
@@ -27,68 +23,14 @@ pub struct PlacedGeometry {
     pub sweeps_run: usize,
 }
 
-/// Packs connected components onto horizontal shelves targeting ~16:10 aspect ratio.
-pub fn pack_components_shelf(
-    components: &[ComponentPlacement],
-    gap: i32,
-    grid: i32,
-) -> PackedScope {
-    if components.is_empty() {
-        return PackedScope {
-            size: IntSize::ZERO,
-            child_positions: BTreeMap::new(),
-        };
-    }
-
-    let max_comp_w = components.iter().map(|c| c.size.w).max().unwrap_or(0);
-    let total_area: u64 = components
-        .iter()
-        .map(|c| {
-            let w = (c.size.w.saturating_add(gap)).max(1) as u64;
-            let h = (c.size.h.saturating_add(gap)).max(1) as u64;
-            w.saturating_mul(h)
-        })
-        .sum();
-    // Target width ~= sqrt(total_area * 16 / 10) computed purely in integer arithmetic.
-    let target_w_u64 = isqrt_u64(total_area.saturating_mul(16) / 10);
-    let target_row_w = i32::try_from(target_w_u64)
-        .unwrap_or(max_comp_w)
-        .max(max_comp_w);
-
-    let mut child_positions: BTreeMap<String, IntPoint> = BTreeMap::new();
-    let mut cursor_x = 0i32;
-    let mut cursor_y = 0i32;
-    let mut row_h = 0i32;
-    let mut total_w = 0i32;
-
-    for comp in components {
-        if cursor_x > 0 && cursor_x.saturating_add(comp.size.w) > target_row_w {
-            cursor_x = 0;
-            cursor_y = snap_up_to_grid(cursor_y.saturating_add(row_h).saturating_add(gap), grid);
-            row_h = 0;
-        }
-        for (id, &rel) in &comp.positions {
-            child_positions.insert(
-                id.clone(),
-                IntPoint::new(
-                    cursor_x.saturating_add(rel.x),
-                    cursor_y.saturating_add(rel.y),
-                ),
-            );
-        }
-        total_w = total_w.max(cursor_x.saturating_add(comp.size.w));
-        row_h = row_h.max(comp.size.h);
-        cursor_x = snap_up_to_grid(
-            cursor_x.saturating_add(comp.size.w).saturating_add(gap),
-            grid,
-        );
-    }
-
-    let total_h = cursor_y.saturating_add(row_h);
-    PackedScope {
-        size: IntSize::new(total_w, total_h),
-        child_positions,
-    }
+struct BottomUpState<'a> {
+    scene: &'a Scene,
+    hierarchy: &'a Hierarchy,
+    limits: &'a LayoutLimits,
+    cancel: &'a CancelGuard<'a>,
+    child_sizes: BTreeMap<String, IntSize>,
+    scope_layouts: BTreeMap<ScopeKey, PackedScope>,
+    sweeps_run: usize,
 }
 
 /// Runs P4 + P5: bottom-up sizing for all containers, then top-down absolute placement.
@@ -104,209 +46,267 @@ pub fn compute_hierarchical_placement(
         child_sizes.insert(id.clone(), node.footprint_size);
     }
 
-    let mut scope_layouts: BTreeMap<ScopeKey, PackedScope> = BTreeMap::new();
-    let mut sweeps_run = 0usize;
+    let mut state = BottomUpState {
+        scene,
+        hierarchy,
+        limits,
+        cancel,
+        child_sizes,
+        scope_layouts: BTreeMap::new(),
+        sweeps_run: 0,
+    };
 
     // Bottom-up (leaves -> outer containers)
     for cid in &hierarchy.containers_post_order {
         cancel.check()?;
-        let sc = scene
-            .containers
-            .get(cid)
-            .ok_or(LayoutError::InternalInvariant {
-                detail: "container missing from scene during bottom-up pass",
-            })?;
-
-        if sc.collapsed {
-            let w = snap_up_to_grid(
-                sc.header_min_w
-                    .max(sc.ov.min_w.unwrap_or(0))
-                    .max(scene.metrics.collapsed_min_w),
-                scene.grid,
-            );
-            let h = snap_up_to_grid(
-                sc.header_h
-                    .saturating_add(scene.metrics.collapsed_body_h)
-                    .max(sc.ov.min_h.unwrap_or(0)),
-                scene.grid,
-            );
-            child_sizes.insert(cid.clone(), IntSize::new(w, h));
-            scope_layouts.insert(
-                Some(cid.clone()),
-                PackedScope {
-                    size: IntSize::ZERO,
-                    child_positions: BTreeMap::new(),
-                },
-            );
-            continue;
-        }
-
-        let scope_key = Some(cid.clone());
-        let children = hierarchy
-            .children_by_scope
-            .get(&scope_key)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[]);
-        let lifted = hierarchy
-            .lifted_edges_by_scope
-            .get(&scope_key)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[]);
-
-        // Chặng 2F.1 (D10): honor explicit per-container FlowDirection override while preserving
-        // page default direction whenever `direction` is unset (zero regression on 2B baselines).
-        let scope_direction = sc.ov.direction.unwrap_or(scene.direction);
-        let layered = layout_scope_components(
-            children,
-            &child_sizes,
-            lifted,
-            scope_direction,
-            &scene.metrics,
-            scene.grid,
-            limits,
-            cancel,
-        )?;
-        sweeps_run = sweeps_run.saturating_add(layered.sweeps_run);
-
-        let packed =
-            pack_components_shelf(&layered.components, scene.metrics.component_gap, scene.grid);
-        let pad = scene.metrics.container_padding;
-
-        let req_w = snap_up_to_grid(
-            packed
-                .size
-                .w
-                .saturating_add(pad * 2)
-                .max(sc.header_min_w)
-                .max(scene.metrics.container_min_w),
-            scene.grid,
-        );
-        let req_h = snap_up_to_grid(
-            sc.header_h
-                .saturating_add(packed.size.h)
-                .saturating_add(pad * 2)
-                .max(scene.metrics.container_min_h),
-            scene.grid,
-        );
-
-        let final_w = match sc.ov.min_w {
-            Some(ov_w) if ov_w < req_w => {
-                diagnostics.push(ValidationIssue::warning(
-                    codes::LAYOUT_PINNED_SIZE_GROWN,
-                    format!("layout_overrides.containers.{cid}.w"),
-                    format!(
-                        "container '{cid}' override width {ov_w} was grown to {req_w} to enclose content"
-                    ),
-                ));
-                req_w
-            }
-            Some(ov_w) => ov_w,
-            None => req_w,
-        };
-        let final_h = match sc.ov.min_h {
-            Some(ov_h) if ov_h < req_h => {
-                diagnostics.push(ValidationIssue::warning(
-                    codes::LAYOUT_PINNED_SIZE_GROWN,
-                    format!("layout_overrides.containers.{cid}.h"),
-                    format!(
-                        "container '{cid}' override height {ov_h} was grown to {req_h} to enclose content"
-                    ),
-                ));
-                req_h
-            }
-            Some(ov_h) => ov_h,
-            None => req_h,
-        };
-
-        child_sizes.insert(cid.clone(), IntSize::new(final_w, final_h));
-        scope_layouts.insert(scope_key, packed);
+        size_container_bottom_up(cid, &mut state, diagnostics)?;
     }
 
-    // Root scope
+    // Root scope: keep fully-pinned standalone components out of unpinned shelf packing so
+    // adding/dragging a pinned root node (e.g. `amazon_ec2_1`) never shifts unpinned containers.
     let root_children = hierarchy
         .children_by_scope
         .get(&None)
-        .map(|v| v.as_slice())
-        .unwrap_or(&[]);
+        .map_or(&[][..], Vec::as_slice);
     let root_lifted = hierarchy
         .lifted_edges_by_scope
         .get(&None)
-        .map(|v| v.as_slice())
-        .unwrap_or(&[]);
-    let root_layered = layout_scope_components(
-        root_children,
-        &child_sizes,
-        root_lifted,
-        scene.direction,
-        &scene.metrics,
-        scene.grid,
+        .map_or(&[][..], Vec::as_slice);
+    let root_layered = layout_scope_components(&ScopeLayoutRequest {
+        children: root_children,
+        child_sizes: &state.child_sizes,
+        lifted_edges: root_lifted,
+        direction: scene.direction,
+        metrics: &scene.metrics,
+        grid: scene.grid,
         limits,
         cancel,
-    )?;
-    sweeps_run = sweeps_run.saturating_add(root_layered.sweeps_run);
-    let root_packed = pack_components_shelf(
-        &root_layered.components,
-        scene.metrics.component_gap,
-        scene.grid,
-    );
-    scope_layouts.insert(None, root_packed);
-
-    // Top-down absolute placement.
-    let mut containers: BTreeMap<String, ContainerGeometry> = BTreeMap::new();
-    let mut nodes: BTreeMap<String, NodeGeometry> = BTreeMap::new();
-    let bound = limits.coord_bound;
-
-    // Place root children starting at (page_margin, page_margin).
-    let root_origin = IntPoint::new(scene.metrics.page_margin, scene.metrics.page_margin);
-    if let Some(packed) = scope_layouts.get(&None) {
-        for (id, &rel) in &packed.child_positions {
-            let origin = root_origin.translate_checked(rel.x, rel.y, bound)?;
-            place_entity(
-                id,
-                origin,
-                scene,
-                &child_sizes,
-                bound,
-                &mut containers,
-                &mut nodes,
-            )?;
+    })?;
+    state.sweeps_run = state.sweeps_run.saturating_add(root_layered.sweeps_run);
+    let (pinned_root, unpinned_root): (Vec<_>, Vec<_>) = root_layered
+        .components
+        .into_iter()
+        .partition(|c| is_fully_pinned_component(c, scene));
+    let mut root_packed =
+        pack_components_shelf(&unpinned_root, scene.metrics.component_gap, scene.grid);
+    for comp in pinned_root {
+        for (id, rel) in comp.positions {
+            root_packed.child_positions.insert(id, rel);
         }
     }
+    state.scope_layouts.insert(None, root_packed);
+
+    place_scopes_top_down(&state)
+}
+
+fn is_fully_pinned_component(comp: &ComponentPlacement, scene: &Scene) -> bool {
+    !comp.positions.is_empty()
+        && comp.positions.keys().all(|id| {
+            scene
+                .nodes
+                .get(id)
+                .is_some_and(|n| n.ov.pinned && n.ov.x.is_some() && n.ov.y.is_some())
+                || scene
+                    .containers
+                    .get(id)
+                    .is_some_and(|c| c.ov.pinned && c.ov.x.is_some() && c.ov.y.is_some())
+        })
+}
+
+fn size_container_bottom_up(
+    cid: &str,
+    state: &mut BottomUpState<'_>,
+    diagnostics: &mut Vec<ValidationIssue>,
+) -> Result<(), LayoutError> {
+    let scene = state.scene;
+    let sc = scene
+        .containers
+        .get(cid)
+        .ok_or(LayoutError::InternalInvariant {
+            detail: "container missing from scene during bottom-up pass",
+        })?;
+
+    if sc.collapsed {
+        let size = collapsed_container_size(sc, &scene.metrics, scene.grid);
+        state.child_sizes.insert(cid.to_string(), size);
+        state.scope_layouts.insert(
+            Some(cid.to_string()),
+            PackedScope {
+                size: IntSize::ZERO,
+                child_positions: BTreeMap::new(),
+            },
+        );
+        return Ok(());
+    }
+
+    let scope_key = Some(cid.to_string());
+    let children = state
+        .hierarchy
+        .children_by_scope
+        .get(&scope_key)
+        .map(|v| v.as_slice())
+        .unwrap_or(&[]);
+    let lifted = state
+        .hierarchy
+        .lifted_edges_by_scope
+        .get(&scope_key)
+        .map(|v| v.as_slice())
+        .unwrap_or(&[]);
+
+    // Chặng 2F.1 (D10): honor explicit per-container FlowDirection override while preserving
+    // page default direction whenever `direction` is unset (zero regression on 2B baselines).
+    let scope_direction = sc.ov.direction.unwrap_or(scene.direction);
+    let layered = layout_scope_components(&ScopeLayoutRequest {
+        children,
+        child_sizes: &state.child_sizes,
+        lifted_edges: lifted,
+        direction: scope_direction,
+        metrics: &scene.metrics,
+        grid: scene.grid,
+        limits: state.limits,
+        cancel: state.cancel,
+    })?;
+    state.sweeps_run = state.sweeps_run.saturating_add(layered.sweeps_run);
+
+    let packed =
+        pack_components_shelf(&layered.components, scene.metrics.component_gap, scene.grid);
+    let final_size = resolve_container_size(cid, sc, packed.size, scene, diagnostics);
+
+    state.child_sizes.insert(cid.to_string(), final_size);
+    state.scope_layouts.insert(scope_key, packed);
+    Ok(())
+}
+
+fn collapsed_container_size(sc: &SceneContainer, metrics: &LayoutMetrics, grid: i32) -> IntSize {
+    let w = snap_up_to_grid(
+        sc.header_min_w
+            .max(sc.ov.min_w.unwrap_or(0))
+            .max(metrics.collapsed_min_w),
+        grid,
+    );
+    let h = snap_up_to_grid(
+        sc.header_h
+            .saturating_add(metrics.collapsed_body_h)
+            .max(sc.ov.min_h.unwrap_or(0)),
+        grid,
+    );
+    IntSize::new(w, h)
+}
+
+fn resolve_container_size(
+    cid: &str,
+    sc: &SceneContainer,
+    packed_size: IntSize,
+    scene: &Scene,
+    diagnostics: &mut Vec<ValidationIssue>,
+) -> IntSize {
+    let pad = scene.metrics.container_padding;
+    let req_w = snap_up_to_grid(
+        packed_size
+            .w
+            .saturating_add(pad * 2)
+            .max(sc.header_min_w)
+            .max(scene.metrics.container_min_w),
+        scene.grid,
+    );
+    let req_h = snap_up_to_grid(
+        sc.header_h
+            .saturating_add(packed_size.h)
+            .saturating_add(pad * 2)
+            .max(scene.metrics.container_min_h),
+        scene.grid,
+    );
+
+    let final_w = apply_min_dim(cid, "w", "width", sc.ov.min_w, req_w, diagnostics);
+    let final_h = apply_min_dim(cid, "h", "height", sc.ov.min_h, req_h, diagnostics);
+    IntSize::new(final_w, final_h)
+}
+
+fn apply_min_dim(
+    cid: &str,
+    field: &str,
+    label: &str,
+    override_val: Option<i32>,
+    required: i32,
+    diagnostics: &mut Vec<ValidationIssue>,
+) -> i32 {
+    match override_val {
+        Some(ov) if ov < required => {
+            diagnostics.push(ValidationIssue::warning(
+                codes::LAYOUT_PINNED_SIZE_GROWN,
+                format!("layout_overrides.containers.{cid}.{field}"),
+                format!("container '{cid}' override {label} {ov} was grown to {required} to enclose content"),
+            ));
+            required
+        }
+        Some(ov) => ov,
+        None => required,
+    }
+}
+
+fn place_scopes_top_down(state: &BottomUpState<'_>) -> Result<PlacedGeometry, LayoutError> {
+    let mut containers: BTreeMap<String, ContainerGeometry> = BTreeMap::new();
+    let mut nodes: BTreeMap<String, NodeGeometry> = BTreeMap::new();
+
+    // Place root children starting at (page_margin, page_margin).
+    let root_origin = IntPoint::new(
+        state.scene.metrics.page_margin,
+        state.scene.metrics.page_margin,
+    );
+    place_scope_children(&None, root_origin, state, &mut containers, &mut nodes)?;
 
     // Place descendants of every container in pre-order (outermost first).
-    for cid in &hierarchy.containers_pre_order {
-        cancel.check()?;
-        let content_origin = match containers.get(cid) {
-            Some(cg) => IntPoint::new(cg.content_rect.x, cg.content_rect.y),
-            None => continue,
+    for cid in &state.hierarchy.containers_pre_order {
+        state.cancel.check()?;
+        let Some(cg) = containers.get(cid) else {
+            continue;
         };
-        if let Some(packed) = scope_layouts.get(&Some(cid.clone())) {
-            for (child_id, &rel) in &packed.child_positions {
-                let origin = content_origin.translate_checked(rel.x, rel.y, bound)?;
-                place_entity(
-                    child_id,
-                    origin,
-                    scene,
-                    &child_sizes,
-                    bound,
-                    &mut containers,
-                    &mut nodes,
-                )?;
-            }
-        }
+        let content_origin = IntPoint::new(cg.content_rect.x, cg.content_rect.y);
+        place_scope_children(
+            &Some(cid.clone()),
+            content_origin,
+            state,
+            &mut containers,
+            &mut nodes,
+        )?;
     }
 
     Ok(PlacedGeometry {
         containers,
         nodes,
-        sweeps_run,
+        sweeps_run: state.sweeps_run,
     })
 }
 
+fn place_scope_children(
+    scope: &ScopeKey,
+    base_origin: IntPoint,
+    state: &BottomUpState<'_>,
+    containers: &mut BTreeMap<String, ContainerGeometry>,
+    nodes: &mut BTreeMap<String, NodeGeometry>,
+) -> Result<(), LayoutError> {
+    let bound = state.limits.coord_bound;
+    if let Some(packed) = state.scope_layouts.get(scope) {
+        for (id, &rel) in &packed.child_positions {
+            let origin = base_origin.translate_checked(rel.x, rel.y, bound)?;
+            place_entity(
+                id,
+                origin,
+                state.scene,
+                &state.child_sizes,
+                bound,
+                containers,
+                nodes,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub fn build_container_geometry(
-    sc: &crate::scene::SceneContainer,
+    sc: &SceneContainer,
     outer_rect: IntRect,
-    metrics: &crate::metrics::LayoutMetrics,
+    metrics: &LayoutMetrics,
 ) -> ContainerGeometry {
     let header_rect = IntRect::new(outer_rect.x, outer_rect.y, outer_rect.w, sc.header_h);
     let icon_rect = if sc.has_icon {
@@ -329,26 +329,21 @@ pub fn build_container_geometry(
         title_w,
         (sc.header_h - 8).max(12),
     );
-    let pad = metrics.container_padding;
-    let content_rect = if sc.collapsed {
-        IntRect::new(
-            outer_rect.x,
-            outer_rect.y.saturating_add(sc.header_h),
-            outer_rect.w,
-            outer_rect.h.saturating_sub(sc.header_h).max(0),
-        )
+    let pad = if sc.collapsed {
+        0
     } else {
-        IntRect::new(
-            outer_rect.x.saturating_add(pad),
-            outer_rect.y.saturating_add(sc.header_h).saturating_add(pad),
-            outer_rect.w.saturating_sub(pad * 2).max(0),
-            outer_rect
-                .h
-                .saturating_sub(sc.header_h)
-                .saturating_sub(pad * 2)
-                .max(0),
-        )
+        metrics.container_padding
     };
+    let content_rect = IntRect::new(
+        outer_rect.x.saturating_add(pad),
+        outer_rect.y.saturating_add(sc.header_h).saturating_add(pad),
+        outer_rect.w.saturating_sub(pad * 2).max(0),
+        outer_rect
+            .h
+            .saturating_sub(sc.header_h)
+            .saturating_sub(pad * 2)
+            .max(0),
+    );
 
     ContainerGeometry {
         id: sc.id.clone(),
@@ -402,17 +397,4 @@ fn place_entity(
         );
     }
     Ok(())
-}
-
-fn isqrt_u64(n: u64) -> u64 {
-    if n < 2 {
-        return n;
-    }
-    let mut x = n;
-    let mut y = x.div_ceil(2);
-    while y < x {
-        x = y;
-        y = (x + n / x) / 2;
-    }
-    x
 }

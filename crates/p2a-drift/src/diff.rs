@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use p2a_schema::ArchitectureDocument;
 use sha2::{Digest, Sha256};
 
+use crate::error::DriftError;
 use crate::model::{
     ArchitectureSourceKind, DriftItem, DriftKind, DriftReport, FieldDiff, NormalizedResource,
     SourceGraph, SourceOfTruthPolicy,
@@ -18,7 +19,7 @@ pub fn compare_diagram_with_source(
     diagram_doc: &ArchitectureDocument,
     source_graph: &SourceGraph,
     policy: SourceOfTruthPolicy,
-) -> Result<DriftReport, String> {
+) -> Result<DriftReport, DriftError> {
     let diagram_graph = normalize_document_to_source_graph(
         diagram_doc,
         ArchitectureSourceKind::Diagram,

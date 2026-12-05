@@ -15,7 +15,10 @@ use p2a_iac::{
     import_cloudformation_template, import_terraform_hcl, import_terraform_json,
     validate_hcl_files, HclValidationReport, IacImportPreview,
 };
-use p2a_ports::{IacCliValidationOutcome, IacCliValidationRequest, IacCliValidatorPort};
+use p2a_ports::{
+    CancellationCheck, IacCliValidationOutcome, IacCliValidationRequest, IacCliValidatorPort,
+    NeverCancelled,
+};
 use p2a_schema::patch::{apply_topology_patch, TopologyPatch};
 use p2a_schema::ArchitectureDocument;
 use p2a_well_architected::{
@@ -27,6 +30,25 @@ use serde::{Deserialize, Serialize};
 use crate::pricing_service::{
     compute_cost_delta, estimate_architecture_cost_offline, CostDeltaReport, PricingReport,
 };
+use crate::ApplicationError;
+
+/// Parses a user-supplied drift/guardrail conflict policy string into a canonical
+/// [`SourceOfTruthPolicy`] (defaults to [`SourceOfTruthPolicy::ManualApprovalMerge`]).
+pub fn parse_guardrail_policy(raw: Option<&str>) -> SourceOfTruthPolicy {
+    match raw
+        .unwrap_or("manual_approval_merge")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "diagram_first" | "diagram_primary" | "diagram" => SourceOfTruthPolicy::DiagramFirst,
+        "terraform_first" | "iac_primary" | "iac" => SourceOfTruthPolicy::TerraformFirst,
+        "cloud_account_first" | "live_readonly_audit" | "audit" => {
+            SourceOfTruthPolicy::CloudAccountFirst
+        }
+        _ => SourceOfTruthPolicy::ManualApprovalMerge,
+    }
+}
 
 /// Combined review result pairing offline pricing with Well-Architected & Guardrails findings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,7 +94,7 @@ impl ArchitectureGovernanceService {
         now_epoch_secs: u64,
         strict_guardrails: bool,
         include_not_applicable: bool,
-    ) -> Result<ArchitectureReviewBundle, String> {
+    ) -> Result<ArchitectureReviewBundle, ApplicationError> {
         let pricing = estimate_architecture_cost_offline(doc, None)?;
         let opts = ReviewOptions {
             now_epoch_secs,
@@ -105,14 +127,16 @@ impl ArchitectureGovernanceService {
         monthly_budget_usd: Option<f64>,
         waivers: Vec<PolicyWaiver>,
         now_epoch_secs: u64,
-    ) -> Result<PatchGuardrailPreview, String> {
-        let proposed_doc =
-            match apply_topology_patch(current_doc, patch).map_err(|e| e.to_string())? {
-                p2a_schema::patch::PatchApplyOutcome::Applied { document, .. } => *document,
-                p2a_schema::patch::PatchApplyOutcome::Conflict { conflict } => {
-                    return Err(format!("[{}] {}", conflict.code, conflict.message));
-                }
-            };
+    ) -> Result<PatchGuardrailPreview, ApplicationError> {
+        let proposed_doc = match apply_topology_patch(current_doc, patch)? {
+            p2a_schema::patch::PatchApplyOutcome::Applied { document, .. } => *document,
+            p2a_schema::patch::PatchApplyOutcome::Conflict { conflict } => {
+                return Err(ApplicationError::Conflict {
+                    code: "PATCH_CONFLICT",
+                    message: format!("[{}] {}", conflict.code, conflict.message),
+                });
+            }
+        };
         let cost_delta = compute_cost_delta(current_doc, &proposed_doc, None)?;
         let review_opts = ReviewOptions {
             now_epoch_secs,
@@ -143,20 +167,35 @@ impl ArchitectureGovernanceService {
         &self,
         files: &BTreeMap<String, String>,
         cli_validator: &dyn IacCliValidatorPort,
-    ) -> Result<(HclValidationReport, IacCliValidationOutcome), String> {
+    ) -> Result<(HclValidationReport, IacCliValidationOutcome), ApplicationError> {
+        self.validate_iac_with_cli_cancellable(files, cli_validator, &NeverCancelled)
+    }
+
+    /// Cancellable variant running mandatory offline static HCL security validation BEFORE
+    /// invoking the sandboxed external CLI validator port (`P1-2`).
+    pub fn validate_iac_with_cli_cancellable(
+        &self,
+        files: &BTreeMap<String, String>,
+        cli_validator: &dyn IacCliValidatorPort,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<(HclValidationReport, IacCliValidationOutcome), ApplicationError> {
         let offline = validate_hcl_files(files);
         if !offline.valid {
-            return Err(format!(
-                "offline HCL validation failed with {} error(s); CLI skipped",
-                offline.error_count()
-            ));
+            return Err(ApplicationError::InvalidInput {
+                code: "IAC_OFFLINE_VALIDATION_FAILED",
+                message: format!(
+                    "offline HCL validation failed with {} error(s); CLI skipped",
+                    offline.error_count()
+                ),
+            });
         }
-        let outcome = cli_validator
-            .validate_hcl(&IacCliValidationRequest {
+        let outcome = cli_validator.validate_hcl(
+            &IacCliValidationRequest {
                 files: files.clone(),
                 ..Default::default()
-            })
-            .map_err(|e| e.to_string())?;
+            },
+            cancel,
+        )?;
         Ok((offline, outcome))
     }
 
@@ -166,7 +205,7 @@ impl ArchitectureGovernanceService {
         source_kind: &str,
         source_id: &str,
         content: &str,
-    ) -> Result<IacImportPreview, String> {
+    ) -> Result<IacImportPreview, ApplicationError> {
         match source_kind.trim().to_ascii_lowercase().as_str() {
             "terraform" | "terraform_hcl" | "terraform_source" | "hcl" => {
                 let mut files = BTreeMap::new();
@@ -174,14 +213,17 @@ impl ArchitectureGovernanceService {
                 Ok(import_terraform_hcl(source_id, &files))
             }
             "terraform_json" | "tfjson" | "terraform_state" | "terraform_plan" => {
-                import_terraform_json(source_id, content)
+                Ok(import_terraform_json(source_id, content)?)
             }
             "cloudformation" | "cfn" | "cdk" | "cdk_cloudformation" => {
-                import_cloudformation_template(source_id, content)
+                Ok(import_cloudformation_template(source_id, content)?)
             }
-            other => Err(format!(
-                "unsupported IaC source kind '{other}' (expected terraform|tfjson|cloudformation)"
-            )),
+            other => Err(ApplicationError::InvalidInput {
+                code: "IAC_UNSUPPORTED_SOURCE_KIND",
+                message: format!(
+                    "unsupported IaC source kind '{other}' (expected terraform|tfjson|cloudformation)"
+                ),
+            }),
         }
     }
 
@@ -194,7 +236,7 @@ impl ArchitectureGovernanceService {
         content: &str,
         policy: SourceOfTruthPolicy,
         observed_at: &str,
-    ) -> Result<SourceComparisonBundle, String> {
+    ) -> Result<SourceComparisonBundle, ApplicationError> {
         let import_preview = self.import_iac_preview(source_kind, source_id, content)?;
         let kind_enum = match import_preview.source_kind.as_str() {
             "terraform_state_plan_json" => ArchitectureSourceKind::TerraformState,

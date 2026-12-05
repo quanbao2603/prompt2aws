@@ -6,6 +6,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use p2a_adapters::cloud::aws_live::{aws_percent_encode, classify_aws_http_status};
 use p2a_adapters::{
     AwsCredentials, AwsLiveConfig, AwsLiveDiscoveryAdapter, AwsLiveLogsAdapter,
     AwsOnlinePricingAdapter,
@@ -13,9 +14,10 @@ use p2a_adapters::{
 use p2a_application::{compare_pricing_reports, estimate_architecture_cost_offline};
 use p2a_ports::{
     CloudDiscoveryPort, CloudLogsPort, CloudPricingPort, DiscoveryRequest, LogQueryRequest,
-    NeverCancelled, PriceQuoteRequest, SecretString,
+    NeverCancelled, PortErrorCategory, PriceQuoteRequest, SecretString,
 };
 use p2a_schema::parse_yaml;
+use p2a_security::OutboundNetPolicy;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -30,7 +32,7 @@ fn test_creds() -> AwsCredentials {
     }
 }
 
-async fn spawn_mock_aws_wire_server() -> (String, Arc<AtomicUsize>) {
+async fn spawn_mock_aws_wire_server() -> (String, u16, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .ok()
@@ -70,8 +72,8 @@ async fn spawn_mock_aws_wire_server() -> (String, Arc<AtomicUsize>) {
                         .to_string(),
                     )
                 } else if target.contains("Action=DescribeSubnets") {
-                    // Two-page pagination test!
-                    if target.contains("NextToken=page2") {
+                    // Two-page pagination test with special characters in NextToken (proves RFC-3986 encoding)!
+                    if target.contains("NextToken=page%2B2%2Fa%3Db%26raw") {
                         (
                             "200 OK",
                             json!({
@@ -94,7 +96,7 @@ async fn spawn_mock_aws_wire_server() -> (String, Arc<AtomicUsize>) {
                                     "MapPublicIpOnLaunch": false,
                                     "Tags": [{ "Key": "Name", "Value": "Public Subnet A" }]
                                 }],
-                                "NextToken": "page2"
+                                "NextToken": "page+2/a=b&raw"
                             })
                             .to_string(),
                         )
@@ -184,6 +186,24 @@ async fn spawn_mock_aws_wire_server() -> (String, Arc<AtomicUsize>) {
                         json!({ "QueueUrls": ["https://sqs.us-east-1.amazonaws.com/123/orders"] })
                             .to_string(),
                     )
+                } else if target.contains("Action=ListServices") {
+                    (
+                        "200 OK",
+                        json!({ "serviceArns": ["arn:aws:ecs:us-east-1:123:service/prod/api-svc"] })
+                            .to_string(),
+                    )
+                } else if target.contains("Action=ListTopics") {
+                    (
+                        "200 OK",
+                        json!({ "Topics": [{ "TopicArn": "arn:aws:sns:us-east-1:123:alerts" }] })
+                            .to_string(),
+                    )
+                } else if target.contains("Action=ListDistributions") {
+                    (
+                        "200 OK",
+                        json!({ "DistributionList": { "Items": [{ "Id": "E123ABC", "DomainName": "d123.cloudfront.net" }] } })
+                            .to_string(),
+                    )
                 } else if target.starts_with("/aws/logs") {
                     (
                         "200 OK",
@@ -220,15 +240,16 @@ async fn spawn_mock_aws_wire_server() -> (String, Arc<AtomicUsize>) {
         }
     });
 
-    (format!("http://{addr}"), s3_attempts)
+    (format!("http://{addr}"), addr.port(), s3_attempts)
 }
 
 #[tokio::test]
 async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_retry_logs_and_pricing(
 ) {
-    let (base_url, s3_attempts) = spawn_mock_aws_wire_server().await;
+    let (base_url, port, s3_attempts) = spawn_mock_aws_wire_server().await;
     let cfg = AwsLiveConfig::new("us-east-1", Some("sandbox-ro".to_string()))
         .with_endpoint_override(&base_url)
+        .with_net_policy(OutboundNetPolicy::for_loopback_test(port))
         .with_test_credentials(test_creds());
 
     // 1. Full discovery scan over mock HTTP wire server
@@ -279,6 +300,20 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
         .any(|r| r.resource_id == "s3:prod-data-bucket"));
     // Verify 429 ThrottlingException on S3 triggered retry (>= 2 attempts)
     assert!(s3_attempts.load(Ordering::SeqCst) >= 2);
+
+    // Verify previously-dropped actions (ECS, SNS, CloudFront) now produce explicit resources!
+    assert!(graph
+        .resources
+        .iter()
+        .any(|r| r.resource_kind == "ecs" && r.name == "api-svc"));
+    assert!(graph
+        .resources
+        .iter()
+        .any(|r| r.resource_kind == "sns" && r.name == "alerts"));
+    assert!(graph
+        .resources
+        .iter()
+        .any(|r| r.resource_kind == "cloudfront" && r.resource_id == "cf:E123ABC"));
 
     // 2. Verify max_resources truncation ceiling
     let truncated = discovery
@@ -348,11 +383,12 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
 
 #[tokio::test]
 async fn aws_live_blocks_ssrf_redirects_and_rediscovery_preserves_user_pins() {
-    // 1. SSRF endpoint override targeting AWS IMDS metadata IP MUST be blocked before network I/O.
+    // 1. SSRF endpoint override targeting AWS IMDS metadata IP or unallowlisted loopback MUST be blocked.
     for hostile in [
         "http://169.254.169.254/latest/meta-data/",
         "https://169.254.169.254/",
         "http://10.0.0.5:4566",
+        "http://127.0.0.1:47831",
         "http://127.0.0.1.evil.com:4566",
         "http://user:pass@127.0.0.1:4566",
     ] {
@@ -383,6 +419,7 @@ async fn aws_live_blocks_ssrf_redirects_and_rediscovery_preserves_user_pins() {
     });
     let redir_cfg = AwsLiveConfig::new("us-east-1", None)
         .with_endpoint_override(format!("http://{addr}"))
+        .with_net_policy(OutboundNetPolicy::for_loopback_test(addr.port()))
         .with_test_credentials(test_creds());
     let redir_adapter = AwsLiveDiscoveryAdapter::new(redir_cfg);
     let redir_graph = redir_adapter
@@ -402,9 +439,10 @@ async fn aws_live_blocks_ssrf_redirects_and_rediscovery_preserves_user_pins() {
     );
 
     // 3. Re-discovery merge preserves user-pinned layout_overrides cleanly.
-    let (base_url, _) = spawn_mock_aws_wire_server().await;
+    let (base_url, port, _) = spawn_mock_aws_wire_server().await;
     let cfg = AwsLiveConfig::new("us-east-1", Some("sandbox-ro".to_string()))
         .with_endpoint_override(&base_url)
+        .with_net_policy(OutboundNetPolicy::for_loopback_test(port))
         .with_test_credentials(test_creds());
     let discovery = AwsLiveDiscoveryAdapter::new(cfg);
     let catalog = p2a_catalog::CatalogRegistry::from_embedded()
@@ -460,4 +498,103 @@ async fn aws_live_blocks_ssrf_redirects_and_rediscovery_preserves_user_pins() {
     assert!(preserved.pinned);
     assert_eq!(preserved.x, Some(512.0));
     assert_eq!(preserved.y, Some(256.0));
+}
+
+#[tokio::test]
+async fn aws_live_enforces_streaming_byte_caps_url_encoding_and_http_error_classification() {
+    // 1. RFC-3986 percent-encoding of NextToken cursors.
+    assert_eq!(
+        aws_percent_encode("tok+1/2=3&Action=Evil~._-"),
+        "tok%2B1%2F2%3D3%26Action%3DEvil~._-"
+    );
+
+    // 2. HTTP status classification separates Auth (401/403 non-retryable), RateLimited (429 retryable),
+    // Unavailable (5xx retryable), InvalidInput (other 4xx non-retryable), and redacts secrets.
+    let e403 = classify_aws_http_status("logs", "FilterLogEvents", 403, b"AKIAIOSFODNN7EXAMPLE");
+    assert_eq!(e403.category, PortErrorCategory::Auth);
+    assert!(!e403.is_retryable());
+    assert!(!e403.message.contains("AKIAIOSFODNN7EXAMPLE"));
+
+    let e429 = classify_aws_http_status("pricing", "GetProducts", 429, b"slow down");
+    assert_eq!(e429.category, PortErrorCategory::RateLimited);
+    assert!(e429.is_retryable());
+
+    let e503 = classify_aws_http_status("logs", "FilterLogEvents", 503, b"unavailable");
+    assert_eq!(e503.category, PortErrorCategory::Network);
+    assert!(e503.is_retryable());
+
+    let e400 = classify_aws_http_status("pricing", "GetProducts", 400, b"bad filter");
+    assert_eq!(e400.category, PortErrorCategory::InvalidResponse);
+    assert!(!e400.is_retryable());
+
+    // 3. Streaming byte cap aborts oversized responses on Discovery, Logs, AND Pricing without unbounded buffering.
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr = listener.local_addr().ok().unwrap_or_else(|| unreachable!());
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let huge = format!("{{\"payload\":\"{}\"}}", "x".repeat(4096));
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    huge.len(),
+                    huge
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let capped_cfg = AwsLiveConfig::new("us-east-1", None)
+        .with_endpoint_override(format!("http://{addr}"))
+        .with_net_policy(OutboundNetPolicy::for_loopback_test(addr.port()))
+        .with_max_body_bytes(256)
+        .with_test_credentials(test_creds());
+
+    let disc_err = AwsLiveDiscoveryAdapter::new(capped_cfg.clone())
+        .discover(
+            DiscoveryRequest {
+                region: "us-east-1".to_string(),
+                requested_services: vec!["ec2".to_string()],
+                ..Default::default()
+            },
+            &NeverCancelled,
+        )
+        .await
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(disc_err.category, PortErrorCategory::SizeLimit);
+
+    let logs_err = AwsLiveLogsAdapter::new(capped_cfg.clone())
+        .query_logs(
+            LogQueryRequest {
+                region: "us-east-1".to_string(),
+                log_group: "/aws/test".to_string(),
+                filter_pattern: None,
+                max_events: 10,
+            },
+            &NeverCancelled,
+        )
+        .await
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(logs_err.category, PortErrorCategory::SizeLimit);
+
+    let price_err = AwsOnlinePricingAdapter::new(capped_cfg)
+        .quote_service(
+            PriceQuoteRequest {
+                region: "us-east-1".to_string(),
+                service_code: "AmazonEC2".to_string(),
+                instance_type_hint: None,
+            },
+            &NeverCancelled,
+        )
+        .await
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(price_err.category, PortErrorCategory::SizeLimit);
 }

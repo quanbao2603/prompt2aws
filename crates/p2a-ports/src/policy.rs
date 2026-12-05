@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::PortError;
+
 /// Strongly typed proposal identifier (`Refactor R5`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ProposalId(pub String);
@@ -10,15 +12,6 @@ impl ProposalId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-}
-
-/// Separation between technical diagnostics, business workflow audit, and security events (`Refactor R5`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AuditCategory {
-    Technical,
-    Business,
-    Security,
 }
 
 /// Actor requesting an action (distinguishes `cli`, `web`, `canvas`, `ai`, `mcp-agent:<client>` per `AGENTS.md` §10 & Refactor R5).
@@ -44,19 +37,6 @@ impl ApprovalActor {
             Self::System => "system".to_string(),
         }
     }
-}
-
-/// Structured approval request tying an actor, action, document revision, and fingerprint (`Refactor R5`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ApprovalRequest {
-    pub proposal_id: ProposalId,
-    pub actor: ApprovalActor,
-    pub action: ProposedAction,
-    pub document_id: String,
-    pub expected_revision: u64,
-    pub topology_fingerprint: String,
-    /// CLI `--yes` flag is only explicit human intent, never a bypass of Edit Gate/token/audit.
-    pub explicit_cli_yes: bool,
 }
 
 /// Structured action evaluated by `PolicyPort` before execution or commit.
@@ -100,20 +80,57 @@ pub enum ProposedAction {
     },
 }
 
-impl ProposedAction {
-    pub fn action_name(&self) -> &'static str {
+/// Action kind bound to an `ApprovalToken` and verified by `ApprovalTokenVerifierPort` (`P0-2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalAction {
+    CommitAiProposal,
+    DeleteContainerWithChildren,
+    DeleteNodeWithEdges,
+    ImportOverwrite,
+    OverwriteFile,
+    SyncCatalog,
+    RestoreVersion,
+    CloudDeploy,
+    CloudDestroy,
+    ExternalWrite,
+}
+
+impl ApprovalAction {
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            Self::CommitAiProposal { .. } => "commit_ai_proposal",
-            Self::DeleteContainerWithChildren { .. } => "delete_container_with_children",
-            Self::DeleteNodeWithEdges { .. } => "delete_node_with_edges",
-            Self::ImportOverwrite { .. } => "import_overwrite",
-            Self::OverwriteFile { .. } => "overwrite_file",
-            Self::SyncCatalog { .. } => "sync_catalog",
-            Self::RestoreVersion { .. } => "restore_version",
-            Self::CloudDeploy { .. } => "cloud_deploy",
-            Self::CloudDestroy { .. } => "cloud_destroy",
-            Self::ExternalWrite { .. } => "external_write",
+            Self::CommitAiProposal => "commit_ai_proposal",
+            Self::DeleteContainerWithChildren => "delete_container_with_children",
+            Self::DeleteNodeWithEdges => "delete_node_with_edges",
+            Self::ImportOverwrite => "import_overwrite",
+            Self::OverwriteFile => "overwrite_file",
+            Self::SyncCatalog => "sync_catalog",
+            Self::RestoreVersion => "restore_version",
+            Self::CloudDeploy => "cloud_deploy",
+            Self::CloudDestroy => "cloud_destroy",
+            Self::ExternalWrite => "external_write",
         }
+    }
+}
+
+impl ProposedAction {
+    pub const fn approval_action(&self) -> ApprovalAction {
+        match self {
+            Self::CommitAiProposal { .. } => ApprovalAction::CommitAiProposal,
+            Self::DeleteContainerWithChildren { .. } => ApprovalAction::DeleteContainerWithChildren,
+            Self::DeleteNodeWithEdges { .. } => ApprovalAction::DeleteNodeWithEdges,
+            Self::ImportOverwrite { .. } => ApprovalAction::ImportOverwrite,
+            Self::OverwriteFile { .. } => ApprovalAction::OverwriteFile,
+            Self::SyncCatalog { .. } => ApprovalAction::SyncCatalog,
+            Self::RestoreVersion { .. } => ApprovalAction::RestoreVersion,
+            Self::CloudDeploy { .. } => ApprovalAction::CloudDeploy,
+            Self::CloudDestroy { .. } => ApprovalAction::CloudDestroy,
+            Self::ExternalWrite { .. } => ApprovalAction::ExternalWrite,
+        }
+    }
+
+    pub fn action_name(&self) -> &'static str {
+        self.approval_action().as_str()
     }
 }
 
@@ -152,7 +169,7 @@ pub struct ApprovalToken {
     pub topology_fingerprint: String,
     pub expires_at_epoch_secs: u64,
     pub nonce: String,
-    /// Optional keyed HMAC-SHA256 tag generated and verified by `p2a-security::ApprovalTokenGuard`.
+    /// Optional keyed HMAC-SHA256 tag generated and verified by `p2a-security-core::ApprovalTokenGuard`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
 }
@@ -173,6 +190,7 @@ impl ApprovalToken {
             self.nonce
         )
     }
+
     /// Verifies that this token matches the exact proposal, document revision,
     /// topology fingerprint, action, actor, and has not expired.
     #[allow(clippy::too_many_arguments)]
@@ -185,135 +203,75 @@ impl ApprovalToken {
         expected_revision: u64,
         topology_fingerprint: &str,
         now_epoch_secs: u64,
-    ) -> Result<(), String> {
-        if self.proposal_id != proposal_id {
-            return Err(format!(
+    ) -> Result<(), PortError> {
+        if self.proposal_id.trim().is_empty() || self.proposal_id != proposal_id {
+            return Err(PortError::policy_denied(format!(
                 "approval token proposal_id mismatch (expected '{proposal_id}')"
-            ));
+            )));
         }
         if self.action != action {
-            return Err(format!(
+            return Err(PortError::policy_denied(format!(
                 "approval token action mismatch (expected '{action}')"
-            ));
+            )));
         }
         if &self.actor != actor {
-            return Err("approval token actor mismatch".to_string());
+            return Err(PortError::policy_denied("approval token actor mismatch"));
         }
         if self.document_id != document_id {
-            return Err("approval token document_id mismatch".to_string());
-        }
-        if self.expected_revision != expected_revision {
-            return Err(format!(
-                "approval token expected_revision mismatch (expected {expected_revision}, got {})",
-                self.expected_revision
+            return Err(PortError::policy_denied(
+                "approval token document_id mismatch",
             ));
         }
+        if self.expected_revision != expected_revision {
+            return Err(PortError::policy_denied(format!(
+                "approval token expected_revision mismatch (expected {expected_revision}, got {})",
+                self.expected_revision
+            )));
+        }
         if self.topology_fingerprint != topology_fingerprint {
-            return Err("approval token topology_fingerprint mismatch".to_string());
+            return Err(PortError::policy_denied(
+                "approval token topology_fingerprint mismatch",
+            ));
         }
         if self.nonce.trim().is_empty() {
-            return Err("approval token nonce must not be empty".to_string());
+            return Err(PortError::policy_denied(
+                "approval token nonce must not be empty",
+            ));
         }
-        if now_epoch_secs > self.expires_at_epoch_secs {
-            return Err("approval token has expired".to_string());
+        if now_epoch_secs >= self.expires_at_epoch_secs {
+            return Err(PortError::policy_denied("approval token has expired"));
         }
         Ok(())
     }
+}
+
+/// Pure cryptographic approval-token signer, verifier, and one-time replay port (`P0-2`).
+///
+/// Implemented by `p2a-security-core::ApprovalTokenGuard` so `p2a-application` enforces
+/// HMAC authenticity, semantic binding, expiry, and replay protection without depending
+/// on OS or runtime primitives (100% WASM-clean).
+pub trait ApprovalTokenVerifierPort: Send + Sync {
+    /// Signs `token` in-place with the active workspace/session cryptographic signing key.
+    fn sign_token(&self, token: &mut ApprovalToken) -> Result<(), PortError>;
+
+    /// Verifies cryptographic signature, semantic bindings, expiry, and atomically consumes
+    /// the token nonce so replay attempts are rejected.
+    #[allow(clippy::too_many_arguments)]
+    fn verify_and_consume(
+        &self,
+        token: &ApprovalToken,
+        expected_proposal_id: &str,
+        expected_action: ApprovalAction,
+        expected_actor: &ApprovalActor,
+        expected_doc_id: &str,
+        expected_revision: u64,
+        expected_fingerprint: &str,
+        now_epoch_secs: u64,
+    ) -> Result<(), PortError>;
 }
 
 /// Port evaluating whether an action may proceed or requires explicit human approval.
 pub trait PolicyPort: Send + Sync {
     fn evaluate_approval(&self, actor: &ApprovalActor, action: &ProposedAction)
         -> ApprovalDecision;
-}
-
-/// Standard `prompt2aws` safety policy implementing `AGENTS.md` §8 & §10.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct DefaultApprovalPolicy;
-
-impl PolicyPort for DefaultApprovalPolicy {
-    fn evaluate_approval(
-        &self,
-        actor: &ApprovalActor,
-        action: &ProposedAction,
-    ) -> ApprovalDecision {
-        match action {
-            ProposedAction::CommitAiProposal {
-                has_destructive_deletes,
-                affected_elements,
-                summary,
-            } => {
-                if *has_destructive_deletes {
-                    ApprovalDecision::RequiresApproval {
-                        reason: "AI proposal deletes containers with children or nodes with connected edges".to_string(),
-                        summary: format!("{summary} ({affected_elements} element(s) affected)"),
-                    }
-                } else {
-                    ApprovalDecision::RequiresApproval {
-                        reason: "AI-generated topology changes always require preview and explicit approval before commit".to_string(),
-                        summary: format!("{summary} ({affected_elements} element(s) affected)"),
-                    }
-                }
-            }
-            ProposedAction::DeleteContainerWithChildren {
-                container_id,
-                descendant_count,
-            } => ApprovalDecision::RequiresApproval {
-                reason: format!(
-                    "deleting container '{container_id}' affects {descendant_count} nested element(s)"
-                ),
-                summary: format!("delete container '{container_id}' with {descendant_count} children"),
-            },
-            ProposedAction::DeleteNodeWithEdges {
-                node_id,
-                edge_count,
-            } => ApprovalDecision::RequiresApproval {
-                reason: format!(
-                    "deleting node '{node_id}' breaks {edge_count} connected edge(s)"
-                ),
-                summary: format!("delete node '{node_id}' with {edge_count} edges"),
-            },
-            ProposedAction::ImportOverwrite { target_id } => ApprovalDecision::RequiresApproval {
-                reason: "importing over an existing topology requires explicit approval".to_string(),
-                summary: format!("overwrite topology '{target_id}'"),
-            },
-            ProposedAction::OverwriteFile { path_display } => ApprovalDecision::RequiresApproval {
-                reason: "overwriting an existing file requires explicit approval".to_string(),
-                summary: format!("overwrite '{path_display}'"),
-            },
-            ProposedAction::SyncCatalog { source } => ApprovalDecision::RequiresApproval {
-                reason: "network catalog sync requires approval".to_string(),
-                summary: format!("sync catalog from '{source}'"),
-            },
-            ProposedAction::RestoreVersion {
-                document_id,
-                target_version,
-            } => ApprovalDecision::RequiresApproval {
-                reason: "restoring a historical snapshot replaces current topology".to_string(),
-                summary: format!("restore '{document_id}' to version {target_version}"),
-            },
-            ProposedAction::CloudDeploy { target } => match actor {
-                ApprovalActor::McpAgent { .. } => ApprovalDecision::Denied {
-                    reason: "MCP agents cannot execute cloud deploy directly".to_string(),
-                },
-                _ => ApprovalDecision::RequiresApproval {
-                    reason: "cloud deploy requires explicit plan and approval".to_string(),
-                    summary: format!("deploy '{target}'"),
-                },
-            },
-            ProposedAction::CloudDestroy { target } => match actor {
-                ApprovalActor::McpAgent { .. } => ApprovalDecision::Denied {
-                    reason: "MCP agents cannot execute cloud destroy directly".to_string(),
-                },
-                _ => ApprovalDecision::RequiresApproval {
-                    reason: "cloud destroy is destructive and requires explicit plan and approval".to_string(),
-                    summary: format!("destroy '{target}'"),
-                },
-            },
-            ProposedAction::ExternalWrite { target } => ApprovalDecision::RequiresApproval {
-                reason: "writing outside project workspace requires explicit approval".to_string(),
-                summary: format!("write external target '{target}'"),
-            },
-        }
-    }
 }

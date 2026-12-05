@@ -1,0 +1,98 @@
+import React, { Suspense, lazy } from "react";
+
+import type { CatalogApiPort } from "../api/client";
+import type { ResolvedTheme } from "../api/types";
+import type { useAiArchitect } from "../hooks/useAiArchitect";
+import type { useCanvasMutations } from "../hooks/useCanvasMutations";
+import type { useSessionModels } from "../hooks/useSessionModels";
+import type { useWorkspaceDocs } from "../hooks/useWorkspaceDocs";
+import type { SelectedElement } from "./canvas/ArchitectureCanvas";
+import type { LeftDockPanel } from "./canvas/CanvasToolDock";
+
+const CatalogSidebar = lazy(() =>
+  import("./CatalogSidebar").then((m) => ({ default: m.CatalogSidebar }))
+);
+const AiAssistantDrawer = lazy(() =>
+  import("./ai/AiAssistantDrawer").then((m) => ({ default: m.AiAssistantDrawer }))
+);
+
+interface LeftPanelDrawerProps {
+  api: CatalogApiPort;
+  leftPanel: Exclude<LeftDockPanel, null>;
+  resolvedTheme: ResolvedTheme;
+  selected: SelectedElement | null;
+  ws: ReturnType<typeof useWorkspaceDocs>;
+  ai: ReturnType<typeof useAiArchitect>;
+  models: ReturnType<typeof useSessionModels>;
+  mutations: ReturnType<typeof useCanvasMutations>;
+  onSelect: (sel: SelectedElement) => void;
+  onTabChange: (panel: "catalog" | "outline") => void;
+  onClose: () => void;
+}
+
+export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
+  api,
+  leftPanel,
+  resolvedTheme,
+  selected,
+  ws,
+  ai,
+  models,
+  mutations,
+  onSelect,
+  onTabChange,
+  onClose
+}) => (
+  <aside
+    aria-label={leftPanel === "ai" ? "AI Architect Drawer" : "AWS Catalog and Outline Drawer"}
+    className={`p2a-drawer pointer-events-auto absolute top-3 bottom-3 left-[64px] z-30 flex flex-col overflow-hidden rounded-2xl border shadow-2xl backdrop-blur-md ${
+      leftPanel === "ai" ? "w-[356px]" : "w-72"
+    }`}
+  >
+    <Suspense fallback={null}>
+      {leftPanel === "ai" ? (
+        <AiAssistantDrawer
+          hasActiveDoc={Boolean(ws.activeDocId)}
+          mode={ai.aiMode}
+          sessionModels={models.sessionModels}
+          selectedModelKey={models.selectedModelKey}
+          hiddenBuiltins={models.hiddenBuiltins}
+          proposal={ai.proposal}
+          visualPreviewActive={ai.visualPreviewActive}
+          selected={selected}
+          progressEvents={ai.aiProgressEvents}
+          busy={ws.busy}
+          onModeChange={ai.setAiMode}
+          onSelectModelKey={models.setSelectedModelKey}
+          onHiddenBuiltinsChange={models.setHiddenBuiltins}
+          onSaveModel={models.handleSaveSessionModel}
+          onDeleteModel={models.handleDeleteSessionModel}
+          onTestModel={models.handleTestSessionModel}
+          onToggleVisualPreview={ai.setVisualPreviewActive}
+          onRunProposal={(opts) => void ai.handleRunAiProposal(opts)}
+          onApproveCommit={() => void ai.handleApproveCommit()}
+          onDiscardProposal={ai.clearProposal}
+          onClose={onClose}
+        />
+      ) : (
+        <CatalogSidebar
+          api={api}
+          document={ws.activeDoc}
+          selected={selected}
+          busy={ws.busy}
+          resolvedTheme={resolvedTheme}
+          catalogEntries={ws.catalogEntries}
+          catalogMetadata={ws.catalogMetadata}
+          catalogMode={ws.catalogMode}
+          catalogRevision={ws.catalogRevision}
+          activeTab={leftPanel}
+          onTabChange={onTabChange}
+          onClose={onClose}
+          onAddCatalogService={mutations.handleAddCatalogService}
+          onSelect={onSelect}
+          onSyncCatalog={ws.handleSyncCatalog}
+        />
+      )}
+    </Suspense>
+  </aside>
+);

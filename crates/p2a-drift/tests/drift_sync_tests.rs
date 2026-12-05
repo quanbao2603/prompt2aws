@@ -142,3 +142,49 @@ resource "aws_lambda_function" "worker" {
         "Source->Diagram sync must NEVER auto-delete missing nodes"
     );
 }
+
+#[test]
+fn drift_error_exposes_stable_codes_and_non_retryable_classification() {
+    use p2a_drift::{drift_error_codes, DriftError};
+
+    let cases = [
+        (
+            DriftError::InvalidInput {
+                reason: "empty source".to_string(),
+            },
+            drift_error_codes::INVALID_INPUT,
+        ),
+        (
+            DriftError::ParseError {
+                reason: "bad syntax".to_string(),
+            },
+            drift_error_codes::PARSE_ERROR,
+        ),
+        (
+            DriftError::LimitExceeded {
+                limit: "max_resources",
+                actual: 501,
+                max: 500,
+            },
+            drift_error_codes::LIMIT_EXCEEDED,
+        ),
+        (
+            DriftError::SyncConflict {
+                reason: "stale fingerprint".to_string(),
+            },
+            drift_error_codes::SYNC_CONFLICT,
+        ),
+        (
+            DriftError::FingerprintFailed {
+                reason: "canonicalize failed".to_string(),
+            },
+            drift_error_codes::FINGERPRINT_FAILED,
+        ),
+    ];
+
+    for (err, expected_code) in cases {
+        assert_eq!(err.code(), expected_code);
+        assert!(!err.is_retryable());
+        assert!(err.to_string().contains(expected_code));
+    }
+}

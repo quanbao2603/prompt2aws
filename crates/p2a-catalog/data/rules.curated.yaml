@@ -1,4 +1,4 @@
-# Human-curated AWS architectural scope, placement, and capability rules.
+# Human-curated AWS architectural scope, placement, semantic metadata, and capability rules.
 # Strictly separated from auto-generated catalog.generated.json.
 # Capabilities other than `can_render` stay false until real adapters & contract tests exist.
 
@@ -13,6 +13,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.cloudfront"
     terraform_resource: "aws_cloudfront_distribution"
+    semantic_tags: [ingress, edge, cdn, cache]
+    short_label: "CloudFront"
+    description: "Global content delivery network (CDN) delivering data, videos, and APIs with low latency."
 
   "service:networking-content-delivery:amazon-route-53":
     scope: global
@@ -21,6 +24,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.route_53"
     terraform_resource: "aws_route53_zone"
+    semantic_tags: [ingress, edge, dns, network]
+    short_label: "Route 53"
+    description: "Highly available and scalable cloud Domain Name System (DNS) and traffic routing service."
 
   "service:security-identity:aws-waf":
     scope: global
@@ -29,6 +35,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.waf"
     terraform_resource: "aws_wafv2_web_acl"
+    semantic_tags: [security, edge, firewall]
+    short_label: "WAF"
+    description: "Web application firewall protecting web apps and APIs from common web exploits and bots."
 
   "service:security-identity:aws-identity-and-access-management":
     scope: global
@@ -37,6 +46,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.identity_and_access_management"
     terraform_resource: "aws_iam_role"
+    semantic_tags: [security, auth, governance]
+    short_label: "IAM"
+    description: "Fine-grained identity, roles, and permissions management across AWS resources."
 
   # ---- Regional Non-VPC Services (Hard Forbidden Inside Subnets) ----
   "service:storage:amazon-simple-storage-service":
@@ -46,6 +58,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.s3"
     terraform_resource: "aws_s3_bucket"
+    semantic_tags: [storage, object-storage, stateful]
+    short_label: "S3"
+    description: "Object storage built to retrieve any amount of data from anywhere."
 
   "service:databases:amazon-dynamodb":
     scope: regional
@@ -54,6 +69,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.dynamodb"
     terraform_resource: "aws_dynamodb_table"
+    semantic_tags: [database, nosql, serverless, stateful]
+    short_label: "DynamoDB"
+    description: "Serverless, fully managed NoSQL key-value and document database with single-digit ms latency."
 
   "service:application-integration:aws-appsync":
     scope: regional
@@ -62,6 +80,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.appsync"
     terraform_resource: "aws_appsync_graphql_api"
+    semantic_tags: [ingress, api, serverless]
+    short_label: "AppSync"
+    description: "Managed serverless GraphQL and Pub/Sub API service for real-time data apps."
 
   "service:security-identity:amazon-cognito":
     scope: regional
@@ -70,6 +91,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.cognito"
     terraform_resource: "aws_cognito_user_pool"
+    semantic_tags: [security, auth, identity]
+    short_label: "Cognito"
+    description: "Managed user directory, authentication, sign-up, and access control for web and mobile apps."
 
   "service:front-end-web-mobile:aws-amplify":
     scope: regional
@@ -78,6 +102,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.amplify"
     terraform_resource: "aws_amplify_app"
+    semantic_tags: [frontend, hosting, serverless]
+    short_label: "Amplify"
+    description: "Full-stack platform to build, deploy, and host modern web and mobile applications."
 
   "service:analytics:amazon-athena":
     scope: regional
@@ -86,6 +113,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.athena"
     terraform_resource: "aws_athena_workgroup"
+    semantic_tags: [analytics, query, serverless]
+    short_label: "Athena"
+    description: "Serverless interactive SQL query service analyzing data directly in Amazon S3."
 
   "service:cloud-financial-management:aws-cost-and-usage-report":
     scope: regional
@@ -94,6 +124,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.cost_and_usage_report"
     terraform_resource: "aws_cur_report_definition"
+    semantic_tags: [governance, finops, billing]
+    short_label: "CUR"
+    description: "Detailed AWS billing and usage datasets delivered to Amazon S3 for cost analysis."
 
   "service:application-integration:amazon-simple-queue-service":
     scope: regional
@@ -102,6 +135,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.sqs"
     terraform_resource: "aws_sqs_queue"
+    semantic_tags: [queue, async, messaging, decoupling]
+    short_label: "SQS"
+    description: "Fully managed message queuing service to decouple microservices and distributed systems."
 
   "service:application-integration:amazon-simple-notification-service":
     scope: regional
@@ -110,6 +146,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.sns"
     terraform_resource: "aws_sns_topic"
+    semantic_tags: [messaging, async, pubsub, decoupling]
+    short_label: "SNS"
+    description: "Fully managed pub/sub messaging and fan-out notification service."
 
   "service:application-integration:amazon-eventbridge":
     scope: regional
@@ -118,6 +157,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.eventbridge"
     terraform_resource: "aws_cloudwatch_event_bus"
+    semantic_tags: [messaging, async, event-bus, decoupling]
+    short_label: "EventBridge"
+    description: "Serverless event bus connecting applications using real-time event routing rules."
 
   "service:application-integration:aws-step-functions":
     scope: regional
@@ -126,6 +168,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.step_functions"
     terraform_resource: "aws_sfn_state_machine"
+    semantic_tags: [workflow, orchestration, async, serverless]
+    short_label: "Step Functions"
+    description: "Visual serverless workflow orchestration coordinating distributed AWS services."
 
   "service:networking-content-delivery:amazon-api-gateway":
     scope: regional
@@ -135,6 +180,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.api_gateway"
     terraform_resource: "aws_apigatewayv2_api"
+    semantic_tags: [ingress, api, edge, serverless]
+    short_label: "API Gateway"
+    description: "Fully managed service to create, publish, secure, and monitor APIs at scale."
 
   "service:management-tools:amazon-cloudwatch":
     scope: regional
@@ -144,6 +192,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.cloudwatch"
     terraform_resource: "aws_cloudwatch_log_group"
+    semantic_tags: [observability, monitoring, logging, governance]
+    short_label: "CloudWatch"
+    description: "Observability service for metrics, logs, alarms, and automated operational monitoring."
 
   "service:management-tools:aws-config":
     scope: regional
@@ -152,6 +203,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.config"
     terraform_resource: "aws_config_configuration_recorder"
+    semantic_tags: [governance, compliance, audit]
+    short_label: "Config"
+    description: "Continuously monitors and records AWS resource configurations for compliance."
 
   "service:developer-tools:aws-tools-and-sdks":
     scope: regional
@@ -159,6 +213,9 @@ services:
     contextual_parent_kinds: [vpc, private_subnet, public_subnet]
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.tools_and_sdks"
+    semantic_tags: [developer-tools, client, sdk]
+    short_label: "AWS SDK"
+    description: "Software development kits and CLI tools for interacting with AWS service APIs."
 
   "service:analytics:amazon-kinesis":
     scope: regional
@@ -168,6 +225,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.kinesis"
     terraform_resource: "aws_kinesis_stream"
+    semantic_tags: [analytics, streaming, async]
+    short_label: "Kinesis"
+    description: "Real-time streaming data ingestion, processing, and analytics at massive scale."
 
   "service:analytics:aws-glue":
     scope: regional
@@ -176,6 +236,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.glue"
     terraform_resource: "aws_glue_job"
+    semantic_tags: [analytics, etl, serverless]
+    short_label: "Glue"
+    description: "Serverless data integration and ETL service to discover, prepare, and transform data."
 
   # ---- Regional Services Commonly Placed Inside VPC/Subnet via VPC Endpoint (Contextual Warning) ----
   "service:containers:amazon-elastic-container-registry":
@@ -185,6 +248,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.ecr"
     terraform_resource: "aws_ecr_repository"
+    semantic_tags: [containers, registry, storage]
+    short_label: "ECR"
+    description: "Fully managed Docker and OCI container image registry."
 
   "service:developer-tools:aws-codebuild":
     scope: regional
@@ -193,6 +259,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.codebuild"
     terraform_resource: "aws_codebuild_project"
+    semantic_tags: [developer-tools, ci-cd, compute]
+    short_label: "CodeBuild"
+    description: "Fully managed build service that compiles source code, runs tests, and produces artifacts."
 
   "service:security-identity:aws-key-management-service":
     scope: regional
@@ -201,6 +270,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.kms"
     terraform_resource: "aws_kms_key"
+    semantic_tags: [security, encryption, kms]
+    short_label: "KMS"
+    description: "Managed service to create and control cryptographic encryption keys."
 
   "service:security-identity:aws-secrets-manager":
     scope: regional
@@ -209,6 +281,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.secrets_manager"
     terraform_resource: "aws_secretsmanager_secret"
+    semantic_tags: [security, secrets, auth]
+    short_label: "Secrets Mgr"
+    description: "Securely stores, rotates, and retrieves database credentials, API keys, and secrets."
 
   # ---- Hybrid Regional / VPC-Attached Services ----
   "service:compute:aws-lambda":
@@ -217,6 +292,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.lambda"
     terraform_resource: "aws_lambda_function"
+    semantic_tags: [compute, serverless]
+    short_label: "Lambda"
+    description: "Serverless compute that runs code in response to events with automatic scaling."
 
   "service:analytics:amazon-opensearch-service":
     scope: regional
@@ -224,6 +302,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.elasticsearch_service"
     terraform_resource: "aws_opensearch_domain"
+    semantic_tags: [analytics, search, logging, stateful]
+    short_label: "OpenSearch"
+    description: "Managed search, log analytics, and vector search engine built on OpenSearch."
 
   "service:containers:aws-fargate":
     scope: vpc
@@ -231,6 +312,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.fargate"
     terraform_resource: "aws_ecs_service"
+    semantic_tags: [compute, containers, serverless]
+    short_label: "Fargate"
+    description: "Serverless compute engine for containers without managing EC2 servers."
 
   "service:containers:amazon-elastic-container-service":
     scope: vpc
@@ -239,6 +323,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.ecs"
     terraform_resource: "aws_ecs_cluster"
+    semantic_tags: [compute, containers]
+    short_label: "ECS"
+    description: "Fully managed container orchestration service for Docker workloads."
 
   "service:containers:amazon-elastic-kubernetes-service":
     scope: vpc
@@ -247,6 +334,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.eks"
     terraform_resource: "aws_eks_cluster"
+    semantic_tags: [compute, containers, kubernetes]
+    short_label: "EKS"
+    description: "Managed Kubernetes service to run and scale containerized applications."
 
   "service:storage:amazon-efs":
     scope: vpc
@@ -254,6 +344,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.efs"
     terraform_resource: "aws_efs_file_system"
+    semantic_tags: [storage, file-storage, stateful]
+    short_label: "EFS"
+    description: "Serverless, elastic NFS file storage shared across EC2, ECS, and Lambda."
 
   "service:analytics:amazon-redshift":
     scope: vpc
@@ -261,6 +354,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.redshift"
     terraform_resource: "aws_redshift_cluster"
+    semantic_tags: [database, analytics, warehouse, stateful]
+    short_label: "Redshift"
+    description: "Fast, fully managed cloud data warehouse for petabyte-scale SQL analytics."
 
   # ---- VPC & Subnet Scoped Services ----
   "service:compute:amazon-ec2":
@@ -269,6 +365,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.ec2"
     terraform_resource: "aws_instance"
+    semantic_tags: [compute, vm]
+    short_label: "EC2"
+    description: "Resizable virtual compute capacity in the cloud for running workloads."
 
   "service:databases:amazon-rds":
     scope: subnet
@@ -276,6 +375,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.rds"
     terraform_resource: "aws_db_instance"
+    semantic_tags: [database, relational, stateful]
+    short_label: "RDS"
+    description: "Managed relational database service supporting PostgreSQL, MySQL, MariaDB, Oracle, and SQL Server."
 
   "service:databases:amazon-aurora":
     scope: subnet
@@ -283,6 +385,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.aurora"
     terraform_resource: "aws_rds_cluster"
+    semantic_tags: [database, relational, stateful]
+    short_label: "Aurora"
+    description: "Cloud-native MySQL and PostgreSQL-compatible relational database with high availability."
 
   "service:databases:amazon-neptune":
     scope: subnet
@@ -290,6 +395,19 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.neptune"
     terraform_resource: "aws_neptune_cluster"
+    semantic_tags: [database, graph, stateful]
+    short_label: "Neptune"
+    description: "Fully managed graph database service for highly connected datasets."
+
+  "service:databases:amazon-documentdb":
+    scope: subnet
+    allowed_parent_kinds: [vpc, availability_zone, private_subnet, public_subnet, security_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.documentdb_with_mongodb_compatibility"
+    terraform_resource: "aws_docdb_cluster"
+    semantic_tags: [database, nosql, stateful]
+    short_label: "DocumentDB"
+    description: "Fully managed MongoDB-compatible JSON document database service."
 
   "service:databases:amazon-elasticache":
     scope: subnet
@@ -297,6 +415,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.elasticache"
     terraform_resource: "aws_elasticache_replication_group"
+    semantic_tags: [database, cache, decoupling, stateful]
+    short_label: "ElastiCache"
+    description: "Fully managed in-memory caching service compatible with Redis/Valkey and Memcached."
 
   "service:networking-content-delivery:elastic-load-balancing":
     scope: vpc
@@ -304,6 +425,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.elastic_load_balancing"
     terraform_resource: "aws_lb"
+    semantic_tags: [ingress, load-balancer, network]
+    short_label: "ELB"
+    description: "Automatically distributes incoming application traffic across multiple targets and AZs."
 
   "service:networking-content-delivery:amazon-virtual-private-cloud":
     scope: vpc
@@ -311,6 +435,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.vpc"
     terraform_resource: "aws_vpc"
+    semantic_tags: [network, vpc]
+    short_label: "VPC"
+    description: "Logically isolated virtual network for launching and securing AWS resources."
 
   # ---- Key Resources ----
   "resource:general-icons:users":
@@ -320,6 +447,9 @@ services:
     forbidden_parent_kinds: [vpc, availability_zone, public_subnet, private_subnet, security_group]
     capabilities: { can_render: true, requires_approval: false }
     drawio_shape: "mxgraph.aws4.users"
+    semantic_tags: [actor, external, client]
+    short_label: "Users"
+    description: "External end users or client applications interacting with your AWS architecture."
 
   "resource:containers:amazon-elastic-container-registry-image":
     scope: regional
@@ -327,6 +457,9 @@ services:
     contextual_parent_kinds: [vpc, private_subnet, public_subnet]
     capabilities: { can_render: true, requires_approval: false }
     drawio_shape: "mxgraph.aws4.container_image"
+    semantic_tags: [containers, artifact]
+    short_label: "Container Image"
+    description: "OCI/Docker container image stored in Amazon Elastic Container Registry."
 
   "resource:networking-content-delivery:amazon-vpc-nat-gateway":
     scope: subnet
@@ -335,6 +468,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.nat_gateway"
     terraform_resource: "aws_nat_gateway"
+    semantic_tags: [network, egress, private-egress, vpc]
+    short_label: "NAT Gateway"
+    description: "Managed Network Address Translation enabling private subnets to access the internet outbound."
 
   "resource:networking-content-delivery:amazon-vpc-internet-gateway":
     scope: vpc
@@ -343,6 +479,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.internet_gateway"
     terraform_resource: "aws_internet_gateway"
+    semantic_tags: [network, ingress, vpc]
+    short_label: "Internet Gateway"
+    description: "Horizontally scaled VPC component enabling communication between your VPC and the internet."
 
   "resource:networking-content-delivery:amazon-vpc-endpoints":
     scope: vpc
@@ -350,6 +489,9 @@ services:
     capabilities: { can_render: true, requires_approval: true }
     drawio_shape: "mxgraph.aws4.endpoints"
     terraform_resource: "aws_vpc_endpoint"
+    semantic_tags: [network, egress, private-egress, private-link, vpc]
+    short_label: "VPC Endpoint"
+    description: "Privately connects your VPC to supported AWS services without traversing the public internet."
 
 aliases:
   s3: "service:storage:amazon-simple-storage-service"
@@ -365,6 +507,7 @@ aliases:
   athena: "service:analytics:amazon-athena"
   cur: "service:cloud-financial-management:aws-cost-and-usage-report"
   neptune: "service:databases:amazon-neptune"
+  documentdb: "service:databases:amazon-documentdb"
   opensearch: "service:analytics:amazon-opensearch-service"
   fargate: "service:containers:aws-fargate"
   ecs: "service:containers:amazon-elastic-container-service"

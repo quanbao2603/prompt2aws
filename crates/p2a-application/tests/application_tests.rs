@@ -148,13 +148,14 @@ fn ai_architecture_service_enforces_preview_edit_gate_and_approval_token() -> Te
 
     use p2a_ai::{SemanticHealConfig, SemanticHealStatus};
     use p2a_application::{
-        AiArchitectureService, CommitProposalRequest, GenerateTopologyRequest, PatchTopologyRequest,
+        AiArchitectureService, CommitProposalRequest, DefaultApprovalPolicy,
+        GenerateTopologyRequest, PatchTopologyRequest,
     };
     use p2a_layout::LayoutOptions;
     use p2a_ports::{
         AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
-        ApprovalActor, BoxFuture, CancellationCheck, DefaultApprovalPolicy, NetworkState,
-        NeverCancelled, PortError, TokenUsage,
+        ApprovalActor, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
+        TokenUsage,
     };
     use p2a_schema::{fingerprint_topology, AiSelection};
 
@@ -265,6 +266,9 @@ fn ai_architecture_service_enforces_preview_edit_gate_and_approval_token() -> Te
     assert!(preview.requires_approval);
     assert!(preview.layout_preview.is_some());
 
+    let verifier =
+        p2a_security_core::ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
+
     // 2. Commit without ApprovalToken MUST fail.
     let no_tok = svc.commit_proposal(
         &doc,
@@ -276,13 +280,18 @@ fn ai_architecture_service_enforces_preview_edit_gate_and_approval_token() -> Te
             approval_token: None,
             now_epoch_secs: 1_700_000_100,
         },
+        &verifier,
     );
     assert!(no_tok.is_err());
 
     // 3. Edit Gate conflict when live document moved to a newer revision.
     let mut mutated_doc = doc.clone();
     mutated_doc.document_revision += 1;
-    let tok = AiArchitectureService::issue_approval_token(&preview, ApprovalActor::CliUser)?;
+    let tok = AiArchitectureService::issue_signed_approval_token(
+        &preview,
+        ApprovalActor::CliUser,
+        &verifier,
+    )?;
     let stale_commit = svc.commit_proposal(
         &mutated_doc,
         &preview,
@@ -293,13 +302,14 @@ fn ai_architecture_service_enforces_preview_edit_gate_and_approval_token() -> Te
             approval_token: Some(tok.clone()),
             now_epoch_secs: 1_700_000_100,
         },
+        &verifier,
     );
     assert_eq!(
         stale_commit.err().map(|e| e.error_code()),
         Some("APP_EDIT_GATE_CONFLICT")
     );
 
-    // 4. Valid bound token + matching base revision/fingerprint commits and bumps revision.
+    // 4. Valid signed bound token + matching base revision/fingerprint commits and bumps revision.
     let committed = svc.commit_proposal(
         &doc,
         &preview,
@@ -310,6 +320,7 @@ fn ai_architecture_service_enforces_preview_edit_gate_and_approval_token() -> Te
             approval_token: Some(tok),
             now_epoch_secs: 1_700_000_100,
         },
+        &verifier,
     )?;
     assert_eq!(
         committed.document.document_revision,

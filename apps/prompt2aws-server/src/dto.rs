@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use p2a_ai::ai_error_codes;
 use p2a_application::ApplicationError;
-use p2a_ports::{AiImageAttachment, PortErrorCategory};
+use p2a_ports::{AiImageAttachment, ApprovalToken, PortErrorCategory, SessionModelProfile};
 use p2a_schema::{AiSelection, ArchitectureDocument, LayoutPatch, TopologyPatch};
 use serde::{Deserialize, Serialize};
 
@@ -46,10 +46,40 @@ impl ApiError {
 
     pub fn from_app(err: ApplicationError) -> Self {
         let status = match &err {
-            ApplicationError::ValidationBlocked { .. } => StatusCode::UNPROCESSABLE_ENTITY,
-            ApplicationError::PageNotFound { .. } => StatusCode::NOT_FOUND,
-            ApplicationError::EditGateConflict { .. } => StatusCode::CONFLICT,
-            ApplicationError::ApprovalRejected { .. } => StatusCode::PRECONDITION_REQUIRED,
+            ApplicationError::ValidationBlocked { .. }
+            | ApplicationError::Schema(_)
+            | ApplicationError::Iac(_)
+            | ApplicationError::Drift(_)
+            | ApplicationError::WellArchitected(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            ApplicationError::Security(_) => StatusCode::FORBIDDEN,
+            ApplicationError::PageNotFound { .. } | ApplicationError::NotFound { .. } => {
+                StatusCode::NOT_FOUND
+            }
+            ApplicationError::EditGateConflict { .. } | ApplicationError::Conflict { .. } => {
+                StatusCode::CONFLICT
+            }
+            ApplicationError::InvalidInput { code, .. } => match *code {
+                "PROPOSAL_EXPIRED" => StatusCode::GONE,
+                "VALIDATOR_INVALID_CONTAINER_HIERARCHY" => StatusCode::UNPROCESSABLE_ENTITY,
+                "CORRUPT_PROPOSAL" | "SERIALIZE_ERROR" => StatusCode::INTERNAL_SERVER_ERROR,
+                _ => StatusCode::BAD_REQUEST,
+            },
+            ApplicationError::ApprovalRejected { reason } => {
+                let lower = reason.to_ascii_lowercase();
+                if lower.contains("replay") || lower.contains("already been consumed") {
+                    StatusCode::CONFLICT
+                } else if lower.contains("signature")
+                    || lower.contains("mismatch")
+                    || lower.contains("expired")
+                    || lower.contains("nonce")
+                    || lower.contains("policy denied")
+                    || lower.contains("invalid approval token")
+                {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::PRECONDITION_REQUIRED
+                }
+            }
             ApplicationError::Ai(ai_err) if ai_err.code() == ai_error_codes::INVALID_IMAGE => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
@@ -59,9 +89,11 @@ impl ApiError {
                 PortErrorCategory::PolicyDenied => StatusCode::FORBIDDEN,
                 PortErrorCategory::Auth => StatusCode::UNAUTHORIZED,
                 PortErrorCategory::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-                PortErrorCategory::NotConfigured | PortErrorCategory::NotSupported => {
-                    StatusCode::BAD_REQUEST
-                }
+                PortErrorCategory::Network => StatusCode::BAD_GATEWAY,
+                PortErrorCategory::SizeLimit => StatusCode::PAYLOAD_TOO_LARGE,
+                PortErrorCategory::NotConfigured
+                | PortErrorCategory::NotSupported
+                | PortErrorCategory::InvalidInput => StatusCode::BAD_REQUEST,
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             },
             _ => StatusCode::BAD_REQUEST,
@@ -98,6 +130,8 @@ pub struct ApplyLayoutPatchRequestDto {
 pub struct RestoreVersionRequestDto {
     pub expected_document_revision: u64,
     pub approved: bool,
+    #[serde(default)]
+    pub approval_token: Option<ApprovalToken>,
 }
 
 /// HTTP selection DTO accepting both canonical (`node_ids`/`container_ids`) and frontend
@@ -135,11 +169,11 @@ impl AiImageAttachmentDto {
             mime_type: self.mime_type,
             base64_data: self.base64_data,
         };
-        attachment.normalized().map_err(|reason| {
+        attachment.normalized().map_err(|err| {
             ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 ai_error_codes::INVALID_IMAGE,
-                reason,
+                err.message,
                 false,
             )
         })
@@ -169,6 +203,8 @@ pub struct AiCommitRequestDto {
     pub expected_document_revision: u64,
     pub expected_topology_fingerprint: String,
     pub approved: bool,
+    #[serde(default)]
+    pub approval_token: Option<ApprovalToken>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -198,6 +234,10 @@ pub struct CatalogSearchQuery {
 pub struct ApplyTopologyPatchRequestDto {
     pub expected_document_revision: u64,
     pub patch: TopologyPatch,
+    #[serde(default)]
+    pub approve_destructive: bool,
+    #[serde(default)]
+    pub approval_token: Option<ApprovalToken>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -292,6 +332,19 @@ pub struct SessionModelProfileDto {
     pub has_api_key: bool,
 }
 
+impl From<SessionModelProfile> for SessionModelProfileDto {
+    fn from(profile: SessionModelProfile) -> Self {
+        Self {
+            id: profile.id,
+            provider_preset: profile.provider_preset,
+            protocol: profile.protocol,
+            model_id: profile.model_id,
+            base_url: profile.base_url,
+            has_api_key: profile.has_api_key,
+        }
+    }
+}
+
 /// Request body for `POST /api/v1/session/models`.
 #[derive(Debug, Deserialize)]
 pub struct SaveSessionModelRequestDto {
@@ -323,10 +376,12 @@ pub struct SessionModelTestRequestDto {
 /// Request body for `POST /api/v1/documents/{id}/mcp-proposals/{pid}/decide` (`T3.2`).
 #[derive(Debug, Deserialize)]
 pub struct DecideMcpProposalRequestDto {
-    /// `"approve"` or `"reject"`.
+    /// `"approve"`, `"mark_approved"`, or `"reject"`.
     pub decision: String,
     #[serde(default)]
     pub expected_document_revision: Option<u64>,
+    #[serde(default)]
+    pub approval_token: Option<ApprovalToken>,
 }
 
 /// Query parameters for `GET /api/v1/documents/{id}/review` (ECA-7).

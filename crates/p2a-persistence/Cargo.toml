@@ -12,6 +12,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+getrandom.workspace = true
 p2a-schema.workspace = true
 p2a-ports.workspace = true
 p2a-security.workspace = true

@@ -12,25 +12,41 @@ use crate::result::{
     NodeGeometry, RouteOrigin, SoftQualityMetrics,
 };
 
-#[allow(clippy::too_many_arguments)]
-pub fn compute_quality_metrics(
-    bounds: IntRect,
-    containers: &BTreeMap<String, ContainerGeometry>,
-    nodes: &BTreeMap<String, NodeGeometry>,
-    edges: &BTreeMap<String, EdgeRoute>,
-    annotations: &BTreeMap<String, AnnotationGeometry>,
-    diagnostics: &[ValidationIssue],
-    fallback_routes: usize,
-    limits: &LayoutLimits,
-) -> LayoutQualityMetrics {
+/// Input snapshot audited by [`compute_quality_metrics`].
+#[derive(Debug)]
+pub struct QualityAuditInput<'a> {
+    pub bounds: IntRect,
+    pub containers: &'a BTreeMap<String, ContainerGeometry>,
+    pub nodes: &'a BTreeMap<String, NodeGeometry>,
+    pub edges: &'a BTreeMap<String, EdgeRoute>,
+    pub annotations: &'a BTreeMap<String, AnnotationGeometry>,
+    pub diagnostics: &'a [ValidationIssue],
+    pub fallback_routes: usize,
+    pub limits: &'a LayoutLimits,
+}
+
+pub fn compute_quality_metrics(input: &QualityAuditInput<'_>) -> LayoutQualityMetrics {
     let mut hard = HardQualityMetrics::default();
     let mut soft = SoftQualityMetrics {
-        fallback_routes,
+        fallback_routes: input.fallback_routes,
         ..SoftQualityMetrics::default()
     };
 
-    // 1) Coordinate bound / overflow sanity check.
-    let bound = limits.coord_bound;
+    let node_list: Vec<&NodeGeometry> = input.nodes.values().collect();
+    let edge_list: Vec<&EdgeRoute> = input.edges.values().collect();
+
+    audit_coordinate_bounds(input, &mut hard);
+    audit_node_and_container_overlaps(input.containers, &node_list, &mut hard);
+    audit_containment_violations(input.containers, input.nodes, input.annotations, &mut hard);
+    audit_edge_segments(&edge_list, &node_list, &mut hard, &mut soft);
+    audit_edge_crossings(&edge_list, &mut hard, &mut soft);
+    audit_soft_labels_and_summary(input, &node_list, &edge_list, &mut soft);
+
+    LayoutQualityMetrics { hard, soft }
+}
+
+fn audit_coordinate_bounds(input: &QualityAuditInput<'_>, hard: &mut HardQualityMetrics) {
+    let bound = input.limits.coord_bound;
     let check_rect = |r: IntRect, hard: &mut HardQualityMetrics| {
         if r.w < 0
             || r.h < 0
@@ -42,17 +58,21 @@ pub fn compute_quality_metrics(
             hard.non_finite_or_overflow += 1;
         }
     };
-    check_rect(bounds, &mut hard);
-    for c in containers.values() {
-        check_rect(c.outer_rect, &mut hard);
+    check_rect(input.bounds, hard);
+    for c in input.containers.values() {
+        check_rect(c.outer_rect, hard);
     }
-    for n in nodes.values() {
-        check_rect(n.body_rect, &mut hard);
-        check_rect(n.label_rect, &mut hard);
+    for n in input.nodes.values() {
+        check_rect(n.body_rect, hard);
+        check_rect(n.label_rect, hard);
     }
+}
 
-    // 2) Node-vs-node overlaps (checking both body and label rects).
-    let node_list: Vec<&NodeGeometry> = nodes.values().collect();
+fn audit_node_and_container_overlaps(
+    containers: &BTreeMap<String, ContainerGeometry>,
+    node_list: &[&NodeGeometry],
+    hard: &mut HardQualityMetrics,
+) {
     for i in 0..node_list.len() {
         for j in (i + 1)..node_list.len() {
             let a = node_list[i];
@@ -69,7 +89,24 @@ pub fn compute_quality_metrics(
         }
     }
 
-    // 3) Containment violations (containers, nodes, annotations inside parent container).
+    let container_list: Vec<&ContainerGeometry> = containers.values().collect();
+    for i in 0..container_list.len() {
+        for j in (i + 1)..container_list.len() {
+            let a = container_list[i];
+            let b = container_list[j];
+            if a.parent == b.parent && a.outer_rect.intersects_strict(b.outer_rect) {
+                hard.sibling_container_overlaps += 1;
+            }
+        }
+    }
+}
+
+fn audit_containment_violations(
+    containers: &BTreeMap<String, ContainerGeometry>,
+    nodes: &BTreeMap<String, NodeGeometry>,
+    annotations: &BTreeMap<String, AnnotationGeometry>,
+    hard: &mut HardQualityMetrics,
+) {
     for c in containers.values() {
         if let Some(pid) = &c.parent {
             if let Some(parent) = containers.get(pid) {
@@ -97,23 +134,15 @@ pub fn compute_quality_metrics(
             }
         }
     }
+}
 
-    // 4) Sibling container overlaps.
-    let container_list: Vec<&ContainerGeometry> = containers.values().collect();
-    for i in 0..container_list.len() {
-        for j in (i + 1)..container_list.len() {
-            let a = container_list[i];
-            let b = container_list[j];
-            if a.parent == b.parent && a.outer_rect.intersects_strict(b.outer_rect) {
-                hard.sibling_container_overlaps += 1;
-            }
-        }
-    }
-
-    // 5) Edge segments: orthogonality, node intersections, bends, length.
-    let edge_list: Vec<&EdgeRoute> = edges.values().collect();
-    for e in &edge_list {
-        let seg_count = e.points.len().saturating_sub(1);
+fn audit_edge_segments(
+    edge_list: &[&EdgeRoute],
+    node_list: &[&NodeGeometry],
+    hard: &mut HardQualityMetrics,
+    soft: &mut SoftQualityMetrics,
+) {
+    for e in edge_list {
         soft.total_bends += e.points.len().saturating_sub(2);
         for w in e.points.windows(2) {
             let seg = Segment::new(w[0], w[1]);
@@ -126,7 +155,7 @@ pub fn compute_quality_metrics(
             }
 
             // Check intersection against every non-endpoint node (body + label).
-            for n in &node_list {
+            for n in node_list {
                 if n.id == e.effective_from || n.id == e.effective_to {
                     continue;
                 }
@@ -138,10 +167,14 @@ pub fn compute_quality_metrics(
                 }
             }
         }
-        let _ = seg_count;
     }
+}
 
-    // 6) Edge-vs-edge crossings and collinear overlaps.
+fn audit_edge_crossings(
+    edge_list: &[&EdgeRoute],
+    hard: &mut HardQualityMetrics,
+    soft: &mut SoftQualityMetrics,
+) {
     for i in 0..edge_list.len() {
         for j in (i + 1)..edge_list.len() {
             let ea = edge_list[i];
@@ -165,15 +198,21 @@ pub fn compute_quality_metrics(
             }
         }
     }
+}
 
-    // 7) Soft label overlaps & bounds metrics.
+fn audit_soft_labels_and_summary(
+    input: &QualityAuditInput<'_>,
+    node_list: &[&NodeGeometry],
+    edge_list: &[&EdgeRoute],
+    soft: &mut SoftQualityMetrics,
+) {
     let mut label_rects: Vec<IntRect> = Vec::new();
-    for n in &node_list {
+    for n in node_list {
         if !n.label_rect.is_empty() {
             label_rects.push(n.label_rect);
         }
     }
-    for e in &edge_list {
+    for e in edge_list {
         if let Some(lr) = e.label_rect {
             label_rects.push(lr);
         }
@@ -186,16 +225,17 @@ pub fn compute_quality_metrics(
         }
     }
 
-    soft.bounds_area = bounds.area_u64();
-    soft.aspect_ratio_permille = if bounds.h > 0 {
-        let num = (bounds.w.max(0) as u64)
+    soft.bounds_area = input.bounds.area_u64();
+    soft.aspect_ratio_permille = if input.bounds.h > 0 {
+        let num = (input.bounds.w.max(0) as u64)
             .saturating_mul(1000)
-            .saturating_add((bounds.h as u64) / 2);
-        u32::try_from(num / (bounds.h as u64)).unwrap_or(u32::MAX)
+            .saturating_add((input.bounds.h as u64) / 2);
+        u32::try_from(num / (input.bounds.h as u64)).unwrap_or(u32::MAX)
     } else {
         0
     };
-    soft.unresolved_overlaps = diagnostics
+    soft.unresolved_overlaps = input
+        .diagnostics
         .iter()
         .filter(|d| {
             d.code == codes::LAYOUT_EDGE_OVERLAP_UNRESOLVED
@@ -203,6 +243,4 @@ pub fn compute_quality_metrics(
                 || d.code == codes::LAYOUT_PINNED_OVERLAP
         })
         .count();
-
-    LayoutQualityMetrics { hard, soft }
 }

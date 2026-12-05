@@ -1,0 +1,249 @@
+/**
+ * Workbench & Governance DTOs: Terraform, Pricing, Simulation, Discovery, Well-Architected, Drift.
+ */
+
+import type { ArchitectureDocument, ValidationReport } from "./document";
+import type { LayoutResult } from "./layout";
+
+export interface TerraformBundle {
+  provenance: {
+    generator_version: string;
+    document_id: string;
+    document_revision: number;
+    page_id: string;
+    topology_fingerprint: string;
+    catalog_content_hash: string;
+  };
+  files: Record<string, string>;
+  mapped_resources: string[];
+  unmapped_ids: string[];
+  warnings: Array<{ code: string; element_id: string; message: string }>;
+  requires_approval: boolean;
+}
+
+export interface NodeCostLine {
+  node_id: string;
+  label: string;
+  service_key: string;
+  monthly_usd_min: number;
+  monthly_usd_est: number;
+  monthly_usd_max: number;
+  assumption: string;
+}
+
+export interface PricingReport {
+  engine_version: string;
+  price_source: string;
+  effective_date: string;
+  ttl_days: number;
+  confidence: string;
+  currency: string;
+  region: string;
+  document_id: string;
+  document_revision: number;
+  topology_fingerprint: string;
+  line_items: NodeCostLine[];
+  totals_by_container: Record<string, number>;
+  total_monthly_usd_min: number;
+  total_monthly_usd_est: number;
+  total_monthly_usd_max: number;
+  unpriced_node_ids: string[];
+}
+
+export interface SimulationRun {
+  run_id: string;
+  document_id: string;
+  document_revision: number;
+  mode: string;
+  status: string;
+  started_at: string;
+  finished_at?: string | null;
+  metrics: {
+    engine_version?: string;
+    seed?: number;
+    events_processed?: number;
+    completed_requests?: number;
+    errors?: number;
+    throttles?: number;
+    cache_hits?: number;
+    cycle_drops?: number;
+    limit_hit?: boolean;
+    p50_latency_ms?: number;
+    p95_latency_ms?: number;
+    p99_latency_ms?: number;
+    bottleneck_node_ids?: string[];
+    [key: string]: unknown;
+  };
+  traces: Array<{
+    request_id?: number;
+    node_id?: string;
+    hop?: number;
+    outcome?: string;
+    latency_ms?: number;
+  }>;
+  errors: string[];
+}
+
+export interface DiscoveryPreviewResponse {
+  api_version: string;
+  provenance: Record<string, unknown>;
+  merge_summary: {
+    added_nodes?: number;
+    updated_nodes?: number;
+    preserved_pins?: number;
+    added_containers?: number;
+    [key: string]: unknown;
+  };
+  unknown_resource_ids: string[];
+  partial_failures: Array<{ service?: string; message?: string } | string>;
+  validation: ValidationReport;
+  proposed_document: ArchitectureDocument;
+  layout_preview?: LayoutResult | null;
+  requires_approval: boolean;
+}
+
+export interface FindingEvidence {
+  element_id: string;
+  field: string;
+  observed: string;
+  expected: string;
+}
+
+export interface RemediationStep {
+  step: string;
+  target_id?: string | null;
+  iac_hint?: string | null;
+}
+
+export interface ArchitectureFinding {
+  finding_id: string;
+  rule_id: string;
+  pillar: string;
+  severity: "critical" | "high" | "medium" | "low" | "info" | "unknown" | string;
+  status: "open" | "acknowledged" | "waived" | "resolved" | "not_applicable" | "unknown" | string;
+  affected_ids: string[];
+  title: string;
+  rationale: string;
+  evidence: FindingEvidence[];
+  remediation: RemediationStep[];
+  confidence: string;
+  source_fingerprint: string;
+  rule_version: string;
+  active_waiver_id?: string | null;
+  waiver_note?: string | null;
+}
+
+export interface ReviewSummary {
+  total_findings: number;
+  open_count: number;
+  unknown_count: number;
+  waived_count: number;
+  expired_waivers_count: number;
+  not_applicable_count: number;
+  blocking_guardrails: number;
+  by_severity: Record<string, number>;
+  by_pillar: Record<string, number>;
+}
+
+export interface ArchitectureReviewReport {
+  engine_version: string;
+  ruleset_version: string;
+  ruleset_hash: string;
+  document_id: string;
+  document_revision: number;
+  topology_fingerprint: string;
+  strict_guardrails: boolean;
+  guardrail_passed: boolean;
+  summary: ReviewSummary;
+  findings: ArchitectureFinding[];
+}
+
+export interface ArchitectureReviewBundle {
+  review: ArchitectureReviewReport;
+  pricing: PricingReport;
+  markdown_report: string;
+}
+
+export interface HclDiagnostic {
+  code: string;
+  severity: "error" | "warning" | string;
+  file: string;
+  line: number;
+  message: string;
+}
+
+export interface HclValidationReport {
+  valid: boolean;
+  mode: string;
+  files_hashes: Record<string, string>;
+  block_count: number;
+  resource_addresses: string[];
+  diagnostics: HclDiagnostic[];
+}
+
+export interface DriftFieldDiff {
+  field: string;
+  diagram_value?: string | null;
+  source_value?: string | null;
+}
+
+export interface DriftItem {
+  identity_key: string;
+  element_id: string;
+  resource_type: string;
+  kind: string;
+  severity: string;
+  stale_candidate: boolean;
+  field_diffs: DriftFieldDiff[];
+  recommended_action: string;
+  requires_approval: boolean;
+}
+
+export interface DriftReport {
+  report_id: string;
+  policy: string;
+  diagram_id: string;
+  diagram_revision: number;
+  diagram_topology_fingerprint: string;
+  source_kind: string;
+  source_id: string;
+  source_fingerprint: string;
+  items: DriftItem[];
+  stale_candidates: string[];
+  in_sync_count: number;
+  requires_approval: boolean;
+}
+
+export interface SourceComparisonBundle {
+  import_preview: {
+    source_kind: string;
+    source_id: string;
+    mapped_count: number;
+    unknown_resources: Array<{ address: string; resource_type: string; raw_summary: string }>;
+    requires_approval: boolean;
+    warnings: Array<{ code: string; element_id: string; message: string }>;
+  };
+  drift: DriftReport;
+  source_to_diagram_proposal: {
+    proposal_id: string;
+    document_id: string;
+    document_revision: number;
+    requires_approval: boolean;
+    layout_pins_preserved: boolean;
+    stale_candidates_preserved: string[];
+    topology_patch: {
+      summary: string;
+      operations: unknown[];
+    };
+  };
+  diagram_to_iac_proposal: {
+    proposal_id: string;
+    document_id: string;
+    document_revision: number;
+    requires_approval: boolean;
+    presentation_only_skipped: boolean;
+    operations: unknown[];
+    proposed_hcl_preview: string;
+    validation?: HclValidationReport | null;
+  };
+}

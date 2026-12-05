@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use p2a_infrastructure::{AppContainer, AppContainerConfig, P2aConfig};
 use serde_json::{json, Value};
 
 fn run_mcp_session_script(
@@ -231,18 +232,115 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
             json!({ "jsonrpc": "2.0", "id": 3, "method": "shutdown" }),
         ],
     );
-    let proposal_id = resps2[1]["result"]["structuredContent"]["proposal_id"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    let token_id = resps2[1]["result"]["structuredContent"]["approval_token"]["token_id"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
+    let sc2 = &resps2[1]["result"]["structuredContent"];
+    assert_eq!(sc2["status"], "pending_approval");
+    assert_eq!(sc2["requires_human_approval"], true);
+    assert!(sc2.get("approval_token").is_none());
+    assert!(sc2.get("token_id").is_none());
+    assert!(!resps2[1].to_string().contains("signature"));
+    let proposal_id = sc2["proposal_id"].as_str().unwrap_or_default().to_string();
     assert!(!proposal_id.is_empty());
-    assert!(!token_id.is_empty());
 
-    // ── Process #3 (AFTER RESTART): Commit proposal from Process #2, then verify replay fails! ──
+    // ── Process #3a (AFTER RESTART, BEFORE HUMAN APPROVAL): Self-approval MUST FAIL! ──
+    let (resps3a, _) = run_mcp_session_script(
+        &ws_dir,
+        &db_path,
+        &[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "clientInfo": { "name": "cursor-e2e" } }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "p2a_commit_proposal",
+                    "arguments": {
+                        "document_id": "e2e_aws_doc",
+                        "proposal_id": proposal_id,
+                        "expected_document_revision": 0
+                    }
+                }
+            }),
+        ],
+    );
+    assert!(
+        resps3a[1].get("error").is_some(),
+        "MCP agent attempting commit on pending_approval after restart MUST fail"
+    );
+
+    // ── Human approves persisted proposal via shared workspace DB (and verifies tampered signature fails across restart!) ──
+    let container = AppContainer::build(AppContainerConfig::from_p2a_config(P2aConfig {
+        workspace_dir: ws_dir.clone(),
+        db_path: db_path.clone(),
+        ..Default::default()
+    }))
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let mut run = container
+        .services
+        .runtime_runs
+        .get_run(&proposal_id)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(run.status, "pending_approval");
+    let token_id = run.artifact["approval_binding"]["token_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let orig_sig = run.artifact["approval_binding"]["signature"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(!token_id.is_empty());
+    assert!(!orig_sig.is_empty());
+
+    // Tamper signature across restart -> MUST be rejected (proves !from_same_process bypass is gone!).
+    run.status = "approved_by_human".to_string();
+    run.artifact["approval_binding"]["signature"] = Value::String("aa".repeat(32));
+    assert!(container.services.runtime_runs.save_run(&run).is_ok());
+
+    let (resps_forged, _) = run_mcp_session_script(
+        &ws_dir,
+        &db_path,
+        &[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "clientInfo": { "name": "cursor-e2e" } }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "p2a_commit_proposal",
+                    "arguments": {
+                        "document_id": "e2e_aws_doc",
+                        "proposal_id": proposal_id,
+                        "expected_document_revision": 0,
+                        "approval_token_id": token_id
+                    }
+                }
+            }),
+        ],
+    );
+    assert!(
+        resps_forged[1].get("error").is_some(),
+        "forged HMAC signature across restart MUST be rejected"
+    );
+
+    // Restore authentic workspace-signed token so human-approved commit succeeds across restart!
+    run.artifact["approval_binding"]["signature"] = Value::String(orig_sig);
+    assert!(container.services.runtime_runs.save_run(&run).is_ok());
+    drop(container);
+
+    // ── Process #3b (AFTER RESTART + HUMAN APPROVAL): Commit succeeds once via shared CSPRNG key, replay fails! ──
     let (resps3, _) = run_mcp_session_script(
         &ws_dir,
         &db_path,
@@ -343,9 +441,9 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let page_id = topo_resps[1]["result"]["structuredContent"]["pages"][0]["id"]
+    let page_id = topo_resps[1]["result"]["structuredContent"]["page_id"]
         .as_str()
-        .unwrap_or("main")
+        .unwrap_or("page_main")
         .to_string();
     let patch_json = json!({
         "patch_kind": "topology",
@@ -370,14 +468,35 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"p2a_propose_topology_patch","arguments":{"document_id":"replay_doc","patch_json":patch_json}}}),
         ],
     );
-    let proposal_id = prop_resps[1]["result"]["structuredContent"]["proposal_id"]
+    let prop_sc = &prop_resps[1]["result"]["structuredContent"];
+    assert_eq!(prop_sc["status"], "pending_approval");
+    assert!(prop_sc.get("approval_token").is_none());
+    let proposal_id = prop_sc["proposal_id"]
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let token_id = prop_resps[1]["result"]["structuredContent"]["approval_token"]["token_id"]
+    // Human-approve the proposal in DB so the stale CAS test specifically exercises Edit Gate Conflict.
+    let container = AppContainer::build(AppContainerConfig::from_p2a_config(P2aConfig {
+        workspace_dir: ws_dir.clone(),
+        db_path: db_path.clone(),
+        ..Default::default()
+    }))
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let mut run = container
+        .services
+        .runtime_runs
+        .get_run(&proposal_id)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| unreachable!());
+    let token_id = run.artifact["approval_binding"]["token_id"]
         .as_str()
         .unwrap_or_default()
         .to_string();
+    run.status = "approved_by_human".to_string();
+    assert!(container.services.runtime_runs.save_run(&run).is_ok());
+    drop(container);
 
     // Commit with wrong/stale expected_document_revision (99 != 0) MUST fail with error!
     let (stale_resps, _) = run_mcp_session_script(

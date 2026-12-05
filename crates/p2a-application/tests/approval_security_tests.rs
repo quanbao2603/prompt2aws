@@ -1,0 +1,890 @@
+//! Cryptographic approval enforcement tests for `p2a-application` (`P0-2`).
+//!
+//! Verifies HMAC verification, replay protection, destructive delete guards, and
+//! `restore_version` target revision reporting inside `AiArchitectureService` and
+//! `WorkspaceDocumentService` using pure in-memory ports (zero SQLite/Tokio/OS deps).
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::task::{Context, Poll, Waker};
+
+use p2a_ai::SemanticHealConfig;
+use p2a_application::{
+    AiArchitectureService, CommitProposalRequest, DefaultApprovalPolicy, PatchTopologyRequest,
+    WorkspaceDocumentService,
+};
+use p2a_catalog::CatalogRegistry;
+use p2a_layout::LayoutOptions;
+use p2a_ports::{
+    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
+    ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalTokenVerifierPort, AuditEventRecord,
+    AuditLogPort, BoxFuture, CancellationCheck, DocumentRepository, DocumentSummary,
+    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, NetworkState,
+    NeverCancelled, PolicyPort, PortError, ProposedAction, TokenUsage, VersionRepository,
+};
+use p2a_schema::{
+    canonicalize_document, fingerprint_full, fingerprint_topology, parse_yaml, AiSelection,
+    ArchitectureDocument, PatchActor, PatchSource, TopologyOperation, TopologyPatch,
+};
+use p2a_security_core::ApprovalTokenGuard;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+struct InMemoryWorkspaceRepo {
+    docs: Mutex<BTreeMap<String, ArchitectureDocument>>,
+    versions: Mutex<Vec<DocumentVersionSnapshot>>,
+    audits: Mutex<Vec<AuditEventRecord>>,
+}
+
+impl InMemoryWorkspaceRepo {
+    fn new() -> Self {
+        Self {
+            docs: Mutex::new(BTreeMap::new()),
+            versions: Mutex::new(Vec::new()),
+            audits: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn audit_events(&self) -> Vec<AuditEventRecord> {
+        self.audits.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+}
+
+impl DocumentRepository for InMemoryWorkspaceRepo {
+    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
+        let guard = self
+            .docs
+            .lock()
+            .map_err(|_| PortError::conflict("lock poisoned"))?;
+        Ok(guard.get(id).cloned())
+    }
+
+    fn save_document(
+        &self,
+        expected_revision: Option<u64>,
+        doc: &ArchitectureDocument,
+        updated_at_epoch_secs: u64,
+    ) -> Result<DocumentSummary, PortError> {
+        let mut guard = self
+            .docs
+            .lock()
+            .map_err(|_| PortError::conflict("lock poisoned"))?;
+        match (expected_revision, guard.get(&doc.meta.id)) {
+            (None, Some(_)) => {
+                return Err(PortError::conflict("document already exists"));
+            }
+            (Some(exp), Some(existing)) if existing.document_revision != exp => {
+                return Err(PortError::conflict(format!(
+                    "expected revision {exp}, got {}",
+                    existing.document_revision
+                )));
+            }
+            (Some(_), None) => {
+                return Err(PortError::not_found("document not found"));
+            }
+            _ => {}
+        }
+        let topo_fp = fingerprint_topology(doc).map_err(|e| PortError::conflict(e.to_string()))?;
+        let full_fp = fingerprint_full(doc).map_err(|e| PortError::conflict(e.to_string()))?;
+        guard.insert(doc.meta.id.clone(), doc.clone());
+        Ok(DocumentSummary {
+            id: doc.meta.id.clone(),
+            title: doc.meta.title.clone(),
+            schema_version: doc.schema_version,
+            spec_revision: doc.spec_revision.clone(),
+            document_revision: doc.document_revision,
+            topology_fingerprint: topo_fp,
+            full_fingerprint: full_fp,
+            updated_at_epoch_secs,
+        })
+    }
+
+    fn commit_document_change_atomic(
+        &self,
+        doc: &ArchitectureDocument,
+        expected_rev: Option<u64>,
+        version_snapshot: Option<&DocumentVersionRecord>,
+        audit_event: Option<&AuditEventRecord>,
+        _run_cas: Option<(&str, &str, &str, u64)>,
+    ) -> Result<DocumentSummary, PortError> {
+        let ts = version_snapshot
+            .map(|v| v.created_at_epoch_secs)
+            .or_else(|| audit_event.map(|e| e.created_at_epoch_secs))
+            .unwrap_or(0);
+        let summary = self.save_document(expected_rev, doc, ts)?;
+        if let Some(ver) = version_snapshot {
+            let mut guard = self
+                .versions
+                .lock()
+                .map_err(|_| PortError::conflict("lock poisoned"))?;
+            let vid = ver
+                .version_id
+                .clone()
+                .unwrap_or_else(|| format!("ver_{}", guard.len() + 1));
+            let meta = DocumentVersionSummary {
+                version_id: vid,
+                document_id: doc.meta.id.clone(),
+                document_revision: doc.document_revision,
+                parent_version_id: ver.parent_version_id.clone(),
+                actor: ver.actor.clone(),
+                summary: ver.summary.clone(),
+                topology_fingerprint: summary.topology_fingerprint.clone(),
+                full_fingerprint: summary.full_fingerprint.clone(),
+                created_at_epoch_secs: ver.created_at_epoch_secs,
+            };
+            guard.push(DocumentVersionSnapshot {
+                meta,
+                document: doc.clone(),
+            });
+        }
+        if let Some(ev) = audit_event {
+            self.record_event(ev)?;
+        }
+        Ok(summary)
+    }
+
+    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
+        Ok(Vec::new())
+    }
+
+    fn delete_document(&self, _expected_revision: u64, id: &str) -> Result<(), PortError> {
+        let mut guard = self
+            .docs
+            .lock()
+            .map_err(|_| PortError::conflict("lock poisoned"))?;
+        guard.remove(id);
+        Ok(())
+    }
+}
+
+impl VersionRepository for InMemoryWorkspaceRepo {
+    fn create_version(
+        &self,
+        doc: &ArchitectureDocument,
+        parent_version_id: Option<&str>,
+        actor: &str,
+        summary: &str,
+        created_at_epoch_secs: u64,
+    ) -> Result<DocumentVersionSummary, PortError> {
+        let mut guard = self
+            .versions
+            .lock()
+            .map_err(|_| PortError::conflict("lock poisoned"))?;
+        let vid = format!("ver_{}", guard.len() + 1);
+        let topo_fp = fingerprint_topology(doc).map_err(|e| PortError::conflict(e.to_string()))?;
+        let full_fp = fingerprint_full(doc).map_err(|e| PortError::conflict(e.to_string()))?;
+        let meta = DocumentVersionSummary {
+            version_id: vid,
+            document_id: doc.meta.id.clone(),
+            document_revision: doc.document_revision,
+            parent_version_id: parent_version_id.map(str::to_string),
+            actor: actor.to_string(),
+            summary: summary.to_string(),
+            topology_fingerprint: topo_fp,
+            full_fingerprint: full_fp,
+            created_at_epoch_secs,
+        };
+        guard.push(DocumentVersionSnapshot {
+            meta: meta.clone(),
+            document: doc.clone(),
+        });
+        Ok(meta)
+    }
+
+    fn list_versions(&self, document_id: &str) -> Result<Vec<DocumentVersionSummary>, PortError> {
+        let guard = self
+            .versions
+            .lock()
+            .map_err(|_| PortError::conflict("lock poisoned"))?;
+        Ok(guard
+            .iter()
+            .rev()
+            .filter(|v| v.meta.document_id == document_id)
+            .map(|v| v.meta.clone())
+            .collect())
+    }
+
+    fn get_version_snapshot(
+        &self,
+        document_id: &str,
+        version_id: &str,
+    ) -> Result<Option<DocumentVersionSnapshot>, PortError> {
+        let guard = self
+            .versions
+            .lock()
+            .map_err(|_| PortError::conflict("lock poisoned"))?;
+        Ok(guard
+            .iter()
+            .find(|v| v.meta.document_id == document_id && v.meta.version_id == version_id)
+            .cloned())
+    }
+
+    fn restore_version(
+        &self,
+        expected_revision: u64,
+        document_id: &str,
+        version_id: &str,
+        actor: &str,
+        now_epoch_secs: u64,
+    ) -> Result<(ArchitectureDocument, DocumentVersionSummary), PortError> {
+        let Some(snap) = self.get_version_snapshot(document_id, version_id)? else {
+            return Err(PortError::not_found("version not found"));
+        };
+        let mut restored = snap.document;
+        restored.document_revision = expected_revision.saturating_add(1);
+        let restored = canonicalize_document(&restored);
+        self.save_document(Some(expected_revision), &restored, now_epoch_secs)?;
+        let new_ver = self.create_version(
+            &restored,
+            Some(version_id),
+            actor,
+            &format!("Restored from {version_id}"),
+            now_epoch_secs,
+        )?;
+        Ok((restored, new_ver))
+    }
+}
+
+impl AuditLogPort for InMemoryWorkspaceRepo {
+    fn record_event(&self, event: &AuditEventRecord) -> Result<(), PortError> {
+        let mut guard = self
+            .audits
+            .lock()
+            .map_err(|_| PortError::conflict("lock poisoned"))?;
+        guard.push(event.clone());
+        Ok(())
+    }
+
+    fn list_events(
+        &self,
+        document_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<AuditEventRecord>, PortError> {
+        let guard = self
+            .audits
+            .lock()
+            .map_err(|_| PortError::conflict("lock poisoned"))?;
+        Ok(guard
+            .iter()
+            .filter(|e| document_id.is_none_or(|id| e.document_id.as_deref() == Some(id)))
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+}
+
+struct RecordingPolicy {
+    inner: DefaultApprovalPolicy,
+    seen: Mutex<Vec<ProposedAction>>,
+}
+
+impl RecordingPolicy {
+    fn new() -> Self {
+        Self {
+            inner: DefaultApprovalPolicy,
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn actions(&self) -> Vec<ProposedAction> {
+        self.seen.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+}
+
+impl PolicyPort for RecordingPolicy {
+    fn evaluate_approval(
+        &self,
+        actor: &ApprovalActor,
+        action: &ProposedAction,
+    ) -> ApprovalDecision {
+        if let Ok(mut guard) = self.seen.lock() {
+            guard.push(action.clone());
+        }
+        self.inner.evaluate_approval(actor, action)
+    }
+}
+
+fn sample_aws_doc() -> Result<ArchitectureDocument, Box<dyn std::error::Error>> {
+    let doc = parse_yaml(
+        r#"
+schema_version: 1
+document_revision: 0
+meta:
+  id: "doc_sec_test"
+  title: "Security Approval Test Arch"
+pages:
+  - id: "page_main"
+    name: "Main"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - { id: "aws_cloud", kind: "aws_cloud", label: "AWS Cloud" }
+        - { id: "region_1", kind: "region", label: "us-east-1", parent: "aws_cloud" }
+        - { id: "vpc_1", kind: "vpc", label: "Prod VPC", parent: "region_1" }
+        - { id: "empty_box", kind: "group", label: "Empty Group", parent: "region_1" }
+      nodes:
+        - id: "api_gw"
+          kind: "service"
+          label: "API Gateway"
+          parent: "region_1"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:networking-content-delivery:amazon-api-gateway"
+            kind: "service"
+            category: "networking-content-delivery"
+            slug: "amazon-api-gateway"
+        - id: "lambda_fn"
+          kind: "service"
+          label: "Order Lambda"
+          parent: "vpc_1"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:compute:aws-lambda"
+            kind: "service"
+            category: "compute"
+            slug: "aws-lambda"
+        - id: "orphan_sqs"
+          kind: "service"
+          label: "Detached Queue"
+          parent: "region_1"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:application-integration:amazon-simple-queue-service"
+            kind: "service"
+            category: "application-integration"
+            slug: "amazon-simple-queue-service"
+      edges:
+        - { id: "e_api_lambda", from: "api_gw", to: "lambda_fn", relation: "traffic", label: "invoke" }
+"#,
+    )?;
+    Ok(canonicalize_document(&doc))
+}
+
+#[test]
+fn commit_proposal_rejects_unsigned_forged_and_replayed_tokens_cryptographically() -> TestResult {
+    fn poll_ready<F: Future>(fut: F) -> Result<F::Output, Box<dyn std::error::Error>> {
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let mut pinned = Box::pin(fut);
+        match Pin::as_mut(&mut pinned).poll(&mut cx) {
+            Poll::Ready(out) => Ok(out),
+            Poll::Pending => Err("inline mock future must complete immediately".into()),
+        }
+    }
+
+    struct InlineProvider(String);
+    impl AiProviderPort for InlineProvider {
+        fn provider_id(&self) -> &str {
+            "inline-mock"
+        }
+        fn capabilities(&self) -> AiProviderCapabilities {
+            AiProviderCapabilities {
+                provider_id: "inline-mock".to_string(),
+                model_id: "mock-v1".to_string(),
+                supports_structured_json: true,
+                supports_vision: false,
+                supports_tool_calls: false,
+                max_context_bytes: 65536,
+                max_output_tokens: 2048,
+                network_state: NetworkState::LocalOnly,
+                data_residency: "in-memory".to_string(),
+            }
+        }
+        fn complete_structured<'a>(
+            &'a self,
+            request: AiCompletionRequest,
+            _cancel: &'a dyn CancellationCheck,
+        ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+            let content = self.0.clone();
+            Box::pin(async move {
+                Ok(AiCompletionResponse {
+                    provider_id: "inline-mock".to_string(),
+                    model_id: "mock-v1".to_string(),
+                    request_id: request.request_id,
+                    content,
+                    usage: TokenUsage::default(),
+                })
+            })
+        }
+    }
+
+    let registry = CatalogRegistry::from_embedded()?;
+    let policy = DefaultApprovalPolicy;
+    let svc = AiArchitectureService::new(&registry, &policy);
+    let doc = sample_aws_doc()?;
+    let base_fp = fingerprint_topology(&doc)?;
+
+    let valid_patch = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": base_fp,
+        "summary": "Add SQS event queue",
+        "source": { "actor": "ai", "provider": "inline-mock", "request_id": "req-crypto-1" },
+        "operations": [{
+            "op": "add_node",
+            "node": {
+                "id": "sqs_events",
+                "kind": "service",
+                "label": "Order Events Queue",
+                "parent": "region_1",
+                "catalog_ref": {
+                    "catalog_id": "aws-icons",
+                    "entry_id": "service:application-integration:amazon-simple-queue-service",
+                    "kind": "service",
+                    "category": "application-integration",
+                    "slug": "amazon-simple-queue-service"
+                }
+            }
+        }]
+    })
+    .to_string();
+
+    let preview = poll_ready(svc.patch_topology(
+        &InlineProvider(valid_patch),
+        &doc,
+        &PatchTopologyRequest {
+            page_id: "page_main".to_string(),
+            user_prompt: "Add SQS event queue".to_string(),
+            selection: AiSelection::default(),
+            request_id: "req-crypto-1".to_string(),
+            actor: ApprovalActor::WebUser,
+            now_epoch_secs: 1_700_000_000,
+            ttl_secs: 600,
+            heal_config: SemanticHealConfig::default(),
+            layout_options: LayoutOptions::default(),
+        },
+        &NeverCancelled,
+    ))??;
+    assert_eq!(
+        preview.status,
+        p2a_ai::SemanticHealStatus::ReadyForApproval,
+        "unexpected preview status: validation={:?}, conflicts={:?}, traces={:?}",
+        preview.validation,
+        preview.conflicts,
+        preview.traces
+    );
+
+    let real_guard = ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
+    let attacker_guard = ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
+
+    // 1. Unsigned token MUST be rejected.
+    let unsigned_tok =
+        AiArchitectureService::issue_approval_token(&preview, ApprovalActor::WebUser)?;
+    let unsigned_err = svc.commit_proposal(
+        &doc,
+        &preview,
+        &CommitProposalRequest {
+            expected_document_revision: doc.document_revision,
+            expected_topology_fingerprint: base_fp.clone(),
+            actor: ApprovalActor::WebUser,
+            approval_token: Some(unsigned_tok.clone()),
+            now_epoch_secs: 1_700_000_100,
+        },
+        &real_guard,
+    );
+    assert_eq!(
+        unsigned_err.err().map(|e| e.error_code()),
+        Some("APP_APPROVAL_REJECTED")
+    );
+
+    // 2. Token signed by a different (attacker) key MUST be rejected.
+    let mut forged_tok = unsigned_tok;
+    attacker_guard.sign_token(&mut forged_tok)?;
+    let forged_err = svc.commit_proposal(
+        &doc,
+        &preview,
+        &CommitProposalRequest {
+            expected_document_revision: doc.document_revision,
+            expected_topology_fingerprint: base_fp.clone(),
+            actor: ApprovalActor::WebUser,
+            approval_token: Some(forged_tok),
+            now_epoch_secs: 1_700_000_100,
+        },
+        &real_guard,
+    );
+    assert_eq!(
+        forged_err.err().map(|e| e.error_code()),
+        Some("APP_APPROVAL_REJECTED")
+    );
+
+    // 3. Valid signed token succeeds ONCE and replay MUST be rejected.
+    let valid_tok = AiArchitectureService::issue_signed_approval_token(
+        &preview,
+        ApprovalActor::WebUser,
+        &real_guard,
+    )?;
+    let first = svc.commit_proposal(
+        &doc,
+        &preview,
+        &CommitProposalRequest {
+            expected_document_revision: doc.document_revision,
+            expected_topology_fingerprint: base_fp.clone(),
+            actor: ApprovalActor::WebUser,
+            approval_token: Some(valid_tok.clone()),
+            now_epoch_secs: 1_700_000_100,
+        },
+        &real_guard,
+    )?;
+    assert_eq!(first.document.document_revision, 1);
+
+    let replay = svc.commit_proposal(
+        &doc,
+        &preview,
+        &CommitProposalRequest {
+            expected_document_revision: doc.document_revision,
+            expected_topology_fingerprint: base_fp,
+            actor: ApprovalActor::WebUser,
+            approval_token: Some(valid_tok),
+            now_epoch_secs: 1_700_000_101,
+        },
+        &real_guard,
+    );
+    assert_eq!(
+        replay.err().map(|e| e.error_code()),
+        Some("APP_APPROVAL_REJECTED")
+    );
+
+    Ok(())
+}
+
+#[test]
+fn restore_version_enforces_crypto_token_and_reports_actual_target_version_revision() -> TestResult
+{
+    let repo = InMemoryWorkspaceRepo::new();
+    let policy = RecordingPolicy::new();
+    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy);
+    let real_guard = ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
+    let attacker_guard = ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
+
+    // Save rev 0 -> ver_1, rev 1 -> ver_2, rev 2 -> ver_3.
+    let mut doc = sample_aws_doc()?;
+    let (_s0, ver0) = ws.save_document(None, &doc, &ApprovalActor::WebUser, "init rev 0", 1_000)?;
+    doc.document_revision = 1;
+    doc.meta.title = "Rev 1 Title".to_string();
+    let (_s1, _ver1) =
+        ws.save_document(Some(0), &doc, &ApprovalActor::WebUser, "edit rev 1", 1_100)?;
+    doc.document_revision = 2;
+    doc.meta.title = "Rev 2 Title".to_string();
+    let (s2, _ver2) =
+        ws.save_document(Some(1), &doc, &ApprovalActor::WebUser, "edit rev 2", 1_200)?;
+
+    // Forged token signed by attacker MUST fail restore.
+    let forged_tok = WorkspaceDocumentService::issue_signed_action_token(
+        &ver0.version_id,
+        ApprovalAction::RestoreVersion,
+        ApprovalActor::WebUser,
+        &doc.meta.id,
+        2,
+        &s2.topology_fingerprint,
+        1_300,
+        600,
+        "nonce_forged".to_string(),
+        &attacker_guard,
+    )?;
+    let forged_res = ws.restore_version(
+        &doc.meta.id,
+        &ver0.version_id,
+        2,
+        &ApprovalActor::WebUser,
+        &forged_tok,
+        &real_guard,
+        1_310,
+    );
+    assert_eq!(
+        forged_res.err().map(|e| e.error_code()),
+        Some("APP_APPROVAL_REJECTED")
+    );
+
+    // Valid cryptographically signed token restores ver0 (actual revision 0, NOT current revision 2!).
+    let valid_tok = WorkspaceDocumentService::issue_signed_action_token(
+        &ver0.version_id,
+        ApprovalAction::RestoreVersion,
+        ApprovalActor::WebUser,
+        &doc.meta.id,
+        2,
+        &s2.topology_fingerprint,
+        1_300,
+        600,
+        "nonce_restore_ok".to_string(),
+        &real_guard,
+    )?;
+    let restored = ws.restore_version(
+        &doc.meta.id,
+        &ver0.version_id,
+        2,
+        &ApprovalActor::WebUser,
+        &valid_tok,
+        &real_guard,
+        1_320,
+    )?;
+    assert_eq!(restored.target_version_revision, 0);
+    assert_eq!(restored.document.document_revision, 3);
+    assert_eq!(restored.document.meta.title, "Security Approval Test Arch");
+
+    // Verify PolicyPort received the actual target version's revision (0), NOT expected_revision (2).
+    let restore_actions: Vec<u64> = policy
+        .actions()
+        .into_iter()
+        .filter_map(|a| match a {
+            ProposedAction::RestoreVersion { target_version, .. } => Some(target_version),
+            _ => None,
+        })
+        .collect();
+    assert!(!restore_actions.is_empty());
+    assert!(restore_actions.iter().all(|&rev| rev == 0));
+
+    // Verify audit event recorded target_version_revision == 0.
+    let audit_ok = repo
+        .audit_events()
+        .into_iter()
+        .find(|e| e.action == "restore_version" && e.status == "succeeded")
+        .ok_or("expected succeeded restore_version audit event")?;
+    assert_eq!(audit_ok.details_redacted["target_version_revision"], 0);
+
+    // Replay of the exact same restore token MUST fail (even if revision is forced back).
+    let replay_res = ws.restore_version(
+        &doc.meta.id,
+        &ver0.version_id,
+        3,
+        &ApprovalActor::WebUser,
+        &valid_tok,
+        &real_guard,
+        1_330,
+    );
+    assert_eq!(
+        replay_res.err().map(|e| e.error_code()),
+        Some("APP_APPROVAL_REJECTED")
+    );
+    Ok(())
+}
+
+#[test]
+fn apply_topology_command_guards_destructive_deletes_with_crypto_approval() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
+    let repo = InMemoryWorkspaceRepo::new();
+    let policy = DefaultApprovalPolicy;
+    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy);
+    let real_guard = ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
+    let attacker_guard = ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
+
+    let doc = sample_aws_doc()?;
+    let (s0, _) = ws.save_document(None, &doc, &ApprovalActor::CanvasUser, "init", 2_000)?;
+
+    // 1. Non-destructive delete of empty container & disconnected node succeeds WITHOUT token.
+    let safe_patch = TopologyPatch {
+        patch_kind: "topology".to_string(),
+        patch_version: 1,
+        document_revision: Some(0),
+        target_page_id: "page_main".to_string(),
+        base_topology_fingerprint: s0.topology_fingerprint.clone(),
+        base_full_fingerprint: None,
+        summary: "Delete empty group and detached queue".to_string(),
+        source: PatchSource {
+            actor: PatchActor::Canvas,
+            provider: None,
+            request_id: "req-safe-del-1".to_string(),
+        },
+        operations: vec![
+            TopologyOperation::DeleteContainer {
+                id: "empty_box".to_string(),
+                cascade: false,
+            },
+            TopologyOperation::DeleteNode {
+                id: "orphan_sqs".to_string(),
+                cascade: false,
+            },
+        ],
+    };
+    let safe_res = ws.apply_topology_command(
+        &doc.meta.id,
+        0,
+        &safe_patch,
+        &registry,
+        &ApprovalActor::CanvasUser,
+        None,
+        &real_guard,
+        2_010,
+    )?;
+    assert_eq!(safe_res.document.document_revision, 1);
+
+    // 2. Destructive DeleteNode (api_gw has connected edge e_api_lambda) MUST fail without token & with forged token.
+    let del_node_patch = TopologyPatch {
+        patch_kind: "topology".to_string(),
+        patch_version: 1,
+        document_revision: Some(1),
+        target_page_id: "page_main".to_string(),
+        base_topology_fingerprint: safe_res.summary.topology_fingerprint.clone(),
+        base_full_fingerprint: None,
+        summary: "Delete API Gateway with connected edge".to_string(),
+        source: PatchSource {
+            actor: PatchActor::Canvas,
+            provider: None,
+            request_id: "req-del-node-1".to_string(),
+        },
+        operations: vec![TopologyOperation::DeleteNode {
+            id: "api_gw".to_string(),
+            cascade: true,
+        }],
+    };
+    let missing_tok = ws.apply_topology_command(
+        &doc.meta.id,
+        1,
+        &del_node_patch,
+        &registry,
+        &ApprovalActor::CanvasUser,
+        None,
+        &real_guard,
+        2_020,
+    );
+    assert_eq!(
+        missing_tok.err().map(|e| e.error_code()),
+        Some("APP_APPROVAL_REJECTED")
+    );
+
+    let forged_node_tok = WorkspaceDocumentService::issue_signed_action_token(
+        "req-del-node-1",
+        ApprovalAction::DeleteNodeWithEdges,
+        ApprovalActor::CanvasUser,
+        &doc.meta.id,
+        1,
+        &safe_res.summary.topology_fingerprint,
+        2_020,
+        600,
+        "nonce_forged_node".to_string(),
+        &attacker_guard,
+    )?;
+    let forged_node_res = ws.apply_topology_command(
+        &doc.meta.id,
+        1,
+        &del_node_patch,
+        &registry,
+        &ApprovalActor::CanvasUser,
+        Some(&forged_node_tok),
+        &real_guard,
+        2_021,
+    );
+    assert_eq!(
+        forged_node_res.err().map(|e| e.error_code()),
+        Some("APP_APPROVAL_REJECTED")
+    );
+
+    let valid_node_tok = WorkspaceDocumentService::issue_signed_action_token(
+        "req-del-node-1",
+        ApprovalAction::DeleteNodeWithEdges,
+        ApprovalActor::CanvasUser,
+        &doc.meta.id,
+        1,
+        &safe_res.summary.topology_fingerprint,
+        2_020,
+        600,
+        "nonce_valid_node".to_string(),
+        &real_guard,
+    )?;
+    let del_node_ok = ws.apply_topology_command(
+        &doc.meta.id,
+        1,
+        &del_node_patch,
+        &registry,
+        &ApprovalActor::CanvasUser,
+        Some(&valid_node_tok),
+        &real_guard,
+        2_022,
+    )?;
+    assert_eq!(del_node_ok.document.document_revision, 2);
+    assert!(del_node_ok.document.pages[0].topology.edges.is_empty());
+
+    // 3. Destructive DeleteContainer (vpc_1 contains child node lambda_fn) MUST fail without token or wrong action.
+    let del_container_patch = TopologyPatch {
+        patch_kind: "topology".to_string(),
+        patch_version: 1,
+        document_revision: Some(2),
+        target_page_id: "page_main".to_string(),
+        base_topology_fingerprint: del_node_ok.summary.topology_fingerprint.clone(),
+        base_full_fingerprint: None,
+        summary: "Delete VPC container with children".to_string(),
+        source: PatchSource {
+            actor: PatchActor::Canvas,
+            provider: None,
+            request_id: "req-del-vpc-1".to_string(),
+        },
+        operations: vec![TopologyOperation::DeleteContainer {
+            id: "vpc_1".to_string(),
+            cascade: true,
+        }],
+    };
+    let no_ctr_tok = ws.apply_topology_command(
+        &doc.meta.id,
+        2,
+        &del_container_patch,
+        &registry,
+        &ApprovalActor::CanvasUser,
+        None,
+        &real_guard,
+        2_030,
+    );
+    assert_eq!(
+        no_ctr_tok.err().map(|e| e.error_code()),
+        Some("APP_APPROVAL_REJECTED")
+    );
+
+    let wrong_action_tok = WorkspaceDocumentService::issue_signed_action_token(
+        "req-del-vpc-1",
+        ApprovalAction::DeleteNodeWithEdges,
+        ApprovalActor::CanvasUser,
+        &doc.meta.id,
+        2,
+        &del_node_ok.summary.topology_fingerprint,
+        2_030,
+        600,
+        "nonce_wrong_act".to_string(),
+        &real_guard,
+    )?;
+    let wrong_act_res = ws.apply_topology_command(
+        &doc.meta.id,
+        2,
+        &del_container_patch,
+        &registry,
+        &ApprovalActor::CanvasUser,
+        Some(&wrong_action_tok),
+        &real_guard,
+        2_031,
+    );
+    assert_eq!(
+        wrong_act_res.err().map(|e| e.error_code()),
+        Some("APP_APPROVAL_REJECTED")
+    );
+
+    let valid_ctr_tok = WorkspaceDocumentService::issue_signed_action_token(
+        "req-del-vpc-1",
+        ApprovalAction::DeleteContainerWithChildren,
+        ApprovalActor::CanvasUser,
+        &doc.meta.id,
+        2,
+        &del_node_ok.summary.topology_fingerprint,
+        2_030,
+        600,
+        "nonce_valid_ctr".to_string(),
+        &real_guard,
+    )?;
+    let del_ctr_ok = ws.apply_topology_command(
+        &doc.meta.id,
+        2,
+        &del_container_patch,
+        &registry,
+        &ApprovalActor::CanvasUser,
+        Some(&valid_ctr_tok),
+        &real_guard,
+        2_032,
+    )?;
+    assert_eq!(del_ctr_ok.document.document_revision, 3);
+    assert!(!del_ctr_ok.document.pages[0]
+        .topology
+        .containers
+        .iter()
+        .any(|c| c.id == "vpc_1"));
+
+    Ok(())
+}

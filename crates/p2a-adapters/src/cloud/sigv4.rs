@@ -9,7 +9,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use p2a_ports::{PortError, SecretString};
+use p2a_ports::{port_error_codes, PortError, PortErrorCategory, SecretString};
+use p2a_security::hmac_sha256;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone)]
@@ -26,6 +27,18 @@ impl std::fmt::Debug for AwsCredentials {
             .field("has_session_token", &self.session_token.is_some())
             .finish()
     }
+}
+
+/// Canonical HTTP request fields signed by [`sign_aws_request`].
+#[derive(Debug, Clone, Copy)]
+pub struct SigV4Request<'a> {
+    pub service: &'a str,
+    pub region: &'a str,
+    pub method: &'a str,
+    pub host: &'a str,
+    pub canonical_uri: &'a str,
+    pub canonical_query: &'a str,
+    pub payload: &'a [u8],
 }
 
 /// Resolves AWS credentials from env vars or `~/.aws/credentials` for `profile`.
@@ -81,6 +94,23 @@ pub fn resolve_aws_credentials(profile: Option<&str>) -> Result<AwsCredentials, 
     )))
 }
 
+/// Async-safe credential resolution offloading `~/.aws/credentials` file I/O to Tokio's
+/// blocking thread pool so async worker threads are never blocked (`P1-6`).
+pub async fn resolve_aws_credentials_async(
+    profile: Option<String>,
+) -> Result<AwsCredentials, PortError> {
+    tokio::task::spawn_blocking(move || resolve_aws_credentials(profile.as_deref()))
+        .await
+        .map_err(|err| {
+            PortError::new(
+                port_error_codes::INTERNAL,
+                PortErrorCategory::Internal,
+                format!("blocking AWS credential resolution task failed: {err}"),
+                false,
+            )
+        })?
+}
+
 fn parse_ini_profile(raw: &str, profile: &str) -> Option<AwsCredentials> {
     let mut in_section = false;
     let mut ak: Option<String> = None;
@@ -121,23 +151,15 @@ fn parse_ini_profile(raw: &str, profile: &str) -> Option<AwsCredentials> {
 }
 
 /// Computes AWS SigV4 `Authorization`, `x-amz-date`, and `x-amz-content-sha256` headers.
-#[allow(clippy::too_many_arguments)]
-pub fn sign_aws_request(
-    creds: &AwsCredentials,
-    service: &str,
-    region: &str,
-    method: &str,
-    host: &str,
-    canonical_uri: &str,
-    canonical_query: &str,
-    payload: &[u8],
-) -> Vec<(String, String)> {
+pub fn sign_aws_request(creds: &AwsCredentials, req: &SigV4Request<'_>) -> Vec<(String, String)> {
     let (amz_date, date_stamp) = utc_amz_timestamps();
-    let payload_hash = sha256_hex(payload);
+    let payload_hash = sha256_hex(req.payload);
 
     let mut signed_headers_list = vec!["host", "x-amz-content-sha256", "x-amz-date"];
-    let mut canonical_headers =
-        format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
+    let mut canonical_headers = format!(
+        "host:{}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n",
+        req.host
+    );
     if let Some(ref st) = creds.session_token {
         canonical_headers.push_str(&format!("x-amz-security-token:{}\n", st.expose_secret()));
         signed_headers_list.push("x-amz-security-token");
@@ -145,9 +167,10 @@ pub fn sign_aws_request(
     let signed_headers = signed_headers_list.join(";");
 
     let canonical_request = format!(
-        "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+        "{}\n{}\n{}\n{canonical_headers}\n{signed_headers}\n{payload_hash}",
+        req.method, req.canonical_uri, req.canonical_query
     );
-    let credential_scope = format!("{date_stamp}/{region}/{service}/aws4_request");
+    let credential_scope = format!("{date_stamp}/{}/{}/aws4_request", req.region, req.service);
     let string_to_sign = format!(
         "AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{}",
         sha256_hex(canonical_request.as_bytes())
@@ -157,8 +180,8 @@ pub fn sign_aws_request(
         format!("AWS4{}", creds.secret_access_key.expose_secret()).as_bytes(),
         date_stamp.as_bytes(),
     );
-    let k_region = hmac_sha256(&k_date, region.as_bytes());
-    let k_service = hmac_sha256(&k_region, service.as_bytes());
+    let k_region = hmac_sha256(&k_date, req.region.as_bytes());
+    let k_service = hmac_sha256(&k_region, req.service.as_bytes());
     let k_signing = hmac_sha256(&k_service, b"aws4_request");
     let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes()));
 
@@ -185,37 +208,6 @@ fn sha256_hex(data: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(data);
     hex::encode(h.finalize())
-}
-
-fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
-    const BLOCK: usize = 64;
-    let mut k = [0u8; BLOCK];
-    if key.len() > BLOCK {
-        let mut h = Sha256::new();
-        h.update(key);
-        let d = h.finalize();
-        k[..32].copy_from_slice(&d);
-    } else {
-        k[..key.len()].copy_from_slice(key);
-    }
-    let mut ipad = [0x36u8; BLOCK];
-    let mut opad = [0x5cu8; BLOCK];
-    for i in 0..BLOCK {
-        ipad[i] ^= k[i];
-        opad[i] ^= k[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(msg);
-    let inner_hash = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    let digest = outer.finalize();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&digest);
-    out
 }
 
 fn utc_amz_timestamps() -> (String, String) {

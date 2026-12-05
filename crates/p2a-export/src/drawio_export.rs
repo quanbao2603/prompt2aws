@@ -82,32 +82,34 @@ fn cell_id(id: &str) -> String {
     out
 }
 
-/// Writes an `mxCell` vertex with relative geometry.
-#[allow(clippy::too_many_arguments)]
-fn write_vertex(
-    out: &mut String,
-    id: &str,
-    parent: &str,
-    value: &str,
-    style: &str,
+struct VertexCell<'a> {
+    id: &'a str,
+    parent: &'a str,
+    value: &'a str,
+    style: &'a str,
     x: i32,
     y: i32,
     w: i32,
     h: i32,
-) {
+}
+
+/// Writes an `mxCell` vertex with relative geometry.
+fn write_vertex(out: &mut String, cell: &VertexCell<'_>) {
     let _ = writeln!(
         out,
         "        <mxCell id=\"{}\" value=\"{}\" style=\"{}\" vertex=\"1\" parent=\"{}\">",
-        escape_attr(id),
-        escape_attr(value),
-        escape_attr(style),
-        escape_attr(parent)
+        escape_attr(cell.id),
+        escape_attr(cell.value),
+        escape_attr(cell.style),
+        escape_attr(cell.parent)
     );
     let _ = writeln!(
         out,
-        "          <mxGeometry x=\"{x}\" y=\"{y}\" width=\"{}\" height=\"{}\" as=\"geometry\"/>",
-        w.max(1),
-        h.max(1)
+        "          <mxGeometry x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" as=\"geometry\"/>",
+        cell.x,
+        cell.y,
+        cell.w.max(1),
+        cell.h.max(1)
     );
     out.push_str("        </mxCell>\n");
 }
@@ -308,16 +310,20 @@ fn export_cells(
         let dashed = matches!(sem.border_style, Some(p2a_schema::BorderStyle::Dashed));
         let parent = b.parent_cell(cg.parent.as_deref());
         let (px, py) = b.parent_origin(cg.parent.as_deref(), layout);
+        let style = container_style(&sem.kind, dashed);
+        let id = cell_id(&cg.id);
         write_vertex(
             &mut b.cells,
-            &cell_id(&cg.id),
-            &parent,
-            &sem.label,
-            &container_style(&sem.kind, dashed),
-            cg.outer_rect.x - px,
-            cg.outer_rect.y - py,
-            cg.outer_rect.w,
-            cg.outer_rect.h,
+            &VertexCell {
+                id: &id,
+                parent: &parent,
+                value: &sem.label,
+                style: &style,
+                x: cg.outer_rect.x - px,
+                y: cg.outer_rect.y - py,
+                w: cg.outer_rect.w,
+                h: cg.outer_rect.h,
+            },
         );
     }
 
@@ -333,16 +339,19 @@ fn export_cells(
         let style = node_style(b.registry, sem, &entry_id);
         let parent = b.parent_cell(ng.parent.as_deref());
         let (px, py) = b.parent_origin(ng.parent.as_deref(), layout);
+        let id = cell_id(nid);
         write_vertex(
             &mut b.cells,
-            &cell_id(nid),
-            &parent,
-            &sem.label,
-            &style,
-            ng.body_rect.x - px,
-            ng.body_rect.y - py,
-            ng.body_rect.w,
-            ng.body_rect.h,
+            &VertexCell {
+                id: &id,
+                parent: &parent,
+                value: &sem.label,
+                style: &style,
+                x: ng.body_rect.x - px,
+                y: ng.body_rect.y - py,
+                w: ng.body_rect.w,
+                h: ng.body_rect.h,
+            },
         );
     }
 

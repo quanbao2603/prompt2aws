@@ -12,7 +12,9 @@ use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::Value;
 
-use crate::ai::common::{build_http_client, post_json_bounded, AiHttpConfig};
+use crate::ai::http_transport::{
+    build_http_client, get_secret_nonblocking, post_json_bounded, AiHttpConfig, BoundedJsonPost,
+};
 
 pub const DEFAULT_ANTHROPIC_COMPATIBLE_ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
 pub const DEFAULT_ANTHROPIC_COMPATIBLE_MODEL: &str = "claude-3-7-sonnet-20250219";
@@ -190,11 +192,28 @@ impl AnthropicCompatibleAdapter {
         default_model: Option<String>,
         http_cfg: AiHttpConfig,
     ) -> Result<Self, PortError> {
+        Self::new_with_policy(
+            secret_store,
+            base_url,
+            default_model,
+            http_cfg,
+            OutboundNetPolicy::for_openai_compatible(),
+        )
+    }
+
+    /// Constructs the adapter using an explicit SSRF `OutboundNetPolicy`
+    /// (e.g., `OutboundNetPolicy::for_loopback_test(port)` for offline loopback contract tests).
+    pub fn new_with_policy(
+        secret_store: Arc<dyn SecretStore>,
+        base_url: Option<String>,
+        default_model: Option<String>,
+        http_cfg: AiHttpConfig,
+        policy: OutboundNetPolicy,
+    ) -> Result<Self, PortError> {
         let endpoint = match base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(raw) => normalize_anthropic_endpoint(raw),
             None => DEFAULT_ANTHROPIC_COMPATIBLE_ENDPOINT.to_string(),
         };
-        let policy = OutboundNetPolicy::for_openai_compatible();
         policy.validate_url(&endpoint).map_err(|err| {
             PortError::new(
                 port_error_codes::POLICY_DENIED,
@@ -259,14 +278,16 @@ impl AiProviderPort for AnthropicCompatibleAdapter {
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
-            let api_key = self
-                .secret_store
-                .get_secret(&SecretKey::anthropic_compatible_api_key())?
-                .ok_or_else(|| {
-                    PortError::not_configured(
-                        "Anthropic-compatible API key missing; configure P2A_ANTHROPIC_COMPATIBLE_API_KEY or session model profile",
-                    )
-                })?;
+            let api_key = get_secret_nonblocking(
+                &self.secret_store,
+                SecretKey::anthropic_compatible_api_key(),
+            )
+            .await?
+            .ok_or_else(|| {
+                PortError::not_configured(
+                    "Anthropic-compatible API key missing; configure P2A_ANTHROPIC_COMPATIBLE_API_KEY or session model profile",
+                )
+            })?;
 
             let mut headers = HeaderMap::new();
             headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -286,13 +307,15 @@ impl AiProviderPort for AnthropicCompatibleAdapter {
 
             let body = build_anthropic_request_body(&request, &self.default_model);
             let raw = post_json_bounded(
-                "anthropic_compatible",
-                &self.client,
-                &self.policy,
-                &self.http_cfg,
-                &self.endpoint,
-                headers,
-                &body,
+                BoundedJsonPost {
+                    provider_id: "anthropic_compatible",
+                    client: &self.client,
+                    policy: &self.policy,
+                    cfg: &self.http_cfg,
+                    url: &self.endpoint,
+                    headers,
+                    body: &body,
+                },
                 cancel,
             )
             .await?;

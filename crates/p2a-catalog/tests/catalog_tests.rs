@@ -618,3 +618,97 @@ fn resolve_smart_with_subtitle_disambiguates_container_image_over_ecr_service() 
 
     Ok(())
 }
+
+#[test]
+fn curated_metadata_provides_semantic_tags_short_labels_and_descriptions() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
+
+    // Every curated service/resource in rules.curated.yaml must carry canonical metadata.
+    assert!(!registry.rules().services.is_empty());
+    for (entry_id, rule) in &registry.rules().services {
+        assert!(
+            !rule.semantic_tags.is_empty(),
+            "curated rule '{entry_id}' must define semantic_tags"
+        );
+        assert!(
+            rule.short_label
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            "curated rule '{entry_id}' must define short_label"
+        );
+        assert!(
+            rule.description
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty() && !s.contains('\n')),
+            "curated rule '{entry_id}' must define a crisp 1-line description"
+        );
+    }
+
+    // Helper queries on CatalogRegistry.
+    assert!(registry.has_semantic_tag("service:databases:amazon-rds", "database"));
+    assert!(registry.has_semantic_tag("service:databases:amazon-rds", "DATABASE"));
+    assert!(registry.has_semantic_tag("service:databases:amazon-rds", "stateful"));
+    assert!(!registry.has_semantic_tag("service:databases:amazon-rds", "queue"));
+    assert!(registry.has_semantic_tag(
+        "service:application-integration:amazon-simple-queue-service",
+        "queue"
+    ));
+    assert!(registry.has_semantic_tag(
+        "resource:networking-content-delivery:amazon-vpc-nat-gateway",
+        "private-egress"
+    ));
+    assert!(!registry.has_semantic_tag(
+        "resource:networking-content-delivery:amazon-vpc-internet-gateway",
+        "private-egress"
+    ));
+    assert_eq!(
+        registry.short_label("service:storage:amazon-simple-storage-service"),
+        Some("S3")
+    );
+    assert!(registry
+        .service_description("service:compute:aws-lambda")
+        .is_some_and(|d| d.contains("Serverless compute")));
+    assert!(!registry
+        .semantic_tags_for("service:compute:aws-lambda")
+        .is_empty());
+    assert!(registry
+        .semantic_tags_for("service:unknown:does-not-exist")
+        .is_empty());
+
+    // Resource inherits semantic tags from parent service rule when not directly overridden.
+    assert!(registry.has_semantic_tag(
+        "resource:networking-content-delivery:elastic-load-balancing-application-load-balancer",
+        "ingress"
+    ));
+
+    // Canonical CatalogServiceMetadata view.
+    let meta = registry
+        .service_metadata("service:databases:amazon-rds")
+        .ok_or("expected service_metadata for RDS")?;
+    assert_eq!(meta.slug, "amazon-rds");
+    assert_eq!(meta.short_label.as_deref(), Some("RDS"));
+    assert!(meta.semantic_tags.iter().any(|t| t == "database"));
+    assert_eq!(
+        registry.all_service_metadata().len(),
+        registry.rules().services.len()
+    );
+
+    // Backward-compatible deserialization of minimal legacy rules YAML without metadata fields.
+    let minimal_yaml = r#"
+schema_version: 1
+services:
+  "service:compute:aws-lambda":
+    scope: regional
+    capabilities: { can_render: true }
+"#;
+    let parsed_minimal = CatalogRegistry::parse_curated_rules_yaml(minimal_yaml)?;
+    let lambda_rule = parsed_minimal
+        .services
+        .get("service:compute:aws-lambda")
+        .ok_or("missing minimal lambda rule")?;
+    assert!(lambda_rule.semantic_tags.is_empty());
+    assert_eq!(lambda_rule.short_label, None);
+    assert_eq!(lambda_rule.description, None);
+
+    Ok(())
+}

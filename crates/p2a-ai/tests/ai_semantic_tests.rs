@@ -435,6 +435,9 @@ fn benchmark_suite_has_10_cases_valid_few_shot_and_large_topology_summarization(
         .unwrap_or_else(|| unreachable!());
 
     // 2. Verify few-shot example in prompt parses cleanly through the strict wire firewall
+    //    and uses canonical `AWS_CATALOG_ID` (never legacy "aws-official").
+    assert!(!p2a_ai::FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE.contains("aws-official"));
+    assert!(p2a_ai::FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE.contains(p2a_schema::AWS_CATALOG_ID));
     let parsed_example = extract_and_parse_wire_patch(p2a_ai::FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE);
     assert!(
         parsed_example.is_ok(),
@@ -1598,4 +1601,493 @@ fn vision_two_pass_edge_audit_applies_surgical_patch_and_falls_back_gracefully()
         .as_ref()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(fb_doc.pages[0].topology.nodes.len(), 5);
+}
+
+#[test]
+fn vision_pass2_cancellation_aborts_immediately_and_never_falls_back() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use p2a_ai::AiError;
+    use p2a_ports::AtomicCancelFlag;
+    use p2a_schema::layout::LayoutOverrides;
+    use p2a_schema::model::{ArchitecturePage, DocumentMeta, FlowDirection, Topology};
+    use p2a_schema::{ArchitectureDocument, CURRENT_SCHEMA_VERSION, CURRENT_SPEC_REVISION};
+
+    let registry = CatalogRegistry::from_embedded()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    let empty_doc = ArchitectureDocument {
+        schema_version: CURRENT_SCHEMA_VERSION,
+        spec_revision: CURRENT_SPEC_REVISION.to_string(),
+        document_revision: 0,
+        meta: DocumentMeta {
+            id: "vis_cancel_doc".to_string(),
+            title: "Vision Cancel".to_string(),
+            description: None,
+            default_region: Some("us-east-1".to_string()),
+            aws_account_alias: None,
+            catalog_ref: None,
+            tags: Vec::new(),
+        },
+        pages: vec![ArchitecturePage {
+            id: "page_main".to_string(),
+            name: "Main".to_string(),
+            direction: FlowDirection::Lr,
+            profiles: vec!["aws".to_string()],
+            topology: Topology::default(),
+            layout_overrides: LayoutOverrides::default(),
+            projections: Default::default(),
+        }],
+        profiles: Default::default(),
+        extensions: Default::default(),
+    };
+    let base_fp = fingerprint_topology(&empty_doc).ok().unwrap_or_default();
+
+    // Pass-1 produces a valid topology with an isolated ECR node so Pass 2 is triggered.
+    let pass1_patch = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": base_fp,
+        "summary": "Vision pass 1 with isolated ECR",
+        "source": { "actor": "ai", "request_id": "vis-cancel" },
+        "operations": [
+            { "op": "add_container", "container": { "id": "aws_cloud", "kind": "aws_cloud", "label": "AWS Cloud" } },
+            { "op": "add_node", "node": { "id": "users", "kind": "actor", "label": "Users" } },
+            { "op": "add_node", "node": { "id": "cloudfront", "kind": "service", "label": "Amazon CloudFront", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "s3_web", "kind": "service", "label": "Amazon S3", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "ecr_isolated", "kind": "service", "label": "Amazon Elastic Container Registry", "parent": "aws_cloud" } },
+            { "op": "add_edge", "edge": { "id": "e_users_cf", "from": "users", "to": "cloudfront", "direction": "one_way" } },
+            { "op": "add_edge", "edge": { "id": "e_cf_s3", "from": "cloudfront", "to": "s3_web", "direction": "one_way" } }
+        ]
+    })
+    .to_string();
+
+    enum CancelPass2Behavior {
+        /// Returns `Err(PortError::cancelled())` during Pass-2 call (even if cancel flag is false).
+        ReturnPortCancelled,
+        /// Flips external cancel flag during Pass-2 call and returns `Err(PortError::cancelled())`.
+        FlipFlagOnPass2,
+        /// Flips external cancel flag at end of Pass-1 so Pass-2 must abort before calling provider.
+        FlipFlagAfterPass1,
+    }
+
+    struct CancelPass2Provider<'c> {
+        pass1_reply: String,
+        behavior: CancelPass2Behavior,
+        flag: &'c AtomicCancelFlag,
+        calls: Mutex<usize>,
+    }
+
+    impl AiProviderPort for CancelPass2Provider<'_> {
+        fn provider_id(&self) -> &str {
+            "cancel-pass2-mock"
+        }
+
+        fn capabilities(&self) -> AiProviderCapabilities {
+            AiProviderCapabilities {
+                provider_id: "cancel-pass2-mock".to_string(),
+                model_id: "vision-cancel-1".to_string(),
+                supports_structured_json: true,
+                supports_vision: true,
+                supports_tool_calls: false,
+                max_context_bytes: 256 * 1024,
+                max_output_tokens: 8192,
+                network_state: NetworkState::LocalOnly,
+                data_residency: "local-test".to_string(),
+            }
+        }
+
+        fn complete_structured<'a>(
+            &'a self,
+            request: AiCompletionRequest,
+            _cancel: &'a dyn CancellationCheck,
+        ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+            Box::pin(async move {
+                let idx = {
+                    let mut c = self.calls.lock().unwrap_or_else(|e| e.into_inner());
+                    let curr = *c;
+                    *c += 1;
+                    curr
+                };
+                if idx == 0 {
+                    if matches!(self.behavior, CancelPass2Behavior::FlipFlagAfterPass1) {
+                        self.flag.cancel();
+                    }
+                    Ok(AiCompletionResponse {
+                        provider_id: "cancel-pass2-mock".to_string(),
+                        model_id: "vision-cancel-1".to_string(),
+                        request_id: request.request_id,
+                        content: self.pass1_reply.clone(),
+                        usage: TokenUsage {
+                            input_tokens: Some(100),
+                            output_tokens: Some(50),
+                            total_tokens: Some(150),
+                        },
+                    })
+                } else {
+                    if matches!(self.behavior, CancelPass2Behavior::FlipFlagOnPass2) {
+                        self.flag.cancel();
+                    }
+                    Err(PortError::cancelled())
+                }
+            })
+        }
+    }
+
+    let valid_img = AiImageAttachment {
+        mime_type: "image/png".to_string(),
+        base64_data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_string(),
+    };
+    let cfg = SemanticHealConfig {
+        max_heal_rounds: 3,
+        image_attachments: vec![valid_img],
+        validator_options: ValidatorOptions {
+            strict_aws: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    // Subcase A: Pass-2 provider returns `PortError::cancelled()` -> MUST return `Err(AiError::Cancelled)`.
+    let flag_a = AtomicCancelFlag::new();
+    let provider_a = CancelPass2Provider {
+        pass1_reply: pass1_patch.clone(),
+        behavior: CancelPass2Behavior::ReturnPortCancelled,
+        flag: &flag_a,
+        calls: Mutex::new(0),
+    };
+    let res_a = block_on_ready(run_semantic_healing(
+        &provider_a,
+        &registry,
+        &empty_doc,
+        "page_main",
+        "Reconstruct diagram",
+        AiSelection::default(),
+        "vis-cancel-a",
+        &cfg,
+        &flag_a,
+    ))
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(res_a.err(), Some(AiError::Cancelled));
+    assert_eq!(
+        *provider_a.calls.lock().unwrap_or_else(|e| e.into_inner()),
+        2
+    );
+
+    // Subcase B: Cancel flag flips during Pass-2 call -> MUST return `Err(AiError::Cancelled)`.
+    let flag_b = AtomicCancelFlag::new();
+    let provider_b = CancelPass2Provider {
+        pass1_reply: pass1_patch.clone(),
+        behavior: CancelPass2Behavior::FlipFlagOnPass2,
+        flag: &flag_b,
+        calls: Mutex::new(0),
+    };
+    let res_b = block_on_ready(run_semantic_healing(
+        &provider_b,
+        &registry,
+        &empty_doc,
+        "page_main",
+        "Reconstruct diagram",
+        AiSelection::default(),
+        "vis-cancel-b",
+        &cfg,
+        &flag_b,
+    ))
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(res_b.err(), Some(AiError::Cancelled));
+    assert_eq!(
+        *provider_b.calls.lock().unwrap_or_else(|e| e.into_inner()),
+        2
+    );
+
+    // Subcase C: Cancel flag flips after Pass-1 -> MUST abort immediately without calling Pass-2!
+    let flag_c = AtomicCancelFlag::new();
+    let provider_c = CancelPass2Provider {
+        pass1_reply: pass1_patch,
+        behavior: CancelPass2Behavior::FlipFlagAfterPass1,
+        flag: &flag_c,
+        calls: Mutex::new(0),
+    };
+    let saw_failed = AtomicBool::new(false);
+    let sink_c = FnProgressSink(|ev: AiProgressEvent| {
+        if ev.stage == AiProgressStage::Failed && ev.message.contains("cancelled") {
+            saw_failed.store(true, Ordering::SeqCst);
+        }
+    });
+    let res_c = block_on_ready(run_semantic_healing_with_progress(
+        &provider_c,
+        &registry,
+        &empty_doc,
+        "page_main",
+        "Reconstruct diagram",
+        AiSelection::default(),
+        "vis-cancel-c",
+        &cfg,
+        &flag_c,
+        &sink_c,
+    ))
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(res_c.err(), Some(AiError::Cancelled));
+    assert_eq!(
+        *provider_c.calls.lock().unwrap_or_else(|e| e.into_inner()),
+        1
+    );
+    assert!(saw_failed.load(Ordering::SeqCst));
+}
+
+#[test]
+fn vision_pass2_accumulates_tokens_and_respects_max_total_tokens_budget() {
+    use p2a_schema::layout::LayoutOverrides;
+    use p2a_schema::model::{ArchitecturePage, DocumentMeta, FlowDirection, Topology};
+    use p2a_schema::{ArchitectureDocument, CURRENT_SCHEMA_VERSION, CURRENT_SPEC_REVISION};
+
+    let registry = CatalogRegistry::from_embedded()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    let empty_doc = ArchitectureDocument {
+        schema_version: CURRENT_SCHEMA_VERSION,
+        spec_revision: CURRENT_SPEC_REVISION.to_string(),
+        document_revision: 0,
+        meta: DocumentMeta {
+            id: "vis_tokens_doc".to_string(),
+            title: "Vision Tokens".to_string(),
+            description: None,
+            default_region: Some("us-east-1".to_string()),
+            aws_account_alias: None,
+            catalog_ref: None,
+            tags: Vec::new(),
+        },
+        pages: vec![ArchitecturePage {
+            id: "page_main".to_string(),
+            name: "Main".to_string(),
+            direction: FlowDirection::Lr,
+            profiles: vec!["aws".to_string()],
+            topology: Topology::default(),
+            layout_overrides: LayoutOverrides::default(),
+            projections: Default::default(),
+        }],
+        profiles: Default::default(),
+        extensions: Default::default(),
+    };
+    let base_fp = fingerprint_topology(&empty_doc).ok().unwrap_or_default();
+
+    let pass1_patch = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": base_fp,
+        "summary": "Vision pass 1 with isolated ECR",
+        "source": { "actor": "ai", "request_id": "vis-tokens" },
+        "operations": [
+            { "op": "add_container", "container": { "id": "aws_cloud", "kind": "aws_cloud", "label": "AWS Cloud" } },
+            { "op": "add_node", "node": { "id": "users", "kind": "actor", "label": "Users" } },
+            { "op": "add_node", "node": { "id": "cloudfront", "kind": "service", "label": "Amazon CloudFront", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "s3_web", "kind": "service", "label": "Amazon S3", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "ecr_isolated", "kind": "service", "label": "Amazon Elastic Container Registry", "parent": "aws_cloud" } },
+            { "op": "add_edge", "edge": { "id": "e_users_cf", "from": "users", "to": "cloudfront", "direction": "one_way" } },
+            { "op": "add_edge", "edge": { "id": "e_cf_s3", "from": "cloudfront", "to": "s3_web", "direction": "one_way" } }
+        ]
+    })
+    .to_string();
+
+    struct TokenAccountingProvider {
+        pass1_reply: String,
+        pass1_usage: TokenUsage,
+        pass2_usage: TokenUsage,
+        calls: Mutex<usize>,
+    }
+
+    impl AiProviderPort for TokenAccountingProvider {
+        fn provider_id(&self) -> &str {
+            "token-pass2-mock"
+        }
+
+        fn capabilities(&self) -> AiProviderCapabilities {
+            AiProviderCapabilities {
+                provider_id: "token-pass2-mock".to_string(),
+                model_id: "vision-tok-1".to_string(),
+                supports_structured_json: true,
+                supports_vision: true,
+                supports_tool_calls: false,
+                max_context_bytes: 256 * 1024,
+                max_output_tokens: 8192,
+                network_state: NetworkState::LocalOnly,
+                data_residency: "local-test".to_string(),
+            }
+        }
+
+        fn complete_structured<'a>(
+            &'a self,
+            request: AiCompletionRequest,
+            _cancel: &'a dyn CancellationCheck,
+        ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+            Box::pin(async move {
+                let idx = {
+                    let mut c = self.calls.lock().unwrap_or_else(|e| e.into_inner());
+                    let curr = *c;
+                    *c += 1;
+                    curr
+                };
+                if idx == 0 {
+                    Ok(AiCompletionResponse {
+                        provider_id: "token-pass2-mock".to_string(),
+                        model_id: "vision-tok-1".to_string(),
+                        request_id: request.request_id,
+                        content: self.pass1_reply.clone(),
+                        usage: self.pass1_usage.clone(),
+                    })
+                } else {
+                    let marker = "WIRE CONTEXT (JSON):\n";
+                    let wire_str = request.user_prompt.split(marker).nth(1).unwrap_or("{}");
+                    let wire_val: serde_json::Value =
+                        serde_json::from_str(wire_str).unwrap_or_default();
+                    let cand_fp = wire_val["base_topology_fingerprint"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
+                    let content = serde_json::json!({
+                        "patch_kind": "topology",
+                        "patch_version": 1,
+                        "target_page_id": "page_main",
+                        "base_topology_fingerprint": cand_fp,
+                        "summary": "Connect CloudFront to ECR",
+                        "source": { "actor": "ai", "request_id": "vis-tokens-p2" },
+                        "operations": [
+                            { "op": "add_edge", "edge": { "id": "e_cf_ecr", "from": "cloudfront", "to": "ecr_isolated", "direction": "one_way" } }
+                        ]
+                    })
+                    .to_string();
+                    Ok(AiCompletionResponse {
+                        provider_id: "token-pass2-mock".to_string(),
+                        model_id: "vision-tok-1".to_string(),
+                        request_id: request.request_id,
+                        content,
+                        usage: self.pass2_usage.clone(),
+                    })
+                }
+            })
+        }
+    }
+
+    let valid_img = AiImageAttachment {
+        mime_type: "image/png".to_string(),
+        base64_data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_string(),
+    };
+
+    // Case 1: Within `max_total_tokens` -> Pass-2 executes, and BOTH Pass-1 and Pass-2 token
+    // usage are accumulated into `outcome.cumulative_tokens` and recorded in `traces`.
+    let provider_within = TokenAccountingProvider {
+        pass1_reply: pass1_patch.clone(),
+        pass1_usage: TokenUsage {
+            input_tokens: Some(120),
+            output_tokens: Some(60),
+            total_tokens: Some(180),
+        },
+        pass2_usage: TokenUsage {
+            input_tokens: Some(140),
+            output_tokens: Some(70),
+            total_tokens: Some(210),
+        },
+        calls: Mutex::new(0),
+    };
+    let cfg_within = SemanticHealConfig {
+        max_heal_rounds: 3,
+        image_attachments: vec![valid_img.clone()],
+        egress_policy: p2a_ai::AiEgressPolicy {
+            max_total_tokens: 500,
+            ..Default::default()
+        },
+        validator_options: ValidatorOptions {
+            strict_aws: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let outcome_within = block_on_ready(run_semantic_healing(
+        &provider_within,
+        &registry,
+        &empty_doc,
+        "page_main",
+        "Reconstruct diagram",
+        AiSelection::default(),
+        "vis-tok-within",
+        &cfg_within,
+        &NeverCancelled,
+    ))
+    .and_then(Result::ok)
+    .unwrap_or_else(|| unreachable!());
+
+    assert_eq!(outcome_within.status, SemanticHealStatus::ReadyForApproval);
+    assert_eq!(outcome_within.rounds_used, 2);
+    assert_eq!(
+        *provider_within
+            .calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+        2
+    );
+    assert_eq!(outcome_within.traces.len(), 2);
+    assert_eq!(outcome_within.traces[0].usage.input_tokens, Some(120));
+    assert_eq!(outcome_within.traces[0].usage.output_tokens, Some(60));
+    assert_eq!(outcome_within.traces[1].usage.input_tokens, Some(140));
+    assert_eq!(outcome_within.traces[1].usage.output_tokens, Some(70));
+    assert_eq!(outcome_within.cumulative_tokens, 390);
+
+    // Case 2: Pass-1 exhausts `max_total_tokens` (180 >= 180) -> Pass-2 MUST NOT launch!
+    let provider_capped = TokenAccountingProvider {
+        pass1_reply: pass1_patch,
+        pass1_usage: TokenUsage {
+            input_tokens: Some(120),
+            output_tokens: Some(60),
+            total_tokens: Some(180),
+        },
+        pass2_usage: TokenUsage {
+            input_tokens: Some(140),
+            output_tokens: Some(70),
+            total_tokens: Some(210),
+        },
+        calls: Mutex::new(0),
+    };
+    let cfg_capped = SemanticHealConfig {
+        max_heal_rounds: 3,
+        image_attachments: vec![valid_img],
+        egress_policy: p2a_ai::AiEgressPolicy {
+            max_total_tokens: 180,
+            ..Default::default()
+        },
+        validator_options: ValidatorOptions {
+            strict_aws: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let outcome_capped = block_on_ready(run_semantic_healing(
+        &provider_capped,
+        &registry,
+        &empty_doc,
+        "page_main",
+        "Reconstruct diagram",
+        AiSelection::default(),
+        "vis-tok-capped",
+        &cfg_capped,
+        &NeverCancelled,
+    ))
+    .and_then(Result::ok)
+    .unwrap_or_else(|| unreachable!());
+
+    assert_eq!(outcome_capped.status, SemanticHealStatus::ReadyForApproval);
+    assert_eq!(outcome_capped.rounds_used, 1);
+    assert_eq!(
+        *provider_capped
+            .calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+        1,
+        "Pass 2 must NOT launch when cumulative_tokens already reached max_total_tokens"
+    );
+    assert_eq!(outcome_capped.traces.len(), 1);
+    assert_eq!(outcome_capped.cumulative_tokens, 180);
 }

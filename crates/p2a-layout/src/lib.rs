@@ -27,6 +27,7 @@ mod rank;
 pub mod result;
 mod router;
 mod scene;
+mod shelf;
 pub mod text;
 
 use std::collections::BTreeMap;
@@ -56,12 +57,20 @@ use crate::labels::place_labels_and_annotations;
 use crate::limits::CancelGuard;
 use crate::nudging::nudge_collinear_edges;
 use crate::overrides::parse_overrides;
-use crate::pack::compute_hierarchical_placement;
+use crate::pack::{compute_hierarchical_placement, PlacedGeometry};
 use crate::pins::apply_pins_and_resolve_conflicts;
 use crate::ports::assign_and_spread_ports;
-use crate::quality::compute_quality_metrics;
-use crate::router::route_all_edges;
-use crate::scene::build_scene;
+use crate::quality::{compute_quality_metrics, QualityAuditInput};
+use crate::router::{route_all_edges, RouteRequest};
+use crate::scene::{build_scene, Scene};
+
+struct PreparedPage {
+    canonical: ArchitectureDocument,
+    page_idx: usize,
+    topology_fp: String,
+    full_fp: String,
+    options_hash: String,
+}
 
 /// Computes deterministic compound layout and orthogonal edge routes for a single page.
 ///
@@ -78,29 +87,8 @@ pub fn layout_page(
     let cancel = CancelGuard::new(should_cancel);
     cancel.check()?;
 
-    // P0: Structural precondition + deterministic canonicalization (L2, L5).
-    let pre_report = validate_document(doc);
-    if pre_report.has_errors() {
-        return Err(LayoutError::InvalidTopology { report: pre_report });
-    }
-    let canonical = canonicalize_document(doc);
-    let page = canonical
-        .pages
-        .iter()
-        .find(|p| p.id == page_id)
-        .ok_or_else(|| LayoutError::PageNotFound {
-            page_id: page_id.to_string(),
-        })?;
-
-    let topology_fp =
-        fingerprint_topology(&canonical).map_err(|_| LayoutError::InternalInvariant {
-            detail: "failed to compute canonical topology fingerprint",
-        })?;
-    let full_fp = fingerprint_full(&canonical).map_err(|_| LayoutError::InternalInvariant {
-        detail: "failed to compute canonical full fingerprint",
-    })?;
-    let options_hash = options.canonical_hash()?;
-
+    let prepared = prepare_canonical_page(doc, page_id, options)?;
+    let page = &prepared.canonical.pages[prepared.page_idx];
     let mut diagnostics: Vec<ValidationIssue> = Vec::new();
 
     // P1: Parse & quantize layout overrides (sole f64 boundary) and build Scene.
@@ -151,10 +139,77 @@ pub fn layout_page(
         &mut diagnostics,
     )?;
 
+    route_and_finalize(
+        prepared,
+        scene,
+        &hierarchy,
+        placed,
+        FinalizeInput {
+            edge_routing: parsed_overrides.edge_routing,
+            pin_push_iterations,
+            options,
+            cancel: &cancel,
+        },
+        diagnostics,
+    )
+}
+
+fn prepare_canonical_page(
+    doc: &ArchitectureDocument,
+    page_id: &str,
+    options: &LayoutOptions,
+) -> Result<PreparedPage, LayoutError> {
+    // P0: Structural precondition + deterministic canonicalization (L2, L5).
+    let pre_report = validate_document(doc);
+    if pre_report.has_errors() {
+        return Err(LayoutError::InvalidTopology { report: pre_report });
+    }
+    let canonical = canonicalize_document(doc);
+    let page_idx = canonical
+        .pages
+        .iter()
+        .position(|p| p.id == page_id)
+        .ok_or_else(|| LayoutError::PageNotFound {
+            page_id: page_id.to_string(),
+        })?;
+
+    let topology_fp =
+        fingerprint_topology(&canonical).map_err(|_| LayoutError::InternalInvariant {
+            detail: "failed to compute canonical topology fingerprint",
+        })?;
+    let full_fp = fingerprint_full(&canonical).map_err(|_| LayoutError::InternalInvariant {
+        detail: "failed to compute canonical full fingerprint",
+    })?;
+    let options_hash = options.canonical_hash()?;
+
+    Ok(PreparedPage {
+        canonical,
+        page_idx,
+        topology_fp,
+        full_fp,
+        options_hash,
+    })
+}
+
+struct FinalizeInput<'a> {
+    edge_routing: p2a_schema::layout::EdgeRoutingStyle,
+    pin_push_iterations: usize,
+    options: &'a LayoutOptions,
+    cancel: &'a CancelGuard<'a>,
+}
+
+fn route_and_finalize(
+    prepared: PreparedPage,
+    scene: Scene,
+    hierarchy: &Hierarchy,
+    mut placed: PlacedGeometry,
+    input: FinalizeInput<'_>,
+    mut diagnostics: Vec<ValidationIssue>,
+) -> Result<LayoutResult, LayoutError> {
     // P7: Assign and spread ports across nodes (body/label) and container borders.
     let resolved_ports = assign_and_spread_ports(
         &scene,
-        &hierarchy,
+        hierarchy,
         &mut placed.containers,
         &mut placed.nodes,
         &mut diagnostics,
@@ -162,14 +217,16 @@ pub fn layout_page(
 
     // P8.1: Orthogonal adaptive-grid A* routing.
     let mut routing = route_all_edges(
-        &scene,
-        &hierarchy,
-        &placed.containers,
-        &placed.nodes,
-        &resolved_ports,
-        parsed_overrides.edge_routing,
-        &options.limits,
-        &cancel,
+        &RouteRequest {
+            scene: &scene,
+            hierarchy,
+            containers: &placed.containers,
+            nodes: &placed.nodes,
+            ports: &resolved_ports,
+            edge_routing_style: input.edge_routing,
+            limits: &input.options.limits,
+            cancel: input.cancel,
+        },
         &mut diagnostics,
     )?;
 
@@ -187,7 +244,7 @@ pub fn layout_page(
         &placed.containers,
         &placed.nodes,
         &mut routing.edges,
-        &options.limits,
+        &input.options.limits,
         &mut diagnostics,
     )?;
 
@@ -197,24 +254,24 @@ pub fn layout_page(
         &placed.nodes,
         &routing.edges,
         &annotations,
-        options.limits.coord_bound,
+        input.options.limits.coord_bound,
     )?;
 
     // P9.2: Quality metrics audit.
-    let quality = compute_quality_metrics(
+    let quality = compute_quality_metrics(&QualityAuditInput {
         bounds,
-        &placed.containers,
-        &placed.nodes,
-        &routing.edges,
-        &annotations,
-        &diagnostics,
-        routing.fallback_count,
-        &options.limits,
-    );
+        containers: &placed.containers,
+        nodes: &placed.nodes,
+        edges: &routing.edges,
+        annotations: &annotations,
+        diagnostics: &diagnostics,
+        fallback_routes: routing.fallback_count,
+        limits: &input.options.limits,
+    });
 
     let stats = LayoutStats {
         crossing_sweeps_run: placed.sweeps_run,
-        pin_push_iterations,
+        pin_push_iterations: input.pin_push_iterations,
         router_grid_step: routing.router_grid_step,
         router_cells_expanded: routing.cells_expanded,
         fallback_route_count: routing.fallback_count,
@@ -222,11 +279,11 @@ pub fn layout_page(
     };
 
     Ok(LayoutResult {
-        page_id: page.id.clone(),
+        page_id: prepared.canonical.pages[prepared.page_idx].id.clone(),
         layout_version: LAYOUT_ENGINE_VERSION,
-        options_hash,
-        topology_fingerprint: topology_fp,
-        full_fingerprint: full_fp,
+        options_hash: prepared.options_hash,
+        topology_fingerprint: prepared.topology_fp,
+        full_fingerprint: prepared.full_fp,
         bounds,
         containers: placed.containers,
         nodes: placed.nodes,

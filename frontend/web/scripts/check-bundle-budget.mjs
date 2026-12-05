@@ -11,8 +11,11 @@ const BUDGETS_KIB_GZIP = {
   appCoreMax: 30,
   lazyChunkMax: 15,
   singleVendorChunkMax: 100,
+  stylesMax: 25,
   totalGzipMax: 250
 };
+
+const VENDOR_CHUNK_PREFIXES = ["react-vendor-", "react-flow-", "icons-vendor-"];
 
 if (!fs.existsSync(assetsDir)) {
   console.error(`dist/assets not found at ${assetsDir}. Run "npm run build" first.`);
@@ -38,23 +41,15 @@ for (const file of files) {
   totalRaw += raw.length;
   totalGzip += gz.length;
 
-  let role = "chunk";
-  let limit = BUDGETS_KIB_GZIP.singleVendorChunkMax;
+  let role = "lazy-chunk";
+  let limit = BUDGETS_KIB_GZIP.lazyChunkMax;
   if (file.startsWith("index-") && file.endsWith(".js")) {
     role = "app-core";
     limit = BUDGETS_KIB_GZIP.appCoreMax;
-  } else if (
-    file.startsWith("WorkbenchViews-") ||
-    file.startsWith("GovernanceViews-") ||
-    file.startsWith("VersionHistoryModal-") ||
-    file.startsWith("PropertiesPanel-")
-  ) {
-    role = "lazy-chunk";
-    limit = BUDGETS_KIB_GZIP.lazyChunkMax;
   } else if (file.endsWith(".css")) {
     role = "styles";
-    limit = 25;
-  } else {
+    limit = BUDGETS_KIB_GZIP.stylesMax;
+  } else if (VENDOR_CHUNK_PREFIXES.some((prefix) => file.startsWith(prefix))) {
     role = "vendor-chunk";
     limit = BUDGETS_KIB_GZIP.singleVendorChunkMax;
   }

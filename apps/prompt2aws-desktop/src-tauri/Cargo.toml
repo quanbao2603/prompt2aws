@@ -7,6 +7,19 @@ edition = "2021"
 license = "Apache-2.0"
 description = "Tauri v2 native desktop bundler wrapping prompt2aws-desktop in-process IPC bridge (built on GitHub Actions windows-latest / linux / macos)"
 
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

@@ -2,10 +2,87 @@
 @import "@xyflow/react/dist/style.css";
 
 @layer base {
-  :root {
+  :root,
+  [data-theme="light"] {
     --p2a-aws-orange: #ff9900;
     --p2a-aws-navy: #232f3e;
     --p2a-canvas-bg: #f8fafc;
+    --p2a-drawer-bg: rgba(255, 255, 255, 0.96);
+    --p2a-surface: #ffffff;
+    --p2a-surface-header: rgba(255, 255, 255, 0.96);
+    --p2a-surface-subtle: #f8fafc;
+    --p2a-surface-card: #ffffff;
+    --p2a-surface-hover: #f1f5f9;
+    --p2a-surface-input: #ffffff;
+    --p2a-surface-chip: #f1f5f9;
+    --p2a-surface-active: #e2e8f0;
+    --p2a-border: #e2e8f0;
+    --p2a-border-strong: #cbd5e1;
+    --p2a-border-subtle: #f1f5f9;
+    --p2a-text: #0f172a;
+    --p2a-text-secondary: #475569;
+    --p2a-text-muted: #64748b;
+    --p2a-accent-bg: #fffbeb;
+    --p2a-accent-border: #fcd34d;
+    --p2a-accent-text: #92400e;
+    --p2a-success-bg: #ecfdf5;
+    --p2a-success-border: #a7f3d0;
+    --p2a-success-text: #065f46;
+    --p2a-danger-bg: #fff1f2;
+    --p2a-danger-border: #fecdd3;
+    --p2a-danger-text: #be123c;
+    --p2a-info-bg: #f0f9ff;
+    --p2a-info-border: #bae6fd;
+    --p2a-info-text: #0369a1;
+    --p2a-indigo-bg: #eef2ff;
+    --p2a-indigo-border: #c7d2fe;
+    --p2a-indigo-text: #4338ca;
+    --p2a-edge-stroke: #475569;
+    --p2a-edge-added: #10b981;
+    --p2a-code-bg: #0f172a;
+    --p2a-node-label-shadow: none;
+    color-scheme: light;
+  }
+
+  [data-theme="dark"] {
+    --p2a-aws-orange: #ff9900;
+    --p2a-aws-navy: #232f3e;
+    --p2a-canvas-bg: #061124;
+    --p2a-drawer-bg: rgba(13, 24, 45, 0.95);
+    --p2a-surface: #0d182d;
+    --p2a-surface-header: rgba(10, 20, 38, 0.95);
+    --p2a-surface-subtle: #0a1426;
+    --p2a-surface-card: #111f38;
+    --p2a-surface-hover: #162745;
+    --p2a-surface-input: #091121;
+    --p2a-surface-chip: #1e293b;
+    --p2a-surface-active: #172847;
+    --p2a-border: rgba(51, 65, 85, 0.8);
+    --p2a-border-strong: rgba(71, 85, 105, 0.85);
+    --p2a-border-subtle: rgba(51, 65, 85, 0.55);
+    --p2a-text: #f1f5f9;
+    --p2a-text-secondary: #cbd5e1;
+    --p2a-text-muted: #94a3b8;
+    --p2a-accent-bg: rgba(245, 158, 11, 0.14);
+    --p2a-accent-border: rgba(251, 191, 36, 0.38);
+    --p2a-accent-text: #fde68a;
+    --p2a-success-bg: rgba(16, 185, 129, 0.16);
+    --p2a-success-border: rgba(52, 211, 153, 0.35);
+    --p2a-success-text: #6ee7b7;
+    --p2a-danger-bg: rgba(244, 63, 94, 0.15);
+    --p2a-danger-border: rgba(251, 113, 133, 0.35);
+    --p2a-danger-text: #fda4af;
+    --p2a-info-bg: rgba(14, 165, 233, 0.16);
+    --p2a-info-border: rgba(56, 189, 248, 0.35);
+    --p2a-info-text: #7dd3fc;
+    --p2a-indigo-bg: rgba(99, 102, 241, 0.22);
+    --p2a-indigo-border: rgba(129, 140, 248, 0.45);
+    --p2a-indigo-text: #a5b4fc;
+    --p2a-edge-stroke: #94a3b8;
+    --p2a-edge-added: #34d399;
+    --p2a-code-bg: #070e1c;
+    --p2a-node-label-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+    color-scheme: dark;
   }
 
   html,
@@ -16,8 +93,66 @@
     padding: 0;
     font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     background-color: var(--p2a-canvas-bg);
-    color: #0f172a;
+    color: var(--p2a-text);
   }
+}
+
+.p2a-panel {
+  background-color: var(--p2a-surface);
+  border-color: var(--p2a-border);
+  color: var(--p2a-text);
+}
+
+.p2a-drawer {
+  background-color: var(--p2a-drawer-bg);
+  border-color: var(--p2a-border);
+  color: var(--p2a-text);
+}
+
+.p2a-card {
+  background-color: var(--p2a-surface-card);
+  border-color: var(--p2a-border);
+  color: var(--p2a-text);
+}
+
+.p2a-input {
+  background-color: var(--p2a-surface-input);
+  border-color: var(--p2a-border-strong);
+  color: var(--p2a-text);
+}
+
+.p2a-input:focus {
+  border-color: var(--p2a-aws-orange);
+  outline: none;
+}
+
+.p2a-option {
+  background-color: var(--p2a-surface);
+  color: var(--p2a-text);
+}
+
+.p2a-btn-danger {
+  background-color: var(--p2a-danger-bg);
+  border-color: var(--p2a-danger-border);
+  color: var(--p2a-danger-text);
+}
+
+.p2a-btn-accent {
+  background-color: var(--p2a-accent-bg);
+  border-color: var(--p2a-accent-border);
+  color: var(--p2a-accent-text);
+}
+
+.p2a-badge-success {
+  background-color: var(--p2a-success-bg);
+  border-color: var(--p2a-success-border);
+  color: var(--p2a-success-text);
+}
+
+.p2a-badge-danger {
+  background-color: var(--p2a-danger-bg);
+  border-color: var(--p2a-danger-border);
+  color: var(--p2a-danger-text);
 }
 
 .react-flow__node {

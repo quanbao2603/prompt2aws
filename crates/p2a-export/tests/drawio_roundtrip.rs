@@ -187,3 +187,61 @@ fn imports_deflate_base64_url_encoded_payload_and_preserves_custom_opaque_shapes
     );
     Ok(())
 }
+
+#[test]
+fn drawio_import_uses_canonical_aws_catalog_id_for_fallback_and_legacy_styles() -> TestResult {
+    let raw_mxfile = r#"<mxfile version="24.0"><diagram id="d1" name="CatalogCheck"><mxGraphModel><root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="c_cloud" value="AWS Cloud" style="container=1;p2a_kind=aws_cloud;" vertex="1" parent="1">
+            <mxGeometry x="0" y="0" width="600" height="400" as="geometry"/>
+        </mxCell>
+        <mxCell id="c_vpc" value="VPC" style="container=1;p2a_kind=vpc;" vertex="1" parent="c_cloud">
+            <mxGeometry x="20" y="20" width="400" height="300" as="geometry"/>
+        </mxCell>
+        <mxCell id="c_priv" value="Private Subnet" style="container=1;p2a_kind=private_subnet;" vertex="1" parent="c_vpc">
+            <mxGeometry x="20" y="20" width="200" height="150" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_s3_fallback" value="S3 Bucket" style="rounded=1;p2a_entry_id=service:storage:amazon-simple-storage-service;" vertex="1" parent="c_priv">
+            <mxGeometry x="30" y="30" width="64" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_lambda_legacy" value="Lambda" style="rounded=1;p2a_catalog_id=aws-official;p2a_entry_id=service:compute:aws-lambda;" vertex="1" parent="c_cloud">
+            <mxGeometry x="450" y="50" width="64" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_custom" value="Custom" style="rounded=1;p2a_catalog_id=custom-icons;p2a_entry_id=custom:widget;" vertex="1" parent="c_cloud">
+            <mxGeometry x="450" y="160" width="64" height="64" as="geometry"/>
+        </mxCell>
+    </root></mxGraphModel></diagram></mxfile>"#;
+
+    let imported = import_drawio(raw_mxfile.as_bytes(), &DrawioImportOptions::default())?;
+    let nodes = &imported.document.pages[0].topology.nodes;
+
+    let s3 = nodes
+        .iter()
+        .find(|n| n.id == "n_s3_fallback")
+        .ok_or("missing n_s3_fallback")?;
+    assert_eq!(
+        s3.catalog_ref.as_ref().map(|c| c.catalog_id.as_str()),
+        Some(p2a_schema::AWS_CATALOG_ID)
+    );
+    assert_eq!(s3.parent.as_deref(), Some("c_priv"));
+
+    let lambda = nodes
+        .iter()
+        .find(|n| n.id == "n_lambda_legacy")
+        .ok_or("missing n_lambda_legacy")?;
+    assert_eq!(
+        lambda.catalog_ref.as_ref().map(|c| c.catalog_id.as_str()),
+        Some(p2a_schema::AWS_CATALOG_ID)
+    );
+
+    let custom = nodes
+        .iter()
+        .find(|n| n.id == "n_custom")
+        .ok_or("missing n_custom")?;
+    assert_eq!(
+        custom.catalog_ref.as_ref().map(|c| c.catalog_id.as_str()),
+        Some("custom-icons")
+    );
+    Ok(())
+}

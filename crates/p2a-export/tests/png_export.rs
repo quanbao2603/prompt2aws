@@ -91,11 +91,33 @@ fn golden_aws_rasterizes_and_enforces_max_pixels_and_scale_bounds() -> TestResul
         &PngExportOptions {
             scale: 1.0,
             max_pixels: 100,
+            ..PngExportOptions::default()
         },
     ) else {
         return Err("expected max_pixels rejection".into());
     };
     assert_eq!(err.error_code(), "EXPORT_LIMIT_EXCEEDED");
+
+    // Explicit max_svg_bytes cap rejects oversized SVG BEFORE parsing into usvg.
+    let Err(svg_cap_err) = export_png(
+        svg,
+        &PngExportOptions {
+            max_svg_bytes: 64,
+            ..PngExportOptions::default()
+        },
+    ) else {
+        return Err("expected max_svg_bytes rejection".into());
+    };
+    assert!(matches!(
+        svg_cap_err,
+        ExportError::LimitExceeded {
+            limit: "max_svg_bytes",
+            max: 64,
+            ..
+        }
+    ));
+    assert_eq!(svg_cap_err.error_code(), "EXPORT_LIMIT_EXCEEDED");
+    assert!(!svg_cap_err.is_retryable());
 
     // Out-of-range or NaN scale rejected cleanly.
     for bad_scale in [0.5_f32, 5.0_f32, f32::NAN] {

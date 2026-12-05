@@ -262,152 +262,130 @@ fn schema_value<T: JsonSchema>() -> Value {
     serde_json::to_value(schema_for!(T)).unwrap_or_else(|_| serde_json::json!({ "type": "object" }))
 }
 
+fn tool_desc<T: JsonSchema>(name: &str, description: &str) -> McpToolDescriptor {
+    McpToolDescriptor {
+        name: name.to_string(),
+        description: description.to_string(),
+        input_schema: schema_value::<T>(),
+        schema_version: MCP_TOOL_SCHEMA_VERSION,
+    }
+}
+
+fn core_tools() -> Vec<McpToolDescriptor> {
+    vec![
+        tool_desc::<ListDocumentsArgs>(
+            "p2a_list_documents",
+            "List architecture documents stored in the local SQLite workspace (read-only).",
+        ),
+        tool_desc::<GetTopologyArgs>(
+            "p2a_get_topology",
+            "Read semantic topology and topology_fingerprint for a document (strips layout_overrides and raw XML).",
+        ),
+        tool_desc::<SearchCatalogArgs>(
+            "p2a_search_catalog",
+            "Search AWS Architecture Icons catalog by service alias, acronym, or slug.",
+        ),
+        tool_desc::<ValidateArchitectureArgs>(
+            "p2a_validate_architecture",
+            "Run 4-layer p2a-validator (schema, catalog, AWS scope, best practices) on a document.",
+        ),
+        tool_desc::<ProposeTopologyPatchArgs>(
+            "p2a_propose_topology_patch",
+            "Validate and preview a semantic TopologyPatch via wire firewall + Edit Gate (persists pending_approval proposal in SQLite for human approval via Local Web UI or CLI; never returns approval secret or auto-commits).",
+        ),
+        tool_desc::<CommitProposalArgs>(
+            "p2a_commit_proposal",
+            "Commit a human-approved proposal (status=approved_by_human) after verifying its cryptographic HMAC approval token and Edit Gate (survives MCP restarts; rejects pending_approval self-approval and replays).",
+        ),
+        tool_desc::<ExportArchitectureArgs>(
+            "p2a_export_architecture",
+            "Export a validated document to SVG/PNG/Draw.io/Mermaid inside the allowlisted workspace.",
+        ),
+        tool_desc::<ListVersionsArgs>(
+            "p2a_list_versions",
+            "List immutable version history snapshots for a document (read-only).",
+        ),
+        tool_desc::<RequestRestoreVersionArgs>(
+            "p2a_request_restore_version",
+            "Request restoring a historical snapshot (persists pending_approval request for human approval via Local Web UI or CLI; executes only after human approval and cryptographic token verification).",
+        ),
+    ]
+}
+
+fn workbench_tools() -> Vec<McpToolDescriptor> {
+    vec![
+        tool_desc::<CreateDocumentArgs>(
+            "p2a_create_document",
+            "Create a new blank or Golden AWS sample architecture document in the local SQLite workspace.",
+        ),
+        tool_desc::<GenerateTerraformArgs>(
+            "p2a_generate_terraform",
+            "Generate deterministic offline Terraform HCL baseline preview + provenance (always requires_approval=true; never executes terraform apply).",
+        ),
+        tool_desc::<EstimatePricingArgs>(
+            "p2a_estimate_pricing",
+            "Run offline monthly AWS cost estimation returning itemized costs, container totals, and unpriced node IDs.",
+        ),
+        tool_desc::<RunSimulationArgs>(
+            "p2a_run_simulation",
+            "Run deterministic bounded discrete-event simulation returning p50/p95/p99 latency metrics and bottleneck node IDs.",
+        ),
+        tool_desc::<DiscoverPreviewArgs>(
+            "p2a_discover_preview",
+            "Run read-only cloud/MiniStack/mock discovery preview returning merge summary and requires_approval=true (never overwrites).",
+        ),
+        tool_desc::<RenderLayoutSummaryArgs>(
+            "p2a_render_layout_summary",
+            "Compute deterministic compound layout and return bounds, hard/soft quality metrics, and validation summary.",
+        ),
+    ]
+}
+
+fn eca_tools() -> Vec<McpToolDescriptor> {
+    vec![
+        tool_desc::<ReviewArchitectureArgs>(
+            "p2a_review_architecture",
+            "Run deterministic 6-pillar AWS Well-Architected & Security/Cost Guardrails review (read-only; emits Unknown when metadata is missing).",
+        ),
+        tool_desc::<EvaluateGuardrailsArgs>(
+            "p2a_evaluate_guardrails",
+            "Evaluate strict Security & Cost Guardrails against a stored document and optional monthly USD budget.",
+        ),
+        tool_desc::<ValidateIacArgs>(
+            "p2a_validate_iac",
+            "Validate Terraform HCL offline via pure static parser & security checks (blocks provisioners/remote backends/traversal; never runs terraform apply).",
+        ),
+        tool_desc::<ImportIacPreviewArgs>(
+            "p2a_import_iac_preview",
+            "Preview importing Terraform HCL or `terraform show -json` state/plan with sensitive-value redaction (always requires_approval=true).",
+        ),
+        tool_desc::<ImportCloudFormationPreviewArgs>(
+            "p2a_import_cloudformation_preview",
+            "Preview importing CloudFormation YAML/JSON or synthesized AWS CDK templates (always requires_approval=true).",
+        ),
+        tool_desc::<CompareSourcesArgs>(
+            "p2a_compare_sources",
+            "Compare canonical diagram against Terraform/CloudFormation/CDK source returning DriftReport + bidirectional proposals (requires_approval=true).",
+        ),
+        tool_desc::<ProposeDiagramToIacArgs>(
+            "p2a_propose_diagram_to_iac",
+            "Propose a Diagram -> IaC HCL patch against an existing IaC source (always requires_approval=true; never writes files directly).",
+        ),
+        tool_desc::<ProposeIacToDiagramArgs>(
+            "p2a_propose_iac_to_diagram",
+            "Propose an IaC -> Diagram TopologyPatch preserving user layout pins and stale_candidates (never auto-deletes; requires_approval=true).",
+        ),
+        tool_desc::<GetDriftReportArgs>(
+            "p2a_get_drift_report",
+            "Compute a read-only DriftReport between a stored diagram and an external IaC source using stable identity matching.",
+        ),
+    ]
+}
+
 /// Returns the complete versioned catalog of 24 MCP tools exposed by `prompt2aws-mcp`.
 pub fn registered_tools() -> Vec<McpToolDescriptor> {
-    vec![
-        McpToolDescriptor {
-            name: "p2a_list_documents".to_string(),
-            description: "List architecture documents stored in the local SQLite workspace (read-only).".to_string(),
-            input_schema: schema_value::<ListDocumentsArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_get_topology".to_string(),
-            description: "Read semantic topology and topology_fingerprint for a document (strips layout_overrides and raw XML).".to_string(),
-            input_schema: schema_value::<GetTopologyArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_search_catalog".to_string(),
-            description: "Search AWS Architecture Icons catalog by service alias, acronym, or slug.".to_string(),
-            input_schema: schema_value::<SearchCatalogArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_validate_architecture".to_string(),
-            description: "Run 4-layer p2a-validator (schema, catalog, AWS scope, best practices) on a document.".to_string(),
-            input_schema: schema_value::<ValidateArchitectureArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_propose_topology_patch".to_string(),
-            description: "Validate and preview a semantic TopologyPatch via wire firewall + Edit Gate (persists pending proposal in SQLite; never auto-commits).".to_string(),
-            input_schema: schema_value::<ProposeTopologyPatchArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_commit_proposal".to_string(),
-            description: "Commit a validated proposal (survives MCP restarts); requires a one-time semantically-bound approval token.".to_string(),
-            input_schema: schema_value::<CommitProposalArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_export_architecture".to_string(),
-            description: "Export a validated document to SVG/PNG/Draw.io/Mermaid inside the allowlisted workspace.".to_string(),
-            input_schema: schema_value::<ExportArchitectureArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_list_versions".to_string(),
-            description: "List immutable version history snapshots for a document (read-only).".to_string(),
-            input_schema: schema_value::<ListVersionsArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_request_restore_version".to_string(),
-            description: "Request restoring a historical snapshot (returns requires_approval + one-time token unless approved).".to_string(),
-            input_schema: schema_value::<RequestRestoreVersionArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_create_document".to_string(),
-            description: "Create a new blank or Golden AWS sample architecture document in the local SQLite workspace.".to_string(),
-            input_schema: schema_value::<CreateDocumentArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_generate_terraform".to_string(),
-            description: "Generate deterministic offline Terraform HCL baseline preview + provenance (always requires_approval=true; never executes terraform apply).".to_string(),
-            input_schema: schema_value::<GenerateTerraformArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_estimate_pricing".to_string(),
-            description: "Run offline monthly AWS cost estimation returning itemized costs, container totals, and unpriced node IDs.".to_string(),
-            input_schema: schema_value::<EstimatePricingArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_run_simulation".to_string(),
-            description: "Run deterministic bounded discrete-event simulation returning p50/p95/p99 latency metrics and bottleneck node IDs.".to_string(),
-            input_schema: schema_value::<RunSimulationArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_discover_preview".to_string(),
-            description: "Run read-only cloud/MiniStack/mock discovery preview returning merge summary and requires_approval=true (never overwrites).".to_string(),
-            input_schema: schema_value::<DiscoverPreviewArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_render_layout_summary".to_string(),
-            description: "Compute deterministic compound layout and return bounds, hard/soft quality metrics, and validation summary.".to_string(),
-            input_schema: schema_value::<RenderLayoutSummaryArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_review_architecture".to_string(),
-            description: "Run deterministic 6-pillar AWS Well-Architected & Security/Cost Guardrails review (read-only; emits Unknown when metadata is missing).".to_string(),
-            input_schema: schema_value::<ReviewArchitectureArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_evaluate_guardrails".to_string(),
-            description: "Evaluate strict Security & Cost Guardrails against a stored document and optional monthly USD budget.".to_string(),
-            input_schema: schema_value::<EvaluateGuardrailsArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_validate_iac".to_string(),
-            description: "Validate Terraform HCL offline via pure static parser & security checks (blocks provisioners/remote backends/traversal; never runs terraform apply).".to_string(),
-            input_schema: schema_value::<ValidateIacArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_import_iac_preview".to_string(),
-            description: "Preview importing Terraform HCL or `terraform show -json` state/plan with sensitive-value redaction (always requires_approval=true).".to_string(),
-            input_schema: schema_value::<ImportIacPreviewArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_import_cloudformation_preview".to_string(),
-            description: "Preview importing CloudFormation YAML/JSON or synthesized AWS CDK templates (always requires_approval=true).".to_string(),
-            input_schema: schema_value::<ImportCloudFormationPreviewArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_compare_sources".to_string(),
-            description: "Compare canonical diagram against Terraform/CloudFormation/CDK source returning DriftReport + bidirectional proposals (requires_approval=true).".to_string(),
-            input_schema: schema_value::<CompareSourcesArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_propose_diagram_to_iac".to_string(),
-            description: "Propose a Diagram -> IaC HCL patch against an existing IaC source (always requires_approval=true; never writes files directly).".to_string(),
-            input_schema: schema_value::<ProposeDiagramToIacArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_propose_iac_to_diagram".to_string(),
-            description: "Propose an IaC -> Diagram TopologyPatch preserving user layout pins and stale_candidates (never auto-deletes; requires_approval=true).".to_string(),
-            input_schema: schema_value::<ProposeIacToDiagramArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-        McpToolDescriptor {
-            name: "p2a_get_drift_report".to_string(),
-            description: "Compute a read-only DriftReport between a stored diagram and an external IaC source using stable identity matching.".to_string(),
-            input_schema: schema_value::<GetDriftReportArgs>(),
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-        },
-    ]
+    let mut tools = core_tools();
+    tools.extend(workbench_tools());
+    tools.extend(eca_tools());
+    tools
 }

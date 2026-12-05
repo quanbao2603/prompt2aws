@@ -9,7 +9,9 @@ use std::fmt::Write as _;
 
 use p2a_layout::LayoutResult;
 use p2a_schema::projection::ExportFidelity;
-use p2a_schema::{ArchitectureDocument, FlowDirection, Node, NodeKind};
+use p2a_schema::{
+    Annotation, ArchitectureDocument, Container, Edge, EdgeDirection, FlowDirection, Node, NodeKind,
+};
 
 use crate::error::ExportError;
 use crate::report::{verify_layout_matches_document, AssetProvenance, ExportOutput, ExportWarning};
@@ -23,7 +25,7 @@ pub struct MermaidExportOptions {
 }
 
 /// Computes container nesting depth from the parent chain.
-fn container_depth(containers: &[p2a_schema::Container], parent: Option<&str>) -> usize {
+fn container_depth(containers: &[Container], parent: Option<&str>) -> usize {
     let mut depth = 0usize;
     let mut cursor = parent;
     while let Some(pid) = cursor {
@@ -112,99 +114,16 @@ pub fn export_mermaid(
         FlowDirection::Bt => "BT",
     };
 
-    let mut warnings: Vec<ExportWarning> = Vec::new();
     let mut out = String::new();
     let _ = writeln!(out, "%% prompt2aws {EXPORTER_VERSION}");
     let _ = writeln!(out, "%% page: {}", page.id);
     let _ = writeln!(out, "flowchart {dir_token}");
 
-    let container_by_id: BTreeMap<&str, &p2a_schema::Container> = page
-        .topology
-        .containers
-        .iter()
-        .map(|c| (c.id.as_str(), c))
-        .collect();
+    write_subgraphs(&mut out, &page.topology.containers);
+    write_nodes(&mut out, &page.topology.containers, &page.topology.nodes);
+    write_edges(&mut out, &page.topology.edges);
 
-    // Emit subgraphs outermost-first with depth-based closing.
-    let mut ordered: Vec<&p2a_schema::Container> = page.topology.containers.iter().collect();
-    ordered.sort_by_key(|c| {
-        let depth = container_depth(&page.topology.containers, c.parent.as_deref());
-        (depth, c.id.clone())
-    });
-
-    let mut open_stack: Vec<&str> = Vec::new();
-    for c in ordered {
-        let depth = container_depth(&page.topology.containers, c.parent.as_deref());
-        while open_stack.len() > depth {
-            open_stack.pop();
-            let _ = writeln!(out, "    end");
-        }
-        let indent = "    ".repeat(depth);
-        let _ = writeln!(
-            out,
-            "{indent}subgraph {id}[\"{label}\"]",
-            id = mermaid_id(&c.id),
-            label = mermaid_label(&c.label)
-        );
-        open_stack.push(c.id.as_str());
-    }
-    while open_stack.pop().is_some() {
-        let _ = writeln!(out, "    end");
-    }
-
-    // Nodes, indented inside their parent subgraph.
-    let mut nodes: Vec<&Node> = page.topology.nodes.iter().collect();
-    nodes.sort_by(|a, b| a.id.cmp(&b.id));
-    for node in nodes {
-        let depth = node
-            .parent
-            .as_deref()
-            .and_then(|p| container_by_id.get(p))
-            .map(|c| container_depth(&page.topology.containers, c.parent.as_deref()) + 1)
-            .unwrap_or(0);
-        let indent = "    ".repeat(depth);
-        let (open, close) = mermaid_shape(node);
-        let _ = writeln!(
-            out,
-            "{indent}{id}{open}\"{label}\"{close}",
-            id = mermaid_id(&node.id),
-            label = mermaid_label(&node.label)
-        );
-    }
-
-    for e in &page.topology.edges {
-        let arrow = match e.direction {
-            p2a_schema::EdgeDirection::OneWay => "-->",
-            p2a_schema::EdgeDirection::Bidirectional => "<-->",
-            p2a_schema::EdgeDirection::None => "---",
-        };
-        let label = e
-            .label
-            .as_deref()
-            .map(|l| format!("|{}|", mermaid_label(l)))
-            .unwrap_or_default();
-        let _ = writeln!(
-            out,
-            "    {from} {arrow}{label} {to}",
-            from = mermaid_id(&e.from),
-            to = mermaid_id(&e.to)
-        );
-    }
-
-    for a in &page.topology.annotations {
-        warnings.push(ExportWarning::warning(
-            "MERMAID_ANNOTATION_DROPPED",
-            Some(a.id.clone()),
-            "Mermaid cannot express annotation geometry; note text is omitted".to_string(),
-        ));
-    }
-
-    warnings.push(ExportWarning::warning(
-        "MERMAID_LOSSY_PROJECTION",
-        None,
-        "Mermaid is a best-effort read-only projection; geometry and opacity are not preserved"
-            .to_string(),
-    ));
+    let warnings = collect_mermaid_warnings(&page.topology.annotations);
 
     Ok(ExportOutput {
         format: "mermaid".to_string(),
@@ -227,4 +146,97 @@ pub fn export_mermaid(
         },
         warnings,
     })
+}
+
+fn write_subgraphs(out: &mut String, containers: &[Container]) {
+    // Emit subgraphs outermost-first with depth-based closing.
+    let mut ordered: Vec<&Container> = containers.iter().collect();
+    ordered.sort_by_key(|c| {
+        let depth = container_depth(containers, c.parent.as_deref());
+        (depth, c.id.clone())
+    });
+
+    let mut open_stack: Vec<&str> = Vec::new();
+    for c in ordered {
+        let depth = container_depth(containers, c.parent.as_deref());
+        while open_stack.len() > depth {
+            open_stack.pop();
+            let _ = writeln!(out, "    end");
+        }
+        let indent = "    ".repeat(depth);
+        let _ = writeln!(
+            out,
+            "{indent}subgraph {id}[\"{label}\"]",
+            id = mermaid_id(&c.id),
+            label = mermaid_label(&c.label)
+        );
+        open_stack.push(c.id.as_str());
+    }
+    while open_stack.pop().is_some() {
+        let _ = writeln!(out, "    end");
+    }
+}
+
+fn write_nodes(out: &mut String, containers: &[Container], nodes: &[Node]) {
+    let container_by_id: BTreeMap<&str, &Container> =
+        containers.iter().map(|c| (c.id.as_str(), c)).collect();
+
+    // Nodes, indented inside their parent subgraph.
+    let mut sorted_nodes: Vec<&Node> = nodes.iter().collect();
+    sorted_nodes.sort_by(|a, b| a.id.cmp(&b.id));
+    for node in sorted_nodes {
+        let depth = node
+            .parent
+            .as_deref()
+            .and_then(|p| container_by_id.get(p))
+            .map(|c| container_depth(containers, c.parent.as_deref()) + 1)
+            .unwrap_or(0);
+        let indent = "    ".repeat(depth);
+        let (open, close) = mermaid_shape(node);
+        let _ = writeln!(
+            out,
+            "{indent}{id}{open}\"{label}\"{close}",
+            id = mermaid_id(&node.id),
+            label = mermaid_label(&node.label)
+        );
+    }
+}
+
+fn write_edges(out: &mut String, edges: &[Edge]) {
+    for e in edges {
+        let arrow = match e.direction {
+            EdgeDirection::OneWay => "-->",
+            EdgeDirection::Bidirectional => "<-->",
+            EdgeDirection::None => "---",
+        };
+        let label = e
+            .label
+            .as_deref()
+            .map(|l| format!("|{}|", mermaid_label(l)))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "    {from} {arrow}{label} {to}",
+            from = mermaid_id(&e.from),
+            to = mermaid_id(&e.to)
+        );
+    }
+}
+
+fn collect_mermaid_warnings(annotations: &[Annotation]) -> Vec<ExportWarning> {
+    let mut warnings = Vec::with_capacity(annotations.len() + 1);
+    for a in annotations {
+        warnings.push(ExportWarning::warning(
+            "MERMAID_ANNOTATION_DROPPED",
+            Some(a.id.clone()),
+            "Mermaid cannot express annotation geometry; note text is omitted".to_string(),
+        ));
+    }
+    warnings.push(ExportWarning::warning(
+        "MERMAID_LOSSY_PROJECTION",
+        None,
+        "Mermaid is a best-effort read-only projection; geometry and opacity are not preserved"
+            .to_string(),
+    ));
+    warnings
 }

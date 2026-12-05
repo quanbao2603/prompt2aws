@@ -1,0 +1,120 @@
+//! Pure deterministic `catalog_ref` canonicalization against the active `CatalogRegistry`.
+
+use p2a_catalog::CatalogRegistry;
+use p2a_schema::catalog::CatalogIconEntry;
+use p2a_schema::model::{CatalogRef, Node, NodeKind};
+use p2a_schema::patch::{NodeChanges, TopologyOperation};
+use p2a_schema::{TopologyPatch, AWS_CATALOG_ID};
+
+/// Canonicalizes `catalog_ref` fields on `AddNode` and `UpdateNode` operations inside `patch`
+/// against the active `CatalogRegistry` via `CatalogRegistry::resolve_smart_with_subtitle`.
+///
+/// Fixes hallucinated category names (e.g. `security-identity` vs `security-identity-compliance`),
+/// abbreviated slugs (`s3`, `cur`, `sdk`), subtitle-disambiguated resources (`Container image` ->
+/// `resource:containers:amazon-elastic-container-registry-image`), and missing `asset` paths prior
+/// to `apply_topology_patch` and validation. Pure and deterministic; never invents entries not
+/// present in `registry`.
+pub fn canonicalize_patch_catalog_refs(patch: &mut TopologyPatch, registry: &CatalogRegistry) {
+    for op in &mut patch.operations {
+        match op {
+            TopologyOperation::AddNode { node } => canonicalize_add_node(node, registry),
+            TopologyOperation::UpdateNode { changes, .. } => {
+                canonicalize_update_node(changes, registry);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn canonicalize_add_node(node: &mut Node, registry: &CatalogRegistry) {
+    let (entry_id, slug, existing_aliases, existing_hash) = match node.catalog_ref.as_ref() {
+        Some(cref) => (
+            Some(cref.entry_id.as_str()),
+            Some(cref.slug.as_str()),
+            cref.aliases.clone(),
+            cref.catalog_content_hash.clone(),
+        ),
+        None => (None, None, Vec::new(), None),
+    };
+    let resolved =
+        registry.resolve_smart_with_subtitle(entry_id, slug, &node.label, node.subtitle.as_deref());
+    if let Some(entry) = resolved {
+        node.catalog_ref = Some(build_canonical_catalog_ref(
+            entry,
+            existing_aliases,
+            existing_hash,
+        ));
+        if let Some(inferred_kind) = inferred_node_kind_for_catalog_entry(entry) {
+            node.kind = inferred_kind;
+        }
+    }
+}
+
+fn canonicalize_update_node(changes: &mut NodeChanges, registry: &CatalogRegistry) {
+    let label_ref = changes.label.as_deref().unwrap_or("");
+    let subtitle_ref = changes.subtitle.as_ref().and_then(|opt| opt.as_deref());
+    match &mut changes.catalog_ref {
+        Some(Some(cref)) => {
+            let resolved = registry.resolve_smart_with_subtitle(
+                Some(cref.entry_id.as_str()),
+                Some(cref.slug.as_str()),
+                label_ref,
+                subtitle_ref,
+            );
+            if let Some(entry) = resolved {
+                let aliases = std::mem::take(&mut cref.aliases);
+                let hash = cref.catalog_content_hash.take();
+                *cref = build_canonical_catalog_ref(entry, aliases, hash);
+                if let Some(inferred_kind) = inferred_node_kind_for_catalog_entry(entry) {
+                    changes.kind = Some(inferred_kind);
+                }
+            }
+        }
+        Some(None) => {
+            // Explicit clear requested by patch; do not re-populate.
+        }
+        None => {
+            if changes.label.is_some() || subtitle_ref.is_some() {
+                if let Some(entry) =
+                    registry.resolve_smart_with_subtitle(None, None, label_ref, subtitle_ref)
+                {
+                    changes.catalog_ref =
+                        Some(Some(build_canonical_catalog_ref(entry, Vec::new(), None)));
+                    if let Some(inferred_kind) = inferred_node_kind_for_catalog_entry(entry) {
+                        changes.kind = Some(inferred_kind);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn inferred_node_kind_for_catalog_entry(entry: &CatalogIconEntry) -> Option<NodeKind> {
+    if entry.id == "resource:containers:amazon-elastic-container-registry-image"
+        || entry.slug == "amazon-elastic-container-registry-image"
+    {
+        Some(NodeKind::Resource)
+    } else if entry.id == "resource:general-icons:users" || entry.slug == "users" {
+        Some(NodeKind::Actor)
+    } else {
+        None
+    }
+}
+
+fn build_canonical_catalog_ref(
+    entry: &CatalogIconEntry,
+    aliases: Vec<String>,
+    catalog_content_hash: Option<String>,
+) -> CatalogRef {
+    CatalogRef {
+        catalog_id: AWS_CATALOG_ID.to_string(),
+        entry_id: entry.id.clone(),
+        kind: entry.kind,
+        category: entry.category.clone(),
+        slug: entry.slug.clone(),
+        asset: Some(entry.asset.clone()),
+        service_entry_id: entry.service_entry_id.clone(),
+        aliases,
+        catalog_content_hash,
+    }
+}

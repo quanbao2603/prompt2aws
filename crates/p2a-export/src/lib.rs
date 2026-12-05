@@ -27,11 +27,11 @@ pub mod theme;
 pub const EXPORTER_VERSION: &str = "p2a-export/1";
 
 pub use drawio_export::{export_drawio, DrawioExportOptions};
-pub use drawio_import::{import_drawio, DrawioImportOptions};
+pub use drawio_import::{import_drawio, DrawioImportOptions, DEFAULT_MAX_DRAWIO_CELLS};
 pub use error::{export_error_codes, ExportError};
 pub use mermaid::{export_mermaid, MermaidExportOptions};
 #[cfg(feature = "png")]
-pub use png::{export_png, PngExportOptions};
+pub use png::{export_png, PngExportOptions, DEFAULT_MAX_PNG_SVG_BYTES};
 pub use report::{
     AssetProvenance, ExportOutput, ExportWarning, ImportOutput, ImportSummary, WarningSeverity,
 };

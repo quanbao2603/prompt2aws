@@ -1,0 +1,100 @@
+//! Accumulator context and exhaustive action dispatch for AWS discovery JSON responses.
+
+use std::collections::BTreeSet;
+
+use p2a_ports::{DiscoveredRelation, DiscoveredResource};
+use serde_json::Value;
+
+use super::discovery::DiscoveryAction;
+use super::{extract_network, extract_services};
+
+/// Stateful bounded accumulator collecting discovered AWS resources, relations, and
+/// public-subnet routing hints across paginated `DiscoveryAction` pages.
+pub(super) struct ExtractionAccumulator<'a> {
+    pub region: &'a str,
+    pub public_subnets: BTreeSet<String>,
+    pub resources: Vec<DiscoveredResource>,
+    pub relations: Vec<DiscoveredRelation>,
+    pub cap: usize,
+    pub truncated: bool,
+}
+
+impl<'a> ExtractionAccumulator<'a> {
+    pub(super) fn new(region: &'a str, cap: usize) -> Self {
+        Self {
+            region,
+            public_subnets: BTreeSet::new(),
+            resources: Vec::new(),
+            relations: Vec::new(),
+            cap,
+            truncated: false,
+        }
+    }
+
+    pub(super) fn push_resource(&mut self, res: DiscoveredResource) {
+        if self.resources.len() >= self.cap {
+            self.truncated = true;
+        } else {
+            self.resources.push(res);
+        }
+    }
+
+    pub(super) fn extract(&mut self, action: DiscoveryAction, val: &Value) {
+        match action {
+            DiscoveryAction::Ec2DescribeRouteTables => {
+                extract_network::collect_public_subnets_from_route_tables(
+                    val,
+                    &mut self.public_subnets,
+                );
+            }
+            DiscoveryAction::Ec2DescribeVpcs => extract_network::extract_vpcs(self, val),
+            DiscoveryAction::Ec2DescribeSubnets => extract_network::extract_subnets(self, val),
+            DiscoveryAction::Ec2DescribeNatGateways => {
+                extract_network::extract_nat_gateways(self, val);
+            }
+            DiscoveryAction::Ec2DescribeInternetGateways => {
+                extract_network::extract_internet_gateways(self, val);
+            }
+            DiscoveryAction::ElbDescribeLoadBalancers => {
+                extract_network::extract_load_balancers(self, val);
+            }
+            DiscoveryAction::ElbDescribeTargetHealth => {
+                extract_network::extract_target_health(self, val);
+            }
+            DiscoveryAction::CloudFrontListDistributions => {
+                extract_network::extract_cloudfront_distributions(self, val);
+            }
+            DiscoveryAction::Ec2DescribeInstances => {
+                extract_services::extract_ec2_instances(self, val);
+            }
+            DiscoveryAction::RdsDescribeDbInstances => {
+                extract_services::extract_rds_instances(self, val);
+            }
+            DiscoveryAction::S3ListBuckets => extract_services::extract_s3_buckets(self, val),
+            DiscoveryAction::LambdaListFunctions => {
+                extract_services::extract_lambda_functions(self, val);
+            }
+            DiscoveryAction::LambdaListEventSourceMappings => {
+                extract_services::extract_lambda_event_sources(self, val);
+            }
+            DiscoveryAction::EcsListServices => extract_services::extract_ecs_services(self, val),
+            DiscoveryAction::DynamoDbListTables => {
+                extract_services::extract_dynamodb_tables(self, val);
+            }
+            DiscoveryAction::SqsListQueues => extract_services::extract_sqs_queues(self, val),
+            DiscoveryAction::SnsListTopics => extract_services::extract_sns_topics(self, val),
+        }
+    }
+}
+
+pub(super) fn extract_tag_name(val: &Value) -> Option<String> {
+    val.get("Tags").and_then(Value::as_array).and_then(|tags| {
+        tags.iter().find_map(|t| {
+            if t.get("Key").and_then(Value::as_str) == Some("Name") {
+                t.get("Value").and_then(Value::as_str).map(str::to_string)
+            } else {
+                None
+            }
+        })
+    })
+}

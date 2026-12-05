@@ -1,0 +1,192 @@
+//! Per-edge hard obstacles, soft penalty zones, and outward port-to-grid stub snapping.
+
+use std::collections::BTreeMap;
+
+use p2a_schema::layout::PortSide;
+
+use crate::geometry::{IntPoint, IntRect, Segment};
+use crate::hierarchy::{EdgeHierarchyKind, Hierarchy};
+use crate::result::{ContainerGeometry, NodeGeometry};
+use crate::scene::SceneEdge;
+
+use super::{GridDir, GridSpec};
+
+pub(super) struct EdgeObstacleContext {
+    pub hard_rects: Vec<IntRect>,
+    pub near_rects: Vec<IntRect>,
+    pub header_rects: Vec<IntRect>,
+    pub container_outers: Vec<IntRect>,
+    pub lca_rect: Option<IntRect>,
+}
+
+impl EdgeObstacleContext {
+    pub(super) fn build(
+        edge: &SceneEdge,
+        hierarchy: &Hierarchy,
+        containers: &BTreeMap<String, ContainerGeometry>,
+        nodes: &BTreeMap<String, NodeGeometry>,
+        clearance: i32,
+    ) -> Self {
+        let mut hard_rects = Vec::new();
+        let mut near_rects = Vec::new();
+        let mut header_rects = Vec::new();
+        let mut container_outers = Vec::new();
+
+        // All nodes have 2-rect obstacles (body + label).
+        // Even endpoints are marked hard for the *interior* A* grid so routes never loop back through them.
+        for n in nodes.values() {
+            hard_rects.push(n.body_rect);
+            if !n.label_rect.is_empty() {
+                hard_rects.push(n.label_rect);
+            }
+            let is_endpoint = n.id == edge.effective_from || n.id == edge.effective_to;
+            if !is_endpoint {
+                near_rects.push(IntRect::new(
+                    n.body_rect.x.saturating_sub(clearance),
+                    n.body_rect.y.saturating_sub(clearance),
+                    n.body_rect.w.saturating_add(clearance * 2),
+                    n.body_rect.h.saturating_add(clearance * 2),
+                ));
+                if !n.label_rect.is_empty() {
+                    near_rects.push(IntRect::new(
+                        n.label_rect.x.saturating_sub(clearance),
+                        n.label_rect.y.saturating_sub(clearance),
+                        n.label_rect.w.saturating_add(clearance * 2),
+                        n.label_rect.h.saturating_add(clearance * 2),
+                    ));
+                }
+            }
+        }
+
+        let is_anc_desc = hierarchy
+            .edge_info
+            .get(&edge.id)
+            .is_some_and(|i| i.kind == EdgeHierarchyKind::AncestorDescendant);
+
+        for c in containers.values() {
+            container_outers.push(c.outer_rect);
+            let is_target_container = c.id == edge.effective_to;
+            let is_source_container = c.id == edge.effective_from;
+
+            // Node -> Container (e.g. e09) or Container -> external Node: block container interior
+            // so the edge enters from the outside boundary!
+            if (is_target_container || is_source_container) && !is_anc_desc {
+                hard_rects.push(c.outer_rect);
+            } else {
+                header_rects.push(c.header_rect);
+            }
+        }
+
+        let lca_rect = hierarchy
+            .edge_info
+            .get(&edge.id)
+            .and_then(|i| i.lca_scope.as_ref())
+            .and_then(|cid| containers.get(cid))
+            .map(|cg| cg.outer_rect);
+
+        Self {
+            hard_rects,
+            near_rects,
+            header_rects,
+            container_outers,
+            lca_rect,
+        }
+    }
+
+    pub(super) fn point_inside_hard(&self, p: IntPoint) -> bool {
+        self.hard_rects.iter().any(|r| r.contains_point_strict(p))
+    }
+
+    pub(super) fn segment_hits_hard(&self, a: IntPoint, b: IntPoint) -> bool {
+        let seg = Segment::new(a, b);
+        self.hard_rects
+            .iter()
+            .any(|r| seg.orthogonal_intersects_rect_interior(*r))
+    }
+}
+
+pub(super) fn segment_runs_along_border(seg: Segment, r: IntRect) -> bool {
+    if seg.is_horizontal() && (seg.a.y == r.y || seg.a.y == r.bottom()) {
+        let s0 = seg.a.x.min(seg.b.x);
+        let s1 = seg.a.x.max(seg.b.x);
+        s0.max(r.x) < s1.min(r.right())
+    } else if seg.is_vertical() && (seg.a.x == r.x || seg.a.x == r.right()) {
+        let s0 = seg.a.y.min(seg.b.y);
+        let s1 = seg.a.y.max(seg.b.y);
+        s0.max(r.y) < s1.min(r.bottom())
+    } else {
+        false
+    }
+}
+
+pub(super) fn segment_crosses_border(seg: Segment, r: IntRect) -> bool {
+    let a_in = r.contains_point_strict(seg.a);
+    let b_in = r.contains_point_strict(seg.b);
+    a_in != b_in
+}
+
+pub(super) fn snap_port_to_grid_stub(
+    port: IntPoint,
+    side: PortSide,
+    grid: GridSpec,
+    ctx: &EdgeObstacleContext,
+    clearance: i32,
+) -> (Vec<IntPoint>, (i32, i32)) {
+    let (dx, dy) = GridDir::from_port_side(side).delta();
+    let push = clearance.max(grid.step);
+
+    // Search along outward ray for the first free grid cell whose stub doesn't hit a hard obstacle.
+    for mult in 1..=6 {
+        let probe_x = port.x.saturating_add(dx * push * mult);
+        let probe_y = port.y.saturating_add(dy * push * mult);
+        let gx = ((probe_x - grid.ox + grid.step / 2) / grid.step).clamp(0, grid.w - 1);
+        let gy = ((probe_y - grid.oy + grid.step / 2) / grid.step).clamp(0, grid.h - 1);
+        let gp = grid.cell_point(gx, gy);
+
+        if ctx.point_inside_hard(gp) {
+            continue;
+        }
+        // Build orthogonal stub from port -> mid -> gp leaving along `side`.
+        let mid = match side {
+            PortSide::Left | PortSide::Right => IntPoint::new(gp.x, port.y),
+            PortSide::Top | PortSide::Bottom => IntPoint::new(port.x, gp.y),
+        };
+        if !ctx.segment_hits_hard(port, mid) && !ctx.segment_hits_hard(mid, gp) {
+            let mut stub = vec![port];
+            if mid != port && mid != gp {
+                stub.push(mid);
+            }
+            return (stub, (gx, gy));
+        }
+    }
+
+    // Fallback nearest clamped cell along outward direction.
+    let probe_x = port.x.saturating_add(dx * push);
+    let probe_y = port.y.saturating_add(dy * push);
+    let gx = ((probe_x - grid.ox + grid.step / 2) / grid.step).clamp(0, grid.w - 1);
+    let gy = ((probe_y - grid.oy + grid.step / 2) / grid.step).clamp(0, grid.h - 1);
+    (vec![port], (gx, gy))
+}
+
+pub(super) fn polyline_intersects_unrelated_node(
+    points: &[IntPoint],
+    effective_from: &str,
+    effective_to: &str,
+    nodes: &BTreeMap<String, NodeGeometry>,
+) -> bool {
+    for win in points.windows(2) {
+        let seg = Segment::new(win[0], win[1]);
+        for n in nodes.values() {
+            if n.id == effective_from || n.id == effective_to {
+                continue;
+            }
+            if seg.orthogonal_intersects_rect_interior(n.body_rect)
+                || (!n.label_rect.is_empty()
+                    && seg.orthogonal_intersects_rect_interior(n.label_rect))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}

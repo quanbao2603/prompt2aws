@@ -5,6 +5,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{AwsScope, CatalogEntryKind};
 
+/// Canonical AWS service/resource icon catalog identifier.
+pub const AWS_CATALOG_ID: &str = "aws-icons";
+
+/// Legacy AWS catalog identifiers accepted for backward-compatible migration and validation.
+pub const LEGACY_AWS_CATALOG_IDS: &[&str] = &["aws-official"];
+
+/// Returns `true` when `id` refers to the canonical AWS catalog or a known legacy alias.
+pub fn is_aws_catalog_id(id: &str) -> bool {
+    id == AWS_CATALOG_ID || LEGACY_AWS_CATALOG_IDS.contains(&id)
+}
+
+/// Returns `true` when `id` is a deprecated legacy AWS catalog alias that should be migrated
+/// to [`AWS_CATALOG_ID`].
+pub fn is_legacy_aws_catalog_id(id: &str) -> bool {
+    LEGACY_AWS_CATALOG_IDS.contains(&id)
+}
+
 /// Contract for `catalog.generated.json` (100% auto-generated from AWS icon archives).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GeneratedCatalog {
@@ -129,4 +146,35 @@ pub struct CuratedServiceRule {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terraform_resource: Option<String>,
+
+    /// Canonical semantic classification tags (e.g. `database`, `stateful`, `storage`, `compute`,
+    /// `ingress`, `edge`, `queue`, `async`, `governance`, `auth`, `private-egress`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub semantic_tags: Vec<String>,
+
+    /// Concise display label for UI pickers and tooltips (e.g. `"S3"`, `"Lambda"`, `"Secrets Mgr"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_label: Option<String>,
+
+    /// Crisp 1-line human-readable description of the AWS service or resource.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Canonical service metadata view combining catalog identity with curated semantic metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CatalogServiceMetadata {
+    pub entry_id: String,
+    pub slug: String,
+    pub name: String,
+    pub scope: AwsScope,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_label: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub semantic_tags: Vec<String>,
 }

@@ -4,23 +4,32 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use p2a_infrastructure::RuntimeWiring;
+use axum::http::{HeaderValue, Request, StatusCode};
+use p2a_infrastructure::{AppContainer, AppContainerConfig};
+use p2a_ports::{ApprovalActor, ApprovalToken, RuntimeRunRecord};
 use p2a_schema::{fingerprint_full, fingerprint_topology, parse_yaml};
-use prompt2aws_server::{build_router, generate_session_token, ServerState};
+use p2a_security::OutboundNetPolicy;
+use prompt2aws_server::state::ROTATED_TOKEN_GRACE_SECS;
+use prompt2aws_server::{
+    build_router, generate_session_token, is_allowed_host, is_allowed_origin, ServerState,
+};
 use tower::ServiceExt as _;
 
 const GOLDEN_AWS: &str = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
 
+fn fresh_token() -> String {
+    generate_session_token()
+        .ok()
+        .unwrap_or_else(|| unreachable!())
+}
+
 fn make_test_app() -> (axum::Router, String) {
     let dir = std::env::temp_dir().join("p2a_server_int_tests");
-    let wiring = Arc::new(
-        RuntimeWiring::initialize_in_memory(&dir)
-            .ok()
-            .unwrap_or_else(|| unreachable!()),
-    );
-    let token = generate_session_token();
-    let state = ServerState::new(wiring, token.clone(), None);
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let token = fresh_token();
+    let state = ServerState::new(container.services(), token.clone(), None);
     (build_router(state), token)
 }
 
@@ -296,13 +305,11 @@ async fn server_full_http_flow_save_layout_patch_conflict_ai_restore_and_export(
 #[tokio::test]
 async fn server_rejects_query_tokens_dns_rebinding_and_enforces_token_rotation_and_expiry() {
     let dir = std::env::temp_dir().join("p2a_server_r8_token_tests");
-    let wiring = Arc::new(
-        RuntimeWiring::initialize_in_memory(&dir)
-            .ok()
-            .unwrap_or_else(|| unreachable!()),
-    );
-    let token1 = generate_session_token();
-    let state = ServerState::new(wiring, token1.clone(), None);
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let token1 = fresh_token();
+    let state = ServerState::new(container.services(), token1.clone(), None);
     let app = build_router(Arc::clone(&state));
 
     // Query-string token leak MUST be rejected with 401 even if header is present.
@@ -340,7 +347,7 @@ async fn server_rejects_query_tokens_dns_rebinding_and_enforces_token_rotation_a
     assert_eq!(rebind.status(), StatusCode::FORBIDDEN);
 
     // Rotate session token: new token works and sets no-referrer / nosniff headers.
-    let token2 = generate_session_token();
+    let token2 = fresh_token();
     state.rotate_session_token(token2.clone(), 600);
     let rotated = app
         .clone()
@@ -402,19 +409,33 @@ async fn server_serves_static_web_assets_and_blocks_traversal() {
     );
     let _ = std::fs::write(assets_dir.join("app.js"), "console.log('ok');");
 
-    let wiring = Arc::new(
-        RuntimeWiring::initialize_in_memory(&dir)
-            .ok()
-            .unwrap_or_else(|| unreachable!()),
-    );
-    let state = ServerState::new(wiring, generate_session_token(), Some(dir.clone()));
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let state = ServerState::new(container.services(), fresh_token(), Some(dir.clone()));
     let app = build_router(state);
+
+    // Missing Host header on static assets MUST be rejected with 403 (P0-4).
+    let missing_host = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/assets/app.js")
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(missing_host.status(), StatusCode::FORBIDDEN);
 
     let ok_js = app
         .clone()
         .oneshot(
             Request::builder()
                 .uri("/assets/app.js")
+                .header("host", "127.0.0.1:47831")
                 .body(Body::empty())
                 .ok()
                 .unwrap_or_else(|| unreachable!()),
@@ -435,6 +456,7 @@ async fn server_serves_static_web_assets_and_blocks_traversal() {
         .oneshot(
             Request::builder()
                 .uri("/assets/../../Cargo.toml")
+                .header("host", "127.0.0.1:47831")
                 .body(Body::empty())
                 .ok()
                 .unwrap_or_else(|| unreachable!()),
@@ -925,19 +947,19 @@ async fn server_hardening_concurrent_web_and_external_writer_cas_and_error_envel
         ..Default::default()
     };
 
-    let wiring_web = Arc::new(
-        RuntimeWiring::initialize(cfg_web)
-            .ok()
-            .unwrap_or_else(|| unreachable!()),
-    );
-    let wiring_mcp = Arc::new(
-        RuntimeWiring::initialize(cfg_mcp)
-            .ok()
-            .unwrap_or_else(|| unreachable!()),
-    );
+    let container_web = AppContainer::build(AppContainerConfig::from_p2a_config(cfg_web))
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let container_mcp = AppContainer::build(AppContainerConfig::from_p2a_config(cfg_mcp))
+        .ok()
+        .unwrap_or_else(|| unreachable!());
 
-    let token = generate_session_token();
-    let app = build_router(ServerState::new(wiring_web, token.clone(), None));
+    let token = fresh_token();
+    let app = build_router(ServerState::new(
+        container_web.services(),
+        token.clone(),
+        None,
+    ));
 
     // 1. Web server creates sample document at rev 0.
     let seed = app
@@ -977,21 +999,29 @@ async fn server_hardening_concurrent_web_and_external_writer_cas_and_error_envel
         .to_string();
 
     // 2. External writer (MCP/CLI sharing the same SQLite DB) updates document rev 0 -> rev 1.
-    let mut external_doc =
-        p2a_ports::DocumentRepository::get_document(wiring_mcp.repo.as_ref(), "shared_cas_doc")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| unreachable!());
+    let mut external_doc = container_mcp
+        .services
+        .workspace()
+        .open_document("shared_cas_doc")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| unreachable!());
     external_doc.meta.title = "Updated by MCP Writer".to_string();
     external_doc.document_revision = 1;
-    let ext_saved = p2a_ports::DocumentRepository::save_document(
-        wiring_mcp.repo.as_ref(),
-        Some(0),
-        &external_doc,
-        1_700_000_010,
-    )
-    .ok()
-    .unwrap_or_else(|| unreachable!());
+    let (ext_saved, _) = container_mcp
+        .services
+        .workspace()
+        .save_document(
+            Some(0),
+            &external_doc,
+            &ApprovalActor::McpAgent {
+                client: "external-test".to_string(),
+            },
+            "External MCP write",
+            1_700_000_010,
+        )
+        .ok()
+        .unwrap_or_else(|| unreachable!());
     assert_eq!(ext_saved.document_revision, 1);
 
     // 3. Web writer attempts stale rev 0 layout patch -> MUST get 409 Conflict with structured JSON error envelope!
@@ -1490,13 +1520,11 @@ async fn server_examples_reset_and_save_copy_persists_user_project() {
 #[tokio::test]
 async fn server_ai_5_pillar_upgrade_byok_test_preview_selection_sse_progress_and_vision() {
     let dir = std::env::temp_dir().join("p2a_server_ai_5_pillar_tests");
-    let wiring = Arc::new(
-        RuntimeWiring::initialize_in_memory(&dir)
-            .ok()
-            .unwrap_or_else(|| unreachable!()),
-    );
-    let token = generate_session_token();
-    let state = ServerState::new(wiring, token.clone(), None);
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let token = fresh_token();
+    let state = ServerState::new(container.services(), token.clone(), None);
     let mut sse_rx = state.events_tx.subscribe();
     let app = build_router(Arc::clone(&state));
 
@@ -1906,13 +1934,11 @@ async fn server_session_models_crud_ssrf_test_and_model_profile_id_routing() {
     use tokio::net::TcpListener;
 
     let dir = std::env::temp_dir().join("p2a_server_session_models_tests");
-    let wiring = Arc::new(
-        RuntimeWiring::initialize_in_memory(&dir)
-            .ok()
-            .unwrap_or_else(|| unreachable!()),
-    );
-    let token = generate_session_token();
-    let state = ServerState::new(wiring, token.clone(), None);
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let token = fresh_token();
+    let state = ServerState::new(container.services(), token.clone(), None);
     let app = build_router(Arc::clone(&state));
 
     // 1. Initial GET /api/v1/session/models is empty
@@ -2000,12 +2026,44 @@ async fn server_session_models_crud_ssrf_test_and_model_profile_id_routing() {
         .unwrap_or_else(|| unreachable!());
     assert_eq!(bad_proto.status(), StatusCode::BAD_REQUEST);
 
+    // P0-5: Default openai/anthropic compatible policy MUST block local loopback ports (e.g. 47831).
+    let bad_loopback_default = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/models")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "provider_preset": "Local Loopback SSRF",
+                        "protocol": "anthropic_compatible",
+                        "model_id": "claude-3-7-sonnet-20250219",
+                        "api_key": "sk-ant-never-stored-1234567890",
+                        "base_url": "http://127.0.0.1:47831/v1"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(bad_loopback_default.status(), StatusCode::BAD_REQUEST);
+
     // 3. Spin up local loopback Anthropic mock server for /test, /documents/generate, and /ai/propose
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .ok()
         .unwrap_or_else(|| unreachable!());
     let addr = listener.local_addr().ok().unwrap_or_else(|| unreachable!());
+    // Explicitly allow this single ephemeral loopback port alongside standard public HTTPS hosts (P0-5).
+    container.set_outbound_net_policy_override(Some(
+        OutboundNetPolicy::for_openai_compatible().with_allowed_loopback_ports(vec![addr.port()]),
+    ));
 
     let mock_server = tokio::spawn(async move {
         // Call 1: POST /api/v1/session/models/test (probe)
@@ -2428,7 +2486,13 @@ async fn server_session_models_crud_ssrf_test_and_model_profile_id_routing() {
     let _ = mock_server.await;
 
     // 10. DELETE /api/v1/session/models/{id} removes profile AND wipes its RAM secret
-    assert!(state.get_session_model_secret(&profile_id).is_some());
+    assert!(state
+        .services
+        .models
+        .get_profile(&profile_id)
+        .ok()
+        .flatten()
+        .is_some_and(|p| p.has_api_key));
     let del_resp = app
         .clone()
         .oneshot(
@@ -2455,7 +2519,13 @@ async fn server_session_models_crud_ssrf_test_and_model_profile_id_routing() {
     .unwrap_or_else(|| unreachable!());
     assert_eq!(del_json["deleted_id"], profile_id);
     assert_eq!(del_json["models"].as_array().map(Vec::len).unwrap_or(99), 0);
-    assert!(state.get_session_model_secret(&profile_id).is_none());
+    assert!(state
+        .services
+        .models
+        .get_profile(&profile_id)
+        .ok()
+        .flatten()
+        .is_none());
 
     // Subsequent test against deleted profile returns 404 MODEL_NOT_FOUND
     let missing_after_del = app
@@ -2480,4 +2550,2095 @@ async fn server_session_models_crud_ssrf_test_and_model_profile_id_routing() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(missing_after_del.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn server_r11_host_guard_ipv6_non_utf8_and_rotated_bootstrap_token() {
+    assert!(is_allowed_host("127.0.0.1"));
+    assert!(is_allowed_host("127.0.0.1:47831"));
+    assert!(is_allowed_host("localhost:5173"));
+    assert!(is_allowed_host("[::1]"));
+    assert!(is_allowed_host("[::1]:47831"));
+    assert!(!is_allowed_host("evil.example"));
+    assert!(!is_allowed_host("[::1]:99999"));
+    assert!(!is_allowed_host("[::1]:"));
+    assert!(!is_allowed_host("::1"));
+    assert!(!is_allowed_host("127.0.0.1@evil.example"));
+    assert!(is_allowed_origin("http://[::1]:47831"));
+    assert!(!is_allowed_origin("https://evil.example"));
+
+    let dir = std::env::temp_dir().join("p2a_server_r11_host_guard_tests");
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let token1 = fresh_token();
+    let state = ServerState::new(container.services(), token1.clone(), None);
+    let app = build_router(Arc::clone(&state));
+
+    // 1. GET / with evil Host -> 403 (DNS rebinding MUST NOT leak bootstrap token!)
+    let evil_root = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header("host", "evil.example")
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(evil_root.status(), StatusCode::FORBIDDEN);
+    let evil_body = String::from_utf8_lossy(
+        &axum::body::to_bytes(evil_root.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .to_string();
+    assert!(!evil_body.contains(&token1));
+
+    // 2. GET / with missing Host -> 403
+    let no_host_root = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(no_host_root.status(), StatusCode::FORBIDDEN);
+
+    // 3. Fallback/unmatched route with evil Host -> 403 (covered by host_guard)
+    let evil_fallback = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/does-not-exist")
+                .header("host", "evil.example")
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(evil_fallback.status(), StatusCode::FORBIDDEN);
+
+    // 4. GET / with IPv6 loopback Host: [::1]:47831 -> 200 and embeds token1
+    let ipv6_root = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header("host", "[::1]:47831")
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(ipv6_root.status(), StatusCode::OK);
+    let ipv6_html = String::from_utf8_lossy(
+        &axum::body::to_bytes(ipv6_root.into_body(), 256 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .to_string();
+    assert!(ipv6_html.contains(&token1));
+
+    // 5. Non-UTF-8 Host header -> 403 (never silently skipped!)
+    let bad_utf8_host = HeaderValue::from_bytes(&[0xff, 0xfe, b'x'])
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let non_utf8_host_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header("host", bad_utf8_host.clone())
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(non_utf8_host_resp.status(), StatusCode::FORBIDDEN);
+
+    // 6. Non-UTF-8 Origin header -> 403 (on both / and /api/v1/*)
+    let bad_utf8_origin = HeaderValue::from_bytes(&[0x80, 0x81, b'y'])
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let non_utf8_origin_root = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header("host", "127.0.0.1:47831")
+                .header("origin", bad_utf8_origin.clone())
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(non_utf8_origin_root.status(), StatusCode::FORBIDDEN);
+
+    let non_utf8_origin_api = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/health")
+                .header("host", "127.0.0.1:47831")
+                .header("origin", bad_utf8_origin)
+                .header("x-p2a-token", &token1)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(non_utf8_origin_api.status(), StatusCode::FORBIDDEN);
+
+    // 7. Rotate token: GET / HTML reflects live rotated token2 AND previous_token grace is strictly 300s!
+    let token2 = fresh_token();
+    let now_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_700_000_000);
+    state.rotate_session_token_at(token2.clone(), 3600, now_epoch);
+
+    let rotated_root = app
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header("host", "[::1]:47831")
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(rotated_root.status(), StatusCode::OK);
+    let rotated_html = String::from_utf8_lossy(
+        &axum::body::to_bytes(rotated_root.into_body(), 256 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .to_string();
+    assert!(rotated_html.contains(&token2));
+    assert!(!rotated_html.contains(&token1));
+
+    // Grace period check: previous token valid at +299s, rejected at +300s (5 min), active token still valid.
+    assert_eq!(ROTATED_TOKEN_GRACE_SECS, 300);
+    assert!(state.verify_session_token(&token1, now_epoch + 299));
+    assert!(!state.verify_session_token(&token1, now_epoch + 300));
+    assert!(state.verify_session_token(&token2, now_epoch + 300));
+}
+
+#[tokio::test]
+async fn server_r11_crypto_approval_forgery_replay_restore_destructive_and_mcp_decide() {
+    let dir = std::env::temp_dir().join("p2a_server_r11_crypto_approval_tests");
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let services = container.services();
+    let token = fresh_token();
+    let state = ServerState::new(Arc::clone(&services), token.clone(), None);
+    let app = build_router(Arc::clone(&state));
+
+    // 1. Seed document via /from-sample
+    let seed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/from-sample")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "sample_id": "ha_three_tier",
+                        "document_id": "r11_crypto_doc"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(seed.status(), StatusCode::OK);
+    let seed_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(seed.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let ver0_id = seed_json["version"]["version_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let topo_fp = seed_json["topology_fingerprint"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // 2. Propose AI edit
+    let prop_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r11_crypto_doc/ai/propose")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "prompt": "Add worker Lambda", "provider": "mock" })
+                        .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(prop_resp.status(), StatusCode::OK);
+    let prop_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(prop_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let proposal_id = prop_json["proposal_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_700_000_000);
+
+    // 3. Unsigned AI commit token MUST be rejected with 403 AND proposal stays in cache!
+    let unsigned_tok = ApprovalToken {
+        token_id: "tok_unsigned".to_string(),
+        proposal_id: proposal_id.clone(),
+        action: "commit_ai_proposal".to_string(),
+        actor: ApprovalActor::WebUser,
+        document_id: "r11_crypto_doc".to_string(),
+        expected_revision: 0,
+        topology_fingerprint: topo_fp.clone(),
+        expires_at_epoch_secs: now + 600,
+        nonce: "nonce_unsigned".to_string(),
+        signature: None,
+    };
+    let unsigned_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r11_crypto_doc/ai/commit")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "proposal_id": proposal_id,
+                        "expected_document_revision": 0,
+                        "expected_topology_fingerprint": topo_fp,
+                        "approved": true,
+                        "approval_token": unsigned_tok
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(unsigned_resp.status(), StatusCode::FORBIDDEN);
+    assert!(state.get_proposal(&proposal_id).is_some());
+
+    // 4. Forged HMAC signature MUST be rejected with 403 AND proposal stays in cache!
+    let mut forged_tok = unsigned_tok;
+    forged_tok.signature = Some("00".repeat(32));
+    let forged_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r11_crypto_doc/ai/commit")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "proposal_id": proposal_id,
+                        "expected_document_revision": 0,
+                        "expected_topology_fingerprint": topo_fp,
+                        "approved": true,
+                        "approval_token": forged_tok
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(forged_resp.status(), StatusCode::FORBIDDEN);
+    assert!(state.get_proposal(&proposal_id).is_some());
+
+    // 5. Stale revision 409 conflict MUST NOT destroy the proposal in cache!
+    let conflict_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r11_crypto_doc/ai/commit")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "proposal_id": proposal_id,
+                        "expected_document_revision": 99,
+                        "expected_topology_fingerprint": topo_fp,
+                        "approved": true
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
+    assert!(state.get_proposal(&proposal_id).is_some());
+
+    // 6. Valid commit succeeds once, then replay is rejected with 409 CONFLICT!
+    let ok_commit = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r11_crypto_doc/ai/commit")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "proposal_id": proposal_id,
+                        "expected_document_revision": 0,
+                        "expected_topology_fingerprint": topo_fp,
+                        "approved": true
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(ok_commit.status(), StatusCode::OK);
+
+    let replay_commit = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r11_crypto_doc/ai/commit")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "proposal_id": proposal_id,
+                        "expected_document_revision": 0,
+                        "expected_topology_fingerprint": topo_fp,
+                        "approved": true
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(replay_commit.status(), StatusCode::CONFLICT);
+
+    // 7. Restore version rejects approved=false (428), rejects forged token (403), succeeds with approved=true and returns target_version_revision=0
+    let unapproved_restore = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/v1/documents/r11_crypto_doc/versions/{ver0_id}/restore"
+                ))
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 1,
+                        "approved": false
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        unapproved_restore.status(),
+        StatusCode::PRECONDITION_REQUIRED
+    );
+
+    let ok_restore = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/v1/documents/r11_crypto_doc/versions/{ver0_id}/restore"
+                ))
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 1,
+                        "approved": true
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(ok_restore.status(), StatusCode::OK);
+    let restore_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(ok_restore.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(restore_json["target_version_revision"], 0);
+    assert_eq!(restore_json["document"]["document_revision"], 2);
+
+    // 8. Destructive topology delete with cascade=false & approve_destructive=false MUST be rejected (428)
+    let bad_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r11_crypto_doc/topology-patch")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 2,
+                        "patch": {
+                            "patch_kind": "topology",
+                            "patch_version": 1,
+                            "target_page_id": "page_main",
+                            "base_topology_fingerprint": topo_fp,
+                            "summary": "Unconfirmed delete of rds_primary with edge",
+                            "source": { "actor": "canvas", "request_id": "unconfirmed-del-1" },
+                            "operations": [
+                                { "op": "delete_node", "id": "rds_primary", "cascade": false }
+                            ]
+                        }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(bad_del.status(), StatusCode::PRECONDITION_REQUIRED);
+
+    // 9. MCP proposal decide: rejects tampered signature (403) and invalid proposed_doc (422) without burning run!
+    let mut bad_doc: p2a_schema::ArchitectureDocument =
+        serde_json::from_value(restore_json["document"].clone())
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+    // Introduce dangling edge -> validation error!
+    let broken_edge: p2a_schema::Edge = serde_json::from_value(serde_json::json!({
+        "id": "broken_edge",
+        "from": "nonexistent_a",
+        "to": "nonexistent_b"
+    }))
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    bad_doc.pages[0].topology.edges.push(broken_edge);
+    let mut valid_mcp_tok = ApprovalToken {
+        token_id: "tok_mcp_bad_doc".to_string(),
+        proposal_id: "mcp_prop_invalid".to_string(),
+        action: "commit_ai_proposal".to_string(),
+        actor: ApprovalActor::McpAgent {
+            client: "test-agent".to_string(),
+        },
+        document_id: "r11_crypto_doc".to_string(),
+        expected_revision: 2,
+        topology_fingerprint: topo_fp.clone(),
+        expires_at_epoch_secs: now + 600,
+        nonce: "nonce_mcp_bad_doc".to_string(),
+        signature: None,
+    };
+    assert!(services
+        .approval_verifier
+        .sign_token(&mut valid_mcp_tok)
+        .is_ok());
+    assert!(services
+        .runtime_runs
+        .save_run(&RuntimeRunRecord {
+            run_id: "mcp_prop_invalid".to_string(),
+            document_id: "r11_crypto_doc".to_string(),
+            kind: "mcp_proposal".to_string(),
+            document_revision: 2,
+            fingerprint: topo_fp,
+            engine_version: "prompt2aws-mcp/test".to_string(),
+            status: "pending_approval".to_string(),
+            artifact: serde_json::json!({
+                "proposed_doc": bad_doc,
+                "approval_binding": valid_mcp_tok,
+                "diff": { "patch_summary": "Invalid dangling edge" }
+            }),
+            created_at_epoch_secs: now,
+            expires_at_epoch_secs: Some(now + 600),
+        })
+        .is_ok());
+
+    let decide_invalid = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r11_crypto_doc/mcp-proposals/mcp_prop_invalid/decide")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "decision": "approve", "expected_document_revision": 2 })
+                        .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(decide_invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    // Proposal MUST NOT be burned when validation blocks!
+    let run_after = services
+        .runtime_runs
+        .get_run("mcp_prop_invalid")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(run_after.status, "pending_approval");
+
+    // 10. Valid MCP proposal: forged token rejected (403), mark_approved transitions to approved_by_human,
+    //     approve commits cleanly once and replay returns 409 CONFLICT!
+    let valid_doc: p2a_schema::ArchitectureDocument =
+        serde_json::from_value(restore_json["document"].clone())
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+    let valid_fp = fingerprint_topology(&valid_doc).ok().unwrap_or_default();
+    let mut good_tok = ApprovalToken {
+        token_id: "tok_mcp_good".to_string(),
+        proposal_id: "mcp_prop_valid".to_string(),
+        action: "commit_ai_proposal".to_string(),
+        actor: ApprovalActor::McpAgent {
+            client: "test-agent".to_string(),
+        },
+        document_id: "r11_crypto_doc".to_string(),
+        expected_revision: 2,
+        topology_fingerprint: valid_fp.clone(),
+        expires_at_epoch_secs: now + 600,
+        nonce: "nonce_mcp_good".to_string(),
+        signature: None,
+    };
+    assert!(services.approval_verifier.sign_token(&mut good_tok).is_ok());
+    assert!(services
+        .runtime_runs
+        .save_run(&RuntimeRunRecord {
+            run_id: "mcp_prop_valid".to_string(),
+            document_id: "r11_crypto_doc".to_string(),
+            kind: "mcp_proposal".to_string(),
+            document_revision: 2,
+            fingerprint: valid_fp.clone(),
+            engine_version: "prompt2aws-mcp/test".to_string(),
+            status: "pending_approval".to_string(),
+            artifact: serde_json::json!({
+                "proposed_doc": valid_doc,
+                "approval_binding": good_tok,
+                "diff": { "patch_summary": "Valid MCP update" }
+            }),
+            created_at_epoch_secs: now,
+            expires_at_epoch_secs: Some(now + 600),
+        })
+        .is_ok());
+
+    let mut bad_mcp_tok = good_tok;
+    bad_mcp_tok.signature = Some("ff".repeat(32));
+    let decide_forged = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r11_crypto_doc/mcp-proposals/mcp_prop_valid/decide")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "decision": "approve",
+                        "expected_document_revision": 2,
+                        "approval_token": bad_mcp_tok
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(decide_forged.status(), StatusCode::FORBIDDEN);
+
+    let mark_approved = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r11_crypto_doc/mcp-proposals/mcp_prop_valid/decide")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "decision": "mark_approved",
+                        "expected_document_revision": 2
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(mark_approved.status(), StatusCode::OK);
+    let run_marked = services
+        .runtime_runs
+        .get_run("mcp_prop_valid")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(run_marked.status, "approved_by_human");
+
+    let approve_commit = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r11_crypto_doc/mcp-proposals/mcp_prop_valid/decide")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "decision": "approve",
+                        "expected_document_revision": 2
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(approve_commit.status(), StatusCode::OK);
+
+    let replay_decide = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r11_crypto_doc/mcp-proposals/mcp_prop_valid/decide")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "decision": "approve",
+                        "expected_document_revision": 2
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(replay_decide.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn server_r12c_live_catalog_swap_propagates_to_validator_layout_export_and_ai() {
+    use std::collections::BTreeMap;
+
+    use p2a_catalog::{
+        compute_catalog_content_hash, SyncedCatalogOutput, GENERATED_CATALOG_SCHEMA_VERSION,
+    };
+    use p2a_infrastructure::{write_staged_catalog, P2aConfig};
+    use p2a_schema::catalog::{
+        CatalogCategory, CatalogCounts, CatalogIconEntry, CatalogSource, GeneratedCatalog,
+    };
+    use p2a_schema::CatalogEntryKind;
+
+    let root = std::env::temp_dir().join(format!(
+        "p2a_server_r12c_live_catalog_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let ws_dir = root.join("workspace");
+    let cat_dir = root.join("icons_cache");
+    let _ = std::fs::create_dir_all(&ws_dir);
+
+    let cfg = AppContainerConfig {
+        config: P2aConfig {
+            workspace_dir: ws_dir,
+            catalog_dir: Some(cat_dir.clone()),
+            ..Default::default()
+        },
+        iac_cli_binary: None,
+        outbound_net_policy_override: None,
+        use_in_memory_db: true,
+        use_embedded_catalog_only: true,
+        disable_os_keyring: true,
+    };
+    let container = AppContainer::build(cfg)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let token = fresh_token();
+    let state = ServerState::new(container.services(), token.clone(), None);
+    let app = build_router(Arc::clone(&state));
+
+    let initial_hash = container
+        .services
+        .catalog
+        .snapshot()
+        .catalog()
+        .content_hash
+        .clone();
+
+    // 1. Seed a document containing a brand-new synthetic AWS service NOT present in the embedded catalog.
+    let doc_yaml = r#"schema_version: 1
+spec_revision: "1.2"
+meta:
+  id: "live_cat_doc"
+  title: "Live Catalog Swap Verification"
+  default_region: "us-east-1"
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+      nodes:
+        - id: "quantum_node"
+          label: "Amazon Quantum Ledger V2"
+          parent: "aws_cloud"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:custom-quantum:amazon-quantum-ledger-v2"
+            kind: "service"
+            category: "custom-quantum"
+            slug: "amazon-quantum-ledger-v2"
+            asset: "icons/services/custom-quantum/amazon-quantum-ledger-v2.svg"
+      edges: []
+"#;
+    let doc = parse_yaml(doc_yaml).ok().unwrap_or_else(|| unreachable!());
+    let save_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": null,
+                        "summary": "Seed live catalog doc",
+                        "document": doc
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(save_resp.status(), StatusCode::OK);
+
+    // Also seed a baseline valid doc (`aws-lambda`) to verify pre-swap vs post-swap export & AI provenance.
+    let base_yaml = r#"schema_version: 1
+spec_revision: "1.2"
+meta:
+  id: "live_cat_base_doc"
+  title: "Live Catalog Baseline Doc"
+  default_region: "us-east-1"
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+      nodes:
+        - id: "fn_base"
+          label: "AWS Lambda"
+          parent: "aws_cloud"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:compute:aws-lambda"
+            kind: "service"
+            category: "compute"
+            slug: "aws-lambda"
+            asset: "icons/services/compute/aws-lambda.svg"
+      edges: []
+"#;
+    let base_doc = parse_yaml(base_yaml).ok().unwrap_or_else(|| unreachable!());
+    let save_base = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": null,
+                        "summary": "Seed baseline lambda doc",
+                        "document": base_doc
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(save_base.status(), StatusCode::OK);
+
+    // 2. BEFORE live catalog swap:
+    //    - /health is metadata-only
+    //    - /catalog/search does not find amazon-quantum-ledger-v2
+    //    - /catalog/icons returns 404
+    //    - /layout & /export on live_cat_doc are BLOCKED with 422 APP_VALIDATION_BLOCKED (unknown catalog entry)
+    //    - /export & /ai/propose on live_cat_base_doc record initial_hash + ICON_FALLBACK_USED
+    let health_before = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/health")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let health_before_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(health_before.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(health_before_json["catalog_asset_mode"], "metadata-only");
+
+    let search_before = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/catalog/search?q=amazon-quantum-ledger-v2")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let search_before_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(search_before.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        search_before_json["results"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or(99),
+        0
+    );
+
+    let icon_before = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/catalog/icons/icons/services/custom-quantum/amazon-quantum-ledger-v2.svg")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(icon_before.status(), StatusCode::NOT_FOUND);
+
+    let layout_before = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/live_cat_doc/layout")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(layout_before.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let layout_before_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(layout_before.into_body(), 512 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(layout_before_json["code"], "APP_VALIDATION_BLOCKED");
+
+    let export_blocked = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/live_cat_doc/export")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "format": "svg" }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(export_blocked.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let export_before = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/live_cat_base_doc/export")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "format": "svg" }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(export_before.status(), StatusCode::OK);
+    let export_before_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(export_before.into_body(), 512 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        export_before_json["provenance"]["catalog_content_hash"],
+        initial_hash
+    );
+    assert!(export_before_json["warnings"]
+        .to_string()
+        .contains("ICON_FALLBACK_USED"));
+
+    let ai_before = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/live_cat_doc/ai/propose")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "prompt": "Add worker Lambda",
+                        "provider": "mock",
+                        "max_heal_rounds": 1
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(ai_before.status(), StatusCode::OK);
+    let ai_before_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(ai_before.into_body(), 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_ne!(
+        ai_before_json["status"], "ready_for_approval",
+        "AI propose against unknown catalog service MUST NOT be ready_for_approval before live catalog swap"
+    );
+
+    // 3. Stage a verified local catalog cache containing `amazon-quantum-ledger-v2` + `aws-lambda` + `sqs`
+    //    and atomically reload through `CatalogService::reload_from_cache()` (exact swap path used by /catalog/sync).
+    let quantum_svg =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20" id="p2a-live-quantum-v2"/></svg>"#;
+    let generic_svg =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48"/></svg>"#;
+    let mut assets = BTreeMap::new();
+    assets.insert(
+        "icons/services/custom-quantum/amazon-quantum-ledger-v2.svg".to_string(),
+        quantum_svg.to_vec(),
+    );
+    assets.insert(
+        "icons/services/compute/aws-lambda.svg".to_string(),
+        generic_svg.to_vec(),
+    );
+    assets.insert(
+        "icons/services/application-integration/amazon-simple-queue-service.svg".to_string(),
+        generic_svg.to_vec(),
+    );
+    let mut next_catalog = GeneratedCatalog {
+        schema_version: GENERATED_CATALOG_SCHEMA_VERSION,
+        source: CatalogSource {
+            page_url: "https://aws.amazon.com/architecture/icons/".to_string(),
+            archive_url: None,
+            archive_sha256: "sha256:r12c-live-swap-archive".to_string(),
+            release_date: Some("2099-01-15".to_string()),
+            retrieved_at: None,
+        },
+        content_hash: String::new(),
+        counts: CatalogCounts {
+            categories: 3,
+            services: 3,
+            resources: 0,
+            groups: 0,
+        },
+        categories: vec![
+            CatalogCategory {
+                slug: "custom-quantum".to_string(),
+                name: "Custom Quantum".to_string(),
+            },
+            CatalogCategory {
+                slug: "compute".to_string(),
+                name: "Compute".to_string(),
+            },
+            CatalogCategory {
+                slug: "application-integration".to_string(),
+                name: "Application Integration".to_string(),
+            },
+        ],
+        icons: vec![
+            CatalogIconEntry {
+                id: "service:custom-quantum:amazon-quantum-ledger-v2".to_string(),
+                kind: CatalogEntryKind::Service,
+                name: "Amazon Quantum Ledger V2".to_string(),
+                full_name: Some("Amazon Quantum Ledger V2".to_string()),
+                slug: "amazon-quantum-ledger-v2".to_string(),
+                category: Some("custom-quantum".to_string()),
+                service_entry_id: None,
+                aka: Some("QLDBv2".to_string()),
+                asset: "icons/services/custom-quantum/amazon-quantum-ledger-v2.svg".to_string(),
+                asset_dark: None,
+            },
+            CatalogIconEntry {
+                id: "service:compute:aws-lambda".to_string(),
+                kind: CatalogEntryKind::Service,
+                name: "AWS Lambda".to_string(),
+                full_name: Some("AWS Lambda".to_string()),
+                slug: "aws-lambda".to_string(),
+                category: Some("compute".to_string()),
+                service_entry_id: None,
+                aka: Some("Lambda".to_string()),
+                asset: "icons/services/compute/aws-lambda.svg".to_string(),
+                asset_dark: None,
+            },
+            CatalogIconEntry {
+                id: "service:application-integration:amazon-simple-queue-service".to_string(),
+                kind: CatalogEntryKind::Service,
+                name: "Amazon Simple Queue Service".to_string(),
+                full_name: Some("Amazon Simple Queue Service".to_string()),
+                slug: "amazon-simple-queue-service".to_string(),
+                category: Some("application-integration".to_string()),
+                service_entry_id: None,
+                aka: Some("SQS".to_string()),
+                asset: "icons/services/application-integration/amazon-simple-queue-service.svg"
+                    .to_string(),
+                asset_dark: None,
+            },
+        ],
+    };
+    next_catalog.content_hash = compute_catalog_content_hash(&next_catalog, &assets)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let new_hash = next_catalog.content_hash.clone();
+    assert_ne!(new_hash, initial_hash);
+
+    let synced_out = SyncedCatalogOutput {
+        catalog: next_catalog,
+        assets,
+    };
+    assert!(write_staged_catalog(&cat_dir, &synced_out).is_ok());
+    if let Ok(mut guard) = container.catalog_root.write() {
+        *guard = Some(cat_dir.clone());
+    }
+    let reloaded = container
+        .services
+        .catalog
+        .reload_from_cache()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(reloaded.content_hash, new_hash);
+
+    // 4. AFTER live catalog swap (ZERO server restart!): EVERY route observes the new catalog immediately!
+    let health_after = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/health")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let health_after_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(health_after.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(health_after_json["catalog_asset_mode"], "with-assets");
+    assert_eq!(health_after_json["catalog_release_date"], "2099-01-15");
+
+    let search_after = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/catalog/search?q=amazon-quantum-ledger-v2")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let search_after_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(search_after.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(search_after_json["content_hash"], new_hash);
+    assert_eq!(
+        search_after_json["results"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or(0),
+        1
+    );
+
+    let icon_after = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/catalog/icons/icons/services/custom-quantum/amazon-quantum-ledger-v2.svg")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(icon_after.status(), StatusCode::OK);
+    let icon_after_text = String::from_utf8_lossy(
+        &axum::body::to_bytes(icon_after.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .to_string();
+    assert!(icon_after_text.contains("p2a-live-quantum-v2"));
+
+    // Validator + Layout immediately resolve the newly synced service with ZERO unknown-catalog warnings!
+    let layout_after = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/live_cat_doc/layout")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(layout_after.status(), StatusCode::OK);
+    let layout_after_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(layout_after.into_body(), 512 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let after_issues_str = layout_after_json["validation"]["issues"].to_string();
+    assert!(
+        !after_issues_str.contains("UNKNOWN_CATALOG_ENTRY")
+            && !after_issues_str.contains("\"severity\":\"error\""),
+        "validator/layout MUST immediately recognize newly synced catalog entry without blocking error; got: {after_issues_str}"
+    );
+    assert!(
+        after_issues_str.contains("VALIDATOR_UNKNOWN_CURATED_RULE"),
+        "newly synced icon without curated rule should emit fallback warning; got: {after_issues_str}"
+    );
+
+    // Export immediately uses live catalog + verified SVG icon (NO ICON_FALLBACK_USED warning, new catalog_content_hash)!
+    let export_after = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/live_cat_doc/export")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "format": "svg" }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(export_after.status(), StatusCode::OK);
+    let export_after_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(export_after.into_body(), 512 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        export_after_json["provenance"]["catalog_content_hash"],
+        new_hash
+    );
+    let after_warnings_str = export_after_json["warnings"].to_string();
+    assert!(
+        !after_warnings_str.contains("\"element_id\":\"quantum_node\""),
+        "SVG export MUST immediately embed newly synced quantum_node icon without fallback; warnings={after_warnings_str}"
+    );
+    let svg_data = export_after_json["content"]["data"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        svg_data.contains("<symbol") && svg_data.contains("cx=\"24\""),
+        "SVG export MUST inline sanitized synced icon <symbol> markup"
+    );
+
+    // AI propose immediately reads the live catalog snapshot so the previously-blocked doc now heals to ready_for_approval!
+    let ai_after = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/live_cat_doc/ai/propose")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "prompt": "Add worker Lambda",
+                        "provider": "mock",
+                        "max_heal_rounds": 1
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(ai_after.status(), StatusCode::OK);
+    let ai_after_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(ai_after.into_body(), 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        ai_after_json["status"], "ready_for_approval",
+        "AI propose MUST immediately succeed after live catalog swap; resp={ai_after_json}"
+    );
+    assert!(ai_after_json["proposed_document"].is_object());
+    assert!(ai_after_json["preview_layout"].is_object());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn bootstrap_index_emits_security_headers_and_matching_csprng_script_nonce() {
+    let (app, token) = make_test_app();
+
+    let extract_nonce = |csp: &str| -> String {
+        let prefix = "script-src 'self' 'nonce-";
+        let start = csp
+            .find(prefix)
+            .map(|idx| idx + prefix.len())
+            .unwrap_or_else(|| unreachable!());
+        let rest = &csp[start..];
+        let end = rest.find('\'').unwrap_or_else(|| unreachable!());
+        rest[..end].to_string()
+    };
+
+    // Request 1: fallback shell
+    let resp1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header("host", "127.0.0.1:47831")
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(resp1.status(), StatusCode::OK);
+    assert_eq!(
+        resp1
+            .headers()
+            .get("x-frame-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    assert_eq!(
+        resp1
+            .headers()
+            .get("referrer-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-referrer")
+    );
+    let csp1 = resp1
+        .headers()
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let nonce1 = extract_nonce(&csp1);
+    assert_eq!(nonce1.len(), 32);
+    assert!(nonce1
+        .bytes()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    let expected_csp1 = format!(
+        "default-src 'self'; script-src 'self' 'nonce-{nonce1}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+    );
+    assert_eq!(csp1, expected_csp1);
+
+    let body1 = String::from_utf8(
+        axum::body::to_bytes(resp1.into_body(), 128 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!())
+            .to_vec(),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let expected_script1 = format!(
+        "<script nonce=\"{nonce1}\">window.__P2A_BOOTSTRAP__={{apiVersion:\"v1\",token:\"{token}\"}};</script>"
+    );
+    assert!(
+        body1.contains(&expected_script1),
+        "bootstrap HTML must attach matching CSPRNG nonce to injected bootstrap script; body={body1}"
+    );
+
+    // Request 2: must produce a distinct CSPRNG nonce on every GET /
+    let resp2 = app
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header("host", "127.0.0.1:47831")
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let csp2 = resp2
+        .headers()
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let nonce2 = extract_nonce(&csp2);
+    assert_ne!(
+        nonce1, nonce2,
+        "each GET / must generate a fresh CSPRNG nonce"
+    );
+
+    // Static web_dir index.html path must also emit matching CSP + nonce + X-Frame-Options: DENY
+    let web_dir = std::env::temp_dir().join(format!("p2a_csp_web_dir_{nonce1}"));
+    let _ = std::fs::create_dir_all(&web_dir);
+    let write_res = std::fs::write(
+        web_dir.join("index.html"),
+        "<!doctype html><html><head><title>App</title></head><body><script type=\"module\" src=\"/assets/index.js\"></script></body></html>",
+    );
+    assert!(write_res.is_ok());
+
+    let container = AppContainer::in_memory_with_workspace(&web_dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let static_token = fresh_token();
+    let static_state = ServerState::new(
+        container.services(),
+        static_token.clone(),
+        Some(web_dir.clone()),
+    );
+    let static_app = build_router(static_state);
+
+    let resp3 = static_app
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header("host", "127.0.0.1:47831")
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(resp3.status(), StatusCode::OK);
+    assert_eq!(
+        resp3
+            .headers()
+            .get("x-frame-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    let csp3 = resp3
+        .headers()
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let nonce3 = extract_nonce(&csp3);
+    let body3 = String::from_utf8(
+        axum::body::to_bytes(resp3.into_body(), 128 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!())
+            .to_vec(),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(body3.contains(&format!(
+        "<script nonce=\"{nonce3}\">window.__P2A_BOOTSTRAP__={{apiVersion:\"v1\",token:\"{static_token}\"}};</script></head>"
+    )));
+
+    let _ = std::fs::remove_dir_all(&web_dir);
+}
+
+#[tokio::test]
+async fn server_catalog_metadata_endpoint_returns_authoritative_rules_and_builtin_containers() {
+    let (app, token) = make_test_app();
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/catalog/metadata")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), 2 * 1024 * 1024)
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let json: serde_json::Value = serde_json::from_slice(&body)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    assert_eq!(json["api_version"], "v1");
+    assert_eq!(
+        json["container_allowed_parents"]["aws_cloud"],
+        serde_json::json!(["root"])
+    );
+    assert_eq!(
+        json["container_allowed_parents"]["private_subnet"],
+        serde_json::json!(["vpc", "availability_zone"])
+    );
+    assert!(json["container_allowed_parents"]["component_group"].is_null());
+
+    let services = json["services"]
+        .as_array()
+        .unwrap_or_else(|| unreachable!());
+    assert!(!services.is_empty());
+    let s3 = services
+        .iter()
+        .find(|s| s["slug"] == "amazon-simple-storage-service")
+        .unwrap_or_else(|| unreachable!());
+    assert!(s3["description"]
+        .as_str()
+        .is_some_and(|d| !d.trim().is_empty()));
+    assert!(s3["semantic_tags"]
+        .as_array()
+        .is_some_and(|tags| tags.iter().any(|t| t == "storage")));
+
+    let quick_slugs = json["quick_connect_slugs"]
+        .as_array()
+        .unwrap_or_else(|| unreachable!());
+    assert!(quick_slugs.iter().any(|s| s == "aws-lambda"));
+    assert!(quick_slugs
+        .iter()
+        .any(|s| s == "amazon-simple-storage-service"));
+
+    let builtins = json["builtin_containers"]
+        .as_array()
+        .unwrap_or_else(|| unreachable!());
+    assert!(builtins.len() >= 8);
+    let aws_cloud = builtins
+        .iter()
+        .find(|c| c["kind"] == "aws_cloud")
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(aws_cloud["asset"], "icons/groups/aws-cloud-logo_dark.svg");
+    assert_eq!(aws_cloud["asset_dark"], "icons/groups/aws-cloud-logo.svg");
+    for expected_kind in [
+        "aws_cloud",
+        "region",
+        "vpc",
+        "public_subnet",
+        "private_subnet",
+        "availability_zone",
+        "security_group",
+        "component_group",
+    ] {
+        assert!(
+            builtins.iter().any(|c| c["kind"] == expected_kind),
+            "missing builtin container kind '{expected_kind}'"
+        );
+    }
+}
+
+#[tokio::test]
+async fn server_atomic_add_element_and_auto_layout_commands_enforce_single_revision_and_aws_scope()
+{
+    let (app, token) = make_test_app();
+    let doc_yaml = r#"
+schema_version: 1
+meta:
+  id: "r15a_atomic_doc"
+  title: "R15a Atomic Commands"
+pages:
+  - id: "page_main"
+    name: "Main"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - { id: "aws_cloud", kind: "aws_cloud", label: "AWS Cloud" }
+        - { id: "vpc_main", kind: "vpc", label: "VPC", parent: "aws_cloud" }
+        - { id: "priv_sub", kind: "private_subnet", label: "Private Subnet", parent: "vpc_main" }
+      nodes:
+        - id: "ec2_app"
+          label: "App Server"
+          parent: "priv_sub"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:amazon-ec2", kind: "service", category: "compute", slug: "amazon-ec2" }
+      edges: []
+"#;
+    let doc = parse_yaml(doc_yaml).ok().unwrap_or_else(|| unreachable!());
+
+    // 1. Save initial document (revision 0, 1 version).
+    let save_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": null,
+                        "summary": "Initial seed",
+                        "document": doc
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(save_resp.status(), StatusCode::OK);
+
+    // Fetch initial layout so we know priv_sub's exact bounding box.
+    let layout_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/r15a_atomic_doc/layout")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(layout_resp.status(), StatusCode::OK);
+    let layout_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(layout_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let priv_rect = &layout_json["layouts"][0]["containers"]["priv_sub"]["outer_rect"];
+    let inside_x = priv_rect["x"].as_f64().unwrap_or(100.0) + 24.0;
+    let inside_y = priv_rect["y"].as_f64().unwrap_or(100.0) + 32.0;
+
+    // 2. POST /commands/add-element with quick_connect_from (from priv_sub EC2 -> S3):
+    // AWS scope validator automatically falls back up from priv_sub/vpc to aws_cloud in +1 rev!
+    let add_s3_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r15a_atomic_doc/commands/add-element")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 0,
+                        "element_type": "node",
+                        "slug": "s3",
+                        "quick_connect_from": {
+                            "source_node_id": "ec2_app",
+                            "edge_label": "PutObject"
+                        },
+                        "pin_position": { "x": inside_x + 4.0, "y": inside_y + 4.0 }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(add_s3_resp.status(), StatusCode::OK);
+    let add_s3_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(add_s3_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(add_s3_json["summary"]["document_revision"], 1);
+    let added_s3_id = add_s3_json["added_id"].as_str().unwrap_or_default();
+    assert!(add_s3_json["added_edge_id"]
+        .as_str()
+        .is_some_and(|e| !e.is_empty()));
+    let s3_node = add_s3_json["document"]["pages"][0]["topology"]["nodes"]
+        .as_array()
+        .unwrap_or_else(|| unreachable!())
+        .iter()
+        .find(|n| n["id"] == added_s3_id)
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        s3_node["parent"], "aws_cloud",
+        "S3 quick-connected from private_subnet must fall back cleanly to aws_cloud"
+    );
+    // ONLY the newly added node is pinned; untouched nodes/containers have ZERO overrides!
+    let pinned_nodes_after_s3 = add_s3_json["document"]["pages"][0]["layout_overrides"]["nodes"]
+        .as_object()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(pinned_nodes_after_s3.len(), 1);
+    assert!(pinned_nodes_after_s3.contains_key(added_s3_id));
+    assert!(
+        add_s3_json["document"]["pages"][0]["layout_overrides"]["containers"].is_null()
+            || add_s3_json["document"]["pages"][0]["layout_overrides"]["containers"]
+                .as_object()
+                .is_some_and(|m| m.is_empty())
+    );
+
+    // 3. Read current priv_sub rect (rev 1) and add a root-level EC2 pinned strictly inside priv_sub,
+    // PLUS a root-level S3 pinned strictly inside priv_sub (pins.rs keeps priv_sub & aws_cloud stable!).
+    let priv_rect_rev1 = &add_s3_json["layouts"][0]["containers"]["priv_sub"]["outer_rect"];
+    let cur_inside_x = priv_rect_rev1["x"].as_f64().unwrap_or(100.0) + 24.0;
+    let cur_inside_y = priv_rect_rev1["y"].as_f64().unwrap_or(100.0) + 32.0;
+
+    let add_ec2_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r15a_atomic_doc/commands/add-element")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 1,
+                        "element_type": "node",
+                        "catalog_entry_id": "service:compute:amazon-ec2",
+                        "pin_position": { "x": cur_inside_x, "y": cur_inside_y }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(add_ec2_resp.status(), StatusCode::OK);
+    let add_ec2_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(add_ec2_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(add_ec2_json["summary"]["document_revision"], 2);
+    assert_eq!(add_ec2_json["added_type"], "node");
+    assert!(add_ec2_json["added_edge_id"].is_null());
+    let added_ec2_id = add_ec2_json["added_id"].as_str().unwrap_or_default();
+    assert!(!added_ec2_id.is_empty());
+
+    let add_root_s3_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r15a_atomic_doc/commands/add-element")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 2,
+                        "element_type": "node",
+                        "catalog_entry_id": "service:storage:amazon-simple-storage-service",
+                        "pin_position": { "x": cur_inside_x + 4.0, "y": cur_inside_y + 4.0 }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(add_root_s3_resp.status(), StatusCode::OK);
+    let add_root_s3_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(add_root_s3_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(add_root_s3_json["summary"]["document_revision"], 3);
+    let added_root_s3_id = add_root_s3_json["added_id"].as_str().unwrap_or_default();
+    assert!(!added_root_s3_id.is_empty());
+
+    // 4. Verify container hierarchy validation via Rust on empty container doc (private_subnet without VPC -> 422).
+    let empty_doc = parse_yaml(
+        r#"
+schema_version: 1
+meta: { id: "r15a_no_vpc", title: "No VPC" }
+pages:
+  - id: "p1"
+    name: "P1"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - { id: "cloud", kind: "aws_cloud", label: "AWS Cloud" }
+"#,
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let _ = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": null,
+                        "document": empty_doc
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let bad_subnet_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r15a_no_vpc/commands/add-element")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 0,
+                        "element_type": "container",
+                        "container_kind": "private_subnet"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(bad_subnet_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let bad_subnet_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(bad_subnet_resp.into_body(), 256 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        bad_subnet_json["code"],
+        "VALIDATOR_INVALID_CONTAINER_HIERARCHY"
+    );
+
+    // 5. POST /commands/auto-layout on r15a_atomic_doc (rev 3 -> rev 4):
+    // - Root-level EC2 pinned visually inside priv_sub is adopted into priv_sub!
+    // - Root-level S3 pinned visually inside priv_sub falls back cleanly up the enclosing chain
+    //   (priv_sub rejected -> vpc_main rejected -> aws_cloud accepted)!
+    // - All layout_overrides are cleared in ONE single revision bump!
+    let auto_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/r15a_atomic_doc/commands/auto-layout")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 3
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(auto_resp.status(), StatusCode::OK);
+    let auto_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(auto_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(auto_json["summary"]["document_revision"], 4);
+    assert_eq!(auto_json["adopted_count"], 2);
+    let nodes_after = auto_json["document"]["pages"][0]["topology"]["nodes"]
+        .as_array()
+        .unwrap_or_else(|| unreachable!());
+    let ec2_after = nodes_after
+        .iter()
+        .find(|n| n["id"] == added_ec2_id)
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        ec2_after["parent"], "priv_sub",
+        "visually contained EC2 node must be adopted into priv_sub by auto-layout"
+    );
+    let root_s3_after = nodes_after
+        .iter()
+        .find(|n| n["id"] == added_root_s3_id)
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        root_s3_after["parent"], "aws_cloud",
+        "visually contained S3 inside priv_sub must fall back up enclosing chain to aws_cloud"
+    );
+    assert!(
+        auto_json["document"]["pages"][0]["layout_overrides"].is_null()
+            || auto_json["document"]["pages"][0]["layout_overrides"]["nodes"].is_null(),
+        "auto-layout must clear manual layout_overrides"
+    );
+
+    // Confirm exact version count: 1 initial + 1 quick-connect S3 + 1 add EC2 + 1 add root S3 + 1 auto-layout = 5 versions!
+    let ver_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/r15a_atomic_doc/versions")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(ver_resp.status(), StatusCode::OK);
+    let ver_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(ver_resp.into_body(), 256 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        ver_json["versions"]
+            .as_array()
+            .unwrap_or_else(|| unreachable!())
+            .len(),
+        5,
+        "each atomic command must create strictly +1 version snapshot for 1-step Undo"
+    );
 }

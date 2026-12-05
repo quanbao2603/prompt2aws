@@ -1,5 +1,8 @@
 use p2a_catalog::{CatalogRegistry, ResolvedRule};
-use p2a_schema::{NodeKind, ValidationIssue, ValidationReport};
+use p2a_schema::{
+    is_aws_catalog_id, is_legacy_aws_catalog_id, NodeKind, ValidationIssue, ValidationReport,
+    AWS_CATALOG_ID,
+};
 
 use crate::codes::validator_codes;
 use crate::context::PageContext;
@@ -18,9 +21,21 @@ pub fn validate_catalog_refs(
         let node_path = format!("{page_path}.topology.nodes[{idx}]");
 
         if let Some(cref) = &node.catalog_ref {
-            // Only validate against the AWS catalog registry when catalog_id matches `aws-icons`.
-            if cref.catalog_id != "aws-icons" {
+            // Only validate against the AWS catalog registry when catalog_id matches canonical
+            // `AWS_CATALOG_ID` or a recognized legacy AWS catalog alias.
+            if !is_aws_catalog_id(&cref.catalog_id) {
                 continue;
+            }
+
+            if is_legacy_aws_catalog_id(&cref.catalog_id) {
+                report.push(ValidationIssue::warning(
+                    validator_codes::LEGACY_CATALOG_ID,
+                    format!("{node_path}.catalog_ref.catalog_id"),
+                    format!(
+                        "node '{}' uses legacy catalog_id '{}'; migrate to canonical '{}'",
+                        node.id, cref.catalog_id, AWS_CATALOG_ID
+                    ),
+                ));
             }
 
             if registry.get(&cref.entry_id).is_none() {

@@ -101,6 +101,9 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     await page.getByRole("button", { name: /Save Copy/i }).click();
     await expect(page.getByTestId("status-banner")).toContainText("Saved persistent copy");
 
+    // Verify rendered edges use Rust-authoritative EdgeRoute.points (`data-route-source="rust"`).
+    await expect(page.locator("[data-route-source='rust']").first()).toBeVisible();
+
     const initialTopoFp = await main.getAttribute("data-topology-fingerprint");
     const initialRev = Number(await main.getAttribute("data-document-revision"));
     expect(initialTopoFp).toBeTruthy();
@@ -273,20 +276,47 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     await expect(page.getByTestId("status-banner")).toContainText("Auto-layout applied");
     await expect(page.locator(".react-flow__node-awsService")).toHaveCount(nodesBeforeAutoLayout);
 
-    // 4e-2. Regression test: on an unpinned auto-laid-out diagram (same state as after AI Generate),
-    // adding a catalog icon and dragging it inside AWS Cloud must NEVER shove AWS Cloud away
-    // AND must keep topology fingerprint unchanged during the drag!
+    // 4e-2. Regression test: on an unpinned auto-laid-out diagram (same state as after AI Generate):
+    // 1) Adding AWS Lambda from catalog bumps revision by EXACTLY +1 (atomic 1-RPC / 1-version),
+    //    and 1-step Undo (Ctrl+Z) removes it cleanly.
+    // 2) Re-adding AWS Lambda and dragging it inside unpinned AWS Cloud must NEVER shove AWS Cloud
+    //    away (< 15px) AND must keep data-topology-fingerprint unchanged!
     await page.waitForTimeout(100);
     const awsCloudNode = page.locator(".react-flow__node[data-id='aws_cloud']");
     await expect(awsCloudNode).toBeVisible();
     const awsCloudBoxBefore = await awsCloudNode.boundingBox();
     expect(awsCloudBoxBefore).not.toBeNull();
 
+    const revBeforeLambdaAdd = Number(await main.getAttribute("data-document-revision"));
     await page.getByTestId("dock-catalog").click();
     await page.getByRole("button", { name: /^Services$/ }).click();
     await page.getByPlaceholder("Search EC2, Lambda, RDS, S3...").fill("Lambda");
     await page.getByRole("button", { name: /Add AWS Lambda to canvas/i }).first().click();
     await expect(page.getByTestId("status-banner")).toContainText('Added AWS service "AWS Lambda"');
+    const revAfterLambdaAdd = Number(await main.getAttribute("data-document-revision"));
+    expect(revAfterLambdaAdd).toBe(revBeforeLambdaAdd + 1);
+
+    const firstAddedLambdaId = await page
+      .locator(".react-flow__node-awsService.selected")
+      .first()
+      .getAttribute("data-id");
+    expect(firstAddedLambdaId).toBeTruthy();
+
+    // Close catalog, blur any input, and verify 1-step Undo (Ctrl+Z) removes AWS Lambda cleanly!
+    await page.getByTestId("dock-catalog").click();
+    await page.locator(".react-flow__pane").click({ position: { x: 12, y: 12 }, force: true });
+    await page.keyboard.press("Control+z");
+    await expect(page.getByTestId("status-banner")).toContainText(/Undid|Restored/i);
+    await expect(page.locator(`.react-flow__node[data-id='${firstAddedLambdaId}']`)).toHaveCount(0);
+
+    // Re-add AWS Lambda (again +1 revision) and drag it inside unpinned aws_cloud.
+    const revBeforeReadd = Number(await main.getAttribute("data-document-revision"));
+    await page.getByTestId("dock-catalog").click();
+    await page.getByRole("button", { name: /^Services$/ }).click();
+    await page.getByPlaceholder("Search EC2, Lambda, RDS, S3...").fill("Lambda");
+    await page.getByRole("button", { name: /Add AWS Lambda to canvas/i }).first().click();
+    await expect(page.getByTestId("status-banner")).toContainText('Added AWS service "AWS Lambda"');
+    expect(Number(await main.getAttribute("data-document-revision"))).toBe(revBeforeReadd + 1);
     await page.getByTestId("dock-catalog").click();
 
     const awsCloudBoxAfterAdd = await awsCloudNode.boundingBox();

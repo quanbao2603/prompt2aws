@@ -27,7 +27,7 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - name: Hexagonal dependency direction & static hygiene gate (6/6)
+      - name: Architecture Gates 2.0 — Hexagonal, security & boundary gates (10/10)
         shell: pwsh
         run: ./scripts/check-architecture-gates.ps1
       - name: Format check
@@ -40,11 +40,11 @@ jobs:
         run: |
           cargo check -p prompt2aws-cli --features aws-live
           cargo metadata --format-version 1 --no-deps --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml >/dev/null
-      - name: WASM pure-core bar (14 pure crates)
+      - name: WASM pure-core bar (14 pure crates incl. p2a-security-core)
         run: |
           cargo check -p p2a-schema -p p2a-catalog -p p2a-validator -p p2a-layout -p p2a-application --target wasm32-unknown-unknown
           cargo check -p p2a-export --no-default-features --target wasm32-unknown-unknown
-          cargo check -p p2a-iac -p p2a-well-architected -p p2a-drift -p p2a-simulation -p p2a-ports -p p2a-security -p p2a-ai -p p2a-wasm --target wasm32-unknown-unknown
+          cargo check -p p2a-iac -p p2a-well-architected -p p2a-drift -p p2a-simulation -p p2a-ports -p p2a-security-core -p p2a-ai -p p2a-wasm --target wasm32-unknown-unknown
       - name: Build & optimize p2a-wasm browser package (wasm-pack + wasm-opt)
         uses: taiki-e/install-action@v2
         with:

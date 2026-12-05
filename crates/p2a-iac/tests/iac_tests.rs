@@ -159,48 +159,48 @@ pages:
         - id: cf
           kind: service
           label: Edge CloudFront
-          catalog_ref: { catalog_id: "aws-official", entry_id: "service:networking-content-delivery:amazon-cloudfront", kind: service, slug: "amazon-cloudfront" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-cloudfront", kind: service, slug: "amazon-cloudfront" }
         - id: api
           kind: service
           label: Public API Gateway
-          catalog_ref: { catalog_id: "aws-official", entry_id: "service:networking-content-delivery:amazon-api-gateway", kind: service, slug: "amazon-api-gateway" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-api-gateway", kind: service, slug: "amazon-api-gateway" }
         - id: role_app
           kind: service
           label: App IAM Role
-          catalog_ref: { catalog_id: "aws-official", entry_id: "service:security-identity:aws-identity-and-access-management", kind: service, slug: "aws-identity-and-access-management" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:aws-identity-and-access-management", kind: service, slug: "aws-identity-and-access-management" }
         - id: igw
           kind: service
           label: Internet Gateway
           parent: vpc_main
-          catalog_ref: { catalog_id: "aws-official", entry_id: "resource:networking:internet-gateway", kind: resource, slug: "internet-gateway" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:networking-content-delivery:amazon-vpc-internet-gateway", kind: resource, slug: "amazon-vpc-internet-gateway" }
         - id: nat
           kind: service
           label: NAT Gateway
           parent: pub_sub
-          catalog_ref: { catalog_id: "aws-official", entry_id: "resource:networking:nat-gateway", kind: resource, slug: "nat-gateway" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:networking-content-delivery:amazon-vpc-nat-gateway", kind: resource, slug: "amazon-vpc-nat-gateway" }
         - id: alb
           kind: service
           label: Public ALB
           parent: pub_sub
-          catalog_ref: { catalog_id: "aws-official", entry_id: "resource:networking:application-load-balancer", kind: resource, slug: "elb-application-load-balancer" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:networking-content-delivery:elastic-load-balancing-application-load-balancer", kind: resource, slug: "elastic-load-balancing-application-load-balancer" }
         - id: rds
           kind: service
           label: Primary Postgres RDS
           parent: priv_sub
-          catalog_ref: { catalog_id: "aws-official", entry_id: "service:databases:amazon-rds", kind: service, slug: "amazon-rds" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-rds", kind: service, slug: "amazon-rds" }
         - id: redis
           kind: service
           label: Session ElastiCache Redis
           parent: priv_sub
-          catalog_ref: { catalog_id: "aws-official", entry_id: "service:databases:amazon-elasticache", kind: service, slug: "amazon-elasticache" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-elasticache", kind: service, slug: "amazon-elasticache" }
         - id: s3_logs
           kind: service
           label: Audit S3 Bucket
-          catalog_ref: { catalog_id: "aws-official", entry_id: "service:storage:amazon-simple-storage-service", kind: service, slug: "amazon-simple-storage-service" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: service, slug: "amazon-simple-storage-service" }
         - id: fn_worker
           kind: service
           label: Async Lambda Worker
-          catalog_ref: { catalog_id: "aws-official", entry_id: "service:compute:aws-lambda", kind: service, slug: "aws-lambda" }
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: service, slug: "aws-lambda" }
       edges:
         - id: e1
           from: cf
@@ -256,4 +256,132 @@ pages:
     }
     assert!(main_tf.contains("manage_master_user_password = true"));
     assert!(!main_tf.contains("password = \""));
+
+    // Generated bundle (including `aws_db_instance` with `manage_master_user_password = true`)
+    // MUST pass offline HCL validation without a false-positive `IAC_SECRET_DETECTED`.
+    let report = p2a_iac::validate_hcl_files(&bundle.files);
+    assert!(
+        report.valid,
+        "generated Sprint 2 bundle (including manage_master_user_password = true) failed HCL validation: {:?}",
+        report.diagnostics
+    );
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "IAC_SECRET_DETECTED"),
+        "manage_master_user_password = true must not trigger IAC_SECRET_DETECTED"
+    );
+}
+
+#[test]
+fn hcl_validator_allows_safe_rds_manage_master_user_password_boolean_and_blocks_real_passwords() {
+    let mut safe_files = std::collections::BTreeMap::new();
+    safe_files.insert(
+        "rds.tf".to_string(),
+        r#"
+resource "aws_db_instance" "orders" {
+  identifier                  = "orders-db"
+  engine                      = "postgres"
+  instance_class              = "db.t4g.medium"
+  allocated_storage           = 20
+  manage_master_user_password = true
+  storage_encrypted           = true
+  username                    = "dbadmin"
+}
+"#
+        .to_string(),
+    );
+    let safe_report = p2a_iac::validate_hcl_files(&safe_files);
+    assert!(
+        safe_report.valid,
+        "safe aws_db_instance with manage_master_user_password = true must pass: {:?}",
+        safe_report.diagnostics
+    );
+
+    // Real plaintext password (or string value on password-like attr) MUST still be blocked!
+    let mut unsafe_files = std::collections::BTreeMap::new();
+    unsafe_files.insert(
+        "rds_bad.tf".to_string(),
+        r#"
+resource "aws_db_instance" "orders" {
+  identifier                  = "orders-db"
+  manage_master_user_password = true
+  password                    = "SuperSecretDbPassword123!"
+}
+"#
+        .to_string(),
+    );
+    let unsafe_report = p2a_iac::validate_hcl_files(&unsafe_files);
+    assert!(!unsafe_report.valid);
+    assert!(unsafe_report
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "IAC_SECRET_DETECTED"));
+}
+
+#[test]
+fn iac_error_exposes_stable_codes_and_typed_import_errors() {
+    use p2a_iac::{
+        iac_error_codes, import_cloudformation_template, import_terraform_json, MAX_HCL_BYTES,
+    };
+
+    // Invalid Terraform JSON -> IacError::ParseError
+    let tf_parse_err = import_terraform_json("bad", "{not-json");
+    assert!(matches!(tf_parse_err, Err(IacError::ParseError { .. })));
+    if let Err(err) = tf_parse_err {
+        assert_eq!(err.code(), iac_error_codes::PARSE_ERROR);
+        assert!(!err.is_retryable());
+    }
+
+    // Missing Resources in CloudFormation -> IacError::InvalidInput
+    let cfn_missing_err =
+        import_cloudformation_template("missing", "AWSTemplateFormatVersion: '2010-09-09'");
+    assert!(matches!(
+        cfn_missing_err,
+        Err(IacError::InvalidInput { .. })
+    ));
+    if let Err(err) = cfn_missing_err {
+        assert_eq!(err.code(), iac_error_codes::INVALID_INPUT);
+        assert!(!err.is_retryable());
+    }
+
+    // Oversized CloudFormation template -> IacError::LimitExceeded
+    let huge = "a".repeat(MAX_HCL_BYTES + 1);
+    let cfn_limit_err = import_cloudformation_template("huge", &huge);
+    assert!(matches!(cfn_limit_err, Err(IacError::LimitExceeded { .. })));
+    if let Err(err) = cfn_limit_err {
+        assert_eq!(err.code(), iac_error_codes::LIMIT_EXCEEDED);
+        assert!(!err.is_retryable());
+    }
+
+    // All remaining variants expose matching stable codes & non-retryable.
+    assert_eq!(
+        IacError::SecretDetected {
+            location: "var".to_string()
+        }
+        .code(),
+        iac_error_codes::SECRET_HYGIENE_BLOCKED
+    );
+    assert_eq!(
+        IacError::DependencyCycle {
+            cycle_nodes: "a -> b".to_string()
+        }
+        .code(),
+        iac_error_codes::DEPENDENCY_CYCLE
+    );
+    assert_eq!(
+        IacError::PageNotFound {
+            page_id: "p1".to_string()
+        }
+        .code(),
+        iac_error_codes::PAGE_NOT_FOUND
+    );
+    assert_eq!(
+        IacError::Internal {
+            message: "err".to_string()
+        }
+        .code(),
+        iac_error_codes::INTERNAL
+    );
 }

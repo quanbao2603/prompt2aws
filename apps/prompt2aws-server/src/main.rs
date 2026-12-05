@@ -3,11 +3,11 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use clap::Parser;
 use p2a_infrastructure::{
-    log_redacted_stderr, P2aConfig, RuntimeWiring, DEFAULT_BIND_HOST, DEFAULT_SERVER_PORT,
+    log_redacted_stderr, AppContainer, AppContainerConfig, P2aConfig, DEFAULT_BIND_HOST,
+    DEFAULT_SERVER_PORT,
 };
 use prompt2aws_server::{build_router, generate_session_token, ServerState};
 use tokio::net::TcpListener;
@@ -55,16 +55,22 @@ async fn main() -> ExitCode {
         cfg.catalog_dir = Some(cat);
     }
 
-    let wiring = match RuntimeWiring::initialize(cfg.clone()) {
-        Ok(w) => Arc::new(w),
+    let container = match AppContainer::build(AppContainerConfig::from_p2a_config(cfg.clone())) {
+        Ok(c) => c,
         Err(err) => {
             log_redacted_stderr("ERROR", "server", &err.to_string());
             return ExitCode::from(2);
         }
     };
 
-    let token = generate_session_token();
-    let state = ServerState::new(wiring, token, args.web_dir);
+    let token = match generate_session_token() {
+        Ok(t) => t,
+        Err(err) => {
+            log_redacted_stderr("ERROR", "server", &err);
+            return ExitCode::from(2);
+        }
+    };
+    let state = ServerState::new(container.services(), token, args.web_dir);
     let app = build_router(state);
 
     let addr: SocketAddr = match format!("{}:{}", cfg.bind_host, cfg.port).parse() {

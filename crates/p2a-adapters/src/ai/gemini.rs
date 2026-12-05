@@ -13,9 +13,34 @@ use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::Value;
 
-use crate::ai::common::{build_http_client, post_json_bounded, AiHttpConfig};
+use crate::ai::http_transport::{
+    build_http_client, get_secret_nonblocking, post_json_bounded, AiHttpConfig, BoundedJsonPost,
+};
 
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
+pub const GEMINI_INVALID_MODEL_ERROR_CODE: &str = "AI_GEMINI_INVALID_MODEL";
+
+/// Strictly validates a Gemini model identifier against `[A-Za-z0-9._-]+` and rejects
+/// path traversal segments (`..`), query/fragment delimiters (`?`, `#`), slashes (`/`),
+/// and whitespace before URL interpolation (`P2-2`).
+pub fn validate_gemini_model_id(model: &str) -> Result<&str, PortError> {
+    let valid_chars = !model.is_empty()
+        && model != "."
+        && model != ".."
+        && !model.contains("..")
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if !valid_chars {
+        return Err(PortError::new(
+            GEMINI_INVALID_MODEL_ERROR_CODE,
+            PortErrorCategory::PolicyDenied,
+            "InvalidInput: Gemini model identifier must strictly match [A-Za-z0-9._-]+ without path traversal",
+            false,
+        ));
+    }
+    Ok(model)
+}
 
 pub struct GeminiAdapter {
     base_url: String,
@@ -41,10 +66,12 @@ impl GeminiAdapter {
         default_model: Option<String>,
         http_cfg: AiHttpConfig,
     ) -> Result<Self, PortError> {
+        let model = default_model.unwrap_or_else(|| DEFAULT_GEMINI_MODEL.to_string());
+        validate_gemini_model_id(&model)?;
         let client = build_http_client(&http_cfg)?;
         Ok(Self {
             base_url: "https://generativelanguage.googleapis.com/v1beta/models".to_string(),
-            default_model: default_model.unwrap_or_else(|| DEFAULT_GEMINI_MODEL.to_string()),
+            default_model: model,
             secret_store,
             policy: OutboundNetPolicy::cloud_ai_default(),
             http_cfg,
@@ -181,16 +208,17 @@ impl AiProviderPort for GeminiAdapter {
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
-            let api_key = self
-                .secret_store
-                .get_secret(&SecretKey::gemini_api_key())?
+            let model =
+                validate_gemini_model_id(request.model.as_deref().unwrap_or(&self.default_model))?;
+
+            let api_key = get_secret_nonblocking(&self.secret_store, SecretKey::gemini_api_key())
+                .await?
                 .ok_or_else(|| {
                     PortError::not_configured(
                         "Gemini API key missing; configure P2A_GEMINI_API_KEY or OS keyring",
                     )
                 })?;
 
-            let model = request.model.as_deref().unwrap_or(&self.default_model);
             let url = format!(
                 "{}/{model}:generateContent",
                 self.base_url.trim_end_matches('/')
@@ -210,13 +238,15 @@ impl AiProviderPort for GeminiAdapter {
 
             let body = build_gemini_request_body(&request);
             let raw = post_json_bounded(
-                "gemini",
-                &self.client,
-                &self.policy,
-                &self.http_cfg,
-                &url,
-                headers,
-                &body,
+                BoundedJsonPost {
+                    provider_id: "gemini",
+                    client: &self.client,
+                    policy: &self.policy,
+                    cfg: &self.http_cfg,
+                    url: &url,
+                    headers,
+                    body: &body,
+                },
                 cancel,
             )
             .await?;

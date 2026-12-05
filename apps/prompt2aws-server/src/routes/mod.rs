@@ -1,0 +1,229 @@
+//! Thin Axum `/api/v1` HTTP routes & bootstrap HTML shell (`AGENTS.md` §3.2, §10 & §16.0).
+//!
+//! All business rules live in `Arc<AppServices>` (`p2a-application`); all blocking
+//! SQLite/layout/export/catalog work runs via `tokio::task::spawn_blocking` (`AGENTS.md` §12).
+//! ZERO `p2a-infrastructure` or concrete outbound adapter imports live here.
+
+pub mod ai;
+pub mod bootstrap;
+pub mod canvas_commands;
+pub mod catalog;
+pub mod documents;
+pub mod export;
+pub mod versions;
+
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::extract::DefaultBodyLimit;
+use axum::http::StatusCode;
+use axum::middleware;
+use axum::routing::{delete, get, post};
+use axum::Router;
+use p2a_ports::AtomicCancelFlag;
+
+use crate::dto::ApiError;
+use crate::eca_routes::{
+    drift_compare_handler, import_iac_preview_handler, review_document_handler,
+    validate_document_iac_handler,
+};
+use crate::middleware::{host_guard, security_guard};
+use crate::state::ServerState;
+use crate::workbench::{
+    discovery::discovery_preview_handler,
+    events::sse_events_handler,
+    iac::{workbench_pricing_handler, workbench_terraform_handler},
+    import::{import_drawio_handler, import_yaml_handler},
+    mcp_approvals::{decide_mcp_proposal_handler, list_mcp_proposals_handler},
+    models::{
+        delete_session_model_handler, get_byok_status_handler, list_session_models_handler,
+        save_session_model_handler, set_byok_session_handler, test_byok_session_handler,
+        test_session_model_handler,
+    },
+    samples::{create_from_sample_handler, reset_sample_handler, save_copy_handler},
+    simulation::workbench_simulate_handler,
+};
+
+/// Default `/api/v1` request body limit (`4 MiB`).
+const DEFAULT_API_MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// Expanded body ceiling strictly for Vision-capable AI endpoints (~4 MiB raw image => ~5.6 MB base64 + JSON).
+const AI_VISION_MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+/// RAII request-drop cancellation guard (`P1-6`, `P2-2`): sets the pure `AtomicCancelFlag`
+/// as soon as Axum drops an in-flight HTTP handler future (e.g., client disconnect).
+pub(crate) struct CancelOnDrop(Arc<AtomicCancelFlag>);
+
+impl CancelOnDrop {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(AtomicCancelFlag::new()))
+    }
+
+    pub(crate) fn flag(&self) -> &AtomicCancelFlag {
+        self.0.as_ref()
+    }
+
+    pub(crate) fn arc(&self) -> Arc<AtomicCancelFlag> {
+        Arc::clone(&self.0)
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+pub(crate) fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub(crate) fn unix_now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+pub(crate) fn server_join_error(err: tokio::task::JoinError) -> ApiError {
+    ApiError::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "SERVER_JOIN",
+        err.to_string(),
+        false,
+    )
+}
+
+pub(crate) fn doc_not_found_error() -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "DOC_NOT_FOUND",
+        "document not found",
+        false,
+    )
+}
+
+fn build_document_routes() -> Router<Arc<ServerState>> {
+    Router::new()
+        .route(
+            "/documents",
+            get(documents::list_documents_handler).post(documents::save_document_handler),
+        )
+        .route(
+            "/documents/generate",
+            post(ai::ai_generate_handler).layer(DefaultBodyLimit::max(AI_VISION_MAX_BODY_BYTES)),
+        )
+        .route("/documents/import-yaml", post(import_yaml_handler))
+        .route("/documents/from-sample", post(create_from_sample_handler))
+        .route("/documents/{id}", get(documents::get_document_handler))
+        .route("/documents/{id}/reset-sample", post(reset_sample_handler))
+        .route("/documents/{id}/save-copy", post(save_copy_handler))
+        .route(
+            "/documents/{id}/layout",
+            get(documents::layout_document_handler),
+        )
+        .route(
+            "/documents/{id}/layout-patch",
+            post(documents::apply_layout_patch_handler),
+        )
+        .route(
+            "/documents/{id}/topology-patch",
+            post(documents::apply_topology_patch_handler),
+        )
+        .route(
+            "/documents/{id}/commands/add-element",
+            post(canvas_commands::add_element_command_handler),
+        )
+        .route(
+            "/documents/{id}/commands/auto-layout",
+            post(canvas_commands::auto_layout_command_handler),
+        )
+        .route(
+            "/documents/{id}/versions",
+            get(versions::list_versions_handler),
+        )
+        .route(
+            "/documents/{id}/versions/{vid}/restore",
+            post(versions::restore_version_handler),
+        )
+        .route(
+            "/documents/{id}/ai/propose",
+            post(ai::ai_propose_handler).layer(DefaultBodyLimit::max(AI_VISION_MAX_BODY_BYTES)),
+        )
+        .route("/documents/{id}/ai/commit", post(ai::ai_commit_handler))
+        .route(
+            "/documents/{id}/mcp-proposals",
+            get(list_mcp_proposals_handler),
+        )
+        .route(
+            "/documents/{id}/mcp-proposals/{pid}/decide",
+            post(decide_mcp_proposal_handler),
+        )
+        .route(
+            "/documents/{id}/export",
+            post(export::export_document_handler),
+        )
+        .route(
+            "/documents/{id}/workbench/terraform",
+            get(workbench_terraform_handler),
+        )
+        .route(
+            "/documents/{id}/workbench/pricing",
+            get(workbench_pricing_handler),
+        )
+        .route(
+            "/documents/{id}/workbench/simulate",
+            post(workbench_simulate_handler),
+        )
+        .route("/documents/{id}/review", get(review_document_handler))
+        .route(
+            "/documents/{id}/iac/validate",
+            post(validate_document_iac_handler),
+        )
+        .route("/documents/{id}/drift/compare", post(drift_compare_handler))
+}
+
+fn build_api_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
+    build_document_routes()
+        .route("/health", get(bootstrap::health_handler))
+        .route("/events", get(sse_events_handler))
+        .route(
+            "/session/byok",
+            get(get_byok_status_handler).post(set_byok_session_handler),
+        )
+        .route("/session/byok/test", post(test_byok_session_handler))
+        .route(
+            "/session/models",
+            get(list_session_models_handler).post(save_session_model_handler),
+        )
+        .route("/session/models/test", post(test_session_model_handler))
+        .route("/session/models/{id}", delete(delete_session_model_handler))
+        .route("/discovery/preview", post(discovery_preview_handler))
+        .route("/import/drawio", post(import_drawio_handler))
+        .route("/import/iac-preview", post(import_iac_preview_handler))
+        .route("/catalog/search", get(catalog::catalog_search_handler))
+        .route("/catalog/metadata", get(catalog::catalog_metadata_handler))
+        .route("/catalog/sync", post(catalog::catalog_sync_handler))
+        .route(
+            "/catalog/icons/{*asset_path}",
+            get(catalog::catalog_icon_handler),
+        )
+        .layer(middleware::from_fn_with_state(state, security_guard))
+        .layer(DefaultBodyLimit::max(DEFAULT_API_MAX_BODY_BYTES))
+}
+
+pub fn build_router(state: Arc<ServerState>) -> Router {
+    let api_routes = build_api_routes(Arc::clone(&state));
+    Router::new()
+        .route("/", get(bootstrap::index_bootstrap_handler))
+        .route(
+            "/assets/{*asset_path}",
+            get(bootstrap::static_asset_handler),
+        )
+        .nest("/api/v1", api_routes)
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(middleware::from_fn(host_guard))
+        .with_state(state)
+}

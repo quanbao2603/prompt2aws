@@ -201,3 +201,104 @@ topology:
         .iter()
         .any(|f| f.rule_id == "REL-MULTI-AZ-MISSING-001" && f.status == FindingStatus::Open));
 }
+
+#[test]
+fn well_architected_error_exposes_stable_codes_and_non_retryable_classification() {
+    use p2a_well_architected::{well_architected_error_codes, WellArchitectedError};
+
+    let cases = [
+        (
+            WellArchitectedError::InvalidInput {
+                reason: "missing page".to_string(),
+            },
+            well_architected_error_codes::INVALID_INPUT,
+        ),
+        (
+            WellArchitectedError::FingerprintFailed {
+                reason: "serialization failed".to_string(),
+            },
+            well_architected_error_codes::FINGERPRINT_FAILED,
+        ),
+        (
+            WellArchitectedError::RuleEvaluationFailed {
+                rule_id: "SEC-S3-PUBLIC-001".to_string(),
+                reason: "invalid state".to_string(),
+            },
+            well_architected_error_codes::RULE_EVALUATION_FAILED,
+        ),
+        (
+            WellArchitectedError::InvalidWaiver {
+                waiver_id: "wvr-1".to_string(),
+                reason: "missing owner".to_string(),
+            },
+            well_architected_error_codes::INVALID_WAIVER,
+        ),
+    ];
+
+    for (err, expected_code) in cases {
+        assert_eq!(err.code(), expected_code);
+        assert!(!err.is_retryable());
+        assert!(err.to_string().contains(expected_code));
+    }
+}
+
+#[test]
+fn rule_registry_supports_ocp_custom_rule_registration_without_modifying_evaluator() {
+    use p2a_well_architected::{
+        make_finding_id, Confidence, FindingEvidence, Pillar, ReviewFinding, RuleEvalContext,
+        RuleRegistry, WellArchitectedRule,
+    };
+
+    struct CustomTaggingRule;
+
+    impl WellArchitectedRule for CustomTaggingRule {
+        fn id(&self) -> &'static str {
+            "OPS-CUSTOM-TAG-001"
+        }
+
+        fn pillar(&self) -> Pillar {
+            Pillar::OperationalExcellence
+        }
+
+        fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
+            let affected = vec![ctx.canonical.meta.id.clone()];
+            out.push(ReviewFinding {
+                finding_id: make_finding_id(self.id(), &affected),
+                rule_id: self.id().to_string(),
+                pillar: self.pillar(),
+                severity: FindingSeverity::Low,
+                status: FindingStatus::Open,
+                affected_ids: affected,
+                title: "Custom OCP tagging policy check".to_string(),
+                rationale: "Demonstrates adding a rule without editing evaluator code.".to_string(),
+                evidence: vec![FindingEvidence {
+                    element_id: ctx.canonical.meta.id.clone(),
+                    field: "meta.tags".to_string(),
+                    observed: "custom".to_string(),
+                    expected: "owner tag".to_string(),
+                }],
+                remediation: Vec::new(),
+                confidence: Confidence::High,
+                source_fingerprint: ctx.topology_fingerprint.to_string(),
+                rule_version: "1.0".to_string(),
+                active_waiver_id: None,
+                waiver_note: None,
+            });
+        }
+    }
+
+    let doc = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let registry = RuleRegistry::default_aws_rules().with_rule(CustomTaggingRule);
+    assert_eq!(registry.rules().len(), 19);
+
+    let report = registry
+        .evaluate(&doc, &ReviewOptions::default())
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(report
+        .findings
+        .iter()
+        .any(|f| f.rule_id == "OPS-CUSTOM-TAG-001" && f.status == FindingStatus::Open));
+}

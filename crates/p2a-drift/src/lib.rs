@@ -7,11 +7,13 @@
 //! - Resources missing from external scans are marked `stale_candidate`, NEVER auto-deleted.
 
 pub mod diff;
+pub mod error;
 pub mod model;
 pub mod normalize;
 pub mod sync;
 
 pub use diff::compare_diagram_with_source;
+pub use error::{drift_error_codes, DriftError};
 pub use model::{
     ArchitectureSourceKind, DiagramToIacProposal, DriftItem, DriftKind, DriftReport, FieldDiff,
     IacPatchOperation, NormalizedRelation, NormalizedResource, SourceGraph, SourceOfTruthPolicy,

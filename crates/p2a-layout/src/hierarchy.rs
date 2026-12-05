@@ -51,129 +51,10 @@ pub struct EdgeLiftingInfo {
 
 impl Hierarchy {
     pub fn build(scene: &Scene) -> Self {
-        let mut parent_of: BTreeMap<String, ScopeKey> = BTreeMap::new();
-        let mut children_by_scope: BTreeMap<ScopeKey, Vec<String>> = BTreeMap::new();
-        children_by_scope.entry(None).or_default();
-
-        for c in scene.containers.values() {
-            parent_of.insert(c.id.clone(), c.parent.clone());
-            children_by_scope.entry(Some(c.id.clone())).or_default();
-            children_by_scope
-                .entry(c.parent.clone())
-                .or_default()
-                .push(c.id.clone());
-        }
-        for n in scene.nodes.values() {
-            parent_of.insert(n.id.clone(), n.parent.clone());
-            children_by_scope
-                .entry(n.parent.clone())
-                .or_default()
-                .push(n.id.clone());
-        }
-        for list in children_by_scope.values_mut() {
-            list.sort();
-        }
-
-        // Compute deterministic pre-order and post-order over container tree.
-        let mut containers_pre_order = Vec::with_capacity(scene.containers.len());
-        let mut containers_post_order = Vec::with_capacity(scene.containers.len());
-        if let Some(root_children) = children_by_scope.get(&None) {
-            for child_id in root_children {
-                if scene.containers.contains_key(child_id) {
-                    dfs_container_orders(
-                        child_id,
-                        scene,
-                        &children_by_scope,
-                        &mut containers_pre_order,
-                        &mut containers_post_order,
-                    );
-                }
-            }
-        }
-
-        // Lift every visible edge to its LCA scope.
-        let mut lifted_acc: BTreeMap<ScopeKey, BTreeMap<(String, String), Vec<String>>> =
-            BTreeMap::new();
-        let mut edge_info: BTreeMap<String, EdgeLiftingInfo> = BTreeMap::new();
-
-        for edge in scene.edges.values() {
-            let u = &edge.effective_from;
-            let v = &edge.effective_to;
-            if u == v {
-                let scope = parent_of.get(u).cloned().unwrap_or(None);
-                edge_info.insert(
-                    edge.id.clone(),
-                    EdgeLiftingInfo {
-                        kind: EdgeHierarchyKind::SelfLoop,
-                        lca_scope: scope,
-                    },
-                );
-                continue;
-            }
-
-            let chain_u = ancestor_chain_from_root(u, &parent_of);
-            let chain_v = ancestor_chain_from_root(v, &parent_of);
-
-            // Find deepest common prefix between chain_u and chain_v.
-            let mut common_len = 0usize;
-            while common_len < chain_u.len()
-                && common_len < chain_v.len()
-                && chain_u[common_len] == chain_v[common_len]
-            {
-                common_len += 1;
-            }
-
-            if common_len == chain_u.len() || common_len == chain_v.len() {
-                // One endpoint is a strict ancestor of the other.
-                let lca_container = chain_u.get(common_len.saturating_sub(1)).cloned();
-                edge_info.insert(
-                    edge.id.clone(),
-                    EdgeLiftingInfo {
-                        kind: EdgeHierarchyKind::AncestorDescendant,
-                        lca_scope: lca_container,
-                    },
-                );
-                continue;
-            }
-
-            let lca_scope: ScopeKey = if common_len == 0 {
-                None
-            } else {
-                Some(chain_u[common_len - 1].clone())
-            };
-            let from_child = chain_u[common_len].clone();
-            let to_child = chain_v[common_len].clone();
-
-            edge_info.insert(
-                edge.id.clone(),
-                EdgeLiftingInfo {
-                    kind: EdgeHierarchyKind::Normal,
-                    lca_scope: lca_scope.clone(),
-                },
-            );
-            lifted_acc
-                .entry(lca_scope)
-                .or_default()
-                .entry((from_child, to_child))
-                .or_default()
-                .push(edge.id.clone());
-        }
-
-        let mut lifted_edges_by_scope: BTreeMap<ScopeKey, Vec<LiftedEdge>> = BTreeMap::new();
-        for (scope, pairs) in lifted_acc {
-            let mut list = Vec::with_capacity(pairs.len());
-            for ((from_child, to_child), mut orig_ids) in pairs {
-                orig_ids.sort();
-                let weight = orig_ids.len();
-                list.push(LiftedEdge {
-                    from_child,
-                    to_child,
-                    weight,
-                    original_edge_ids: orig_ids,
-                });
-            }
-            lifted_edges_by_scope.insert(scope, list);
-        }
+        let (parent_of, children_by_scope) = build_parent_and_children(scene);
+        let (containers_pre_order, containers_post_order) =
+            compute_container_orders(scene, &children_by_scope);
+        let (lifted_edges_by_scope, edge_info) = lift_edges_to_lca(scene, &parent_of);
 
         Self {
             children_by_scope,
@@ -207,6 +88,148 @@ impl Hierarchy {
         }
         out
     }
+}
+
+type ParentChildMaps = (BTreeMap<String, ScopeKey>, BTreeMap<ScopeKey, Vec<String>>);
+
+fn build_parent_and_children(scene: &Scene) -> ParentChildMaps {
+    let mut parent_of: BTreeMap<String, ScopeKey> = BTreeMap::new();
+    let mut children_by_scope: BTreeMap<ScopeKey, Vec<String>> = BTreeMap::new();
+    children_by_scope.entry(None).or_default();
+
+    for c in scene.containers.values() {
+        parent_of.insert(c.id.clone(), c.parent.clone());
+        children_by_scope.entry(Some(c.id.clone())).or_default();
+        children_by_scope
+            .entry(c.parent.clone())
+            .or_default()
+            .push(c.id.clone());
+    }
+    for n in scene.nodes.values() {
+        parent_of.insert(n.id.clone(), n.parent.clone());
+        children_by_scope
+            .entry(n.parent.clone())
+            .or_default()
+            .push(n.id.clone());
+    }
+    for list in children_by_scope.values_mut() {
+        list.sort();
+    }
+    (parent_of, children_by_scope)
+}
+
+fn compute_container_orders(
+    scene: &Scene,
+    children_by_scope: &BTreeMap<ScopeKey, Vec<String>>,
+) -> (Vec<String>, Vec<String>) {
+    let mut containers_pre_order = Vec::with_capacity(scene.containers.len());
+    let mut containers_post_order = Vec::with_capacity(scene.containers.len());
+    if let Some(root_children) = children_by_scope.get(&None) {
+        for child_id in root_children {
+            if scene.containers.contains_key(child_id) {
+                dfs_container_orders(
+                    child_id,
+                    scene,
+                    children_by_scope,
+                    &mut containers_pre_order,
+                    &mut containers_post_order,
+                );
+            }
+        }
+    }
+    (containers_pre_order, containers_post_order)
+}
+
+type LiftedEdgeResult = (
+    BTreeMap<ScopeKey, Vec<LiftedEdge>>,
+    BTreeMap<String, EdgeLiftingInfo>,
+);
+
+fn lift_edges_to_lca(scene: &Scene, parent_of: &BTreeMap<String, ScopeKey>) -> LiftedEdgeResult {
+    let mut lifted_acc: BTreeMap<ScopeKey, BTreeMap<(String, String), Vec<String>>> =
+        BTreeMap::new();
+    let mut edge_info: BTreeMap<String, EdgeLiftingInfo> = BTreeMap::new();
+
+    for edge in scene.edges.values() {
+        let u = &edge.effective_from;
+        let v = &edge.effective_to;
+        if u == v {
+            let scope = parent_of.get(u).cloned().unwrap_or(None);
+            edge_info.insert(
+                edge.id.clone(),
+                EdgeLiftingInfo {
+                    kind: EdgeHierarchyKind::SelfLoop,
+                    lca_scope: scope,
+                },
+            );
+            continue;
+        }
+
+        let chain_u = ancestor_chain_from_root(u, parent_of);
+        let chain_v = ancestor_chain_from_root(v, parent_of);
+
+        // Find deepest common prefix between chain_u and chain_v.
+        let mut common_len = 0usize;
+        while common_len < chain_u.len()
+            && common_len < chain_v.len()
+            && chain_u[common_len] == chain_v[common_len]
+        {
+            common_len += 1;
+        }
+
+        if common_len == chain_u.len() || common_len == chain_v.len() {
+            // One endpoint is a strict ancestor of the other.
+            let lca_container = chain_u.get(common_len.saturating_sub(1)).cloned();
+            edge_info.insert(
+                edge.id.clone(),
+                EdgeLiftingInfo {
+                    kind: EdgeHierarchyKind::AncestorDescendant,
+                    lca_scope: lca_container,
+                },
+            );
+            continue;
+        }
+
+        let lca_scope: ScopeKey = if common_len == 0 {
+            None
+        } else {
+            Some(chain_u[common_len - 1].clone())
+        };
+        let from_child = chain_u[common_len].clone();
+        let to_child = chain_v[common_len].clone();
+
+        edge_info.insert(
+            edge.id.clone(),
+            EdgeLiftingInfo {
+                kind: EdgeHierarchyKind::Normal,
+                lca_scope: lca_scope.clone(),
+            },
+        );
+        lifted_acc
+            .entry(lca_scope)
+            .or_default()
+            .entry((from_child, to_child))
+            .or_default()
+            .push(edge.id.clone());
+    }
+
+    let mut lifted_edges_by_scope: BTreeMap<ScopeKey, Vec<LiftedEdge>> = BTreeMap::new();
+    for (scope, pairs) in lifted_acc {
+        let mut list = Vec::with_capacity(pairs.len());
+        for ((from_child, to_child), mut orig_ids) in pairs {
+            orig_ids.sort();
+            let weight = orig_ids.len();
+            list.push(LiftedEdge {
+                from_child,
+                to_child,
+                weight,
+                original_edge_ids: orig_ids,
+            });
+        }
+        lifted_edges_by_scope.insert(scope, list);
+    }
+
+    (lifted_edges_by_scope, edge_info)
 }
 
 fn dfs_container_orders(

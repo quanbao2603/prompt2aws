@@ -1,40 +1,26 @@
 //! Pure WebAssembly entrypoint (`crates/p2a-wasm`) exposing the single `prompt2aws` Rust core
-//! directly to browsers with zero backend, zero network by default, and strict input budgets.
+//! directly to browsers through `p2a_application::PureAppServices` with zero backend,
+//! zero network by default, and strict input budgets.
 
 use std::collections::BTreeMap;
 
 use p2a_application::{
-    estimate_architecture_cost_offline, ArchitectureGovernanceService, ExportArchitectureRequest,
-    ExportArchitectureService, ExportFormat, LayoutService, NoIconAssets,
-    RenderArchitectureRequest,
+    ExportArchitectureRequest, ExportFormat, PureAppServices, RenderArchitectureRequest,
+    SampleDocumentService,
 };
-use p2a_catalog::CatalogRegistry;
-use p2a_drift::SourceOfTruthPolicy;
-use p2a_iac::{generate_terraform_bundle, validate_hcl_files};
 use p2a_ports::NeverCancelled;
 use p2a_schema::parse_yaml;
-use p2a_simulation::{simulate_architecture, SimulationConfig};
-use p2a_validator::{ArchitectureValidator, ValidatorOptions};
-use serde_json::json;
+use serde_json::{json, Value};
 
 /// Strict browser input size ceiling (`1 MiB`) preventing DoS in client-side WASM.
 pub const MAX_WASM_INPUT_BYTES: usize = 1024 * 1024;
 pub const WASM_CONTRACT_VERSION: &str = "p2a-wasm/1";
 
-const SAMPLE_AWS_WORKLOAD: &str =
-    include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
-const SAMPLE_LOGICAL_ARCH: &str =
-    include_str!("../../../fixtures/schema/logical-architecture.p2a.yaml");
-const SAMPLE_SHORTHAND: &str =
-    include_str!("../../../fixtures/schema/shorthand-single-page.p2a.yaml");
-
 /// Returns one of the built-in Golden AWS `.p2a.yaml` fixtures for offline WASM demos.
 pub fn sample_yaml(sample_id: &str) -> &'static str {
-    match sample_id.trim().to_ascii_lowercase().as_str() {
-        "logical_architecture" | "logical" => SAMPLE_LOGICAL_ARCH,
-        "shorthand_single_page" | "shorthand" => SAMPLE_SHORTHAND,
-        _ => SAMPLE_AWS_WORKLOAD,
-    }
+    SampleDocumentService::resolve_sample(sample_id)
+        .map(|spec| spec.raw_yaml)
+        .unwrap_or(p2a_application::sample_templates::SAMPLE_AWS_WORKLOAD)
 }
 
 fn check_budget(yaml: &str) -> Result<(), String> {
@@ -57,6 +43,10 @@ fn err_envelope(code: &str, message: &str) -> String {
     .to_string()
 }
 
+fn pure_services() -> Result<PureAppServices, String> {
+    PureAppServices::from_embedded().map_err(|err| err.to_string())
+}
+
 /// Validates a `.p2a.yaml` document and returns a canonical JSON validation envelope.
 pub fn validate_yaml_json(yaml: &str, strict_aws: bool) -> String {
     if let Err(msg) = check_budget(yaml) {
@@ -66,17 +56,15 @@ pub fn validate_yaml_json(yaml: &str, strict_aws: bool) -> String {
         Ok(d) => d,
         Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
     };
-    let registry = match CatalogRegistry::from_embedded() {
-        Ok(r) => r,
-        Err(err) => return err_envelope("WASM_CATALOG_ERROR", &err.to_string()),
+    let services = match pure_services() {
+        Ok(s) => s,
+        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
     };
-    let report = ArchitectureValidator::new(&registry).validate(
-        &doc,
-        ValidatorOptions {
-            strict_aws,
-            ..Default::default()
-        },
-    );
+    let mut render_req = RenderArchitectureRequest::default();
+    render_req.validator_options.strict_aws = strict_aws;
+    let report = services
+        .validator
+        .validate_document(&doc, render_req.validator_options);
     json!({
         "ok": !report.has_errors(),
         "contract_version": WASM_CONTRACT_VERSION,
@@ -95,16 +83,17 @@ pub fn layout_yaml_json(yaml: &str, page_id: Option<&str>) -> String {
         Ok(d) => d,
         Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
     };
-    let registry = match CatalogRegistry::from_embedded() {
-        Ok(r) => r,
-        Err(err) => return err_envelope("WASM_CATALOG_ERROR", &err.to_string()),
+    let services = match pure_services() {
+        Ok(s) => s,
+        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
     };
-    let res = match LayoutService::new(&registry).render_architecture(
+    let res = match services.render_architecture(
         &doc,
         &RenderArchitectureRequest {
             page_id: page_id.map(str::to_string),
             ..Default::default()
         },
+        &NeverCancelled,
     ) {
         Ok(r) => r,
         Err(err) => return err_envelope(err.error_code(), &err.to_string()),
@@ -118,7 +107,7 @@ pub fn layout_yaml_json(yaml: &str, page_id: Option<&str>) -> String {
     .to_string()
 }
 
-/// Exports pure SVG (zero `<foreignObject>`) or Draw.io XML directly in browser WASM.
+/// Exports pure SVG (zero `<foreignObject>`), Draw.io XML, or Mermaid directly in browser WASM.
 pub fn export_yaml_json(yaml: &str, format: &str, page_id: Option<&str>) -> String {
     if let Err(msg) = check_budget(yaml) {
         return err_envelope("WASM_INPUT_LIMIT", &msg);
@@ -138,18 +127,18 @@ pub fn export_yaml_json(yaml: &str, format: &str, page_id: Option<&str>) -> Stri
         Ok(d) => d,
         Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
     };
-    let registry = match CatalogRegistry::from_embedded() {
-        Ok(r) => r,
-        Err(err) => return err_envelope("WASM_CATALOG_ERROR", &err.to_string()),
+    let services = match pure_services() {
+        Ok(s) => s,
+        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
     };
-    let res = match ExportArchitectureService::new(&registry).export(
+    let res = match services.export_architecture(
         &doc,
         &ExportArchitectureRequest {
             format: fmt,
             page_id: page_id.map(str::to_string),
             ..Default::default()
         },
-        &NoIconAssets,
+        &NeverCancelled,
     ) {
         Ok(r) => r,
         Err(err) => return err_envelope(err.error_code(), &err.to_string()),
@@ -175,11 +164,14 @@ pub fn generate_terraform_yaml_json(yaml: &str) -> String {
         Ok(d) => d,
         Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
     };
-    let registry = match CatalogRegistry::from_embedded() {
-        Ok(r) => r,
-        Err(err) => return err_envelope("WASM_CATALOG_ERROR", &err.to_string()),
+    let services = match pure_services() {
+        Ok(s) => s,
+        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
     };
-    match generate_terraform_bundle(&doc, &registry, None, ValidatorOptions::default()) {
+    match services
+        .iac
+        .generate_terraform_bundle(&doc, None, Default::default())
+    {
         Ok(bundle) => json!({
             "ok": true,
             "contract_version": WASM_CONTRACT_VERSION,
@@ -199,14 +191,18 @@ pub fn estimate_cost_yaml_json(yaml: &str, region: Option<&str>) -> String {
         Ok(d) => d,
         Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
     };
-    match estimate_architecture_cost_offline(&doc, region) {
+    let services = match pure_services() {
+        Ok(s) => s,
+        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
+    };
+    match services.pricing.estimate_offline(&doc, region) {
         Ok(report) => json!({
             "ok": true,
             "contract_version": WASM_CONTRACT_VERSION,
             "report": report
         })
         .to_string(),
-        Err(msg) => err_envelope("WASM_PRICING_ERROR", &msg),
+        Err(err) => err_envelope("WASM_PRICING_ERROR", &err.to_string()),
     }
 }
 
@@ -219,19 +215,31 @@ pub fn simulate_yaml_json(yaml: &str, seed: u64, max_events: u64) -> String {
         Ok(d) => d,
         Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
     };
-    match simulate_architecture(
+    let services = match pure_services() {
+        Ok(s) => s,
+        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
+    };
+    let sim_config = match serde_json::from_value(json!({
+        "page_id": Value::Null,
+        "seed": seed,
+        "initial_requests": 200u32,
+        "max_events": max_events,
+        "mode": "pure"
+    })) {
+        Ok(cfg) => cfg,
+        Err(err) => return err_envelope("WASM_SIM_ERROR", &err.to_string()),
+    };
+    match services.simulation.simulate_architecture(
         &doc,
-        &SimulationConfig {
-            seed,
-            max_events,
-            ..Default::default()
-        },
+        &sim_config,
+        Default::default(),
         &NeverCancelled,
     ) {
-        Ok(run) => json!({
+        Ok(outcome) => json!({
             "ok": true,
             "contract_version": WASM_CONTRACT_VERSION,
-            "run": run
+            "provenance": outcome.provenance,
+            "run": outcome.run
         })
         .to_string(),
         Err(err) => err_envelope("WASM_SIM_ERROR", &err.to_string()),
@@ -251,8 +259,11 @@ pub fn review_yaml_json(
         Ok(d) => d,
         Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
     };
-    let gov = ArchitectureGovernanceService::new();
-    match gov.review_document(
+    let services = match pure_services() {
+        Ok(s) => s,
+        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
+    };
+    match services.governance.review_document(
         &doc,
         monthly_budget_usd,
         Vec::new(),
@@ -266,7 +277,7 @@ pub fn review_yaml_json(
             "bundle": bundle
         })
         .to_string(),
-        Err(msg) => err_envelope("WASM_REVIEW_ERROR", &msg),
+        Err(err) => err_envelope("WASM_REVIEW_ERROR", &err.to_string()),
     }
 }
 
@@ -279,22 +290,22 @@ pub fn validate_iac_yaml_json(yaml: &str) -> String {
         Ok(d) => d,
         Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
     };
-    let registry = match CatalogRegistry::from_embedded() {
-        Ok(r) => r,
-        Err(err) => return err_envelope("WASM_CATALOG_ERROR", &err.to_string()),
+    let services = match pure_services() {
+        Ok(s) => s,
+        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
     };
-    let bundle = match generate_terraform_bundle(&doc, &registry, None, ValidatorOptions::default())
+    match services
+        .iac
+        .generate_and_validate_offline(&doc, None, Default::default())
     {
-        Ok(b) => b,
-        Err(err) => return err_envelope("WASM_IAC_ERROR", &err.to_string()),
-    };
-    let report = validate_hcl_files(&bundle.files);
-    json!({
-        "ok": report.valid,
-        "contract_version": WASM_CONTRACT_VERSION,
-        "report": report
-    })
-    .to_string()
+        Ok((_bundle, report)) => json!({
+            "ok": report.valid,
+            "contract_version": WASM_CONTRACT_VERSION,
+            "report": report
+        })
+        .to_string(),
+        Err(err) => err_envelope("WASM_IAC_ERROR", &err.to_string()),
+    }
 }
 
 /// Validates raw Terraform HCL source text offline in WASM (pure parser + static security rules).
@@ -302,9 +313,13 @@ pub fn validate_hcl_text_json(hcl: &str) -> String {
     if let Err(msg) = check_budget(hcl) {
         return err_envelope("WASM_INPUT_LIMIT", &msg);
     }
+    let services = match pure_services() {
+        Ok(s) => s,
+        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
+    };
     let mut files = BTreeMap::new();
     files.insert("main.tf".to_string(), hcl.to_string());
-    let report = validate_hcl_files(&files);
+    let report = services.iac.validate_hcl_offline(&files);
     json!({
         "ok": report.valid,
         "contract_version": WASM_CONTRACT_VERSION,
@@ -330,13 +345,16 @@ pub fn compare_iac_yaml_json(
         Ok(d) => d,
         Err(err) => return err_envelope("WASM_PARSE_ERROR", &err.to_string()),
     };
-    let gov = ArchitectureGovernanceService::new();
-    match gov.compare_diagram_against_iac(
+    let services = match pure_services() {
+        Ok(s) => s,
+        Err(msg) => return err_envelope("WASM_CATALOG_ERROR", &msg),
+    };
+    match services.governance.compare_diagram_against_iac(
         &doc,
         source_kind,
         source_id,
         content,
-        SourceOfTruthPolicy::ManualApprovalMerge,
+        Default::default(),
         "wasm-offline",
     ) {
         Ok(comparison) => json!({
@@ -345,7 +363,7 @@ pub fn compare_iac_yaml_json(
             "comparison": comparison
         })
         .to_string(),
-        Err(msg) => err_envelope("WASM_DRIFT_ERROR", &msg),
+        Err(err) => err_envelope("WASM_DRIFT_ERROR", &err.to_string()),
     }
 }
 

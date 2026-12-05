@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::cancellation::CancellationCheck;
 use crate::error::PortError;
 
 pub const DEFAULT_IAC_CLI_TIMEOUT_SECS: u64 = 20;
@@ -38,9 +39,13 @@ pub struct IacCliValidationOutcome {
 }
 
 /// Optional read-only IaC CLI validator port (implemented by sandboxed adapter in `p2a-adapters`).
+///
+/// Callers in `p2a-application` MUST run offline static security validation (`p2a_iac::validate_hcl_files`)
+/// BEFORE invoking this port so outbound adapters never depend on `p2a-iac` (`P1-2`).
 pub trait IacCliValidatorPort: Send + Sync {
     fn validate_hcl(
         &self,
         request: &IacCliValidationRequest,
+        cancel: &dyn CancellationCheck,
     ) -> Result<IacCliValidationOutcome, PortError>;
 }

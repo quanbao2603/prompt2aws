@@ -4,8 +4,8 @@
 //! - `POST /api/v1/documents/{id}/drift/compare` — Multi-source DriftReport + bidirectional sync proposals
 //! - `POST /api/v1/import/iac-preview` — Terraform HCL / `show -json` / CloudFormation / CDK preview
 //!
-//! All handlers are thin HTTP adapters calling `p2a-application::ArchitectureGovernanceService`
-//! inside `tokio::task::spawn_blocking` (`AGENTS.md` §3.2 & §12).
+//! All handlers are thin HTTP adapters calling `Arc<AppServices>` inside
+//! `tokio::task::spawn_blocking` (`AGENTS.md` §3.2 & §12).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,12 +14,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
-use p2a_application::{ArchitectureGovernanceService, WorkspaceDocumentService};
-use p2a_drift::SourceOfTruthPolicy;
-use p2a_iac::generate_terraform_bundle;
-use p2a_ports::{RuntimeRunRecord, RuntimeRunRepository};
+use p2a_application::parse_guardrail_policy;
+use p2a_ports::RuntimeRunRecord;
 use p2a_schema::fingerprint_topology;
-use p2a_validator::ValidatorOptions;
 
 use crate::dto::{
     ApiError, DriftCompareRequestDto, IacImportPreviewRequestDto, IacValidateRequestDto,
@@ -34,38 +31,20 @@ fn unix_now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn parse_policy(raw: Option<&str>) -> SourceOfTruthPolicy {
-    match raw
-        .unwrap_or("manual_approval_merge")
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "diagram_first" | "diagram_primary" | "diagram" => SourceOfTruthPolicy::DiagramFirst,
-        "terraform_first" | "iac_primary" | "iac" => SourceOfTruthPolicy::TerraformFirst,
-        "cloud_account_first" | "live_readonly_audit" | "audit" => {
-            SourceOfTruthPolicy::CloudAccountFirst
-        }
-        _ => SourceOfTruthPolicy::ManualApprovalMerge,
-    }
-}
-
 /// `GET /api/v1/documents/{id}/review` — Well-Architected & Security/Cost Guardrails review (read-only).
 pub async fn review_document_handler(
     State(state): State<Arc<ServerState>>,
     AxumPath(doc_id): AxumPath<String>,
     Query(q): Query<ReviewQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let wiring = Arc::clone(&state.wiring);
+    let services = Arc::clone(&state.services);
     let now = unix_now_secs();
     let payload = tokio::task::spawn_blocking(move || {
-        let ws = WorkspaceDocumentService::new(
-            wiring.repo.as_ref(),
-            wiring.repo.as_ref(),
-            wiring.repo.as_ref(),
-            &wiring.policy,
-        );
-        let Some(doc) = ws.open_document(&doc_id).map_err(ApiError::from_app)? else {
+        let Some(doc) = services
+            .workspace()
+            .open_document(&doc_id)
+            .map_err(ApiError::from_app)?
+        else {
             return Err(ApiError::new(
                 StatusCode::NOT_FOUND,
                 "DOC_NOT_FOUND",
@@ -73,8 +52,8 @@ pub async fn review_document_handler(
                 false,
             ));
         };
-        let gov = ArchitectureGovernanceService::new();
-        let bundle = gov
+        let bundle = services
+            .governance
             .review_document(
                 &doc,
                 q.budget,
@@ -83,39 +62,35 @@ pub async fn review_document_handler(
                 q.strict,
                 q.include_not_applicable,
             )
-            .map_err(|msg| {
-                ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "ECA_REVIEW_ERROR",
-                    msg,
-                    false,
-                )
-            })?;
+            .map_err(ApiError::from_app)?;
 
         // Persist non-destructive audit/review artifact into local SQLite runtime_runs.
         let fp = fingerprint_topology(&doc).unwrap_or_default();
         let run_id = format!("waf_{}_{}", doc.meta.id, now);
-        let _ = wiring.repo.save_run(&RuntimeRunRecord {
-            run_id,
-            document_id: doc.meta.id.clone(),
-            kind: "architecture_findings".to_string(),
-            status: if bundle.review.guardrail_passed {
-                "completed".to_string()
-            } else {
-                "blocked".to_string()
-            },
-            engine_version: bundle.review.engine_version.clone(),
-            document_revision: doc.document_revision,
-            fingerprint: fp,
-            artifact: serde_json::json!({
-                "ruleset_version": bundle.review.ruleset_version,
-                "ruleset_hash": bundle.review.ruleset_hash,
-                "summary": bundle.review.summary,
-                "guardrail_passed": bundle.review.guardrail_passed,
-            }),
-            created_at_epoch_secs: now,
-            expires_at_epoch_secs: None,
-        });
+        services
+            .runtime_runs
+            .save_run(&RuntimeRunRecord {
+                run_id,
+                document_id: doc.meta.id.clone(),
+                kind: "architecture_findings".to_string(),
+                status: if bundle.review.guardrail_passed {
+                    "completed".to_string()
+                } else {
+                    "blocked".to_string()
+                },
+                engine_version: bundle.review.engine_version.clone(),
+                document_revision: doc.document_revision,
+                fingerprint: fp,
+                artifact: serde_json::json!({
+                    "ruleset_version": bundle.review.ruleset_version,
+                    "ruleset_hash": bundle.review.ruleset_hash,
+                    "summary": bundle.review.summary,
+                    "guardrail_passed": bundle.review.guardrail_passed,
+                }),
+                created_at_epoch_secs: now,
+                expires_at_epoch_secs: None,
+            })
+            .map_err(ApiError::from_app)?;
 
         Ok::<_, ApiError>(serde_json::json!({
             "api_version": API_CONTRACT_VERSION,
@@ -143,18 +118,16 @@ pub async fn validate_document_iac_handler(
     AxumPath(doc_id): AxumPath<String>,
     Json(req): Json<IacValidateRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let wiring = Arc::clone(&state.wiring);
+    let services = Arc::clone(&state.services);
     let payload = tokio::task::spawn_blocking(move || {
         let files: BTreeMap<String, String> = if let Some(supplied) = req.files {
             supplied
         } else {
-            let ws = WorkspaceDocumentService::new(
-                wiring.repo.as_ref(),
-                wiring.repo.as_ref(),
-                wiring.repo.as_ref(),
-                &wiring.policy,
-            );
-            let Some(doc) = ws.open_document(&doc_id).map_err(ApiError::from_app)? else {
+            let Some(doc) = services
+                .workspace()
+                .open_document(&doc_id)
+                .map_err(ApiError::from_app)?
+            else {
                 return Err(ApiError::new(
                     StatusCode::NOT_FOUND,
                     "DOC_NOT_FOUND",
@@ -162,25 +135,15 @@ pub async fn validate_document_iac_handler(
                     false,
                 ));
             };
-            let bundle = generate_terraform_bundle(
-                &doc,
-                &wiring.catalog,
-                req.page_id.as_deref(),
-                ValidatorOptions::default(),
-            )
-            .map_err(|e| {
-                ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "IAC_GEN_ERROR",
-                    e.to_string(),
-                    false,
-                )
-            })?;
+            let bundle = services
+                .iac
+                .generate_terraform_bundle(&doc, req.page_id.as_deref(), Default::default())
+                .map_err(ApiError::from_app)?;
             bundle.files
         };
 
         let files_count = files.len();
-        let report = ArchitectureGovernanceService::new().validate_iac_offline(&files);
+        let report = services.iac.validate_hcl_offline(&files);
         Ok::<_, ApiError>(serde_json::json!({
             "api_version": API_CONTRACT_VERSION,
             "document_id": doc_id,
@@ -207,16 +170,14 @@ pub async fn drift_compare_handler(
     AxumPath(doc_id): AxumPath<String>,
     Json(req): Json<DriftCompareRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let wiring = Arc::clone(&state.wiring);
+    let services = Arc::clone(&state.services);
     let now = unix_now_secs();
     let payload = tokio::task::spawn_blocking(move || {
-        let ws = WorkspaceDocumentService::new(
-            wiring.repo.as_ref(),
-            wiring.repo.as_ref(),
-            wiring.repo.as_ref(),
-            &wiring.policy,
-        );
-        let Some(doc) = ws.open_document(&doc_id).map_err(ApiError::from_app)? else {
+        let Some(doc) = services
+            .workspace()
+            .open_document(&doc_id)
+            .map_err(ApiError::from_app)?
+        else {
             return Err(ApiError::new(
                 StatusCode::NOT_FOUND,
                 "DOC_NOT_FOUND",
@@ -228,9 +189,10 @@ pub async fn drift_compare_handler(
             .source_id
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "uploaded-iac".to_string());
-        let policy = parse_policy(req.policy.as_deref());
+        let policy = parse_guardrail_policy(req.policy.as_deref());
         let observed_at = format!("epoch:{now}");
-        let comparison = ArchitectureGovernanceService::new()
+        let comparison = services
+            .governance
             .compare_diagram_against_iac(
                 &doc,
                 &req.source_kind,
@@ -239,14 +201,7 @@ pub async fn drift_compare_handler(
                 policy,
                 &observed_at,
             )
-            .map_err(|msg| {
-                ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "ECA_DRIFT_ERROR",
-                    msg,
-                    false,
-                )
-            })?;
+            .map_err(ApiError::from_app)?;
 
         Ok::<_, ApiError>(serde_json::json!({
             "api_version": API_CONTRACT_VERSION,
@@ -271,23 +226,19 @@ pub async fn drift_compare_handler(
 
 /// `POST /api/v1/import/iac-preview` — Preview Terraform HCL, `show -json`, or CloudFormation/CDK import.
 pub async fn import_iac_preview_handler(
+    State(state): State<Arc<ServerState>>,
     Json(req): Json<IacImportPreviewRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let services = Arc::clone(&state.services);
     let payload = tokio::task::spawn_blocking(move || {
         let source_id = req
             .source_id
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "iac-preview".to_string());
-        let preview = ArchitectureGovernanceService::new()
+        let preview = services
+            .governance
             .import_iac_preview(&req.source_kind, &source_id, &req.content)
-            .map_err(|msg| {
-                ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "ECA_IMPORT_ERROR",
-                    msg,
-                    false,
-                )
-            })?;
+            .map_err(ApiError::from_app)?;
         Ok::<_, ApiError>(serde_json::json!({
             "api_version": API_CONTRACT_VERSION,
             "requires_approval": true,

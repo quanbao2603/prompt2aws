@@ -16,6 +16,16 @@ pub fn render_debug_svg(result: &LayoutResult) -> String {
     let vh = result.bounds.h.saturating_add(pad * 2).max(160);
 
     let mut out = String::with_capacity(4096);
+    write_svg_header(&mut out, vx, vy, vw, vh);
+    write_containers(&mut out, result);
+    write_nodes(&mut out, result);
+    write_annotations(&mut out, result);
+    write_edges(&mut out, result);
+    let _ = writeln!(out, "</svg>");
+    out
+}
+
+fn write_svg_header(out: &mut String, vx: i32, vy: i32, vw: i32, vh: i32) {
     let _ = writeln!(out, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
     let _ = writeln!(
         out,
@@ -40,7 +50,9 @@ pub fn render_debug_svg(result: &LayoutResult) -> String {
         out,
         "  <rect x=\"{vx}\" y=\"{vy}\" width=\"{vw}\" height=\"{vh}\" fill=\"#ffffff\"/>"
     );
+}
 
+fn write_containers(out: &mut String, result: &LayoutResult) {
     // Draw containers ordered by depth (outermost first) then ID.
     let mut containers: Vec<_> = result.containers.values().collect();
     containers.sort_by(|a, b| a.depth.cmp(&b.depth).then_with(|| a.id.cmp(&b.id)));
@@ -73,7 +85,9 @@ pub fn render_debug_svg(result: &LayoutResult) -> String {
         );
         let _ = writeln!(out, "  </g>");
     }
+}
 
+fn write_nodes(out: &mut String, result: &LayoutResult) {
     // Draw nodes (body rect + label rect + wrapped text lines).
     for n in result.nodes.values() {
         let br = n.body_rect;
@@ -111,8 +125,9 @@ pub fn render_debug_svg(result: &LayoutResult) -> String {
         }
         let _ = writeln!(out, "  </g>");
     }
+}
 
-    // Draw annotations.
+fn write_annotations(out: &mut String, result: &LayoutResult) {
     for a in result.annotations.values() {
         let r = a.rect;
         let _ = writeln!(
@@ -121,8 +136,9 @@ pub fn render_debug_svg(result: &LayoutResult) -> String {
             r.x, r.y, r.w, r.h
         );
     }
+}
 
-    // Draw edges.
+fn write_edges(out: &mut String, result: &LayoutResult) {
     for e in result.edges.values() {
         if e.points.len() < 2 {
             continue;
@@ -162,9 +178,6 @@ pub fn render_debug_svg(result: &LayoutResult) -> String {
             }
         }
     }
-
-    let _ = writeln!(out, "</svg>");
-    out
 }
 
 fn escape_xml(input: &str) -> String {

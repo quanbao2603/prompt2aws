@@ -1,20 +1,45 @@
 /**
  * Zero-backend interactive browser driver for `crates/p2a-wasm`.
- * Runs 100% client-side with zero network calls and zero browser storage usage.
+ * Covers 11/11 exported `wasm_bindgen` functions with lazy per-tab execution,
+ * defensive JSON parsing, and zero browser storage or HTML string injection.
  */
 
+import { CANONICAL_SAMPLES, DEFAULT_DRIFT_HCL, DEFAULT_HCL_SAMPLE } from "./samples.js";
+import { downloadText } from "./dom.js";
+import {
+  renderBootError,
+  renderExportTextTab,
+  renderIssuesBox,
+  renderLayoutTab,
+  renderPricingTab,
+  renderSimulationTab,
+  renderSvgTab,
+  renderTerraformTab,
+  renderValidationTab,
+  revokeActiveSvgUrl
+} from "./renderers.js";
+import { renderDriftTab, renderIacValidateTab, renderReviewTab } from "./governance_renderers.js";
+
 let wasm = null;
-let activeTab = "svg";
-let zoom = 1.0;
-let lastOutputs = {
-  svg: "",
-  drawio: "",
-  mermaid: "",
-  terraformMain: "",
-  terraformBundle: null,
-  pricing: null,
-  simulation: null
+let inputRevision = 0;
+
+const state = {
+  activeTab: "svg",
+  zoom: 1.0,
+  activeTfFile: "main.tf",
+  rawHcl: DEFAULT_HCL_SAMPLE,
+  reviewBudget: "",
+  strictGuardrails: false,
+  reviewViewMode: "findings",
+  driftSourceKind: "terraform",
+  driftSourceId: "demo-tf",
+  driftContent: DEFAULT_DRIFT_HCL,
+  pricingRegion: "us-east-1",
+  simSeed: 42,
+  simMaxEvents: 50000
 };
+
+const cache = new Map();
 
 const yamlEl = document.getElementById("yaml-input");
 const sampleEl = document.getElementById("sample-select");
@@ -24,151 +49,347 @@ const viewportEl = document.getElementById("viewport");
 const statusLeftEl = document.getElementById("status-left");
 const statusRightEl = document.getElementById("status-right");
 
-function downloadText(fileName, content, mimeType) {
-  if (!content) return;
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-}
-
-function escapeHtml(text) {
-  return String(text)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
-function renderActiveTab() {
-  if (activeTab === "svg") {
-    if (!lastOutputs.svg) {
-      viewportEl.innerHTML = "<p>No SVG rendered (fix validation errors first).</p>";
-      return;
-    }
-    viewportEl.innerHTML = `<div id="svg-stage" style="transform: scale(${zoom});">${lastOutputs.svg}</div>`;
-    return;
-  }
-  if (activeTab === "drawio") {
-    viewportEl.innerHTML = `<pre class="code-out">${escapeHtml(lastOutputs.drawio)}</pre>`;
-    return;
-  }
-  if (activeTab === "mermaid") {
-    viewportEl.innerHTML = `<pre class="code-out">${escapeHtml(lastOutputs.mermaid)}</pre>`;
-    return;
-  }
-  if (activeTab === "terraform") {
-    viewportEl.innerHTML = `<pre class="code-out">${escapeHtml(
-      lastOutputs.terraformMain || JSON.stringify(lastOutputs.terraformBundle, null, 2)
-    )}</pre>`;
-    return;
-  }
-  if (activeTab === "pricing") {
-    viewportEl.innerHTML = `<pre class="code-out">${escapeHtml(
-      JSON.stringify(lastOutputs.pricing, null, 2)
-    )}</pre>`;
-    return;
-  }
-  if (activeTab === "simulation") {
-    viewportEl.innerHTML = `<pre class="code-out">${escapeHtml(
-      JSON.stringify(lastOutputs.simulation, null, 2)
-    )}</pre>`;
+function syncSampleOptions() {
+  const existing = new Set(Array.from(sampleEl.options, (o) => o.value));
+  for (const s of CANONICAL_SAMPLES) {
+    if (existing.has(s.id)) continue;
+    const opt = document.createElement("option");
+    opt.value = s.id;
+    opt.textContent = s.label;
+    sampleEl.append(opt);
   }
 }
 
-function runPipeline() {
-  if (!wasm) return;
-  const yaml = yamlEl.value;
-  const strictAws = Boolean(strictEl.checked);
+function parseWasmJson(raw, fnName) {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") return parsed;
+    return { ok: false, code: "WASM_INVALID_RESPONSE", message: `${fnName} returned non-object JSON.` };
+  } catch (err) {
+    return {
+      ok: false,
+      code: "WASM_JSON_PARSE_ERROR",
+      message: `Failed to parse JSON from ${fnName}: ${String(err)}`
+    };
+  }
+}
+
+function cachedWasm(cacheKey, signature, fnName, callFn) {
+  const entry = cache.get(cacheKey);
+  if (entry && entry.signature === signature) {
+    return { result: entry.result, cached: true, elapsedMs: 0 };
+  }
   const t0 = performance.now();
+  let result;
+  try {
+    result = parseWasmJson(callFn(), fnName);
+  } catch (err) {
+    result = { ok: false, code: "WASM_CALL_ERROR", message: `${fnName} threw: ${String(err)}` };
+  }
+  const elapsedMs = performance.now() - t0;
+  cache.set(cacheKey, { signature, result });
+  return { result, cached: false, elapsedMs };
+}
 
-  const val = JSON.parse(wasm.wasm_validate_yaml(yaml, strictAws));
-  const issues = val.issues || [];
-  if (!val.ok && val.message) {
-    issuesEl.innerHTML = `<div class="issue-err"><strong>${escapeHtml(val.code)}</strong>: ${escapeHtml(val.message)}</div>`;
-  } else if (issues.length === 0) {
-    issuesEl.innerHTML = `<div style="color:#047857;font-weight:600;">Validation PASS: 0 errors, 0 warnings.</div>`;
+function toSafeBigInt(raw, fallback, minVal, maxVal) {
+  const parsed = Number.parseInt(String(raw), 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return BigInt(Math.min(maxVal, Math.max(minVal, Math.trunc(parsed))));
+}
+
+function ensureValidation() {
+  const strictAws = Boolean(strictEl.checked);
+  const out = cachedWasm("validation", `${inputRevision}:${strictAws}`, "wasm_validate_yaml", () =>
+    wasm.wasm_validate_yaml(yamlEl.value, strictAws)
+  );
+  renderIssuesBox(issuesEl, out.result);
+  return out;
+}
+
+const computeSvg = () =>
+  cachedWasm("svg", String(inputRevision), "wasm_export_yaml(svg)", () =>
+    wasm.wasm_export_yaml(yamlEl.value, "svg", undefined)
+  );
+
+const computeDrawio = () =>
+  cachedWasm("drawio", String(inputRevision), "wasm_export_yaml(drawio)", () =>
+    wasm.wasm_export_yaml(yamlEl.value, "drawio", undefined)
+  );
+
+const computeMermaid = () =>
+  cachedWasm("mermaid", String(inputRevision), "wasm_export_yaml(mermaid)", () =>
+    wasm.wasm_export_yaml(yamlEl.value, "mermaid", undefined)
+  );
+
+const computeLayout = () =>
+  cachedWasm("layout", String(inputRevision), "wasm_layout_yaml", () =>
+    wasm.wasm_layout_yaml(yamlEl.value, undefined)
+  );
+
+const computeTerraform = () =>
+  cachedWasm("terraform", String(inputRevision), "wasm_generate_terraform", () =>
+    wasm.wasm_generate_terraform(yamlEl.value)
+  );
+
+const computeIacValidation = () =>
+  cachedWasm("iac_validate", String(inputRevision), "wasm_validate_iac", () =>
+    wasm.wasm_validate_iac(yamlEl.value)
+  );
+
+const computeRawHclValidation = () =>
+  cachedWasm("raw_hcl", `${state.rawHcl.length}:${state.rawHcl}`, "wasm_validate_hcl", () =>
+    wasm.wasm_validate_hcl(state.rawHcl)
+  );
+
+function computeReview() {
+  const rawBudget = String(state.reviewBudget || "").trim();
+  const parsed = rawBudget === "" ? undefined : Number(rawBudget);
+  const budgetArg = parsed !== undefined && Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+  const sig = `${inputRevision}:${budgetArg ?? "none"}:${state.strictGuardrails}`;
+  return cachedWasm("review", sig, "wasm_review_yaml", () =>
+    wasm.wasm_review_yaml(yamlEl.value, budgetArg, Boolean(state.strictGuardrails))
+  );
+}
+
+function computeDrift() {
+  const kind = state.driftSourceKind || "terraform";
+  const sourceId = (state.driftSourceId || "demo-tf").trim() || "demo-tf";
+  const content = state.driftContent || "";
+  const sig = `${inputRevision}:${kind}:${sourceId}:${content.length}:${content}`;
+  return cachedWasm("drift", sig, "wasm_compare_iac", () =>
+    wasm.wasm_compare_iac(yamlEl.value, kind, sourceId, content)
+  );
+}
+
+function computePricing() {
+  const region = state.pricingRegion || "us-east-1";
+  return cachedWasm("pricing", `${inputRevision}:${region}`, "wasm_estimate_cost", () =>
+    wasm.wasm_estimate_cost(yamlEl.value, region)
+  );
+}
+
+function computeSimulation() {
+  const seed = toSafeBigInt(state.simSeed, 42n, 0, 1_000_000_000);
+  const maxEvents = toSafeBigInt(state.simMaxEvents, 50000n, 100, 500_000);
+  return cachedWasm("simulation", `${inputRevision}:${seed}:${maxEvents}`, "wasm_simulate_yaml", () =>
+    wasm.wasm_simulate_yaml(yamlEl.value, seed, maxEvents)
+  );
+}
+
+function selectTab(tabId) {
+  state.activeTab = tabId;
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    const active = btn.getAttribute("data-tab") === tabId;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  runActiveTab(false);
+}
+
+function loadGeneratedTfMain(onLoaded) {
+  const tfOut = computeTerraform();
+  const mainTf = tfOut.result?.bundle?.files?.["main.tf"];
+  if (mainTf) {
+    onLoaded(mainTf);
   } else {
-    issuesEl.innerHTML = issues
-      .map(
-        (i) =>
-          `<div class="${i.severity === "error" ? "issue-err" : "issue-warn"}"><strong>[${escapeHtml(i.code)}]</strong> ${escapeHtml(i.message)}</div>`
-      )
-      .join("");
+    statusLeftEl.textContent = "Engine: p2a-wasm/1 · Unable to generate main.tf from current YAML";
+  }
+}
+
+function runActiveTab(force = false) {
+  if (!wasm) return;
+  if (force) {
+    inputRevision += 1;
+    cache.clear();
   }
 
-  const svgRes = JSON.parse(wasm.wasm_export_yaml(yaml, "svg", undefined));
-  const drawioRes = JSON.parse(wasm.wasm_export_yaml(yaml, "drawio", undefined));
-  const mermaidRes = JSON.parse(wasm.wasm_export_yaml(yaml, "mermaid", undefined));
-  const tfRes = JSON.parse(wasm.wasm_generate_terraform(yaml));
-  const priceRes = JSON.parse(wasm.wasm_estimate_cost(yaml, "us-east-1"));
-  const simRes = JSON.parse(wasm.wasm_simulate_yaml(yaml, 42n, 50000n));
+  const valOut = ensureValidation();
+  if (state.activeTab !== "svg") revokeActiveSvgUrl();
 
-  lastOutputs = {
-    svg: svgRes.ok ? svgRes.data : "",
-    drawio: drawioRes.ok ? drawioRes.data : drawioRes.message || "",
-    mermaid: mermaidRes.ok ? mermaidRes.data : mermaidRes.message || "",
-    terraformBundle: tfRes.ok ? tfRes.bundle : tfRes,
-    terraformMain: tfRes.ok && tfRes.bundle?.files?.["main.tf"] ? tfRes.bundle.files["main.tf"] : "",
-    pricing: priceRes.ok ? priceRes.report : priceRes,
-    simulation: simRes.ok ? simRes.run : simRes
-  };
+  let tabOut = { elapsedMs: 0, cached: true };
+  if (state.activeTab === "svg") {
+    tabOut = computeSvg();
+    renderSvgTab(viewportEl, tabOut.result, state.zoom);
+  } else if (state.activeTab === "layout") {
+    tabOut = computeLayout();
+    renderLayoutTab(viewportEl, tabOut.result);
+  } else if (state.activeTab === "validation") {
+    tabOut = valOut;
+    renderValidationTab(viewportEl, valOut.result);
+  } else if (state.activeTab === "drawio") {
+    tabOut = computeDrawio();
+    renderExportTextTab(viewportEl, tabOut.result, "Draw.io XML");
+  } else if (state.activeTab === "mermaid") {
+    tabOut = computeMermaid();
+    renderExportTextTab(viewportEl, tabOut.result, "Mermaid");
+  } else if (state.activeTab === "terraform") {
+    tabOut = computeTerraform();
+    renderTerraformTab(viewportEl, tabOut.result, state, {
+      onSelectFile: (fileName) => {
+        state.activeTfFile = fileName;
+        runActiveTab(false);
+      },
+      onSendToHcl: (hclText) => {
+        state.rawHcl = hclText;
+        cache.delete("raw_hcl");
+        selectTab("iac_validate");
+      },
+      onSendToDrift: (hclText) => {
+        state.driftSourceKind = "terraform";
+        state.driftSourceId = `${sampleEl.value}-generated`;
+        state.driftContent = hclText;
+        cache.delete("drift");
+        selectTab("drift");
+      }
+    });
+  } else if (state.activeTab === "iac_validate") {
+    const iacOut = computeIacValidation();
+    const hclOut = computeRawHclValidation();
+    tabOut = { elapsedMs: iacOut.elapsedMs + hclOut.elapsedMs, cached: iacOut.cached && hclOut.cached };
+    const applyRawHcl = (text) => {
+      state.rawHcl = text;
+      cache.delete("raw_hcl");
+      runActiveTab(false);
+    };
+    renderIacValidateTab(viewportEl, iacOut.result, hclOut.result, state, {
+      onRawHclDraftChange: (text) => {
+        state.rawHcl = text;
+      },
+      onValidateRawHcl: applyRawHcl,
+      onSetRawHcl: applyRawHcl,
+      onLoadGeneratedIntoHcl: () => loadGeneratedTfMain(applyRawHcl)
+    });
+  } else if (state.activeTab === "review") {
+    tabOut = computeReview();
+    renderReviewTab(viewportEl, tabOut.result, state, {
+      onRunReview: (budget, strict) => {
+        state.reviewBudget = String(budget || "").trim();
+        state.strictGuardrails = Boolean(strict);
+        cache.delete("review");
+        runActiveTab(false);
+      },
+      onSwitchReviewMode: (mode) => {
+        state.reviewViewMode = mode;
+        runActiveTab(false);
+      }
+    });
+  } else if (state.activeTab === "drift") {
+    tabOut = computeDrift();
+    const applyDrift = (kind, id, content) => {
+      state.driftSourceKind = kind;
+      state.driftSourceId = id;
+      state.driftContent = content;
+      cache.delete("drift");
+      runActiveTab(false);
+    };
+    renderDriftTab(viewportEl, tabOut.result, state, {
+      onDriftDraftChange: (text) => {
+        state.driftContent = text;
+      },
+      onDriftMetaChange: (kind, id) => {
+        state.driftSourceKind = kind;
+        state.driftSourceId = id;
+      },
+      onRunDrift: applyDrift,
+      onSetDriftPreset: applyDrift,
+      onLoadGeneratedIntoDrift: () =>
+        loadGeneratedTfMain((mainTf) => applyDrift("terraform", `${sampleEl.value}-tf`, mainTf))
+    });
+  } else if (state.activeTab === "pricing") {
+    tabOut = computePricing();
+    renderPricingTab(viewportEl, tabOut.result, state, (region) => {
+      state.pricingRegion = region;
+      cache.delete("pricing");
+      runActiveTab(false);
+    });
+  } else if (state.activeTab === "simulation") {
+    tabOut = computeSimulation();
+    renderSimulationTab(viewportEl, tabOut.result, state, (seed, maxEvents) => {
+      const s = Number.parseInt(String(seed), 10);
+      const m = Number.parseInt(String(maxEvents), 10);
+      state.simSeed = Number.isFinite(s) && s >= 0 ? s : 42;
+      state.simMaxEvents = Number.isFinite(m) && m >= 100 ? m : 50000;
+      cache.delete("simulation");
+      runActiveTab(false);
+    });
+  }
 
-  const elapsed = (performance.now() - t0).toFixed(1);
-  statusLeftEl.textContent = `Engine: p2a-wasm/1 · Computed Validate + Layout + SVG + Draw.io + Mermaid + Terraform + Pricing + Sim in ${elapsed} ms`;
-  renderActiveTab();
+  const totalMs = (valOut.elapsedMs + tabOut.elapsedMs).toFixed(1);
+  const modeLabel = valOut.cached && tabOut.cached ? "cached" : `${totalMs} ms`;
+  statusLeftEl.textContent = `Engine: p2a-wasm/1 · Active tab: ${state.activeTab} (lazy · ${modeLabel})`;
+}
+
+function loadSample(sampleId) {
+  if (!wasm) return;
+  try {
+    yamlEl.value = wasm.wasm_sample_yaml(sampleId);
+  } catch (err) {
+    renderBootError(issuesEl, err);
+    return;
+  }
+  inputRevision += 1;
+  cache.clear();
+  runActiveTab(false);
+}
+
+function updateZoom(nextZoom) {
+  state.zoom = nextZoom;
+  statusRightEl.textContent = `Zoom: ${Math.round(state.zoom * 100)}%`;
+  const stage = document.getElementById("svg-stage");
+  if (stage) stage.style.transform = `scale(${state.zoom})`;
+  else if (state.activeTab === "svg") runActiveTab(false);
+}
+
+function downloadArtifact(computeFn, fileName, mimeType, extractFn, label) {
+  if (!wasm) return;
+  const out = computeFn();
+  const payload = extractFn(out.result);
+  if (payload) {
+    downloadText(fileName, payload, mimeType);
+  } else {
+    statusLeftEl.textContent = `Download ${label} skipped: ${out.result?.message || "fix validation errors first"}`;
+  }
 }
 
 async function boot() {
+  syncSampleOptions();
   try {
     const mod = await import("./pkg/p2a_wasm.js");
     await mod.default();
     wasm = mod;
-    yamlEl.value = wasm.wasm_sample_yaml(sampleEl.value);
-    runPipeline();
+    loadSample(sampleEl.value);
   } catch (err) {
-    issuesEl.innerHTML = `<div class="issue-err">WASM bundle not built yet. Run <code>./scripts/build-wasm-demo.ps1</code> then serve <code>frontend/wasm-demo</code> via HTTP. (${escapeHtml(err)})</div>`;
+    renderBootError(issuesEl, err);
   }
 }
 
-sampleEl.addEventListener("change", () => {
-  if (!wasm) return;
-  yamlEl.value = wasm.wasm_sample_yaml(sampleEl.value);
-  runPipeline();
+sampleEl.addEventListener("change", () => loadSample(sampleEl.value));
+yamlEl.addEventListener("input", () => {
+  inputRevision += 1;
 });
-
-document.getElementById("btn-run").addEventListener("click", runPipeline);
-document.getElementById("btn-zoom-in").addEventListener("click", () => {
-  zoom = Math.min(2.5, +(zoom + 0.15).toFixed(2));
-  statusRightEl.textContent = `Zoom: ${Math.round(zoom * 100)}%`;
-  renderActiveTab();
+strictEl.addEventListener("change", () => {
+  inputRevision += 1;
+  runActiveTab(false);
 });
-document.getElementById("btn-zoom-out").addEventListener("click", () => {
-  zoom = Math.max(0.25, +(zoom - 0.15).toFixed(2));
-  statusRightEl.textContent = `Zoom: ${Math.round(zoom * 100)}%`;
-  renderActiveTab();
-});
+document.getElementById("btn-run").addEventListener("click", () => runActiveTab(true));
+document.getElementById("btn-zoom-in").addEventListener("click", () =>
+  updateZoom(Math.min(2.5, +(state.zoom + 0.15).toFixed(2)))
+);
+document.getElementById("btn-zoom-out").addEventListener("click", () =>
+  updateZoom(Math.max(0.25, +(state.zoom - 0.15).toFixed(2)))
+);
+document.getElementById("btn-zoom-reset").addEventListener("click", () => updateZoom(1.0));
 document.getElementById("btn-dl-svg").addEventListener("click", () =>
-  downloadText(`${sampleEl.value}.svg`, lastOutputs.svg, "image/svg+xml")
+  downloadArtifact(computeSvg, `${sampleEl.value}.svg`, "image/svg+xml;charset=utf-8", (r) => r?.ok && r.data, ".svg")
 );
 document.getElementById("btn-dl-drawio").addEventListener("click", () =>
-  downloadText(`${sampleEl.value}.drawio`, lastOutputs.drawio, "application/xml")
+  downloadArtifact(computeDrawio, `${sampleEl.value}.drawio`, "application/xml;charset=utf-8", (r) => r?.ok && r.data, ".drawio")
 );
 document.getElementById("btn-dl-tf").addEventListener("click", () =>
-  downloadText("main.tf", lastOutputs.terraformMain, "text/plain")
+  downloadArtifact(computeTerraform, "main.tf", "text/plain;charset=utf-8", (r) => r?.bundle?.files?.["main.tf"], "main.tf")
 );
-
-document.querySelectorAll(".tab-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    activeTab = btn.getAttribute("data-tab") || "svg";
-    renderActiveTab();
-  });
-});
-
+document.querySelectorAll(".tab-btn").forEach((btn) =>
+  btn.addEventListener("click", () => selectTab(btn.getAttribute("data-tab") || "svg"))
+);
+window.addEventListener("pagehide", revokeActiveSvgUrl);
 void boot();

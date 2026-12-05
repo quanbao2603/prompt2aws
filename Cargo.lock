@@ -977,7 +977,6 @@ dependencies = [
  "hex",
  "p2a-application",
  "p2a-catalog",
- "p2a-iac",
  "p2a-ports",
  "p2a-schema",
  "p2a-security",
@@ -997,7 +996,7 @@ dependencies = [
  "p2a-catalog",
  "p2a-ports",
  "p2a-schema",
- "p2a-security",
+ "p2a-security-core",
  "p2a-validator",
  "serde",
  "serde_json",
@@ -1019,7 +1018,8 @@ dependencies = [
  "p2a-layout",
  "p2a-ports",
  "p2a-schema",
- "p2a-security",
+ "p2a-security-core",
+ "p2a-simulation",
  "p2a-validator",
  "p2a-well-architected",
  "serde",
@@ -1054,6 +1054,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "thiserror",
 ]
 
 [[package]]
@@ -1082,7 +1083,7 @@ dependencies = [
  "hex",
  "p2a-catalog",
  "p2a-schema",
- "p2a-security",
+ "p2a-security-core",
  "p2a-validator",
  "schemars",
  "serde",
@@ -1097,13 +1098,18 @@ name = "p2a-infrastructure"
 version = "0.1.0"
 dependencies = [
  "p2a-adapters",
+ "p2a-application",
  "p2a-catalog",
  "p2a-persistence",
  "p2a-ports",
+ "p2a-schema",
  "p2a-security",
+ "p2a-simulation",
+ "p2a-validator",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "ureq",
 ]
 
@@ -1124,6 +1130,7 @@ dependencies = [
 name = "p2a-persistence"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.3",
  "hex",
  "p2a-ports",
  "p2a-schema",
@@ -1163,8 +1170,20 @@ dependencies = [
 name = "p2a-security"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.3",
  "hex",
  "keyring",
+ "p2a-ports",
+ "p2a-security-core",
+ "serde_json",
+]
+
+[[package]]
+name = "p2a-security-core"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "hex",
  "p2a-ports",
  "serde",
  "serde_json",
@@ -1199,16 +1218,8 @@ name = "p2a-wasm"
 version = "0.1.0"
 dependencies = [
  "p2a-application",
- "p2a-catalog",
- "p2a-drift",
- "p2a-export",
- "p2a-iac",
- "p2a-layout",
  "p2a-ports",
  "p2a-schema",
- "p2a-simulation",
- "p2a-validator",
- "p2a-well-architected",
  "serde",
  "serde_json",
  "wasm-bindgen",
@@ -1220,11 +1231,12 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "p2a-schema",
- "p2a-security",
+ "p2a-security-core",
  "schemars",
  "serde",
  "serde_json",
  "sha2",
+ "thiserror",
 ]
 
 [[package]]
@@ -1287,41 +1299,31 @@ name = "prompt2aws-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "getrandom 0.4.3",
+ "hex",
  "p2a-ai",
  "p2a-application",
  "p2a-catalog",
- "p2a-drift",
- "p2a-export",
- "p2a-iac",
  "p2a-infrastructure",
  "p2a-layout",
  "p2a-ports",
  "p2a-schema",
  "p2a-security",
- "p2a-simulation",
- "p2a-validator",
- "p2a-well-architected",
  "rpassword",
  "serde_json",
  "tokio",
- "ureq",
 ]
 
 [[package]]
 name = "prompt2aws-desktop"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.3",
+ "hex",
  "p2a-application",
- "p2a-catalog",
- "p2a-export",
- "p2a-iac",
  "p2a-infrastructure",
- "p2a-layout",
- "p2a-persistence",
  "p2a-ports",
  "p2a-schema",
- "p2a-simulation",
- "p2a-validator",
  "serde",
  "serde_json",
 ]
@@ -1331,22 +1333,14 @@ name = "prompt2aws-mcp"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "getrandom 0.4.3",
  "hex",
  "p2a-ai",
  "p2a-application",
- "p2a-catalog",
- "p2a-drift",
- "p2a-export",
- "p2a-iac",
  "p2a-infrastructure",
- "p2a-layout",
- "p2a-persistence",
  "p2a-ports",
  "p2a-schema",
- "p2a-security",
- "p2a-simulation",
- "p2a-validator",
- "p2a-well-architected",
+ "p2a-security-core",
  "schemars",
  "serde",
  "serde_json",
@@ -1367,23 +1361,14 @@ dependencies = [
  "p2a-ai",
  "p2a-application",
  "p2a-catalog",
- "p2a-drift",
- "p2a-export",
- "p2a-iac",
  "p2a-infrastructure",
- "p2a-layout",
- "p2a-persistence",
  "p2a-ports",
  "p2a-schema",
  "p2a-security",
- "p2a-simulation",
- "p2a-validator",
- "p2a-well-architected",
  "serde",
  "serde_json",
  "tokio",
  "tower",
- "tower-http",
 ]
 
 [[package]]
@@ -2122,12 +2107,10 @@ dependencies = [
  "futures-util",
  "http",
  "http-body",
- "http-body-util",
  "pin-project-lite",
  "tower",
  "tower-layer",
  "tower-service",
- "tracing",
  "url",
 ]
 

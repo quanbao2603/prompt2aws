@@ -1,6 +1,8 @@
 use p2a_schema::{
-    error_codes, parse_yaml_with_limits, parse_yaml_with_report, to_canonical_yaml, DocumentLimits,
-    SchemaError, CURRENT_SPEC_REVISION,
+    canonicalize_document, error_codes, is_aws_catalog_id, is_legacy_aws_catalog_id,
+    parse_json_with_report, parse_yaml, parse_yaml_with_limits, parse_yaml_with_report,
+    to_canonical_yaml, DocumentLimits, SchemaError, AWS_CATALOG_ID, CURRENT_SPEC_REVISION,
+    LEGACY_AWS_CATALOG_IDS,
 };
 
 #[test]
@@ -147,4 +149,161 @@ pages:
                 .iter()
                 .any(|i| i.code == error_codes::NESTING_DEPTH_EXCEEDED)
     ));
+}
+
+#[test]
+fn legacy_aws_official_catalog_id_migrates_to_canonical_aws_icons_with_warning(
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(AWS_CATALOG_ID, "aws-icons");
+    assert!(LEGACY_AWS_CATALOG_IDS.contains(&"aws-official"));
+    assert!(is_aws_catalog_id("aws-icons"));
+    assert!(is_aws_catalog_id("aws-official"));
+    assert!(!is_aws_catalog_id("custom-icons"));
+    assert!(is_legacy_aws_catalog_id("aws-official"));
+    assert!(!is_legacy_aws_catalog_id("aws-icons"));
+
+    let legacy_yaml = r#"
+schema_version: 1
+spec_revision: "1.2"
+meta:
+  id: legacy_catalog_doc
+  title: Legacy Catalog Fixture
+  catalog_ref:
+    catalog_id: "aws-official"
+    schema_version: 1
+    content_hash: "sha256:deadbeef"
+pages:
+  - id: page_main
+    name: Main
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: cloud
+          kind: aws_cloud
+          label: AWS Cloud
+      nodes:
+        - id: s3_bucket
+          label: Static Bucket
+          parent: cloud
+          catalog_ref:
+            catalog_id: "aws-official"
+            entry_id: "service:storage:amazon-simple-storage-service"
+            kind: service
+            category: storage
+            slug: amazon-simple-storage-service
+        - id: custom_widget
+          label: Custom Widget
+          parent: cloud
+          catalog_ref:
+            catalog_id: "custom-icons"
+            entry_id: "custom:widget"
+            kind: service
+            slug: widget
+      edges: []
+"#;
+
+    let (doc, report) = parse_yaml_with_report(legacy_yaml)?;
+    assert!(report.migrated);
+    assert_eq!(
+        doc.meta.catalog_ref.as_ref().map(|c| c.catalog_id.as_str()),
+        Some(AWS_CATALOG_ID)
+    );
+    assert_eq!(
+        doc.pages[0].topology.nodes[0]
+            .catalog_ref
+            .as_ref()
+            .map(|c| c.catalog_id.as_str()),
+        Some(AWS_CATALOG_ID)
+    );
+    // Non-AWS custom catalog IDs must remain untouched.
+    assert_eq!(
+        doc.pages[0].topology.nodes[1]
+            .catalog_ref
+            .as_ref()
+            .map(|c| c.catalog_id.as_str()),
+        Some("custom-icons")
+    );
+    assert!(report
+        .changed_fields
+        .iter()
+        .any(|f| f.contains("meta.catalog_ref.catalog_id") && f.contains(AWS_CATALOG_ID)));
+    assert!(report
+        .changed_fields
+        .iter()
+        .any(|f| f.contains("topology.nodes[0].catalog_ref.catalog_id")
+            && f.contains(AWS_CATALOG_ID)));
+    assert!(
+        report.warnings.len() >= 2,
+        "expected migration warnings for meta and node catalog_ref, got: {:?}",
+        report.warnings
+    );
+
+    // Plain `parse_yaml` also normalizes legacy catalog IDs so downstream validators never bypass.
+    let direct_doc = parse_yaml(legacy_yaml)?;
+    assert_eq!(
+        direct_doc.pages[0].topology.nodes[0]
+            .catalog_ref
+            .as_ref()
+            .map(|c| c.catalog_id.as_str()),
+        Some(AWS_CATALOG_ID)
+    );
+
+    // JSON migration path also rewrites legacy catalog IDs cleanly.
+    let legacy_json = serde_json::json!({
+        "schema_version": 1,
+        "spec_revision": "1.2",
+        "meta": {
+            "id": "legacy_json_doc",
+            "title": "Legacy JSON",
+            "catalog_ref": {
+                "catalog_id": "aws-official",
+                "schema_version": 1,
+                "content_hash": "sha256:00"
+            }
+        },
+        "pages": [{
+            "id": "page_main",
+            "name": "Main",
+            "topology": {
+                "containers": [],
+                "nodes": [{
+                    "id": "s3_legacy",
+                    "label": "S3",
+                    "catalog_ref": {
+                        "catalog_id": "aws-official",
+                        "entry_id": "service:storage:amazon-simple-storage-service",
+                        "kind": "service",
+                        "slug": "amazon-simple-storage-service"
+                    }
+                }],
+                "edges": []
+            }
+        }]
+    })
+    .to_string();
+    let (json_doc, json_report) = parse_json_with_report(&legacy_json)?;
+    assert!(json_report.migrated);
+    assert_eq!(
+        json_doc
+            .meta
+            .catalog_ref
+            .as_ref()
+            .map(|c| c.catalog_id.as_str()),
+        Some(AWS_CATALOG_ID)
+    );
+    assert_eq!(
+        json_doc.pages[0].topology.nodes[0]
+            .catalog_ref
+            .as_ref()
+            .map(|c| c.catalog_id.as_str()),
+        Some(AWS_CATALOG_ID)
+    );
+
+    // Idempotency: re-parsing canonicalized output performs zero further migrations.
+    let canonical = to_canonical_yaml(&doc)?;
+    let (doc2, report2) = parse_yaml_with_report(&canonical)?;
+    assert!(!report2.migrated);
+    assert!(report2.warnings.is_empty());
+    assert_eq!(canonicalize_document(&doc), doc2);
+    Ok(())
 }

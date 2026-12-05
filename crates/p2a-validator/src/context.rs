@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use p2a_schema::{ArchitecturePage, Container, ContainerKind, Node};
+use p2a_schema::{is_aws_catalog_id, ArchitecturePage, Container, ContainerKind, Node};
 
 /// Pre-indexed read-only view of one `ArchitecturePage` for fast validation lookups.
 #[derive(Debug)]
@@ -64,7 +64,7 @@ impl<'a> PageContext<'a> {
         let has_aws_node = self.page.topology.nodes.iter().any(|n| {
             n.catalog_ref
                 .as_ref()
-                .is_some_and(|r| r.catalog_id == "aws-icons")
+                .is_some_and(|r| is_aws_catalog_id(&r.catalog_id))
         });
         has_aws_container || has_aws_node
     }

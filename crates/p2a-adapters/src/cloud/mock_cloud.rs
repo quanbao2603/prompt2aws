@@ -134,8 +134,8 @@ impl CloudLogsPort for MockCloudLogsAdapter {
     }
 }
 
-fn sample_graph(target: CloudTargetKind, region: &str) -> DiscoveredGraph {
-    let mut resources = vec![
+fn sample_network_resources(region: &str) -> Vec<DiscoveredResource> {
+    vec![
         DiscoveredResource {
             resource_id: "vpc-01".to_string(),
             arn: Some(format!("arn:aws:ec2:{region}:123456789012:vpc/vpc-01")),
@@ -179,6 +179,11 @@ fn sample_graph(target: CloudTargetKind, region: &str) -> DiscoveredGraph {
             tags: BTreeMap::new(),
             attributes: BTreeMap::new(),
         },
+    ]
+}
+
+fn sample_workload_resources(target: CloudTargetKind, region: &str) -> Vec<DiscoveredResource> {
+    let mut resources = vec![
         DiscoveredResource {
             resource_id: "ec2-app-1".to_string(),
             arn: Some(format!(
@@ -239,6 +244,12 @@ fn sample_graph(target: CloudTargetKind, region: &str) -> DiscoveredGraph {
             attributes: BTreeMap::new(),
         });
     }
+    resources
+}
+
+fn sample_graph(target: CloudTargetKind, region: &str) -> DiscoveredGraph {
+    let mut resources = sample_network_resources(region);
+    resources.extend(sample_workload_resources(target, region));
 
     DiscoveredGraph {
         scan_id: format!("scan_{}_{region}", target.as_str()),

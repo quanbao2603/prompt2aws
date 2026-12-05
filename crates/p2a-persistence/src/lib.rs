@@ -3,9 +3,10 @@
 pub mod error;
 pub mod lock;
 pub mod project_fs;
-pub mod sqlite_repo;
+pub mod sqlite;
+pub use sqlite as sqlite_repo;
 
 pub use error::{persistence_error_codes, PersistenceError};
 pub use lock::{WorkspaceWriteLock, WriteLockLease};
 pub use project_fs::WorkspaceProjectStore;
-pub use sqlite_repo::{SqliteRepository, CURRENT_DB_MIGRATION_VERSION};
+pub use sqlite::{DocumentVersionRecord, SqliteRepository, CURRENT_DB_MIGRATION_VERSION};

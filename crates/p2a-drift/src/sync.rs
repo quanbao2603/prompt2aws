@@ -7,6 +7,7 @@ use p2a_schema::patch::{NodeChanges, PatchActor, PatchSource, TopologyOperation,
 use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument};
 use sha2::{Digest, Sha256};
 
+use crate::error::DriftError;
 use crate::model::{
     ArchitectureSourceKind, DiagramToIacProposal, DriftKind, DriftReport, FieldDiff,
     IacPatchOperation, SourceToDiagramProposal,
@@ -28,11 +29,17 @@ fn proposal_hash(prefix: &str, a: &str, b: &str) -> String {
 pub fn propose_diagram_to_iac_patch(
     before_doc: &ArchitectureDocument,
     after_doc: &ArchitectureDocument,
-) -> Result<DiagramToIacProposal, String> {
+) -> Result<DiagramToIacProposal, DriftError> {
     let before_canon = canonicalize_document(before_doc);
     let after_canon = canonicalize_document(after_doc);
-    let before_fp = fingerprint_topology(&before_canon).map_err(|e| e.to_string())?;
-    let after_fp = fingerprint_topology(&after_canon).map_err(|e| e.to_string())?;
+    let before_fp =
+        fingerprint_topology(&before_canon).map_err(|e| DriftError::FingerprintFailed {
+            reason: e.to_string(),
+        })?;
+    let after_fp =
+        fingerprint_topology(&after_canon).map_err(|e| DriftError::FingerprintFailed {
+            reason: e.to_string(),
+        })?;
 
     let proposal_id = proposal_hash("iac_prop", &before_fp, &after_fp);
 
@@ -188,9 +195,11 @@ pub fn propose_source_to_diagram_patch(
     diagram_doc: &ArchitectureDocument,
     source_doc: &ArchitectureDocument,
     drift: &DriftReport,
-) -> Result<SourceToDiagramProposal, String> {
+) -> Result<SourceToDiagramProposal, DriftError> {
     let diag_canon = canonicalize_document(diagram_doc);
-    let base_fp = fingerprint_topology(&diag_canon).map_err(|e| e.to_string())?;
+    let base_fp = fingerprint_topology(&diag_canon).map_err(|e| DriftError::FingerprintFailed {
+        reason: e.to_string(),
+    })?;
     let target_page_id = diag_canon
         .pages
         .first()

@@ -1,6 +1,7 @@
 //! Pure read-only AWS Discovery & Cloud Logs port contracts (`AGENTS.md` §8 & §12).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use p2a_schema::catalog::CapabilityMatrix;
 use serde::{Deserialize, Serialize};
@@ -112,6 +113,54 @@ pub trait CloudDiscoveryPort: Send + Sync {
         request: DiscoveryRequest,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<DiscoveredGraph, PortError>>;
+}
+
+/// Request identifying which cloud discovery target adapter to instantiate (`P1-3`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudDiscoveryTargetRequest {
+    /// Target name: `"aws"` / `"aws-live"`, `"ministack"`, `"ministack-live"`, or `"mock"`.
+    pub target: String,
+    pub region: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ministack_endpoint: Option<String>,
+}
+
+impl CloudDiscoveryTargetRequest {
+    pub fn new(target: impl Into<String>, region: impl Into<String>) -> Self {
+        Self {
+            target: target.into(),
+            region: region.into(),
+            profile: None,
+            ministack_endpoint: None,
+        }
+    }
+}
+
+/// Honest capability metadata for a supported cloud discovery target (`AGENTS.md` §8, `P1-3`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudDiscoveryTargetInfo {
+    pub target: String,
+    pub kind: CloudTargetKind,
+    pub available: bool,
+    pub supports_local: bool,
+    #[serde(default)]
+    pub capabilities: BTreeMap<String, CapabilityMatrix>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
+}
+
+/// Single-purpose factory port constructing `Arc<dyn CloudDiscoveryPort>` by target name
+/// (`"aws-live"`, `"ministack"`, `"mock"`) along with honest capability metadata (`P1-3`).
+pub trait CloudDiscoveryFactoryPort: Send + Sync {
+    fn build_discovery(
+        &self,
+        req: &CloudDiscoveryTargetRequest,
+    ) -> Result<Arc<dyn CloudDiscoveryPort>, PortError>;
+
+    /// Lists available discovery targets and their honest capability matrices.
+    fn supported_targets(&self) -> Vec<CloudDiscoveryTargetInfo>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

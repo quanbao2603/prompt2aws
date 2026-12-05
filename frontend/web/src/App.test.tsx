@@ -79,13 +79,33 @@ function createStubClient(hasInitialDoc = false): LocalCanvasApiClient {
     network_state: "local-only",
     catalog_asset_mode: "metadata-only"
   });
-  vi.spyOn(client, "getByokStatus").mockResolvedValue({
-    openai: false,
-    gemini: false,
-    ollama: true,
-    mock: true
-  });
   vi.spyOn(client, "listSessionModels").mockResolvedValue([]);
+  vi.spyOn(client, "getCatalogMetadata").mockResolvedValue({
+    api_version: "1",
+    container_allowed_parents: { aws_cloud: [], vpc: ["aws_cloud", "region"] },
+    services: [
+      {
+        entry_id: "aws:service:lambda",
+        slug: "lambda",
+        name: "AWS Lambda",
+        scope: "Regional",
+        short_label: "Lambda",
+        description: "Serverless compute for event-driven functions.",
+        semantic_tags: ["compute"]
+      }
+    ],
+    quick_connect_slugs: ["lambda"],
+    builtin_containers: [
+      {
+        id: "group:aws-cloud-logo",
+        kind: "aws_cloud",
+        name: "AWS Cloud",
+        slug: "aws-cloud-logo",
+        asset: "icons/groups/aws-cloud-logo_dark.svg",
+        asset_dark: "icons/groups/aws-cloud-logo.svg"
+      }
+    ]
+  });
   vi.spyOn(client, "searchCatalog").mockResolvedValue({
     api_version: "1",
     asset_mode: "metadata-only",
@@ -862,11 +882,19 @@ describe("App Workbench UI (Sprint 1)", () => {
     render(<App client={client} />);
     await screen.findByTestId("architecture-canvas");
 
-    // Default theme is "system" -> dark navy AI drawer shell.
+    // Default theme in jsdom is dark -> root carries data-theme="dark" and drawer uses token class.
     fireEvent.click(screen.getByTestId("dock-ai"));
     const aside = await screen.findByLabelText("AI Architect Drawer");
-    expect(aside.className).toContain("bg-[#0d182d]/95");
+    expect(aside.closest("[data-theme]")?.getAttribute("data-theme")).toBe("dark");
+    expect(aside.className).toContain("p2a-drawer");
     expect(aside.className).toContain("w-[356px]");
+
+    // Switching to Light updates data-theme token attribute to "light".
+    fireEvent.click(screen.getByRole("button", { name: /Workspace settings, theme and history/i }));
+    fireEvent.click(screen.getByRole("radio", { name: /^Light$/i }));
+    expect(aside.closest("[data-theme]")?.getAttribute("data-theme")).toBe("light");
+    fireEvent.click(screen.getByRole("radio", { name: /^System$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Workspace settings, theme and history/i }));
 
     // Clicking a starter prompt card fills the prompt and Ctrl+Enter submits.
     fireEvent.click(screen.getByRole("button", { name: /Add Redis Cache/i }));

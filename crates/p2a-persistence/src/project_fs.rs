@@ -1,14 +1,160 @@
 //! Path-safe workspace file store blocking traversal outside the allowlisted workspace root
 //! and performing atomic temp-file + rename writes (`AGENTS.md` §15.5 & §16.0).
 
-use std::fs;
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use p2a_schema::{
     parse_json, parse_yaml, to_canonical_json, to_canonical_yaml, ArchitectureDocument,
 };
 
 use crate::error::{persistence_error_codes, PersistenceError};
+
+static ATOMIC_STAGING_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn io_err(msg: impl Into<String>) -> PersistenceError {
+    PersistenceError::coded(persistence_error_codes::IO_FAILED, msg)
+}
+
+fn traversal_err(msg: impl Into<String>) -> PersistenceError {
+    PersistenceError::coded(persistence_error_codes::PATH_TRAVERSAL, msg)
+}
+
+fn unique_staging_tag() -> Result<String, PersistenceError> {
+    let pid = std::process::id();
+    let seq = ATOMIC_STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut nonce = [0u8; 8];
+    getrandom::fill(&mut nonce).map_err(|err| {
+        io_err(format!(
+            "OS CSPRNG failed while generating atomic staging nonce: {err}"
+        ))
+    })?;
+    Ok(format!("{pid}.{seq}.{}", hex::encode(nonce)))
+}
+
+fn validate_staged_relative_file_path(rel_file: &str) -> Result<PathBuf, PersistenceError> {
+    if rel_file.is_empty() || rel_file.chars().any(|c| c.is_control()) {
+        return Err(traversal_err(
+            "staged file path must be non-empty and free of control characters",
+        ));
+    }
+    let path = Path::new(rel_file);
+    if path.is_absolute() {
+        return Err(traversal_err(format!(
+            "staged file path '{rel_file}' must be relative"
+        )));
+    }
+    let mut clean = PathBuf::new();
+    let mut has_normal = false;
+    for comp in path.components() {
+        match comp {
+            Component::Normal(seg) => {
+                clean.push(seg);
+                has_normal = true;
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(traversal_err(format!(
+                    "path traversal rejected in staged file path '{rel_file}'"
+                )));
+            }
+        }
+    }
+    if !has_normal {
+        return Err(traversal_err(format!(
+            "staged file path '{rel_file}' contains no filename component"
+        )));
+    }
+    Ok(clean)
+}
+
+fn validate_target_directory_for_staging(abs_target: &Path) -> Result<(), PersistenceError> {
+    if let Ok(meta) = fs::symlink_metadata(abs_target) {
+        if meta.file_type().is_symlink() {
+            return Err(traversal_err(format!(
+                "symlink target directory rejected at '{}'",
+                abs_target.display()
+            )));
+        }
+        if !meta.is_dir() {
+            return Err(io_err(format!(
+                "target path '{}' exists and is not a directory",
+                abs_target.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn populate_staged_directory(
+    stage_dir: &Path,
+    validated_files: &[(PathBuf, &[u8])],
+) -> Result<(), PersistenceError> {
+    fs::create_dir(stage_dir)
+        .map_err(|err| io_err(format!("failed creating staging directory: {err}")))?;
+
+    for (clean_rel, bytes) in validated_files {
+        let dest = stage_dir.join(clean_rel);
+        if let Some(parent) = dest.parent() {
+            if let Err(err) = fs::create_dir_all(parent) {
+                let _ = fs::remove_dir_all(stage_dir);
+                return Err(io_err(format!(
+                    "failed creating staged subdirectory: {err}"
+                )));
+            }
+        }
+        let write_res = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+            .and_then(|mut f| {
+                f.write_all(bytes)?;
+                f.sync_all()
+            });
+        if let Err(err) = write_res {
+            let _ = fs::remove_dir_all(stage_dir);
+            return Err(io_err(format!(
+                "failed writing staged file '{}': {err}",
+                clean_rel.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn swap_staged_directory(
+    stage_dir: &Path,
+    backup_dir: &Path,
+    abs_target: &Path,
+) -> Result<(), PersistenceError> {
+    let had_existing = abs_target.exists();
+    if had_existing {
+        if let Err(err) = fs::rename(abs_target, backup_dir) {
+            let _ = fs::remove_dir_all(stage_dir);
+            return Err(io_err(format!(
+                "failed backing up existing target directory before swap: {err}"
+            )));
+        }
+    }
+
+    if let Err(err) = fs::rename(stage_dir, abs_target) {
+        if had_existing {
+            let _ = fs::rename(backup_dir, abs_target);
+        }
+        let _ = fs::remove_dir_all(stage_dir);
+        return Err(io_err(format!(
+            "failed finalizing staged directory swap: {err}"
+        )));
+    }
+
+    if had_existing {
+        let _ = fs::remove_dir_all(backup_dir);
+    }
+    Ok(())
+}
 
 /// Workspace-scoped file store enforcing allowlist confinement and atomic writes.
 #[derive(Debug, Clone)]
@@ -20,17 +166,13 @@ impl WorkspaceProjectStore {
     /// Opens (and creates if missing) a workspace directory and canonicalizes its root.
     pub fn new(root: &Path) -> Result<Self, PersistenceError> {
         fs::create_dir_all(root).map_err(|err| {
-            PersistenceError::coded(
-                persistence_error_codes::IO_FAILED,
-                format!("failed creating workspace root '{}': {err}", root.display()),
-            )
+            io_err(format!(
+                "failed creating workspace root '{}': {err}",
+                root.display()
+            ))
         })?;
-        let canonical = fs::canonicalize(root).map_err(|err| {
-            PersistenceError::coded(
-                persistence_error_codes::IO_FAILED,
-                format!("failed canonicalizing workspace root: {err}"),
-            )
-        })?;
+        let canonical = fs::canonicalize(root)
+            .map_err(|err| io_err(format!("failed canonicalizing workspace root: {err}")))?;
         Ok(Self { root: canonical })
     }
 
@@ -43,14 +185,12 @@ impl WorkspaceProjectStore {
     pub fn resolve_safe_path(&self, rel: &Path) -> Result<PathBuf, PersistenceError> {
         let raw_str = rel.to_string_lossy();
         if raw_str.is_empty() || raw_str.chars().any(|c| c.is_control()) {
-            return Err(PersistenceError::coded(
-                persistence_error_codes::PATH_TRAVERSAL,
+            return Err(traversal_err(
                 "path must be non-empty and free of control characters",
             ));
         }
         if rel.is_absolute() {
-            return Err(PersistenceError::coded(
-                persistence_error_codes::PATH_TRAVERSAL,
+            return Err(traversal_err(
                 "absolute paths are forbidden; supply a workspace-relative path",
             ));
         }
@@ -63,18 +203,14 @@ impl WorkspaceProjectStore {
                     // Reject any existing symlink or Windows junction / reparse point whose target escapes root.
                     if let Ok(meta) = fs::symlink_metadata(&normalized) {
                         if meta.file_type().is_symlink() {
-                            return Err(PersistenceError::coded(
-                                persistence_error_codes::PATH_TRAVERSAL,
-                                format!(
-                                    "symlink/reparse traversal rejected at '{}'",
-                                    normalized.display()
-                                ),
-                            ));
+                            return Err(traversal_err(format!(
+                                "symlink/reparse traversal rejected at '{}'",
+                                normalized.display()
+                            )));
                         }
                         if let Ok(canon) = fs::canonicalize(&normalized) {
                             if !canon.starts_with(&self.root) {
-                                return Err(PersistenceError::coded(
-                                    persistence_error_codes::PATH_TRAVERSAL,
+                                return Err(traversal_err(
                                     "path component escapes workspace root allowlist",
                                 ));
                             }
@@ -83,10 +219,10 @@ impl WorkspaceProjectStore {
                 }
                 Component::CurDir => {}
                 Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    return Err(PersistenceError::coded(
-                        persistence_error_codes::PATH_TRAVERSAL,
-                        format!("path traversal rejected for '{}'", rel.display()),
-                    ));
+                    return Err(traversal_err(format!(
+                        "path traversal rejected for '{}'",
+                        rel.display()
+                    )));
                 }
             }
         }
@@ -100,15 +236,10 @@ impl WorkspaceProjectStore {
             check = parent;
         }
         if check.exists() {
-            let canon_ancestor = fs::canonicalize(check).map_err(|err| {
-                PersistenceError::coded(
-                    persistence_error_codes::IO_FAILED,
-                    format!("failed checking ancestor path: {err}"),
-                )
-            })?;
+            let canon_ancestor = fs::canonicalize(check)
+                .map_err(|err| io_err(format!("failed checking ancestor path: {err}")))?;
             if !canon_ancestor.starts_with(&self.root) {
-                return Err(PersistenceError::coded(
-                    persistence_error_codes::PATH_TRAVERSAL,
+                return Err(traversal_err(
                     "resolved path escapes workspace root allowlist",
                 ));
             }
@@ -119,12 +250,8 @@ impl WorkspaceProjectStore {
     /// Reads and parses a `.p2a.yaml` or `.p2a.json` file inside the workspace.
     pub fn read_document(&self, rel: &Path) -> Result<ArchitectureDocument, PersistenceError> {
         let abs = self.resolve_safe_path(rel)?;
-        let text = fs::read_to_string(&abs).map_err(|err| {
-            PersistenceError::coded(
-                persistence_error_codes::IO_FAILED,
-                format!("failed reading '{}': {err}", rel.display()),
-            )
-        })?;
+        let text = fs::read_to_string(&abs)
+            .map_err(|err| io_err(format!("failed reading '{}': {err}", rel.display())))?;
         let is_json = abs
             .extension()
             .and_then(|e| e.to_str())
@@ -167,51 +294,39 @@ impl WorkspaceProjectStore {
     }
 
     /// Atomically writes arbitrary bytes to a workspace-relative path:
-    /// temp file -> write_all + fsync (`sync_all`) -> backup existing -> rename -> rollback on error (Refactor R4).
+    /// unique temp file (`pid + monotonic counter + CSPRNG nonce`) -> `write_all` + `sync_all`
+    /// -> backup existing -> rename -> rollback on error (`P1-5`).
     pub fn write_bytes_atomic(
         &self,
         rel: &Path,
         bytes: &[u8],
     ) -> Result<PathBuf, PersistenceError> {
-        use std::io::Write as _;
-
         let abs = self.resolve_safe_path(rel)?;
         if let Some(parent) = abs.parent() {
-            fs::create_dir_all(parent).map_err(|err| {
-                PersistenceError::coded(
-                    persistence_error_codes::IO_FAILED,
-                    format!("failed creating parent directory: {err}"),
-                )
-            })?;
+            fs::create_dir_all(parent)
+                .map_err(|err| io_err(format!("failed creating parent directory: {err}")))?;
         }
         let fname = abs
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("p2a-file");
-        let pid = std::process::id();
-        let tmp = abs.with_file_name(format!(".{fname}.{pid}.p2a-tmp"));
-        let bak = abs.with_file_name(format!(".{fname}.{pid}.p2a-bak"));
+        let tag = unique_staging_tag()?;
+        let tmp = abs.with_file_name(format!(".{fname}.{tag}.p2a-tmp"));
+        let bak = abs.with_file_name(format!(".{fname}.{tag}.p2a-bak"));
 
         {
-            let mut file = fs::File::create(&tmp).map_err(|err| {
-                PersistenceError::coded(
-                    persistence_error_codes::IO_FAILED,
-                    format!("failed staging atomic write: {err}"),
-                )
-            })?;
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(|err| io_err(format!("failed staging atomic write: {err}")))?;
             file.write_all(bytes).map_err(|err| {
                 let _ = fs::remove_file(&tmp);
-                PersistenceError::coded(
-                    persistence_error_codes::IO_FAILED,
-                    format!("failed writing staged bytes: {err}"),
-                )
+                io_err(format!("failed writing staged bytes: {err}"))
             })?;
             file.sync_all().map_err(|err| {
                 let _ = fs::remove_file(&tmp);
-                PersistenceError::coded(
-                    persistence_error_codes::IO_FAILED,
-                    format!("failed fsyncing staged write: {err}"),
-                )
+                io_err(format!("failed fsyncing staged write: {err}"))
             })?;
         }
 
@@ -220,10 +335,9 @@ impl WorkspaceProjectStore {
             let _ = fs::remove_file(&bak);
             if let Err(err) = fs::rename(&abs, &bak) {
                 let _ = fs::remove_file(&tmp);
-                return Err(PersistenceError::coded(
-                    persistence_error_codes::IO_FAILED,
-                    format!("failed backing up target before atomic swap: {err}"),
-                ));
+                return Err(io_err(format!(
+                    "failed backing up target before atomic swap: {err}"
+                )));
             }
         }
 
@@ -232,15 +346,56 @@ impl WorkspaceProjectStore {
                 let _ = fs::rename(&bak, &abs);
             }
             let _ = fs::remove_file(&tmp);
-            return Err(PersistenceError::coded(
-                persistence_error_codes::IO_FAILED,
-                format!("failed finalizing atomic rename: {err}"),
-            ));
+            return Err(io_err(format!("failed finalizing atomic rename: {err}")));
         }
 
         if had_existing {
             let _ = fs::remove_file(&bak);
         }
         Ok(abs)
+    }
+
+    /// Atomically writes a complete multi-file directory (e.g. a Terraform HCL bundle) under
+    /// `target_dir` using a unique sibling staging directory, per-file `sync_all`, and atomic
+    /// backup-and-swap with full rollback on error (`P1-5`, `AGENTS.md` §16.0).
+    pub fn write_directory_staged(
+        &self,
+        target_dir: &Path,
+        files: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), PersistenceError> {
+        let abs_target = self.resolve_safe_path(target_dir)?;
+        if abs_target == self.root {
+            return Err(traversal_err(
+                "target_dir must name a subdirectory inside the workspace, not the workspace root itself",
+            ));
+        }
+
+        // Validate every relative file path BEFORE touching the filesystem.
+        let mut validated_files: Vec<(PathBuf, &[u8])> = Vec::with_capacity(files.len());
+        for (rel_name, bytes) in files {
+            let clean_rel = validate_staged_relative_file_path(rel_name)?;
+            validated_files.push((clean_rel, bytes.as_slice()));
+        }
+
+        if let Some(parent) = abs_target.parent() {
+            fs::create_dir_all(parent).map_err(|err| {
+                io_err(format!(
+                    "failed creating parent directory for staged output: {err}"
+                ))
+            })?;
+        }
+        validate_target_directory_for_staging(&abs_target)?;
+
+        let dir_name = abs_target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("p2a-dir");
+        let tag = unique_staging_tag()?;
+        let stage_dir = abs_target.with_file_name(format!(".{dir_name}.{tag}.p2a-stage"));
+        let backup_dir = abs_target.with_file_name(format!(".{dir_name}.{tag}.p2a-bak"));
+
+        populate_staged_directory(&stage_dir, &validated_files)?;
+        swap_staged_directory(&stage_dir, &backup_dir, &abs_target)
     }
 }

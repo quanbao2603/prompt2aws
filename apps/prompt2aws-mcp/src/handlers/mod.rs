@@ -1,0 +1,11 @@
+//! Modular MCP tool handler implementations grouped by bounded context (`AGENTS.md` §10).
+//!
+//! All handlers operate on `McpSession` and delegate strictly through `Arc<AppServices>` —
+//! ZERO `p2a-infrastructure` or concrete outbound adapter imports live here.
+
+pub mod ai_proposals;
+pub mod analysis;
+pub mod discovery;
+pub mod documents;
+pub mod iac_sim;
+pub mod versions;

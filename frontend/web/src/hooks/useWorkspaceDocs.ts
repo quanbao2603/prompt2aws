@@ -1,0 +1,361 @@
+/**
+ * Workspace document state, bootstrap hydration, CAS serial write queue, SSE sync,
+ * and live online/offline listeners (zero stale closure).
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import type { LocalCanvasApiPort } from "../api/client";
+import type {
+  AiProgressEvent,
+  ArchitectureDocument,
+  CatalogIconEntry,
+  CatalogMetadataResponse,
+  DocumentSummary,
+  LayoutResult,
+  NetworkState,
+  ResolvedTheme,
+  SessionModelProfile,
+  VersionSummary,
+  WorkbenchTab
+} from "../api/types";
+import {
+  buildIconAssetIndex,
+  isExampleDocument,
+  isExampleDocumentId,
+  readDocIdFromHash,
+  useDocumentActions,
+  writeDocIdToHash
+} from "./useDocumentActions";
+
+export { isExampleDocument, isExampleDocumentId };
+
+export interface LatestDocSnapshot {
+  docId: string;
+  revision: number;
+  topoFp: string;
+  fullFp: string;
+  pageId: string;
+  doc: ArchitectureDocument | null;
+  layout: LayoutResult | null;
+}
+
+export interface CommitDocOptions {
+  resetRedo?: boolean;
+  selectDoc?: boolean;
+  fit?: boolean;
+  clearSelection?: boolean;
+}
+
+export interface UseWorkspaceDocsOptions {
+  api: LocalCanvasApiPort;
+  resolvedTheme: ResolvedTheme;
+  onSessionModelsLoaded: (models: SessionModelProfile[]) => void;
+  onAiProgressEvent: (event: AiProgressEvent) => void;
+  onClearProposal: () => void;
+  onClearSelection: () => void;
+  onSwitchTab: (tab: WorkbenchTab) => void;
+}
+
+export function useWorkspaceDocs({
+  api,
+  resolvedTheme,
+  onSessionModelsLoaded,
+  onAiProgressEvent,
+  onClearProposal,
+  onClearSelection,
+  onSwitchTab
+}: UseWorkspaceDocsOptions) {
+  const [networkState, setNetworkState] = useState<NetworkState>("local-only");
+  const [catalogMode, setCatalogMode] = useState("metadata-only");
+  const [documents, setDocuments] = useState<DocumentSummary[]>([]);
+  const [activeDocId, setActiveDocId] = useState("");
+  const [activeDoc, setActiveDoc] = useState<ArchitectureDocument | null>(null);
+  const [layout, setLayout] = useState<LayoutResult | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [topoFp, setTopoFp] = useState("");
+  const [versions, setVersions] = useState<VersionSummary[]>([]);
+  const [redoStack, setRedoStack] = useState<string[]>([]);
+  const [iconAssetBySlug, setIconAssetBySlug] = useState<Record<string, string>>({});
+  const [catalogEntries, setCatalogEntries] = useState<CatalogIconEntry[]>([]);
+  const [catalogMetadata, setCatalogMetadata] = useState<CatalogMetadataResponse | null>(null);
+  const [catalogRevision, setCatalogRevision] = useState(0);
+  const [fitSignal, setFitSignal] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [browserOffline, setBrowserOffline] = useState(
+    typeof navigator !== "undefined" ? !navigator.onLine : false
+  );
+  const [banner, setBanner] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+
+  const showInfo = useCallback((text: string) => setBanner({ kind: "info", text }), []);
+  const showError = useCallback(
+    (err: unknown) =>
+      setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) }),
+    []
+  );
+  const triggerFit = useCallback(() => setFitSignal((s) => s + 1), []);
+
+  const latestDocRef = useRef<LatestDocSnapshot>({
+    docId: "",
+    revision: 0,
+    topoFp: "",
+    fullFp: "",
+    pageId: "page_main",
+    doc: null,
+    layout: null
+  });
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const aiProgressCallbackRef = useRef(onAiProgressEvent);
+  aiProgressCallbackRef.current = onAiProgressEvent;
+
+  const syncLatestDocState = useCallback(
+    (
+      docId: string,
+      doc: ArchitectureDocument | null,
+      rev: number,
+      nextTopoFp: string,
+      nextFullFp: string,
+      nextLayout: LayoutResult | null
+    ) => {
+      const resolvedLayout = doc === null ? null : nextLayout ?? latestDocRef.current.layout;
+      latestDocRef.current = {
+        docId,
+        revision: rev,
+        topoFp: nextTopoFp,
+        fullFp: nextFullFp,
+        pageId: resolvedLayout?.page_id ?? doc?.pages?.[0]?.id ?? "page_main",
+        doc,
+        layout: resolvedLayout
+      };
+    },
+    []
+  );
+
+  const commitDocState = useCallback(
+    (
+      docId: string,
+      doc: ArchitectureDocument,
+      rev: number,
+      nextTopoFp: string,
+      nextFullFp: string,
+      nextLayout: LayoutResult | null,
+      opts?: CommitDocOptions
+    ) => {
+      syncLatestDocState(docId, doc, rev, nextTopoFp, nextFullFp, nextLayout);
+      if (opts?.resetRedo !== false) setRedoStack([]);
+      if (opts?.selectDoc) {
+        setActiveDocId(docId);
+        writeDocIdToHash(docId);
+      }
+      setActiveDoc(doc);
+      setRevision(rev);
+      setTopoFp(nextTopoFp);
+      setLayout(nextLayout);
+      if (opts?.clearSelection) onClearSelection();
+      if (opts?.fit) setFitSignal((s) => s + 1);
+    },
+    [syncLatestDocState, onClearSelection]
+  );
+
+  const refreshDocLists = useCallback(
+    async (docId: string) => {
+      const [docs, vers] = await Promise.all([api.listDocuments(), api.listVersions(docId)]);
+      setDocuments(docs);
+      setVersions(vers);
+    },
+    [api]
+  );
+
+  const enqueueWrite = useCallback((task: () => Promise<void>) => {
+    writeQueueRef.current = writeQueueRef.current.then(task, task);
+    return writeQueueRef.current;
+  }, []);
+
+  const loadDocument = useCallback(
+    async (docId: string, opts?: { autoResetExample?: boolean }) => {
+      onClearProposal();
+      if (!docId) {
+        syncLatestDocState("", null, 0, "", "", null);
+        setActiveDoc(null);
+        setLayout(null);
+        setVersions([]);
+        writeDocIdToHash("");
+        return;
+      }
+      const layoutRes = await api.getLayout(docId);
+      if (opts?.autoResetExample && isExampleDocument(layoutRes.document)) {
+        const resetRes = await api.resetSample(docId);
+        const nextLayout = resetRes.layouts[0] ?? null;
+        commitDocState(
+          docId,
+          resetRes.document,
+          resetRes.summary.document_revision,
+          resetRes.topology_fingerprint || nextLayout?.topology_fingerprint || "",
+          resetRes.full_fingerprint || nextLayout?.full_fingerprint || "",
+          nextLayout,
+          { selectDoc: true, clearSelection: true, fit: true }
+        );
+        await refreshDocLists(docId);
+        showInfo(`Reset AWS example "${resetRes.summary.title}" to its original layout.`);
+        return;
+      }
+      const vers = await api.listVersions(docId);
+      const nextLayout = layoutRes.layouts[0] ?? null;
+      commitDocState(
+        docId,
+        layoutRes.document,
+        layoutRes.document_revision,
+        layoutRes.topology_fingerprint || nextLayout?.topology_fingerprint || "",
+        layoutRes.full_fingerprint || nextLayout?.full_fingerprint || "",
+        nextLayout,
+        { resetRedo: false, selectDoc: true, clearSelection: true, fit: true }
+      );
+      setVersions(vers);
+    },
+    [api, onClearProposal, syncLatestDocState, commitDocState, refreshDocLists, showInfo]
+  );
+
+  const refreshAll = useCallback(
+    async (preferredDocId?: string, opts?: { autoResetExample?: boolean }) => {
+      try {
+        const [health, docs, models, catalog, metadata] = await Promise.all([
+          api.getHealth(),
+          api.listDocuments(),
+          api.listSessionModels().catch(() => []),
+          api.searchCatalog("", 1000).catch(() => null),
+          api.getCatalogMetadata().catch(() => null)
+        ]);
+        setNetworkState(health.network_state);
+        setCatalogMode(health.catalog_asset_mode ?? "metadata-only");
+        setDocuments(docs);
+        onSessionModelsLoaded(models);
+        if (metadata) setCatalogMetadata(metadata);
+
+        if (catalog) {
+          setCatalogEntries(catalog.results);
+          if (catalog.asset_mode === "with-assets") {
+            setIconAssetBySlug(buildIconAssetIndex(catalog.results));
+          }
+        }
+
+        const hashDocId = readDocIdFromHash();
+        const userDocs = docs.filter((d) => !isExampleDocumentId(d.id));
+        const currentId = latestDocRef.current.docId;
+        const targetId =
+          preferredDocId ??
+          (currentId && docs.some((d) => d.id === currentId)
+            ? currentId
+            : hashDocId && docs.some((d) => d.id === hashDocId)
+              ? hashDocId
+              : userDocs[0]?.id ?? "");
+
+        if (targetId) {
+          await loadDocument(targetId, { autoResetExample: opts?.autoResetExample });
+        } else {
+          setActiveDocId("");
+          writeDocIdToHash("");
+          setActiveDoc(null);
+          setLayout(null);
+          setVersions([]);
+        }
+      } catch (err) {
+        showError(err);
+      }
+    },
+    [api, loadDocument, onSessionModelsLoaded, showError]
+  );
+
+  const refreshAllRef = useRef(refreshAll);
+  refreshAllRef.current = refreshAll;
+
+  useEffect(() => {
+    void refreshAllRef.current(undefined, { autoResetExample: true });
+  }, [api]);
+
+  useEffect(() => {
+    return api.subscribeEvents((env) => {
+      if (env.event === "ai_progress") {
+        aiProgressCallbackRef.current(env.data as unknown as AiProgressEvent);
+        return;
+      }
+      if (env.event !== "connected") {
+        void api.listDocuments().then(setDocuments).catch(() => undefined);
+      }
+    });
+  }, [api]);
+
+  useEffect(() => {
+    const onOffline = () => setBrowserOffline(true);
+    const onOnline = () => {
+      setBrowserOffline(false);
+      void refreshAll();
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [refreshAll]);
+
+  const actions = useDocumentActions({
+    api,
+    resolvedTheme,
+    activeDocId,
+    documents,
+    latestDocRef,
+    enqueueWrite,
+    syncLatestDocState,
+    commitDocState,
+    setDocuments,
+    setVersions,
+    setRedoStack,
+    setActiveDoc,
+    setRevision,
+    setTopoFp,
+    setCatalogMode,
+    setCatalogRevision,
+    refreshDocLists,
+    refreshAll,
+    onSwitchTab,
+    setBusy,
+    showInfo,
+    showError
+  });
+
+  return {
+    networkState,
+    catalogMode,
+    documents,
+    setDocuments,
+    activeDocId,
+    activeDoc,
+    layout,
+    revision,
+    topoFp,
+    versions,
+    setVersions,
+    redoStack,
+    setRedoStack,
+    iconAssetBySlug,
+    catalogEntries,
+    catalogMetadata,
+    catalogRevision,
+    fitSignal,
+    triggerFit,
+    busy,
+    setBusy,
+    browserOffline,
+    banner,
+    setBanner,
+    showInfo,
+    showError,
+    latestDocRef,
+    enqueueWrite,
+    commitDocState,
+    refreshDocLists,
+    loadDocument,
+    refreshAll,
+    ...actions
+  };
+}

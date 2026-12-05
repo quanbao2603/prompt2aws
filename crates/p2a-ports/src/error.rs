@@ -16,6 +16,7 @@ pub mod port_error_codes {
     pub const NOT_SUPPORTED: &str = "PORT_NOT_SUPPORTED";
     pub const CONFLICT: &str = "PORT_CONFLICT";
     pub const NOT_FOUND: &str = "PORT_NOT_FOUND";
+    pub const INVALID_INPUT: &str = "PORT_INVALID_INPUT";
     pub const INTERNAL: &str = "PORT_INTERNAL";
 }
 
@@ -34,6 +35,7 @@ pub enum PortErrorCategory {
     NotSupported,
     Conflict,
     NotFound,
+    InvalidInput,
     Internal,
 }
 
@@ -123,7 +125,20 @@ impl PortError {
         )
     }
 
-    pub fn is_retryable(&self) -> bool {
+    pub fn invalid_input(message: impl Into<String>) -> Self {
+        Self::new(
+            port_error_codes::INVALID_INPUT,
+            PortErrorCategory::InvalidInput,
+            message,
+            false,
+        )
+    }
+
+    pub const fn code(&self) -> &'static str {
+        self.code
+    }
+
+    pub const fn is_retryable(&self) -> bool {
         self.retryable
     }
 }

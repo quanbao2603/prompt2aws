@@ -1,10 +1,11 @@
 //! Integration tests for `SqliteRepository` and `WorkspaceProjectStore` (`phase-5` §3 5A).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use p2a_persistence::{
-    persistence_error_codes, SqliteRepository, WorkspaceProjectStore, WorkspaceWriteLock,
-    CURRENT_DB_MIGRATION_VERSION,
+    persistence_error_codes, DocumentVersionRecord, SqliteRepository, WorkspaceProjectStore,
+    WorkspaceWriteLock, CURRENT_DB_MIGRATION_VERSION,
 };
 use p2a_ports::{
     AuditEventRecord, AuditLogPort, DocumentRepository, PortErrorCategory, RuntimeRunRecord,
@@ -126,18 +127,20 @@ fn sqlite_repo_enforces_cas_version_restore_and_audit_redaction() {
     assert!(!dumped.contains("sk-proj-1234567890"));
 
     // Runtime runs table persists out-of-document artifacts cleanly.
-    let _ = repo.save_run(&RuntimeRunRecord {
-        run_id: "run-1".to_string(),
-        document_id: doc.meta.id.clone(),
-        kind: "simulation".to_string(),
-        document_revision: 2,
-        fingerprint: v0_topo,
-        engine_version: "p2a-sim/1".to_string(),
-        status: "succeeded".to_string(),
-        artifact: serde_json::json!({ "p95_ms": 42 }),
-        created_at_epoch_secs: 1_700_000_040,
-        expires_at_epoch_secs: None,
-    });
+    assert!(repo
+        .save_run(&RuntimeRunRecord {
+            run_id: "run-1".to_string(),
+            document_id: doc.meta.id.clone(),
+            kind: "simulation".to_string(),
+            document_revision: 2,
+            fingerprint: v0_topo,
+            engine_version: "p2a-sim/1".to_string(),
+            status: "succeeded".to_string(),
+            artifact: serde_json::json!({ "p95_ms": 42 }),
+            created_at_epoch_secs: 1_700_000_040,
+            expires_at_epoch_secs: None,
+        })
+        .is_ok());
     let runs = repo
         .list_runs(&doc.meta.id, Some("simulation"), 10)
         .ok()
@@ -232,30 +235,34 @@ fn two_writer_cas_single_writer_lock_backup_and_retention_purge() {
     assert!(writer_a.create_backup(&bak).is_ok());
     assert!(bak.exists());
 
-    let _ = writer_a.save_run(&RuntimeRunRecord {
-        run_id: "run-expired".to_string(),
-        document_id: doc.meta.id.clone(),
-        kind: "simulation".to_string(),
-        document_revision: 1,
-        fingerprint: "fp".to_string(),
-        engine_version: "p2a-simulation/1".to_string(),
-        status: "succeeded".to_string(),
-        artifact: serde_json::json!({}),
-        created_at_epoch_secs: 1_000,
-        expires_at_epoch_secs: Some(1_100),
-    });
-    let _ = writer_a.save_run(&RuntimeRunRecord {
-        run_id: "run-live".to_string(),
-        document_id: doc.meta.id.clone(),
-        kind: "simulation".to_string(),
-        document_revision: 1,
-        fingerprint: "fp".to_string(),
-        engine_version: "p2a-simulation/1".to_string(),
-        status: "succeeded".to_string(),
-        artifact: serde_json::json!({}),
-        created_at_epoch_secs: 1_000,
-        expires_at_epoch_secs: Some(5_000),
-    });
+    assert!(writer_a
+        .save_run(&RuntimeRunRecord {
+            run_id: "run-expired".to_string(),
+            document_id: doc.meta.id.clone(),
+            kind: "simulation".to_string(),
+            document_revision: 1,
+            fingerprint: "fp".to_string(),
+            engine_version: "p2a-simulation/1".to_string(),
+            status: "succeeded".to_string(),
+            artifact: serde_json::json!({}),
+            created_at_epoch_secs: 1_000,
+            expires_at_epoch_secs: Some(1_100),
+        })
+        .is_ok());
+    assert!(writer_a
+        .save_run(&RuntimeRunRecord {
+            run_id: "run-live".to_string(),
+            document_id: doc.meta.id.clone(),
+            kind: "simulation".to_string(),
+            document_revision: 1,
+            fingerprint: "fp".to_string(),
+            engine_version: "p2a-simulation/1".to_string(),
+            status: "succeeded".to_string(),
+            artifact: serde_json::json!({}),
+            created_at_epoch_secs: 1_000,
+            expires_at_epoch_secs: Some(5_000),
+        })
+        .is_ok());
     let purged = writer_a
         .purge_expired_runs(2_000)
         .ok()
@@ -424,4 +431,539 @@ fn workspace_store_blocks_windows_junction_or_symlink_escape_and_cleans_staging_
     // Remove junction before remove_dir_all so outside dir isn't affected.
     let _ = std::fs::remove_dir(&escape_link);
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn atomic_commit_rolls_back_all_tables_on_cas_or_constraint_failure() {
+    let repo = SqliteRepository::open_in_memory()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let mut doc = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let doc_id = doc.meta.id.clone();
+
+    // Seed initial rev 0 document + version + audit + pending runtime_run atomically.
+    let seed_ver = DocumentVersionRecord {
+        version_id: Some("ver_seed_0".to_string()),
+        parent_version_id: None,
+        actor: "web-user".to_string(),
+        summary: "Seed v0".to_string(),
+        created_at_epoch_secs: 1_700_000_000,
+    };
+    let seed_audit = AuditEventRecord {
+        event_id: "evt_seed_0".to_string(),
+        document_id: Some(doc_id.clone()),
+        actor: "web-user".to_string(),
+        action: "create_document".to_string(),
+        status: "succeeded".to_string(),
+        details_redacted: serde_json::json!({ "token": "sk-proj-secret1234567890abcdef" }),
+        created_at_epoch_secs: 1_700_000_000,
+    };
+    let s0 = repo
+        .commit_document_change_atomic(&doc, None, Some(&seed_ver), Some(&seed_audit), None)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(s0.document_revision, 0);
+
+    // Seed a human-approved runtime_run waiting for atomic commit.
+    assert!(repo
+        .save_run(&RuntimeRunRecord {
+            run_id: "run_prop_1".to_string(),
+            document_id: doc_id.clone(),
+            kind: "mcp_proposal".to_string(),
+            document_revision: 0,
+            fingerprint: s0.topology_fingerprint.clone(),
+            engine_version: "p2a-mcp/1".to_string(),
+            status: "approved_by_human".to_string(),
+            artifact: serde_json::json!({ "proposal": "add_s3" }),
+            created_at_epoch_secs: 1_700_000_005,
+            expires_at_epoch_secs: Some(1_700_000_900),
+        })
+        .is_ok());
+
+    // 1. Failing expected_rev + 1 invariant (rev stays 0 instead of 1) MUST reject with Conflict and leave 0 writes.
+    let bad_rev_err = repo.commit_document_change_atomic(
+        &doc,
+        Some(0),
+        Some(&DocumentVersionRecord {
+            version_id: Some("ver_bad_rev".to_string()),
+            parent_version_id: Some("ver_seed_0".to_string()),
+            actor: "web-user".to_string(),
+            summary: "Bad rev".to_string(),
+            created_at_epoch_secs: 1_700_000_010,
+        }),
+        Some(&AuditEventRecord {
+            event_id: "evt_bad_rev".to_string(),
+            document_id: Some(doc_id.clone()),
+            actor: "web-user".to_string(),
+            action: "commit".to_string(),
+            status: "succeeded".to_string(),
+            details_redacted: serde_json::json!({}),
+            created_at_epoch_secs: 1_700_000_010,
+        }),
+        Some((
+            "run_prop_1",
+            "approved_by_human",
+            "committed",
+            1_700_000_010,
+        )),
+    );
+    assert_eq!(
+        bad_rev_err.err().map(|e| e.category),
+        Some(PortErrorCategory::Conflict)
+    );
+    assert_eq!(
+        repo.get_document(&doc_id)
+            .ok()
+            .flatten()
+            .map(|d| d.document_revision),
+        Some(0)
+    );
+    assert_eq!(
+        repo.list_versions(&doc_id).ok().unwrap_or_default().len(),
+        1
+    );
+    assert_eq!(
+        repo.list_events(Some(&doc_id), 50)
+            .ok()
+            .unwrap_or_default()
+            .len(),
+        1
+    );
+    assert_eq!(
+        repo.get_run("run_prop_1").ok().flatten().map(|r| r.status),
+        Some("approved_by_human".to_string())
+    );
+
+    // 2. Race on runtime_runs CAS (expected "pending_approval" != actual "approved_by_human")
+    // MUST roll back document update, version insert, AND audit insert cleanly!
+    doc.document_revision = 1;
+    doc.meta.title = "Title That Must Roll Back".to_string();
+    let run_race_err = repo.commit_document_change_atomic(
+        &doc,
+        Some(0),
+        Some(&DocumentVersionRecord {
+            version_id: Some("ver_rollback_run_cas".to_string()),
+            parent_version_id: Some("ver_seed_0".to_string()),
+            actor: "mcp-agent:test".to_string(),
+            summary: "Should roll back".to_string(),
+            created_at_epoch_secs: 1_700_000_015,
+        }),
+        Some(&AuditEventRecord {
+            event_id: "evt_rollback_run_cas".to_string(),
+            document_id: Some(doc_id.clone()),
+            actor: "mcp-agent:test".to_string(),
+            action: "commit_proposal".to_string(),
+            status: "succeeded".to_string(),
+            details_redacted: serde_json::json!({}),
+            created_at_epoch_secs: 1_700_000_015,
+        }),
+        Some(("run_prop_1", "pending_approval", "committed", 1_700_000_015)),
+    );
+    assert_eq!(
+        run_race_err.err().map(|e| e.category),
+        Some(PortErrorCategory::Conflict)
+    );
+    // Verify ZERO partial state leaked across all 4 tables!
+    let after_race_doc = repo
+        .get_document(&doc_id)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(after_race_doc.document_revision, 0);
+    assert_ne!(after_race_doc.meta.title, "Title That Must Roll Back");
+    assert_eq!(
+        repo.list_versions(&doc_id).ok().unwrap_or_default().len(),
+        1
+    );
+    assert_eq!(
+        repo.list_events(Some(&doc_id), 50)
+            .ok()
+            .unwrap_or_default()
+            .len(),
+        1
+    );
+    assert_eq!(
+        repo.get_run("run_prop_1").ok().flatten().map(|r| r.status),
+        Some("approved_by_human".to_string())
+    );
+
+    // 3. Constraint failure on duplicate audit event_id MUST roll back document + version!
+    let dup_audit_err = repo.commit_document_change_atomic(
+        &doc,
+        Some(0),
+        Some(&DocumentVersionRecord {
+            version_id: Some("ver_rollback_dup_audit".to_string()),
+            parent_version_id: Some("ver_seed_0".to_string()),
+            actor: "web-user".to_string(),
+            summary: "Should roll back on dup audit".to_string(),
+            created_at_epoch_secs: 1_700_000_020,
+        }),
+        Some(&AuditEventRecord {
+            event_id: "evt_seed_0".to_string(), // duplicate PK!
+            document_id: Some(doc_id.clone()),
+            actor: "web-user".to_string(),
+            action: "overwrite_attempt".to_string(),
+            status: "succeeded".to_string(),
+            details_redacted: serde_json::json!({}),
+            created_at_epoch_secs: 1_700_000_020,
+        }),
+        Some((
+            "run_prop_1",
+            "approved_by_human",
+            "committed",
+            1_700_000_020,
+        )),
+    );
+    assert_eq!(
+        dup_audit_err.err().map(|e| e.category),
+        Some(PortErrorCategory::Conflict)
+    );
+    assert_eq!(
+        repo.get_document(&doc_id)
+            .ok()
+            .flatten()
+            .map(|d| d.document_revision),
+        Some(0)
+    );
+    assert_eq!(
+        repo.list_versions(&doc_id).ok().unwrap_or_default().len(),
+        1
+    );
+    assert_eq!(
+        repo.get_run("run_prop_1").ok().flatten().map(|r| r.status),
+        Some("approved_by_human".to_string())
+    );
+
+    // 4. Happy-path atomic commit updates doc + version + audit + run in ONE transaction.
+    doc.meta.title = "Atomically Committed Title".to_string();
+    let s1 = repo
+        .commit_document_change_atomic(
+            &doc,
+            Some(0),
+            Some(&DocumentVersionRecord {
+                version_id: Some("ver_committed_1".to_string()),
+                parent_version_id: Some("ver_seed_0".to_string()),
+                actor: "web-user".to_string(),
+                summary: "Atomic commit rev 1".to_string(),
+                created_at_epoch_secs: 1_700_000_030,
+            }),
+            Some(&AuditEventRecord {
+                event_id: "evt_committed_1".to_string(),
+                document_id: Some(doc_id.clone()),
+                actor: "web-user".to_string(),
+                action: "commit_proposal".to_string(),
+                status: "succeeded".to_string(),
+                details_redacted: serde_json::json!({ "rev": 1 }),
+                created_at_epoch_secs: 1_700_000_030,
+            }),
+            Some((
+                "run_prop_1",
+                "approved_by_human",
+                "committed",
+                1_700_000_030,
+            )),
+        )
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(s1.document_revision, 1);
+    assert_eq!(
+        repo.get_document(&doc_id)
+            .ok()
+            .flatten()
+            .map(|d| d.meta.title),
+        Some("Atomically Committed Title".to_string())
+    );
+    assert_eq!(
+        repo.list_versions(&doc_id).ok().unwrap_or_default().len(),
+        2
+    );
+    assert_eq!(
+        repo.list_events(Some(&doc_id), 50)
+            .ok()
+            .unwrap_or_default()
+            .len(),
+        2
+    );
+    assert_eq!(
+        repo.get_run("run_prop_1").ok().flatten().map(|r| r.status),
+        Some("committed".to_string())
+    );
+}
+
+#[test]
+fn append_only_audit_events_and_versions_reject_duplicates_and_preserve_same_second_bursts() {
+    let repo = SqliteRepository::open_in_memory()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let doc = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let _ = repo
+        .save_document(None, &doc, 1_700_000_000)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    // 20 distinct audit events in the exact same second MUST all persist.
+    let same_sec = 1_700_500_000;
+    for i in 0..20usize {
+        assert!(repo
+            .record_event(&AuditEventRecord {
+                event_id: format!("evt_same_sec_{i:02}"),
+                document_id: Some(doc.meta.id.clone()),
+                actor: "mcp-agent:claude".to_string(),
+                action: "propose_patch".to_string(),
+                status: format!("step_{i}"),
+                details_redacted: serde_json::json!({ "seq": i }),
+                created_at_epoch_secs: same_sec,
+            })
+            .is_ok());
+    }
+    let stored = repo
+        .list_events(Some(&doc.meta.id), 50)
+        .ok()
+        .unwrap_or_default();
+    assert_eq!(stored.len(), 20);
+
+    // Duplicate event_id MUST fail cleanly with Conflict and NEVER overwrite prior history!
+    let dup_evt = repo.record_event(&AuditEventRecord {
+        event_id: "evt_same_sec_00".to_string(),
+        document_id: Some(doc.meta.id.clone()),
+        actor: "attacker".to_string(),
+        action: "tamper_history".to_string(),
+        status: "overwritten".to_string(),
+        details_redacted: serde_json::json!({ "tampered": true }),
+        created_at_epoch_secs: same_sec + 1,
+    });
+    assert_eq!(
+        dup_evt.err().map(|e| e.category),
+        Some(PortErrorCategory::Conflict)
+    );
+    let after_dup = repo
+        .list_events(Some(&doc.meta.id), 50)
+        .ok()
+        .unwrap_or_default();
+    assert_eq!(after_dup.len(), 20);
+    let orig = after_dup
+        .iter()
+        .find(|e| e.event_id == "evt_same_sec_00")
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(orig.actor, "mcp-agent:claude");
+    assert_eq!(orig.status, "step_0");
+
+    // Duplicate version_id on document_versions MUST also fail cleanly with Conflict (no overwrite!).
+    let v0 = repo
+        .create_version(&doc, None, "web-user", "Original v0", same_sec)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let dup_ver = repo.create_version(&doc, None, "attacker", "Overwritten v0", same_sec);
+    assert_eq!(
+        dup_ver.err().map(|e| e.category),
+        Some(PortErrorCategory::Conflict)
+    );
+    let versions = repo.list_versions(&doc.meta.id).ok().unwrap_or_default();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].version_id, v0.version_id);
+    assert_eq!(versions[0].summary, "Original v0");
+}
+
+#[test]
+fn expired_workspace_write_lock_reclaimed_by_lock_b_survives_lock_a_drop() {
+    let dir = std::env::temp_dir().join(format!("p2a_r13_lock_owner_token_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let lock_path = dir.join("workspace.sqlite.write.lock");
+
+    let lock_a = WorkspaceWriteLock::acquire(&lock_path, "stale-writer-a", 1_000, 30)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let token_a = lock_a.owner_token().to_string();
+    assert!(!token_a.is_empty());
+
+    // After expiry (1030), Lock B reclaims the lock file with a fresh CSPRNG owner_token.
+    let lock_b = WorkspaceWriteLock::acquire(&lock_path, "fresh-writer-b", 1_100, 60)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let token_b = lock_b.owner_token().to_string();
+    assert_ne!(token_a, token_b);
+
+    // Dropping superseded Lock A MUST NOT delete Lock B's lockfile!
+    drop(lock_a);
+    assert!(
+        lock_path.exists(),
+        "dropping expired Lock A must NOT delete lockfile reclaimed by Lock B"
+    );
+    let raw_after_a_drop = std::fs::read_to_string(&lock_path).ok().unwrap_or_default();
+    assert!(raw_after_a_drop.contains(&token_b));
+
+    // Lock C trying to acquire while Lock B is active MUST receive LOCK_BUSY.
+    let lock_c = WorkspaceWriteLock::acquire(&lock_path, "writer-c", 1_110, 60);
+    assert_eq!(
+        lock_c.err().map(|e| e.code()),
+        Some(persistence_error_codes::LOCK_BUSY)
+    );
+
+    // Dropping Lock B DOES remove the lockfile cleanly because owner_token matches.
+    drop(lock_b);
+    assert!(!lock_path.exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pre_migration_backup_checkpoints_wal_and_upgrades_v1_to_v2_safely() {
+    let dir =
+        std::env::temp_dir().join(format!("p2a_r13_v1_to_v2_migration_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let db_path = dir.join("legacy.sqlite");
+
+    // Create a genuine v1 SQLite database in WAL mode with uncommitted WAL frames.
+    {
+        let conn = rusqlite::Connection::open(&db_path)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let v1_sql = include_str!("../migrations/0001_init.sql");
+        assert!(conn
+            .execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
+            .is_ok());
+        assert!(conn.execute_batch(v1_sql).is_ok());
+        assert!(conn
+            .execute(
+                "INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (1, 'v1', 1000)",
+                [],
+            )
+            .is_ok());
+        assert!(conn
+            .execute(
+                "INSERT INTO runtime_runs (run_id, document_id, kind, document_revision, fingerprint, engine_version, status, artifact_json, created_at)
+                 VALUES ('run_v1', 'doc_v1', 'mcp_proposal', 0, 'fp', 'v1', 'approved_by_human', '{}', 1000)",
+                [],
+            )
+            .is_ok());
+    }
+
+    // Opening with SqliteRepository checkpoints WAL, creates `.sqlite.bak-pre-v2`, and applies v2.
+    let repo = SqliteRepository::open(&db_path)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        repo.migration_version().ok(),
+        Some(CURRENT_DB_MIGRATION_VERSION)
+    );
+    let expected_backup =
+        db_path.with_extension(format!("sqlite.bak-pre-v{CURRENT_DB_MIGRATION_VERSION}"));
+    assert!(
+        expected_backup.exists(),
+        "pre-migration backup must be created before applying v2 migration"
+    );
+    // Verify backup itself is readable and contains the v1 row (proving WAL was checkpointed before copy).
+    {
+        let bak_conn = rusqlite::Connection::open(&expected_backup)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let run_count: i64 = bak_conn
+            .query_row(
+                "SELECT COUNT(*) FROM runtime_runs WHERE run_id = 'run_v1'",
+                [],
+                |row| row.get(0),
+            )
+            .ok()
+            .unwrap_or(0);
+        assert_eq!(run_count, 1);
+    }
+    assert!(repo.get_run("run_v1").ok().flatten().is_some());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn project_fs_write_directory_staged_and_concurrent_atomic_writes_never_collide() {
+    let dir = std::env::temp_dir().join(format!(
+        "p2a_r13_staged_dir_and_concurrent_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = WorkspaceProjectStore::new(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    // 1. Atomic multi-file staged directory output (e.g. Terraform bundle).
+    let mut bundle_v1 = BTreeMap::new();
+    bundle_v1.insert(
+        "main.tf".to_string(),
+        b"resource \"aws_s3_bucket\" \"v1\" {}".to_vec(),
+    );
+    bundle_v1.insert(
+        "modules/net/vpc.tf".to_string(),
+        b"resource \"aws_vpc\" \"v1\" {}".to_vec(),
+    );
+    assert!(store
+        .write_directory_staged(Path::new("iac/terraform"), &bundle_v1)
+        .is_ok());
+    assert!(dir.join("iac/terraform/main.tf").exists());
+    assert!(dir.join("iac/terraform/modules/net/vpc.tf").exists());
+
+    // 2. Invalid traversal entry in bundle MUST fail before touching existing `iac/terraform`.
+    let mut bad_bundle = BTreeMap::new();
+    bad_bundle.insert("../escape.tf".to_string(), b"evil".to_vec());
+    let bad_res = store.write_directory_staged(Path::new("iac/terraform"), &bad_bundle);
+    assert_eq!(
+        bad_res.err().map(|e| e.code()),
+        Some(persistence_error_codes::PATH_TRAVERSAL)
+    );
+    assert_eq!(
+        std::fs::read(dir.join("iac/terraform/main.tf"))
+            .ok()
+            .as_deref(),
+        Some(&b"resource \"aws_s3_bucket\" \"v1\" {}"[..])
+    );
+
+    // 3. Atomic replacement swaps v2 cleanly (removing stale v1 files and leaving 0 staging dirs).
+    let mut bundle_v2 = BTreeMap::new();
+    bundle_v2.insert(
+        "main.tf".to_string(),
+        b"resource \"aws_s3_bucket\" \"v2\" {}".to_vec(),
+    );
+    bundle_v2.insert("outputs.tf".to_string(), b"output \"ok\" {}".to_vec());
+    assert!(store
+        .write_directory_staged(Path::new("iac/terraform"), &bundle_v2)
+        .is_ok());
+    assert_eq!(
+        std::fs::read(dir.join("iac/terraform/main.tf"))
+            .ok()
+            .as_deref(),
+        Some(&b"resource \"aws_s3_bucket\" \"v2\" {}"[..])
+    );
+    assert!(dir.join("iac/terraform/outputs.tf").exists());
+    assert!(!dir.join("iac/terraform/modules/net/vpc.tf").exists());
+
+    let leftover_stages: Vec<_> = std::fs::read_dir(dir.join("iac"))
+        .ok()
+        .unwrap_or_else(|| unreachable!())
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.ends_with(".p2a-stage") || n.ends_with(".p2a-bak")
+        })
+        .collect();
+    assert!(leftover_stages.is_empty());
+
+    // 4. Concurrent atomic writes within the same process never collide on `.tmp`/`.bak`.
+    let mut handles = Vec::new();
+    for worker in 0..8usize {
+        let s = store.clone();
+        handles.push(std::thread::spawn(move || {
+            for iter in 0..10usize {
+                let rel = Path::new("concurrent").join(format!("file_{worker}.txt"));
+                let payload = format!("worker={worker} iter={iter}");
+                assert!(s.write_bytes_atomic(&rel, payload.as_bytes()).is_ok());
+            }
+        }));
+    }
+    for h in handles {
+        assert!(h.join().is_ok());
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

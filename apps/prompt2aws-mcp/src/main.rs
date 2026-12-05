@@ -1,13 +1,20 @@
 //! Binary entrypoint for `prompt2aws-mcp` (strict JSON-RPC 2.0 over `stdio`, logs on `stderr`).
+//!
+//! Single Composition Root for the MCP binary (`AGENTS.md` §16.0): ONLY `main.rs` imports
+//! `p2a_infrastructure::AppContainer` and injects `Arc<AppServices>` + workspace export writer
+//! into `McpSession`.
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
-use p2a_infrastructure::{log_redacted_stderr, P2aConfig, RuntimeWiring};
-use prompt2aws_mcp::McpSession;
+use p2a_infrastructure::{log_redacted_stderr, AppContainer, AppContainerConfig, P2aConfig};
+use prompt2aws_mcp::{
+    json_rpc_line_too_long_error, read_bounded_line, BoundedLine, ExportWriteFn, McpSession,
+    MAX_MCP_LINE_BYTES,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -40,25 +47,64 @@ fn main() -> ExitCode {
         cfg.catalog_dir = Some(cat);
     }
 
-    let wiring = match RuntimeWiring::initialize(cfg) {
-        Ok(w) => Arc::new(w),
+    let container = match AppContainer::build(AppContainerConfig::from_p2a_config(cfg)) {
+        Ok(c) => c,
         Err(err) => {
             log_redacted_stderr("ERROR", "mcp", &err.to_string());
             return ExitCode::from(2);
         }
     };
 
+    let workspace_fs = container.workspace_fs.clone();
+    let export_writer: ExportWriteFn = Arc::new(move |rel, bytes| {
+        workspace_fs
+            .write_bytes_atomic(rel, bytes)
+            .map_err(|e| e.to_string())
+    });
+
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            log_redacted_stderr(
+                "ERROR",
+                "mcp",
+                &format!("failed creating Tokio runtime: {err}"),
+            );
+            return ExitCode::from(2);
+        }
+    };
+
     log_redacted_stderr("INFO", "mcp", "prompt2aws-mcp stdio transport ready");
-    let mut session = McpSession::new(wiring);
+    let mut session = McpSession::with_runtime_handle(
+        container.services(),
+        export_writer,
+        runtime.handle().clone(),
+    );
     let stdin = io::stdin();
+    let mut stdin_lock = stdin.lock();
     let mut stdout = io::stdout().lock();
 
-    for line_res in stdin.lock().lines() {
-        let Ok(line) = line_res else {
-            break;
-        };
-        if let Some(reply) = session.handle_line(&line) {
-            if writeln!(stdout, "{reply}").is_err() || stdout.flush().is_err() {
+    loop {
+        match read_bounded_line(&mut stdin_lock, MAX_MCP_LINE_BYTES) {
+            Ok(BoundedLine::Eof) => break,
+            Ok(BoundedLine::TooLong) => {
+                let err_reply = json_rpc_line_too_long_error(MAX_MCP_LINE_BYTES);
+                if writeln!(stdout, "{err_reply}").is_err() || stdout.flush().is_err() {
+                    break;
+                }
+            }
+            Ok(BoundedLine::Line(line)) => {
+                if let Some(reply) = session.handle_line(&line) {
+                    if writeln!(stdout, "{reply}").is_err() || stdout.flush().is_err() {
+                        break;
+                    }
+                }
+            }
+            Err(err) => {
+                log_redacted_stderr("ERROR", "mcp", &format!("stdin read error: {err}"));
                 break;
             }
         }

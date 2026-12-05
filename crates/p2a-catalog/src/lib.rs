@@ -7,8 +7,11 @@ pub mod acronym;
 pub mod archive;
 pub mod error;
 pub mod registry;
+pub mod resolver;
 pub mod rules;
+pub mod search;
 pub mod svg_clean;
+mod text_match;
 
 /// Embedded baseline metadata snapshot (metadata-only; full SVG assets come from local cache or sync).
 pub const EMBEDDED_CATALOG_JSON: &str = include_str!("../data/catalog.generated.sample.json");
@@ -23,6 +26,7 @@ pub use archive::{
     SyncedCatalogOutput, GENERATED_CATALOG_SCHEMA_VERSION, OFFICIAL_AWS_ICONS_PAGE_URL,
 };
 pub use error::{catalog_error_codes, CatalogError};
+pub use p2a_schema::catalog::CatalogServiceMetadata;
 pub use registry::{
     levenshtein_distance, CatalogAssetMode, CatalogRegistry, SUPPORTED_CATALOG_SCHEMA_VERSION,
     SUPPORTED_RULES_SCHEMA_VERSION,

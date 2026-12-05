@@ -8,18 +8,20 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use p2a_schema::layout::LayoutOverrides;
 use p2a_schema::model::{
-    ArchitectureDocument, ArchitecturePage, CatalogEntryKind, CatalogRef, Container,
-    ContainerIacSlot, ContainerKind, DocumentMeta, Edge, EdgeDirection, EdgeRelation,
-    FlowDirection, Node, NodeIacSlot, NodeKind, Topology,
+    ArchitectureDocument, ArchitecturePage, Container, ContainerKind, DocumentMeta, Edge,
+    EdgeDirection, EdgeRelation, FlowDirection, Node, NodeKind, Topology,
 };
 use p2a_schema::profiles::DocumentProfiles;
 use p2a_schema::projection::PageProjections;
-use p2a_security::Redactor;
+use p2a_security_core::Redactor;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::hcl_validate::{parse_hcl_blocks, validate_hcl_files, HclValidationReport};
+use crate::mapping::{
+    build_imported_container, build_imported_node, build_root_cloud_container, ImportedNodeSpec,
+};
 use crate::IacWarning;
 
 /// Preview output returned by Terraform HCL, Terraform JSON, and CloudFormation/CDK importers.
@@ -54,110 +56,156 @@ pub(crate) enum TfMapping {
     },
 }
 
+const TF_NODE_MAPPINGS: &[(&str, &str, &str, &str, NodeKind)] = &[
+    (
+        "aws_instance",
+        "amazon-ec2",
+        "service:compute:amazon-ec2",
+        "compute",
+        NodeKind::Service,
+    ),
+    (
+        "aws_lb",
+        "elastic-load-balancing",
+        "service:networking-content-delivery:elastic-load-balancing",
+        "networking-content-delivery",
+        NodeKind::Service,
+    ),
+    (
+        "aws_alb",
+        "elastic-load-balancing",
+        "service:networking-content-delivery:elastic-load-balancing",
+        "networking-content-delivery",
+        NodeKind::Service,
+    ),
+    (
+        "aws_lb_target_group",
+        "elastic-load-balancing",
+        "service:networking-content-delivery:elastic-load-balancing",
+        "networking-content-delivery",
+        NodeKind::Resource,
+    ),
+    (
+        "aws_db_instance",
+        "amazon-rds",
+        "service:database:amazon-rds",
+        "database",
+        NodeKind::Database,
+    ),
+    (
+        "aws_dynamodb_table",
+        "amazon-dynamodb",
+        "service:database:amazon-dynamodb",
+        "database",
+        NodeKind::Database,
+    ),
+    (
+        "aws_s3_bucket",
+        "amazon-simple-storage-service",
+        "service:storage:amazon-simple-storage-service",
+        "storage",
+        NodeKind::Service,
+    ),
+    (
+        "aws_lambda_function",
+        "aws-lambda",
+        "service:compute:aws-lambda",
+        "compute",
+        NodeKind::Service,
+    ),
+    (
+        "aws_ecs_cluster",
+        "amazon-elastic-container-service",
+        "service:containers:amazon-elastic-container-service",
+        "containers",
+        NodeKind::Service,
+    ),
+    (
+        "aws_ecs_service",
+        "amazon-elastic-container-service",
+        "service:containers:amazon-elastic-container-service",
+        "containers",
+        NodeKind::Service,
+    ),
+    (
+        "aws_sqs_queue",
+        "amazon-simple-queue-service",
+        "service:app-integration:amazon-simple-queue-service",
+        "app-integration",
+        NodeKind::Queue,
+    ),
+    (
+        "aws_sns_topic",
+        "amazon-simple-notification-service",
+        "service:app-integration:amazon-simple-notification-service",
+        "app-integration",
+        NodeKind::Queue,
+    ),
+    (
+        "aws_cloudfront_distribution",
+        "amazon-cloudfront",
+        "service:networking-content-delivery:amazon-cloudfront",
+        "networking-content-delivery",
+        NodeKind::Service,
+    ),
+    (
+        "aws_iam_role",
+        "aws-identity-and-access-management",
+        "service:security-identity-compliance:aws-identity-and-access-management",
+        "security-identity-compliance",
+        NodeKind::Service,
+    ),
+    (
+        "aws_iam_policy",
+        "aws-identity-and-access-management",
+        "service:security-identity-compliance:aws-identity-and-access-management",
+        "security-identity-compliance",
+        NodeKind::Service,
+    ),
+    (
+        "aws_apigatewayv2_api",
+        "amazon-api-gateway",
+        "service:networking-content-delivery:amazon-api-gateway",
+        "networking-content-delivery",
+        NodeKind::Service,
+    ),
+    (
+        "aws_elasticache_replication_group",
+        "amazon-elasticache",
+        "service:database:amazon-elasticache",
+        "database",
+        NodeKind::Database,
+    ),
+    (
+        "aws_cloudwatch_log_group",
+        "amazon-cloudwatch",
+        "service:management-governance:amazon-cloudwatch",
+        "management-governance",
+        NodeKind::Service,
+    ),
+];
+
 pub(crate) fn map_terraform_resource_type(tf_type: &str, body_hint: &str) -> Option<TfMapping> {
     match tf_type {
         "aws_vpc" => Some(TfMapping::Container(ContainerKind::Vpc)),
-        "aws_subnet" => {
+        "aws_subnet" => Some(TfMapping::Container(
             if body_hint.contains("map_public_ip_on_launch = true")
                 || body_hint.to_ascii_lowercase().contains("public")
             {
-                Some(TfMapping::Container(ContainerKind::PublicSubnet))
+                ContainerKind::PublicSubnet
             } else {
-                Some(TfMapping::Container(ContainerKind::PrivateSubnet))
-            }
-        }
+                ContainerKind::PrivateSubnet
+            },
+        )),
         "aws_security_group" => Some(TfMapping::Container(ContainerKind::SecurityGroup)),
-        "aws_instance" => Some(TfMapping::Node {
-            slug: "amazon-ec2",
-            entry_id: "service:compute:amazon-ec2",
-            category: "compute",
-            kind: NodeKind::Service,
-        }),
-        "aws_lb" | "aws_alb" => Some(TfMapping::Node {
-            slug: "elastic-load-balancing",
-            entry_id: "service:networking-content-delivery:elastic-load-balancing",
-            category: "networking-content-delivery",
-            kind: NodeKind::Service,
-        }),
-        "aws_lb_target_group" => Some(TfMapping::Node {
-            slug: "elastic-load-balancing",
-            entry_id: "service:networking-content-delivery:elastic-load-balancing",
-            category: "networking-content-delivery",
-            kind: NodeKind::Resource,
-        }),
-        "aws_db_instance" => Some(TfMapping::Node {
-            slug: "amazon-rds",
-            entry_id: "service:database:amazon-rds",
-            category: "database",
-            kind: NodeKind::Database,
-        }),
-        "aws_dynamodb_table" => Some(TfMapping::Node {
-            slug: "amazon-dynamodb",
-            entry_id: "service:database:amazon-dynamodb",
-            category: "database",
-            kind: NodeKind::Database,
-        }),
-        "aws_s3_bucket" => Some(TfMapping::Node {
-            slug: "amazon-simple-storage-service",
-            entry_id: "service:storage:amazon-simple-storage-service",
-            category: "storage",
-            kind: NodeKind::Service,
-        }),
-        "aws_lambda_function" => Some(TfMapping::Node {
-            slug: "aws-lambda",
-            entry_id: "service:compute:aws-lambda",
-            category: "compute",
-            kind: NodeKind::Service,
-        }),
-        "aws_ecs_cluster" | "aws_ecs_service" => Some(TfMapping::Node {
-            slug: "amazon-elastic-container-service",
-            entry_id: "service:containers:amazon-elastic-container-service",
-            category: "containers",
-            kind: NodeKind::Service,
-        }),
-        "aws_sqs_queue" => Some(TfMapping::Node {
-            slug: "amazon-simple-queue-service",
-            entry_id: "service:app-integration:amazon-simple-queue-service",
-            category: "app-integration",
-            kind: NodeKind::Queue,
-        }),
-        "aws_sns_topic" => Some(TfMapping::Node {
-            slug: "amazon-simple-notification-service",
-            entry_id: "service:app-integration:amazon-simple-notification-service",
-            category: "app-integration",
-            kind: NodeKind::Queue,
-        }),
-        "aws_cloudfront_distribution" => Some(TfMapping::Node {
-            slug: "amazon-cloudfront",
-            entry_id: "service:networking-content-delivery:amazon-cloudfront",
-            category: "networking-content-delivery",
-            kind: NodeKind::Service,
-        }),
-        "aws_iam_role" | "aws_iam_policy" => Some(TfMapping::Node {
-            slug: "aws-identity-and-access-management",
-            entry_id: "service:security-identity-compliance:aws-identity-and-access-management",
-            category: "security-identity-compliance",
-            kind: NodeKind::Service,
-        }),
-        "aws_apigatewayv2_api" => Some(TfMapping::Node {
-            slug: "amazon-api-gateway",
-            entry_id: "service:networking-content-delivery:amazon-api-gateway",
-            category: "networking-content-delivery",
-            kind: NodeKind::Service,
-        }),
-        "aws_elasticache_replication_group" => Some(TfMapping::Node {
-            slug: "amazon-elasticache",
-            entry_id: "service:database:amazon-elasticache",
-            category: "database",
-            kind: NodeKind::Database,
-        }),
-        "aws_cloudwatch_log_group" => Some(TfMapping::Node {
-            slug: "amazon-cloudwatch",
-            entry_id: "service:management-governance:amazon-cloudwatch",
-            category: "management-governance",
-            kind: NodeKind::Service,
-        }),
-        _ => None,
+        other => TF_NODE_MAPPINGS.iter().find(|(t, ..)| *t == other).map(
+            |(_, slug, entry_id, category, kind)| TfMapping::Node {
+                slug,
+                entry_id,
+                category,
+                kind: kind.clone(),
+            },
+        ),
     }
 }
 
@@ -173,41 +221,174 @@ pub(crate) fn sanitize_stable_id(prefix: &str, raw: &str) -> String {
     out
 }
 
+struct ParsedTfResource {
+    addr: String,
+    rtype: String,
+    rname: String,
+    attrs: BTreeMap<String, String>,
+    body: String,
+}
+
+struct TfImportBuilder {
+    containers: Vec<Container>,
+    nodes: Vec<Node>,
+    edges: Vec<Edge>,
+    unknown_resources: Vec<OpaqueIacResource>,
+    warnings: Vec<IacWarning>,
+    container_ids: BTreeSet<String>,
+    redactor: Redactor,
+}
+
+impl TfImportBuilder {
+    fn new(source_id: &str) -> Self {
+        Self {
+            containers: vec![build_root_cloud_container(
+                "AWS Cloud (Terraform Import)",
+                source_id,
+            )],
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            unknown_resources: Vec::new(),
+            warnings: Vec::new(),
+            container_ids: BTreeSet::from(["aws_cloud".to_string()]),
+            redactor: Redactor::new(),
+        }
+    }
+
+    fn register_resource(&mut self, res: &ParsedTfResource, stable_id: String) {
+        let metadata = build_tf_metadata(&res.addr, &res.rtype, &res.attrs, &self.redactor);
+        match map_terraform_resource_type(&res.rtype, &res.body) {
+            Some(TfMapping::Container(ckind)) => {
+                self.container_ids.insert(stable_id.clone());
+                self.containers.push(build_imported_container(
+                    stable_id, ckind, &res.rname, &res.rtype, metadata, None,
+                ));
+            }
+            Some(TfMapping::Node {
+                slug,
+                entry_id,
+                category,
+                kind,
+            }) => {
+                let spec = ImportedNodeSpec {
+                    slug,
+                    entry_id,
+                    category,
+                    kind,
+                };
+                self.nodes.push(build_imported_node(
+                    stable_id, spec, &res.rname, &res.rtype, metadata, None,
+                ));
+            }
+            None => {
+                let (safe_summary, _) = self.redactor.redact_text(&res.body);
+                self.unknown_resources.push(OpaqueIacResource {
+                    address: res.addr.clone(),
+                    resource_type: res.rtype.clone(),
+                    raw_summary: safe_summary.chars().take(240).collect(),
+                });
+                self.warnings.push(IacWarning {
+                    code: "IAC_UNKNOWN_RESOURCE".to_string(),
+                    element_id: res.addr.clone(),
+                    message: format!(
+                        "Terraform resource type '{}' is preserved as opaque (not guessed)",
+                        res.rtype
+                    ),
+                });
+            }
+        }
+    }
+
+    fn wire_references(
+        &mut self,
+        parsed_resources: &[ParsedTfResource],
+        addr_to_id: &BTreeMap<String, String>,
+    ) {
+        let node_ids: BTreeSet<String> = self.nodes.iter().map(|n| n.id.clone()).collect();
+        let mut edge_seen = BTreeSet::new();
+        for res in parsed_resources {
+            let Some(src_id) = addr_to_id.get(&res.addr).cloned() else {
+                continue;
+            };
+            for (target_addr, target_id) in addr_to_id {
+                if target_addr == &res.addr || !res.body.contains(target_addr.as_str()) {
+                    continue;
+                }
+                if self.container_ids.contains(target_id) {
+                    self.assign_default_parent(&src_id, target_id);
+                } else if node_ids.contains(&src_id)
+                    && node_ids.contains(target_id)
+                    && edge_seen.insert((src_id.clone(), target_id.clone()))
+                {
+                    self.edges.push(Edge {
+                        id: format!("e_{src_id}_{target_id}"),
+                        from: src_id.clone(),
+                        to: target_id.clone(),
+                        label: None,
+                        direction: EdgeDirection::OneWay,
+                        relation: Some(EdgeRelation::Traffic),
+                        style: None,
+                        iac_dependency: Some(true),
+                        simulation_action: None,
+                    });
+                }
+            }
+        }
+    }
+
+    fn assign_default_parent(&mut self, src_id: &str, target_id: &str) {
+        if let Some(c) = self.containers.iter_mut().find(|c| c.id == src_id) {
+            if c.parent.as_deref() == Some("aws_cloud") {
+                c.parent = Some(target_id.to_string());
+            }
+        }
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == src_id) {
+            if n.parent.as_deref() == Some("aws_cloud") {
+                n.parent = Some(target_id.to_string());
+            }
+        }
+    }
+}
+
 /// Imports one or more Terraform `.tf` source files offline into a preview `ArchitectureDocument`.
 pub fn import_terraform_hcl(source_id: &str, files: &BTreeMap<String, String>) -> IacImportPreview {
     let validation = validate_hcl_files(files);
-    let redactor = Redactor::new();
+    let (parsed_resources, addr_to_id) = collect_parsed_tf_resources(files);
 
-    let mut containers = vec![Container {
-        id: "aws_cloud".to_string(),
-        kind: ContainerKind::AwsCloud,
-        label: "AWS Cloud (Terraform Import)".to_string(),
-        subtitle: Some(source_id.to_string()),
-        parent: None,
-        icon_ref: None,
-        border_style: None,
-        metadata: BTreeMap::new(),
-        iac: None,
-        aws_ref: None,
-    }];
-    let mut nodes: Vec<Node> = Vec::new();
-    let mut edges: Vec<Edge> = Vec::new();
-    let mut unknown_resources: Vec<OpaqueIacResource> = Vec::new();
-    let mut warnings: Vec<IacWarning> = Vec::new();
-
-    struct ParsedTfResource {
-        addr: String,
-        rtype: String,
-        rname: String,
-        attrs: BTreeMap<String, String>,
-        body: String,
+    let mut builder = TfImportBuilder::new(source_id);
+    for res in &parsed_resources {
+        if let Some(stable_id) = addr_to_id.get(&res.addr).cloned() {
+            builder.register_resource(res, stable_id);
+        }
     }
+    builder.wire_references(&parsed_resources, &addr_to_id);
 
-    // Map Terraform address (`aws_vpc.main`) -> canonical element ID (`tf_aws_vpc_main`)
-    let mut addr_to_id: BTreeMap<String, String> = BTreeMap::new();
-    let mut container_ids: BTreeSet<String> = BTreeSet::from(["aws_cloud".to_string()]);
-    let mut parsed_resources: Vec<ParsedTfResource> = Vec::new();
+    let mapped_count = builder.containers.len().saturating_sub(1) + builder.nodes.len();
+    let doc = build_tf_document(
+        source_id,
+        builder.containers,
+        builder.nodes,
+        builder.edges,
+        &builder.unknown_resources,
+    );
 
+    IacImportPreview {
+        source_kind: "terraform_source".to_string(),
+        source_id: source_id.to_string(),
+        document: doc,
+        mapped_count,
+        unknown_resources: builder.unknown_resources,
+        warnings: builder.warnings,
+        validation: Some(validation),
+        requires_approval: true,
+    }
+}
+
+fn collect_parsed_tf_resources(
+    files: &BTreeMap<String, String>,
+) -> (Vec<ParsedTfResource>, BTreeMap<String, String>) {
+    let mut addr_to_id = BTreeMap::new();
+    let mut parsed_resources = Vec::new();
     for (fname, content) in files {
         let (blocks, _) = parse_hcl_blocks(fname, content);
         for b in blocks {
@@ -228,162 +409,51 @@ pub fn import_terraform_hcl(source_id: &str, files: &BTreeMap<String, String>) -
             });
         }
     }
+    (parsed_resources, addr_to_id)
+}
 
-    // First pass: create containers and nodes
-    for ParsedTfResource {
-        addr,
-        rtype,
-        rname,
-        attrs,
-        body,
-    } in &parsed_resources
-    {
-        let Some(stable_id) = addr_to_id.get(addr).cloned() else {
-            continue;
-        };
-        let mut metadata = BTreeMap::new();
-        metadata.insert("terraform_address".to_string(), json!(addr));
-        metadata.insert("terraform_type".to_string(), json!(rtype));
-        for (k, v) in attrs {
-            let (safe_v, _) = redactor.redact_text(v);
-            if k == "storage_encrypted" || k == "multi_az" || k == "publicly_accessible" {
-                metadata.insert(k.clone(), json!(safe_v.trim_matches('"') == "true"));
-            } else if k == "backup_retention_period" {
-                if let Ok(n) = safe_v.trim_matches('"').parse::<u64>() {
-                    metadata.insert(k.clone(), json!(n));
-                }
-            } else if k == "cidr_blocks" || k == "ingress_cidr" {
-                metadata.insert("ingress_cidr".to_string(), json!(safe_v));
-            } else {
-                metadata.insert(k.clone(), json!(safe_v.trim_matches('"')));
+fn build_tf_metadata(
+    addr: &str,
+    rtype: &str,
+    attrs: &BTreeMap<String, String>,
+    redactor: &Redactor,
+) -> BTreeMap<String, Value> {
+    let mut metadata = BTreeMap::new();
+    metadata.insert("terraform_address".to_string(), json!(addr));
+    metadata.insert("terraform_type".to_string(), json!(rtype));
+    for (k, v) in attrs {
+        let (safe_v, _) = redactor.redact_text(v);
+        if k == "storage_encrypted" || k == "multi_az" || k == "publicly_accessible" {
+            metadata.insert(k.clone(), json!(safe_v.trim_matches('"') == "true"));
+        } else if k == "backup_retention_period" {
+            if let Ok(n) = safe_v.trim_matches('"').parse::<u64>() {
+                metadata.insert(k.clone(), json!(n));
             }
-        }
-
-        match map_terraform_resource_type(rtype, body) {
-            Some(TfMapping::Container(ckind)) => {
-                container_ids.insert(stable_id.clone());
-                containers.push(Container {
-                    id: stable_id,
-                    kind: ckind,
-                    label: rname.clone(),
-                    subtitle: Some(rtype.clone()),
-                    parent: Some("aws_cloud".to_string()),
-                    icon_ref: None,
-                    border_style: None,
-                    metadata,
-                    iac: Some(ContainerIacSlot {
-                        resource_type: Some(rtype.clone()),
-                        resource_name: Some(rname.clone()),
-                        custom_args: BTreeMap::new(),
-                    }),
-                    aws_ref: None,
-                });
-            }
-            Some(TfMapping::Node {
-                slug,
-                entry_id,
-                category,
-                kind,
-            }) => {
-                nodes.push(Node {
-                    id: stable_id,
-                    kind,
-                    label: rname.clone(),
-                    subtitle: Some(rtype.clone()),
-                    parent: Some("aws_cloud".to_string()),
-                    catalog_ref: Some(CatalogRef {
-                        catalog_id: "aws-icons".to_string(),
-                        entry_id: entry_id.to_string(),
-                        kind: CatalogEntryKind::Service,
-                        category: Some(category.to_string()),
-                        slug: slug.to_string(),
-                        asset: None,
-                        service_entry_id: None,
-                        aliases: Vec::new(),
-                        catalog_content_hash: None,
-                    }),
-                    icon_ref: None,
-                    metadata,
-                    iac: Some(NodeIacSlot {
-                        resource_type: Some(rtype.clone()),
-                        resource_name: Some(rname.clone()),
-                        custom_args: BTreeMap::new(),
-                    }),
-                    pricing: None,
-                    simulation: None,
-                    aws_ref: None,
-                    custom_data: BTreeMap::new(),
-                });
-            }
-            None => {
-                let (safe_summary, _) = redactor.redact_text(body);
-                unknown_resources.push(OpaqueIacResource {
-                    address: addr.clone(),
-                    resource_type: rtype.clone(),
-                    raw_summary: safe_summary.chars().take(240).collect(),
-                });
-                warnings.push(IacWarning {
-                    code: "IAC_UNKNOWN_RESOURCE".to_string(),
-                    element_id: addr.clone(),
-                    message: format!(
-                        "Terraform resource type '{rtype}' is preserved as opaque (not guessed)"
-                    ),
-                });
-            }
+        } else if k == "cidr_blocks" || k == "ingress_cidr" {
+            metadata.insert("ingress_cidr".to_string(), json!(safe_v));
+        } else {
+            metadata.insert(k.clone(), json!(safe_v.trim_matches('"')));
         }
     }
+    metadata
+}
 
-    // Second pass: resolve parent container bindings (`vpc_id`, `subnet_id`) & cross-resource edges
-    let node_ids: BTreeSet<String> = nodes.iter().map(|n| n.id.clone()).collect();
-    let mut edge_seen = BTreeSet::new();
-    for ParsedTfResource { addr, body, .. } in &parsed_resources {
-        let Some(src_id) = addr_to_id.get(addr).cloned() else {
-            continue;
-        };
-        for (target_addr, target_id) in &addr_to_id {
-            if target_addr == addr || !body.contains(target_addr.as_str()) {
-                continue;
-            }
-            if container_ids.contains(target_id) {
-                if let Some(c) = containers.iter_mut().find(|c| c.id == src_id) {
-                    if c.parent.as_deref() == Some("aws_cloud") {
-                        c.parent = Some(target_id.clone());
-                    }
-                }
-                if let Some(n) = nodes.iter_mut().find(|n| n.id == src_id) {
-                    if n.parent.as_deref() == Some("aws_cloud") {
-                        n.parent = Some(target_id.clone());
-                    }
-                }
-            } else if node_ids.contains(&src_id) && node_ids.contains(target_id) {
-                let key = (src_id.clone(), target_id.clone());
-                if edge_seen.insert(key) {
-                    edges.push(Edge {
-                        id: format!("e_{}_{}", src_id, target_id),
-                        from: src_id.clone(),
-                        to: target_id.clone(),
-                        label: None,
-                        direction: EdgeDirection::OneWay,
-                        relation: Some(EdgeRelation::Traffic),
-                        style: None,
-                        iac_dependency: Some(true),
-                        simulation_action: None,
-                    });
-                }
-            }
-        }
-    }
-
-    let mapped_count = (containers.len().saturating_sub(1)) + nodes.len();
+fn build_tf_document(
+    source_id: &str,
+    containers: Vec<Container>,
+    nodes: Vec<Node>,
+    edges: Vec<Edge>,
+    unknown_resources: &[OpaqueIacResource],
+) -> ArchitectureDocument {
     let mut extensions: BTreeMap<String, Value> = BTreeMap::new();
     if !unknown_resources.is_empty() {
         extensions.insert(
             "opaque_iac_resources".to_string(),
-            serde_json::to_value(&unknown_resources).unwrap_or_else(|_| json!([])),
+            serde_json::to_value(unknown_resources).unwrap_or_else(|_| json!([])),
         );
     }
 
-    let doc = ArchitectureDocument {
+    ArchitectureDocument {
         schema_version: 1,
         spec_revision: "1.2".to_string(),
         document_revision: 0,
@@ -412,16 +482,5 @@ pub fn import_terraform_hcl(source_id: &str, files: &BTreeMap<String, String>) -
             projections: PageProjections::default(),
         }],
         extensions,
-    };
-
-    IacImportPreview {
-        source_kind: "terraform_source".to_string(),
-        source_id: source_id.to_string(),
-        document: doc,
-        mapped_count,
-        unknown_resources,
-        warnings,
-        validation: Some(validation),
-        requires_approval: true,
     }
 }

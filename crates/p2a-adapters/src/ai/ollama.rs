@@ -9,7 +9,9 @@ use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
 use serde_json::Value;
 
-use crate::ai::common::{build_http_client, post_json_bounded, AiHttpConfig};
+use crate::ai::http_transport::{
+    build_http_client, post_json_bounded, AiHttpConfig, BoundedJsonPost,
+};
 
 pub const DEFAULT_OLLAMA_ENDPOINT: &str = "http://127.0.0.1:11434/api/chat";
 pub const DEFAULT_OLLAMA_MODEL: &str = "llama3.1:8b";
@@ -45,6 +47,12 @@ impl OllamaAdapter {
             http_cfg,
             client,
         })
+    }
+
+    /// Overrides the outbound SSRF policy (e.g., `OutboundNetPolicy::for_loopback_test(port)` in tests).
+    pub fn with_policy(mut self, policy: OutboundNetPolicy) -> Self {
+        self.policy = policy;
+        self
     }
 }
 
@@ -156,13 +164,15 @@ impl AiProviderPort for OllamaAdapter {
             headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             let body = build_ollama_request_body(&request, &self.default_model);
             let raw = post_json_bounded(
-                "ollama",
-                &self.client,
-                &self.policy,
-                &self.http_cfg,
-                &self.endpoint,
-                headers,
-                &body,
+                BoundedJsonPost {
+                    provider_id: "ollama",
+                    client: &self.client,
+                    policy: &self.policy,
+                    cfg: &self.http_cfg,
+                    url: &self.endpoint,
+                    headers,
+                    body: &body,
+                },
                 cancel,
             )
             .await?;

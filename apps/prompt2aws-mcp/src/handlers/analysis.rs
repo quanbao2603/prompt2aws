@@ -1,0 +1,193 @@
+//! Validation, Well-Architected review, Security/Cost guardrails, and IaC drift/sync analysis MCP tools.
+
+use p2a_application::{parse_guardrail_policy, RenderArchitectureRequest, SourceComparisonBundle};
+use serde_json::{json, Value};
+
+use crate::protocol::rpc_framing::{map_app_err_to_rpc, unix_now_secs};
+use crate::protocol::McpSession;
+use crate::tools::{
+    CompareSourcesArgs, EvaluateGuardrailsArgs, GetDriftReportArgs, ProposeDiagramToIacArgs,
+    ProposeIacToDiagramArgs, ReviewArchitectureArgs, ValidateArchitectureArgs,
+};
+
+impl McpSession {
+    pub(crate) fn tool_validate_architecture(
+        &self,
+        args: ValidateArchitectureArgs,
+    ) -> Result<Value, (i32, String)> {
+        let doc = self.open_document_or_not_found(&args.document_id)?;
+        let mut vopts = RenderArchitectureRequest::default().validator_options;
+        vopts.strict_aws = args.strict_aws;
+        let report = self.services.validator.validate_document(&doc, vopts);
+        Ok(json!({
+            "document_id": doc.meta.id,
+            "document_revision": doc.document_revision,
+            "has_errors": report.has_errors(),
+            "issues": report.issues
+        }))
+    }
+
+    pub(crate) fn tool_review_architecture(
+        &self,
+        args: ReviewArchitectureArgs,
+    ) -> Result<Value, (i32, String)> {
+        let doc = self.open_document_or_not_found(&args.document_id)?;
+        let now = unix_now_secs();
+        let bundle = self
+            .services
+            .governance
+            .review_document(
+                &doc,
+                args.monthly_budget_usd,
+                Vec::new(),
+                now,
+                false,
+                args.include_not_applicable,
+            )
+            .map_err(map_app_err_to_rpc)?;
+        self.audit(
+            Some(&doc.meta.id),
+            "eca_review_architecture",
+            "completed",
+            json!({
+                "findings": bundle.review.findings.len(),
+                "ruleset_hash": bundle.review.ruleset_hash
+            }),
+            now,
+        )?;
+        Ok(json!({
+            "document_id": doc.meta.id,
+            "document_revision": doc.document_revision,
+            "bundle": bundle
+        }))
+    }
+
+    pub(crate) fn tool_evaluate_guardrails(
+        &self,
+        args: EvaluateGuardrailsArgs,
+    ) -> Result<Value, (i32, String)> {
+        let doc = self.open_document_or_not_found(&args.document_id)?;
+        let now = unix_now_secs();
+        let strict = args.strict.unwrap_or(true);
+        let bundle = self
+            .services
+            .governance
+            .review_document(
+                &doc,
+                args.monthly_budget_usd,
+                Vec::new(),
+                now,
+                strict,
+                false,
+            )
+            .map_err(map_app_err_to_rpc)?;
+        Ok(json!({
+            "document_id": doc.meta.id,
+            "document_revision": doc.document_revision,
+            "strict": strict,
+            "guardrail_passed": bundle.review.guardrail_passed,
+            "summary": bundle.review.summary,
+            "findings": bundle.review.findings,
+            "estimated_monthly_usd": bundle.pricing.total_monthly_usd_est
+        }))
+    }
+
+    fn compare_document_with_iac(
+        &self,
+        document_id: &str,
+        source_kind: &str,
+        source_id: Option<String>,
+        content: &str,
+        policy: Option<&str>,
+    ) -> Result<(String, SourceComparisonBundle), (i32, String)> {
+        let doc = self.open_document_or_not_found(document_id)?;
+        let resolved_source_id = source_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "mcp-source".to_string());
+        let now = unix_now_secs();
+        let comparison = self
+            .services
+            .governance
+            .compare_diagram_against_iac(
+                &doc,
+                source_kind,
+                &resolved_source_id,
+                content,
+                parse_guardrail_policy(policy),
+                &format!("epoch:{now}"),
+            )
+            .map_err(map_app_err_to_rpc)?;
+        Ok((doc.meta.id, comparison))
+    }
+
+    pub(crate) fn tool_compare_sources(
+        &self,
+        args: CompareSourcesArgs,
+    ) -> Result<Value, (i32, String)> {
+        let (doc_id, comparison) = self.compare_document_with_iac(
+            &args.document_id,
+            &args.source_kind,
+            args.source_id,
+            &args.content,
+            args.policy.as_deref(),
+        )?;
+        Ok(json!({
+            "document_id": doc_id,
+            "requires_approval": true,
+            "comparison": comparison
+        }))
+    }
+
+    pub(crate) fn tool_propose_diagram_to_iac(
+        &self,
+        args: ProposeDiagramToIacArgs,
+    ) -> Result<Value, (i32, String)> {
+        let (doc_id, comparison) = self.compare_document_with_iac(
+            &args.document_id,
+            &args.source_kind,
+            args.source_id,
+            &args.content,
+            None,
+        )?;
+        Ok(json!({
+            "document_id": doc_id,
+            "requires_approval": true,
+            "proposal": comparison.diagram_to_iac_proposal
+        }))
+    }
+
+    pub(crate) fn tool_propose_iac_to_diagram(
+        &self,
+        args: ProposeIacToDiagramArgs,
+    ) -> Result<Value, (i32, String)> {
+        let (doc_id, comparison) = self.compare_document_with_iac(
+            &args.document_id,
+            &args.source_kind,
+            args.source_id,
+            &args.content,
+            None,
+        )?;
+        Ok(json!({
+            "document_id": doc_id,
+            "requires_approval": true,
+            "proposal": comparison.source_to_diagram_proposal
+        }))
+    }
+
+    pub(crate) fn tool_get_drift_report(
+        &self,
+        args: GetDriftReportArgs,
+    ) -> Result<Value, (i32, String)> {
+        let (doc_id, comparison) = self.compare_document_with_iac(
+            &args.document_id,
+            &args.source_kind,
+            args.source_id,
+            &args.content,
+            args.policy.as_deref(),
+        )?;
+        Ok(json!({
+            "document_id": doc_id,
+            "drift": comparison.drift
+        }))
+    }
+}

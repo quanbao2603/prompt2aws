@@ -1,0 +1,360 @@
+//! Single Composition Root (`AppContainer`) assembling `Arc<AppServices>` (`AGENTS.md` §16.0, `P0-6`, `P1-7`).
+//!
+//! All outbound adapters (`SqliteRepository`, `WorkspaceProjectStore`, `FsIconAssetResolver`,
+//! `OfficialCatalogSyncAdapter`, `InMemoryModelProfileStore`, `DefaultAiProviderFactory`,
+//! `DefaultAiProviderProbe`, `DefaultCloudDiscoveryFactory`, `ApprovalTokenGuard`, `SecretStore`)
+//! are wired ONCE here and injected into inbound entrypoints strictly as `Arc<AppServices>`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+use p2a_application::{
+    AppServices, ArchitectureGovernanceService, CatalogService, DefaultApprovalPolicy, IacService,
+    ModelProfileService, PricingService, RuntimeRunService, SampleDocumentService,
+    SimulationService, ValidationService,
+};
+use p2a_catalog::CatalogRegistry;
+use p2a_persistence::{SqliteRepository, WorkspaceProjectStore, WorkspaceWriteLock};
+use p2a_ports::{
+    AiProviderFactoryPort, AiProviderProbePort, ApprovalTokenVerifierPort, AuditLogPort,
+    CatalogSyncPort, CloudDiscoveryFactoryPort, CloudPricingPort, DocumentRepository,
+    IacCliValidatorPort, IconAssetResolverPort, ModelProfileStore, PolicyPort,
+    RuntimeRunRepository, SecretStore, VersionRepository,
+};
+use p2a_security::{
+    load_or_create_workspace_approval_guard, ApprovalTokenGuard, EnvSecretStore, OutboundNetPolicy,
+};
+
+use crate::config::P2aConfig;
+use crate::icon_sync::{default_icon_cache_dir, load_catalog_from_dir, GENERATED_CATALOG_FILENAME};
+use crate::logging::log_redacted_stderr;
+use crate::port_adapters::{
+    DefaultAiProviderFactory, DefaultAiProviderProbe, DefaultCloudDiscoveryFactory,
+    FsIconAssetResolver, InMemoryModelProfileStore, OfficialCatalogSyncAdapter,
+};
+use crate::wiring::{build_default_secret_store, build_iac_cli_validator, InfraError};
+
+/// Configuration controlling how `AppContainer::build` wires persistence, catalog, and policies.
+#[derive(Debug, Clone)]
+pub struct AppContainerConfig {
+    pub config: P2aConfig,
+    /// Optional explicit path to a sandboxed `terraform` / `tofu` binary for `IacCliValidatorPort`.
+    pub iac_cli_binary: Option<PathBuf>,
+    /// Optional explicit SSRF outbound network policy override (for offline loopback tests only).
+    pub outbound_net_policy_override: Option<OutboundNetPolicy>,
+    /// Uses an ephemeral in-memory SQLite database instead of `config.db_path`.
+    pub use_in_memory_db: bool,
+    /// Forces embedded metadata-only catalog snapshot without probing local `~/.prompt2aws/icons`.
+    pub use_embedded_catalog_only: bool,
+    /// Uses `EnvSecretStore` instead of OS Keyring + Env layered secret store (useful for headless tests).
+    pub disable_os_keyring: bool,
+}
+
+impl Default for AppContainerConfig {
+    fn default() -> Self {
+        Self::from_p2a_config(P2aConfig::default())
+    }
+}
+
+impl AppContainerConfig {
+    pub fn from_p2a_config(config: P2aConfig) -> Self {
+        Self {
+            config,
+            iac_cli_binary: None,
+            outbound_net_policy_override: None,
+            use_in_memory_db: false,
+            use_embedded_catalog_only: false,
+            disable_os_keyring: false,
+        }
+    }
+
+    pub fn in_memory(workspace_dir: PathBuf) -> Self {
+        Self {
+            config: P2aConfig {
+                workspace_dir,
+                ..Default::default()
+            },
+            iac_cli_binary: None,
+            outbound_net_policy_override: None,
+            use_in_memory_db: true,
+            use_embedded_catalog_only: true,
+            disable_os_keyring: true,
+        }
+    }
+}
+
+/// Single Hexagonal Composition Root constructed once at application startup (`main.rs`).
+pub struct AppContainer {
+    pub config: P2aConfig,
+    pub services: Arc<AppServices>,
+    pub workspace_fs: WorkspaceProjectStore,
+    pub catalog_root: Arc<RwLock<Option<PathBuf>>>,
+    outbound_net_policy_override: Arc<RwLock<Option<OutboundNetPolicy>>>,
+}
+
+impl std::fmt::Debug for AppContainer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppContainer")
+            .field("config", &self.config)
+            .field("services", &self.services)
+            .finish()
+    }
+}
+
+impl AppContainer {
+    /// Builds the full wired `AppContainer` and its shared `Arc<AppServices>` aggregate.
+    pub fn build(container_cfg: AppContainerConfig) -> Result<Self, InfraError> {
+        let config = container_cfg.config;
+        let repo = if container_cfg.use_in_memory_db {
+            Arc::new(SqliteRepository::open_in_memory()?)
+        } else {
+            Arc::new(SqliteRepository::open(&config.db_path)?)
+        };
+        let workspace_fs = WorkspaceProjectStore::new(&config.workspace_dir)?;
+
+        let (initial_catalog, initial_root) = if container_cfg.use_embedded_catalog_only {
+            let embedded =
+                CatalogRegistry::from_embedded().map_err(|e| InfraError::Catalog(e.to_string()))?;
+            (embedded, None)
+        } else {
+            load_initial_catalog(config.catalog_dir.as_deref())?
+        };
+
+        let shared_catalog_root = Arc::new(RwLock::new(initial_root));
+        let icon_resolver: Arc<dyn IconAssetResolverPort> = Arc::new(
+            FsIconAssetResolver::from_shared_root(Arc::clone(&shared_catalog_root)),
+        );
+        let catalog_sync: Arc<dyn CatalogSyncPort> = Arc::new(OfficialCatalogSyncAdapter::new(
+            config.catalog_dir.clone(),
+            Arc::clone(&shared_catalog_root),
+        ));
+        let catalog_service = Arc::new(CatalogService::new(
+            Arc::new(initial_catalog),
+            Some(catalog_sync),
+            icon_resolver,
+        ));
+
+        let secret_store: Arc<dyn SecretStore> = if container_cfg.disable_os_keyring {
+            Arc::new(EnvSecretStore::default())
+        } else {
+            build_default_secret_store()
+        };
+
+        let token_guard: Arc<ApprovalTokenGuard> = if container_cfg.use_in_memory_db {
+            Arc::new(ApprovalTokenGuard::new_random()?)
+        } else {
+            let state_dir = config
+                .db_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| config.workspace_dir.join(".prompt2aws"));
+            Arc::new(load_or_create_workspace_approval_guard(
+                &state_dir.join(".approval_hmac_key"),
+            )?)
+        };
+
+        let policy_override = Arc::new(RwLock::new(container_cfg.outbound_net_policy_override));
+        let model_store: Arc<dyn ModelProfileStore> = Arc::new(InMemoryModelProfileStore::new());
+        let ai_factory: Arc<dyn AiProviderFactoryPort> = Arc::new(DefaultAiProviderFactory::new(
+            Arc::clone(&secret_store),
+            Arc::clone(&policy_override),
+        ));
+        let ai_probe: Arc<dyn AiProviderProbePort> = Arc::new(DefaultAiProviderProbe::new(
+            Arc::clone(&secret_store),
+            Arc::clone(&policy_override),
+        ));
+        let model_service = Arc::new(ModelProfileService::new(
+            model_store,
+            ai_factory,
+            ai_probe,
+            Arc::clone(&secret_store),
+        ));
+
+        let iac_cli_validator: Option<Arc<dyn IacCliValidatorPort>> =
+            match container_cfg.iac_cli_binary.as_deref() {
+                Some(bin) => Some(Arc::from(build_iac_cli_validator(bin)?)),
+                None => None,
+            };
+
+        let docs: Arc<dyn DocumentRepository> = Arc::clone(&repo) as Arc<dyn DocumentRepository>;
+        let versions: Arc<dyn VersionRepository> = Arc::clone(&repo) as Arc<dyn VersionRepository>;
+        let audit: Arc<dyn AuditLogPort> = Arc::clone(&repo) as Arc<dyn AuditLogPort>;
+        let runs: Arc<dyn RuntimeRunRepository> =
+            Arc::clone(&repo) as Arc<dyn RuntimeRunRepository>;
+        let policy: Arc<dyn PolicyPort> = Arc::new(DefaultApprovalPolicy);
+        let approval_verifier: Arc<dyn ApprovalTokenVerifierPort> =
+            Arc::clone(&token_guard) as Arc<dyn ApprovalTokenVerifierPort>;
+
+        let validator = Arc::new(ValidationService::new(Arc::clone(&catalog_service)));
+        let iac = Arc::new(IacService::new(
+            Arc::clone(&catalog_service),
+            iac_cli_validator,
+        ));
+        let simulation = Arc::new(SimulationService::new(Arc::clone(&catalog_service)));
+        let samples = Arc::new(SampleDocumentService::new(Arc::clone(&catalog_service)));
+        let runtime_runs = Arc::new(RuntimeRunService::new(
+            runs,
+            Arc::clone(&docs),
+            Arc::clone(&versions),
+            Arc::clone(&audit),
+            Arc::clone(&policy),
+            Arc::clone(&approval_verifier),
+            Arc::clone(&catalog_service),
+        ));
+
+        let cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort> =
+            Arc::new(DefaultCloudDiscoveryFactory::new());
+
+        let cloud_pricing: Option<Arc<dyn CloudPricingPort>> = {
+            #[cfg(feature = "aws-live")]
+            {
+                Some(Arc::new(p2a_adapters::AwsOnlinePricingAdapter::new(
+                    p2a_adapters::AwsLiveConfig::new("us-east-1", None),
+                )))
+            }
+            #[cfg(not(feature = "aws-live"))]
+            {
+                None
+            }
+        };
+
+        let services = Arc::new(AppServices {
+            catalog: catalog_service,
+            validator,
+            iac,
+            simulation,
+            governance: ArchitectureGovernanceService::new(),
+            pricing: PricingService::new(),
+            samples,
+            models: model_service,
+            runtime_runs,
+            docs,
+            versions,
+            audit,
+            policy,
+            approval_verifier,
+            cloud_discovery_factory,
+            cloud_pricing,
+            secret_store,
+        });
+
+        Ok(Self {
+            config,
+            services,
+            workspace_fs,
+            catalog_root: shared_catalog_root,
+            outbound_net_policy_override: policy_override,
+        })
+    }
+
+    /// Builds a self-contained in-memory `AppContainer` backed by SQLite `:memory:`,
+    /// embedded catalog snapshot, ephemeral CSPRNG HMAC key, and `std::env::temp_dir()`.
+    pub fn in_memory() -> Result<Self, InfraError> {
+        Self::in_memory_with_workspace(&std::env::temp_dir())
+    }
+
+    /// Builds an in-memory `AppContainer` scoped to an explicit `workspace_dir`.
+    pub fn in_memory_with_workspace(workspace_dir: &Path) -> Result<Self, InfraError> {
+        Self::build(AppContainerConfig::in_memory(workspace_dir.to_path_buf()))
+    }
+
+    /// Returns a cloned handle to the single shared `Arc<AppServices>` aggregate.
+    pub fn services(&self) -> Arc<AppServices> {
+        Arc::clone(&self.services)
+    }
+
+    /// Configures an explicit outbound SSRF policy override shared by both AI factory and probe
+    /// (intended exclusively for offline loopback contract tests).
+    pub fn set_outbound_net_policy_override(&self, policy: Option<OutboundNetPolicy>) {
+        let mut guard = self
+            .outbound_net_policy_override
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = policy;
+    }
+
+    /// Reads the active outbound SSRF policy override, if configured.
+    pub fn outbound_net_policy_override(&self) -> Option<OutboundNetPolicy> {
+        self.outbound_net_policy_override
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Returns the workspace-scoped path of the cross-process single-writer lock file.
+    pub fn write_lock_path(&self) -> PathBuf {
+        let state_dir = self
+            .config
+            .db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.config.workspace_dir.join(".prompt2aws"));
+        state_dir.join(".workspace_write.lock")
+    }
+
+    /// Acquires the cross-process RAII single-writer lease lock (`WorkspaceWriteLock`) for
+    /// coordinating CLI, Web Server, and MCP mutations against the same workspace (`P1-5`).
+    pub fn acquire_write_lock(
+        &self,
+        owner: &str,
+        now_epoch_secs: u64,
+        lease_ttl_secs: u64,
+    ) -> Result<WorkspaceWriteLock, InfraError> {
+        Ok(WorkspaceWriteLock::acquire(
+            &self.write_lock_path(),
+            owner,
+            now_epoch_secs,
+            lease_ttl_secs,
+        )?)
+    }
+
+    /// Atomically stages and commits a multi-file directory bundle (e.g., generated Terraform
+    /// `.tf` files) under `workspace_dir` with rollback on failure (`P1-5`).
+    pub fn write_directory_staged(
+        &self,
+        target_dir: &Path,
+        files: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), InfraError> {
+        Ok(self
+            .workspace_fs
+            .write_directory_staged(target_dir, files)?)
+    }
+}
+
+fn load_initial_catalog(
+    explicit_dir: Option<&Path>,
+) -> Result<(CatalogRegistry, Option<PathBuf>), InfraError> {
+    if let Some(dir) = explicit_dir {
+        if !dir.is_dir() {
+            return Err(InfraError::Catalog(format!(
+                "explicit catalog directory '{}' does not exist or is not a directory",
+                dir.display()
+            )));
+        }
+        let reg = load_catalog_from_dir(dir)?;
+        return Ok((reg, Some(dir.to_path_buf())));
+    }
+    if let Some(cache_dir) = default_icon_cache_dir() {
+        if cache_dir.join(GENERATED_CATALOG_FILENAME).is_file() {
+            match load_catalog_from_dir(&cache_dir) {
+                Ok(reg) => return Ok((reg, Some(cache_dir))),
+                Err(err) => {
+                    log_redacted_stderr(
+                        "WARN",
+                        "catalog",
+                        &format!(
+                            "ignoring local icon cache at '{}' due to verification failure: {err}",
+                            cache_dir.display()
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    let embedded =
+        CatalogRegistry::from_embedded().map_err(|e| InfraError::Catalog(e.to_string()))?;
+    Ok((embedded, None))
+}

@@ -431,3 +431,67 @@ pages:
     assert_eq!(res_visible.bounds, res_hidden.bounds);
     Ok(())
 }
+
+#[test]
+fn pinning_root_node_inside_unpinned_aws_cloud_does_not_shove_container() -> TestResult {
+    let mut doc = parse_yaml(
+        r#"
+schema_version: 1
+meta: { id: "pin_stability", title: "Pin Stability Guard" }
+pages:
+  - id: "p1"
+    name: "P1"
+    topology:
+      containers:
+        - { id: "aws_cloud", kind: "aws_cloud", label: "AWS Cloud" }
+        - { id: "vpc", kind: "vpc", label: "Main VPC", parent: "aws_cloud" }
+      nodes:
+        - { id: "floating_s3", label: "Amazon S3" }
+        - { id: "app", label: "App Server", parent: "vpc" }
+        - { id: "db", label: "Database", parent: "vpc" }
+      edges:
+        - { id: "e1", from: "floating_s3", to: "app" }
+        - { id: "e2", from: "app", to: "db" }
+"#,
+    )?;
+
+    let measurer = ApproxTextMeasurer;
+    let opts = LayoutOptions::default();
+    let before = layout_page(&doc, "p1", &opts, &measurer, &|| false)?;
+    let cloud_before = before.containers["aws_cloud"].outer_rect;
+    let vpc_before = before.containers["vpc"].outer_rect;
+
+    // Pin the root-level node strictly inside the unpinned `aws_cloud` bounding box.
+    let target_x = f64::from(cloud_before.x + 48);
+    let target_y = f64::from(cloud_before.y + 48);
+    doc.pages[0].layout_overrides.nodes.insert(
+        "floating_s3".to_string(),
+        NodeLayoutOverride {
+            x: Some(target_x),
+            y: Some(target_y),
+            pinned: true,
+            ..NodeLayoutOverride::default()
+        },
+    );
+
+    let after = layout_page(&doc, "p1", &opts, &measurer, &|| false)?;
+    assert_eq!(
+        after.containers["aws_cloud"].outer_rect, cloud_before,
+        "unpinned aws_cloud container must NOT be pushed away when a root node is pinned inside it"
+    );
+    assert_eq!(
+        after.containers["vpc"].outer_rect, vpc_before,
+        "descendant containers inside unpinned aws_cloud must stay completely stable"
+    );
+    assert_eq!(after.nodes["floating_s3"].body_rect.x, cloud_before.x + 48);
+    assert_eq!(after.nodes["floating_s3"].body_rect.y, cloud_before.y + 48);
+    assert!(
+        after
+            .diagnostics
+            .iter()
+            .any(|d| d.code == codes::LAYOUT_PINNED_OVERLAP),
+        "must emit non-blocking LAYOUT_PINNED_OVERLAP warning: {:?}",
+        after.diagnostics
+    );
+    Ok(())
+}

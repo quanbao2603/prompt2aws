@@ -1,6 +1,6 @@
 [package]
 name = "p2a-security"
-description = "BYOK secret stores, deterministic redaction, and SSRF outbound network policies for prompt2aws"
+description = "Outer OS/network security adapters: BYOK secret stores, workspace key persistence, and SSRF outbound network policies for prompt2aws"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -19,7 +19,10 @@ os-keyring = ["dep:keyring"]
 hex.workspace = true
 keyring = { workspace = true, optional = true }
 p2a-ports.workspace = true
-serde.workspace = true
+p2a-security-core.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom.workspace = true
+
+[dev-dependencies]
 serde_json.workspace = true
-sha2.workspace = true
-thiserror.workspace = true

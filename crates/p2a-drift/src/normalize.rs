@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument};
 use serde_json::Value;
 
+use crate::error::DriftError;
 use crate::model::{
     ArchitectureSourceKind, NormalizedRelation, NormalizedResource, SourceGraph, SourceProvenance,
 };
@@ -60,9 +61,11 @@ pub fn normalize_document_to_source_graph(
     source_kind: ArchitectureSourceKind,
     source_id: &str,
     observed_at: &str,
-) -> Result<SourceGraph, String> {
+) -> Result<SourceGraph, DriftError> {
     let canonical = canonicalize_document(doc);
-    let topo_fp = fingerprint_topology(&canonical).map_err(|e| e.to_string())?;
+    let topo_fp = fingerprint_topology(&canonical).map_err(|e| DriftError::FingerprintFailed {
+        reason: e.to_string(),
+    })?;
 
     let mut resources = Vec::new();
     let mut relations = Vec::new();

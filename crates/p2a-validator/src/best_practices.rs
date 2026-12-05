@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
-use p2a_schema::{ContainerKind, NodeKind, ValidationIssue, ValidationReport};
+use p2a_catalog::CatalogRegistry;
+use p2a_schema::{ContainerKind, Node, NodeKind, ValidationIssue, ValidationReport};
 
 use crate::codes::validator_codes;
 use crate::context::PageContext;
 
-const DATABASE_ENTRY_IDS: &[&str] = &[
+const FALLBACK_DATABASE_ENTRY_IDS: &[&str] = &[
     "service:databases:amazon-rds",
     "service:databases:amazon-aurora",
     "service:databases:amazon-neptune",
@@ -14,31 +15,86 @@ const DATABASE_ENTRY_IDS: &[&str] = &[
     "service:analytics:amazon-redshift",
 ];
 
-const EGRESS_GATEWAY_ENTRY_IDS: &[&str] = &[
+const FALLBACK_EGRESS_GATEWAY_ENTRY_IDS: &[&str] = &[
     "resource:networking-content-delivery:amazon-vpc-nat-gateway",
     "resource:networking-content-delivery:amazon-vpc-endpoints",
 ];
 
-/// Layer 4: Emits non-blocking AWS best-practice warnings (never blocking errors).
+/// Layer 4: Emits non-blocking AWS best-practice warnings (never blocking errors)
+/// using static fallback identifiers when no `CatalogRegistry` is supplied.
 pub fn validate_best_practices(
     ctx: &PageContext<'_>,
     page_path: &str,
     report: &mut ValidationReport,
 ) {
-    check_public_databases(ctx, page_path, report);
-    check_private_subnet_egress(ctx, page_path, report);
+    validate_best_practices_inner(ctx, page_path, None, report);
+}
+
+/// Layer 4: Emits non-blocking AWS best-practice warnings consulting `registry` semantic tags
+/// (`"database"`, `"private-egress"`) as the canonical source of truth.
+pub fn validate_best_practices_with_registry(
+    ctx: &PageContext<'_>,
+    page_path: &str,
+    registry: &CatalogRegistry,
+    report: &mut ValidationReport,
+) {
+    validate_best_practices_inner(ctx, page_path, Some(registry), report);
+}
+
+fn validate_best_practices_inner(
+    ctx: &PageContext<'_>,
+    page_path: &str,
+    registry: Option<&CatalogRegistry>,
+    report: &mut ValidationReport,
+) {
+    check_public_databases(ctx, page_path, registry, report);
+    check_private_subnet_egress(ctx, page_path, registry, report);
     check_isolated_nodes(ctx, page_path, report);
 }
 
-fn check_public_databases(ctx: &PageContext<'_>, page_path: &str, report: &mut ValidationReport) {
-    for (idx, node) in ctx.page.topology.nodes.iter().enumerate() {
-        let is_db = node.kind == NodeKind::Database
-            || node
-                .catalog_ref
-                .as_ref()
-                .is_some_and(|r| DATABASE_ENTRY_IDS.contains(&r.entry_id.as_str()));
+fn is_database_node(node: &Node, registry: Option<&CatalogRegistry>) -> bool {
+    if node.kind == NodeKind::Database {
+        return true;
+    }
+    let Some(cref) = node.catalog_ref.as_ref() else {
+        return false;
+    };
+    if let Some(reg) = registry {
+        if reg.has_semantic_tag(&cref.entry_id, "database") {
+            return true;
+        }
+        if reg.curated_rule(&cref.entry_id).is_some() {
+            return false;
+        }
+    }
+    FALLBACK_DATABASE_ENTRY_IDS.contains(&cref.entry_id.as_str())
+}
 
-        if is_db && ctx.has_ancestor_kind(node.parent.as_deref(), &ContainerKind::PublicSubnet) {
+fn is_private_egress_node(node: &Node, registry: Option<&CatalogRegistry>) -> bool {
+    let Some(cref) = node.catalog_ref.as_ref() else {
+        return false;
+    };
+    if let Some(reg) = registry {
+        if reg.has_semantic_tag(&cref.entry_id, "private-egress") {
+            return true;
+        }
+        if reg.curated_rule(&cref.entry_id).is_some() {
+            return false;
+        }
+    }
+    FALLBACK_EGRESS_GATEWAY_ENTRY_IDS.contains(&cref.entry_id.as_str())
+}
+
+fn check_public_databases(
+    ctx: &PageContext<'_>,
+    page_path: &str,
+    registry: Option<&CatalogRegistry>,
+    report: &mut ValidationReport,
+) {
+    for (idx, node) in ctx.page.topology.nodes.iter().enumerate() {
+        if is_database_node(node, registry)
+            && ctx.has_ancestor_kind(node.parent.as_deref(), &ContainerKind::PublicSubnet)
+        {
             report.push(ValidationIssue::warning(
                 validator_codes::BP_PUBLIC_DATABASE,
                 format!("{page_path}.topology.nodes[{idx}].parent"),
@@ -54,16 +110,13 @@ fn check_public_databases(ctx: &PageContext<'_>, page_path: &str, report: &mut V
 fn check_private_subnet_egress(
     ctx: &PageContext<'_>,
     page_path: &str,
+    registry: Option<&CatalogRegistry>,
     report: &mut ValidationReport,
 ) {
     // Track which VPCs already include a NAT Gateway or VPC Endpoint.
     let mut vpcs_with_egress: HashSet<&str> = HashSet::new();
     for node in &ctx.page.topology.nodes {
-        let is_egress = node
-            .catalog_ref
-            .as_ref()
-            .is_some_and(|r| EGRESS_GATEWAY_ENTRY_IDS.contains(&r.entry_id.as_str()));
-        if is_egress {
+        if is_private_egress_node(node, registry) {
             if let Some(vpc_id) = ctx.enclosing_vpc_id(node.parent.as_deref()) {
                 vpcs_with_egress.insert(vpc_id);
             }

@@ -26,6 +26,10 @@ pub use canonical::{
     canonicalize_document, fingerprint_full, fingerprint_layout, fingerprint_topology,
     to_canonical_json, to_canonical_yaml,
 };
+pub use catalog::{
+    is_aws_catalog_id, is_legacy_aws_catalog_id, CatalogServiceMetadata, AWS_CATALOG_ID,
+    LEGACY_AWS_CATALOG_IDS,
+};
 pub use error::{error_codes, SchemaError, Severity, ValidationIssue, ValidationReport};
 pub use migration::{
     check_document_limits, parse_and_validate_json, parse_and_validate_yaml, parse_json,

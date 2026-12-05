@@ -33,6 +33,19 @@ pub struct DocumentVersionSummary {
     pub created_at_epoch_secs: u64,
 }
 
+/// Input metadata for an immutable version snapshot written inside
+/// [`DocumentRepository::commit_document_change_atomic`] (`P0-3`, `P1-5`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentVersionRecord {
+    /// Optional explicit version ID; when `None`, derived deterministically from document ID,
+    /// revision, full fingerprint, and `created_at_epoch_secs`.
+    pub version_id: Option<String>,
+    pub parent_version_id: Option<String>,
+    pub actor: String,
+    pub summary: String,
+    pub created_at_epoch_secs: u64,
+}
+
 /// Complete historical snapshot used for diffing and exact byte-for-byte restore.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocumentVersionSnapshot {
@@ -79,6 +92,22 @@ pub trait DocumentRepository: Send + Sync {
         expected_revision: Option<u64>,
         doc: &ArchitectureDocument,
         updated_at_epoch_secs: u64,
+    ) -> Result<DocumentSummary, PortError>;
+
+    /// Atomically commits a document mutation together with an optional immutable version snapshot,
+    /// optional redacted audit event, and optional `runtime_runs` status CAS transition inside ONE
+    /// atomic persistence transaction (`P0-3`, `P1-5`, `AGENTS.md` §16.0).
+    ///
+    /// `run_cas`, when provided as `(run_id, expected_status, new_status, updated_at_epoch_secs)`,
+    /// atomically transitions `runtime_runs` only when its current status equals `expected_status`,
+    /// rolling back the entire commit on any CAS conflict.
+    fn commit_document_change_atomic(
+        &self,
+        doc: &ArchitectureDocument,
+        expected_rev: Option<u64>,
+        version_snapshot: Option<&DocumentVersionRecord>,
+        audit_event: Option<&AuditEventRecord>,
+        run_cas: Option<(&str, &str, &str, u64)>,
     ) -> Result<DocumentSummary, PortError>;
 
     fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError>;

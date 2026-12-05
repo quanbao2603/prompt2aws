@@ -1,6 +1,6 @@
 //! Deterministic offline `MockAiAdapter` for contract tests, CI, and offline demos.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Mutex;
 
 use p2a_ports::{
@@ -95,6 +95,18 @@ impl AiProviderPort for MockAiAdapter {
     }
 }
 
+fn extract_wire_ids(wire: &serde_json::Value, key: &str) -> BTreeSet<String> {
+    wire.get("topology")
+        .and_then(|t| t.get(key))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.get("id").and_then(|s| s.as_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn synthesize_valid_mock_patch(request: &AiCompletionRequest) -> String {
     let wire_json = request
         .user_prompt
@@ -115,17 +127,7 @@ fn synthesize_valid_mock_patch(request: &AiCompletionRequest) -> String {
         return synthesize_vision_mock_patch(request, &wire, page_id, base_fp);
     }
 
-    let existing_node_ids: std::collections::BTreeSet<String> = wire
-        .get("topology")
-        .and_then(|t| t.get("nodes"))
-        .and_then(|n| n.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.get("id").and_then(|s| s.as_str()).map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-
+    let existing_node_ids = extract_wire_ids(&wire, "nodes");
     let node_id = if !existing_node_ids.contains("mock_lambda_api") {
         "mock_lambda_api"
     } else {
@@ -151,7 +153,7 @@ fn synthesize_valid_mock_patch(request: &AiCompletionRequest) -> String {
                     "kind": "service",
                     "label": "AWS Lambda Handler",
                     "catalog_ref": {
-                        "catalog_id": "aws-official",
+                        "catalog_id": p2a_schema::AWS_CATALOG_ID,
                         "entry_id": "service:compute:aws-lambda",
                         "kind": "service",
                         "category": "compute",
@@ -164,225 +166,214 @@ fn synthesize_valid_mock_patch(request: &AiCompletionRequest) -> String {
     patch.to_string()
 }
 
+struct VisionPatchIds {
+    cloud_id: String,
+    vpc_id: String,
+    pub_sub_id: String,
+    priv_sub_id: String,
+    cf_id: String,
+    s3_id: String,
+    alb_id: String,
+    ecs_id: String,
+    rds_id: String,
+}
+
+impl VisionPatchIds {
+    fn new(suffix: &str, cloud_exists: bool) -> Self {
+        let cloud_id = if cloud_exists {
+            "aws_cloud".to_string()
+        } else {
+            format!("vision_aws_cloud{suffix}")
+        };
+        Self {
+            cloud_id,
+            vpc_id: format!("vision_vpc{suffix}"),
+            pub_sub_id: format!("vision_public_subnet{suffix}"),
+            priv_sub_id: format!("vision_private_subnet{suffix}"),
+            cf_id: format!("vision_cloudfront{suffix}"),
+            s3_id: format!("vision_s3{suffix}"),
+            alb_id: format!("vision_alb{suffix}"),
+            ecs_id: format!("vision_ecs{suffix}"),
+            rds_id: format!("vision_rds{suffix}"),
+        }
+    }
+}
+
+struct VisionServiceNodeSpec<'a> {
+    id: &'a str,
+    label: &'a str,
+    subtitle: Option<&'a str>,
+    parent: &'a str,
+    category: &'a str,
+    slug: &'a str,
+}
+
+fn build_vision_service_node_op(spec: VisionServiceNodeSpec<'_>) -> serde_json::Value {
+    let mut node = serde_json::json!({
+        "id": spec.id,
+        "kind": "service",
+        "label": spec.label,
+        "parent": spec.parent,
+        "catalog_ref": {
+            "catalog_id": "aws-icons",
+            "entry_id": format!("service:{}:{}", spec.category, spec.slug),
+            "kind": "service",
+            "category": spec.category,
+            "slug": spec.slug,
+            "asset": format!("icons/services/{}/{}.svg", spec.category, spec.slug)
+        }
+    });
+    if let Some(sub) = spec.subtitle {
+        node["subtitle"] = serde_json::Value::String(sub.to_string());
+    }
+    serde_json::json!({
+        "op": "add_node",
+        "node": node
+    })
+}
+
+fn push_vision_container_ops(
+    ops: &mut Vec<serde_json::Value>,
+    ids: &VisionPatchIds,
+    cloud_exists: bool,
+) {
+    if !cloud_exists {
+        ops.push(serde_json::json!({
+            "op": "add_container",
+            "container": {
+                "id": ids.cloud_id,
+                "kind": "aws_cloud",
+                "label": "AWS Cloud"
+            }
+        }));
+    }
+    ops.push(serde_json::json!({
+        "op": "add_container",
+        "container": {
+            "id": ids.vpc_id,
+            "kind": "vpc",
+            "label": "Vision VPC",
+            "subtitle": "10.0.0.0/16",
+            "parent": ids.cloud_id
+        }
+    }));
+    ops.push(serde_json::json!({
+        "op": "add_container",
+        "container": {
+            "id": ids.pub_sub_id,
+            "kind": "public_subnet",
+            "label": "Public Subnet",
+            "subtitle": "10.0.1.0/24",
+            "parent": ids.vpc_id
+        }
+    }));
+    ops.push(serde_json::json!({
+        "op": "add_container",
+        "container": {
+            "id": ids.priv_sub_id,
+            "kind": "private_subnet",
+            "label": "Private Subnet",
+            "subtitle": "10.0.10.0/24",
+            "parent": ids.vpc_id
+        }
+    }));
+}
+
+fn push_vision_node_ops(ops: &mut Vec<serde_json::Value>, ids: &VisionPatchIds) {
+    let specs = [
+        VisionServiceNodeSpec {
+            id: &ids.cf_id,
+            label: "Amazon CloudFront",
+            subtitle: None,
+            parent: &ids.cloud_id,
+            category: "networking-content-delivery",
+            slug: "amazon-cloudfront",
+        },
+        VisionServiceNodeSpec {
+            id: &ids.s3_id,
+            label: "Amazon S3",
+            subtitle: Some("Static Assets"),
+            parent: &ids.cloud_id,
+            category: "storage",
+            slug: "amazon-simple-storage-service",
+        },
+        VisionServiceNodeSpec {
+            id: &ids.alb_id,
+            label: "Application Load Balancer",
+            subtitle: None,
+            parent: &ids.pub_sub_id,
+            category: "networking-content-delivery",
+            slug: "elastic-load-balancing",
+        },
+        VisionServiceNodeSpec {
+            id: &ids.ecs_id,
+            label: "Amazon ECS",
+            subtitle: Some("App Service"),
+            parent: &ids.priv_sub_id,
+            category: "containers",
+            slug: "amazon-elastic-container-service",
+        },
+        VisionServiceNodeSpec {
+            id: &ids.rds_id,
+            label: "Amazon RDS",
+            subtitle: Some("Multi-AZ PostgreSQL"),
+            parent: &ids.priv_sub_id,
+            category: "databases",
+            slug: "amazon-rds",
+        },
+    ];
+    for spec in specs {
+        ops.push(build_vision_service_node_op(spec));
+    }
+}
+
+fn push_vision_edge_ops(ops: &mut Vec<serde_json::Value>, ids: &VisionPatchIds, suffix: &str) {
+    let edges = [
+        ("edge_vision_cf_s3", &ids.cf_id, &ids.s3_id, "Static Origin"),
+        ("edge_vision_cf_alb", &ids.cf_id, &ids.alb_id, "HTTPS"),
+        ("edge_vision_alb_ecs", &ids.alb_id, &ids.ecs_id, "HTTP 8080"),
+        (
+            "edge_vision_ecs_rds",
+            &ids.ecs_id,
+            &ids.rds_id,
+            "PostgreSQL",
+        ),
+    ];
+    for (prefix, from, to, label) in edges {
+        ops.push(serde_json::json!({
+            "op": "add_edge",
+            "edge": {
+                "id": format!("{prefix}{suffix}"),
+                "from": from,
+                "to": to,
+                "label": label,
+                "direction": "one_way"
+            }
+        }));
+    }
+}
+
 fn synthesize_vision_mock_patch(
     request: &AiCompletionRequest,
     wire: &serde_json::Value,
     page_id: &str,
     base_fp: &str,
 ) -> String {
-    let existing_containers: std::collections::BTreeSet<String> = wire
-        .get("topology")
-        .and_then(|t| t.get("containers"))
-        .and_then(|c| c.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.get("id").and_then(|s| s.as_str()).map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let existing_nodes: std::collections::BTreeSet<String> = wire
-        .get("topology")
-        .and_then(|t| t.get("nodes"))
-        .and_then(|n| n.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.get("id").and_then(|s| s.as_str()).map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+    let existing_containers = extract_wire_ids(wire, "containers");
+    let existing_nodes = extract_wire_ids(wire, "nodes");
 
     let suffix = if existing_nodes.contains("vision_cloudfront") {
         "_v2"
     } else {
         ""
     };
+    let cloud_exists = existing_containers.contains("aws_cloud");
+    let ids = VisionPatchIds::new(suffix, cloud_exists);
+
     let mut ops: Vec<serde_json::Value> = Vec::new();
-
-    let cloud_id = if existing_containers.contains("aws_cloud") {
-        "aws_cloud".to_string()
-    } else {
-        let cid = format!("vision_aws_cloud{suffix}");
-        ops.push(serde_json::json!({
-            "op": "add_container",
-            "container": {
-                "id": cid,
-                "kind": "aws_cloud",
-                "label": "AWS Cloud"
-            }
-        }));
-        cid
-    };
-
-    let vpc_id = format!("vision_vpc{suffix}");
-    let pub_sub_id = format!("vision_public_subnet{suffix}");
-    let priv_sub_id = format!("vision_private_subnet{suffix}");
-
-    ops.push(serde_json::json!({
-        "op": "add_container",
-        "container": {
-            "id": vpc_id,
-            "kind": "vpc",
-            "label": "Vision VPC",
-            "subtitle": "10.0.0.0/16",
-            "parent": cloud_id
-        }
-    }));
-    ops.push(serde_json::json!({
-        "op": "add_container",
-        "container": {
-            "id": pub_sub_id,
-            "kind": "public_subnet",
-            "label": "Public Subnet",
-            "subtitle": "10.0.1.0/24",
-            "parent": vpc_id
-        }
-    }));
-    ops.push(serde_json::json!({
-        "op": "add_container",
-        "container": {
-            "id": priv_sub_id,
-            "kind": "private_subnet",
-            "label": "Private Subnet",
-            "subtitle": "10.0.10.0/24",
-            "parent": vpc_id
-        }
-    }));
-
-    let cf_id = format!("vision_cloudfront{suffix}");
-    let s3_id = format!("vision_s3{suffix}");
-    let alb_id = format!("vision_alb{suffix}");
-    let ecs_id = format!("vision_ecs{suffix}");
-    let rds_id = format!("vision_rds{suffix}");
-
-    ops.push(serde_json::json!({
-        "op": "add_node",
-        "node": {
-            "id": cf_id,
-            "kind": "service",
-            "label": "Amazon CloudFront",
-            "parent": cloud_id,
-            "catalog_ref": {
-                "catalog_id": "aws-icons",
-                "entry_id": "service:networking-content-delivery:amazon-cloudfront",
-                "kind": "service",
-                "category": "networking-content-delivery",
-                "slug": "amazon-cloudfront",
-                "asset": "icons/services/networking-content-delivery/amazon-cloudfront.svg"
-            }
-        }
-    }));
-    ops.push(serde_json::json!({
-        "op": "add_node",
-        "node": {
-            "id": s3_id,
-            "kind": "service",
-            "label": "Amazon S3",
-            "subtitle": "Static Assets",
-            "parent": cloud_id,
-            "catalog_ref": {
-                "catalog_id": "aws-icons",
-                "entry_id": "service:storage:amazon-simple-storage-service",
-                "kind": "service",
-                "category": "storage",
-                "slug": "amazon-simple-storage-service",
-                "asset": "icons/services/storage/amazon-simple-storage-service.svg"
-            }
-        }
-    }));
-    ops.push(serde_json::json!({
-        "op": "add_node",
-        "node": {
-            "id": alb_id,
-            "kind": "service",
-            "label": "Application Load Balancer",
-            "parent": pub_sub_id,
-            "catalog_ref": {
-                "catalog_id": "aws-icons",
-                "entry_id": "service:networking-content-delivery:elastic-load-balancing",
-                "kind": "service",
-                "category": "networking-content-delivery",
-                "slug": "elastic-load-balancing",
-                "asset": "icons/services/networking-content-delivery/elastic-load-balancing.svg"
-            }
-        }
-    }));
-    ops.push(serde_json::json!({
-        "op": "add_node",
-        "node": {
-            "id": ecs_id,
-            "kind": "service",
-            "label": "Amazon ECS",
-            "subtitle": "App Service",
-            "parent": priv_sub_id,
-            "catalog_ref": {
-                "catalog_id": "aws-icons",
-                "entry_id": "service:containers:amazon-elastic-container-service",
-                "kind": "service",
-                "category": "containers",
-                "slug": "amazon-elastic-container-service",
-                "asset": "icons/services/containers/amazon-elastic-container-service.svg"
-            }
-        }
-    }));
-    ops.push(serde_json::json!({
-        "op": "add_node",
-        "node": {
-            "id": rds_id,
-            "kind": "service",
-            "label": "Amazon RDS",
-            "subtitle": "Multi-AZ PostgreSQL",
-            "parent": priv_sub_id,
-            "catalog_ref": {
-                "catalog_id": "aws-icons",
-                "entry_id": "service:databases:amazon-rds",
-                "kind": "service",
-                "category": "databases",
-                "slug": "amazon-rds",
-                "asset": "icons/services/databases/amazon-rds.svg"
-            }
-        }
-    }));
-
-    ops.push(serde_json::json!({
-        "op": "add_edge",
-        "edge": {
-            "id": format!("edge_vision_cf_s3{suffix}"),
-            "from": cf_id,
-            "to": s3_id,
-            "label": "Static Origin",
-            "direction": "one_way"
-        }
-    }));
-    ops.push(serde_json::json!({
-        "op": "add_edge",
-        "edge": {
-            "id": format!("edge_vision_cf_alb{suffix}"),
-            "from": cf_id,
-            "to": alb_id,
-            "label": "HTTPS",
-            "direction": "one_way"
-        }
-    }));
-    ops.push(serde_json::json!({
-        "op": "add_edge",
-        "edge": {
-            "id": format!("edge_vision_alb_ecs{suffix}"),
-            "from": alb_id,
-            "to": ecs_id,
-            "label": "HTTP 8080",
-            "direction": "one_way"
-        }
-    }));
-    ops.push(serde_json::json!({
-        "op": "add_edge",
-        "edge": {
-            "id": format!("edge_vision_ecs_rds{suffix}"),
-            "from": ecs_id,
-            "to": rds_id,
-            "label": "PostgreSQL",
-            "direction": "one_way"
-        }
-    }));
+    push_vision_container_ops(&mut ops, &ids, cloud_exists);
+    push_vision_node_ops(&mut ops, &ids);
+    push_vision_edge_ops(&mut ops, &ids, suffix);
 
     let patch = serde_json::json!({
         "patch_kind": "topology",

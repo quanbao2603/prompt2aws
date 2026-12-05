@@ -1,0 +1,282 @@
+//! Application use cases `GenerateTopology`, `PatchTopology`, and `CommitAiProposal`.
+//!
+//! Pure & WASM-compatible: orchestrates `p2a-ai`, `p2a-ports`, `p2a-validator`,
+//! and `p2a-layout` without touching Tokio, HTTP, or the filesystem.
+
+mod commit;
+mod types;
+
+pub use types::{
+    AiProposalPreview, CommitProposalRequest, CommitProposalResult, GenerateTopologyRequest,
+    PatchTopologyRequest, ProposalAuditEvent, ProposalProvenance,
+};
+
+use std::collections::BTreeMap;
+
+use p2a_ai::{
+    run_semantic_healing_with_progress, summarize_topology_patch, AiError, AiProgressEvent,
+    AiProgressSink, AiProgressStage, NoopProgressSink, SemanticHealOutcome, SemanticHealStatus,
+};
+use p2a_catalog::CatalogRegistry;
+use p2a_layout::{layout_page, ApproxTextMeasurer, LayoutResult};
+use p2a_ports::{AiProviderPort, CancellationCheck, PolicyPort, ProposedAction};
+use p2a_schema::layout::LayoutOverrides;
+use p2a_schema::model::{ArchitecturePage, DocumentMeta, FlowDirection, Topology};
+use p2a_schema::profiles::DocumentProfiles;
+use p2a_schema::{
+    canonicalize_document, fingerprint_full, fingerprint_topology, AiSelection,
+    ArchitectureDocument, CURRENT_SCHEMA_VERSION, CURRENT_SPEC_REVISION,
+};
+
+use self::types::{build_provenance, ProvenanceBuildInput};
+use crate::ApplicationError;
+
+/// Stateless application service orchestrating AI generation, patching, and approval-gated commit.
+pub struct AiArchitectureService<'a> {
+    catalog: &'a CatalogRegistry,
+    policy: &'a dyn PolicyPort,
+}
+
+impl std::fmt::Debug for AiArchitectureService<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiArchitectureService").finish()
+    }
+}
+
+impl<'a> AiArchitectureService<'a> {
+    pub fn new(catalog: &'a CatalogRegistry, policy: &'a dyn PolicyPort) -> Self {
+        Self { catalog, policy }
+    }
+
+    /// Creates an empty canonical AWS starter document and generates a preview proposal.
+    pub async fn generate_topology(
+        &self,
+        provider: &dyn AiProviderPort,
+        req: &GenerateTopologyRequest,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<AiProposalPreview, ApplicationError> {
+        self.generate_topology_with_progress(provider, req, cancel, &NoopProgressSink)
+            .await
+    }
+
+    /// Variant of `generate_topology` emitting realtime `AiProgressEvent` updates.
+    pub async fn generate_topology_with_progress(
+        &self,
+        provider: &dyn AiProviderPort,
+        req: &GenerateTopologyRequest,
+        cancel: &dyn CancellationCheck,
+        progress: &dyn AiProgressSink,
+    ) -> Result<AiProposalPreview, ApplicationError> {
+        let starter = build_starter_document(req);
+        let patch_req = PatchTopologyRequest {
+            page_id: req.page_id.clone(),
+            user_prompt: req.user_prompt.clone(),
+            selection: AiSelection::default(),
+            request_id: req.request_id.clone(),
+            actor: req.actor.clone(),
+            now_epoch_secs: req.now_epoch_secs,
+            ttl_secs: req.ttl_secs,
+            heal_config: req.heal_config.clone(),
+            layout_options: req.layout_options.clone(),
+        };
+
+        self.patch_topology_with_progress(provider, &starter, &patch_req, cancel, progress)
+            .await
+    }
+
+    /// Runs bounded semantic patching against `base_doc` and returns a non-mutating preview.
+    pub async fn patch_topology(
+        &self,
+        provider: &dyn AiProviderPort,
+        base_doc: &ArchitectureDocument,
+        req: &PatchTopologyRequest,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<AiProposalPreview, ApplicationError> {
+        self.patch_topology_with_progress(provider, base_doc, req, cancel, &NoopProgressSink)
+            .await
+    }
+
+    /// Variant of `patch_topology` emitting realtime `AiProgressEvent` updates.
+    pub async fn patch_topology_with_progress(
+        &self,
+        provider: &dyn AiProviderPort,
+        base_doc: &ArchitectureDocument,
+        req: &PatchTopologyRequest,
+        cancel: &dyn CancellationCheck,
+        progress: &dyn AiProgressSink,
+    ) -> Result<AiProposalPreview, ApplicationError> {
+        let page = base_doc
+            .pages
+            .iter()
+            .find(|p| p.id == req.page_id)
+            .ok_or_else(|| ApplicationError::PageNotFound {
+                page_id: req.page_id.clone(),
+            })?;
+
+        let base_topo_fp = fingerprint_topology(base_doc).map_err(|err| {
+            ApplicationError::Ai(AiError::InvalidInput {
+                code: "AI_SCHEMA_ERROR",
+                message: err.to_string(),
+            })
+        })?;
+        let base_full_fp = fingerprint_full(base_doc).map_err(|err| {
+            ApplicationError::Ai(AiError::InvalidInput {
+                code: "AI_SCHEMA_ERROR",
+                message: err.to_string(),
+            })
+        })?;
+
+        let heal = run_semantic_healing_with_progress(
+            provider,
+            self.catalog,
+            base_doc,
+            &req.page_id,
+            &req.user_prompt,
+            req.selection.clone(),
+            &req.request_id,
+            &req.heal_config,
+            cancel,
+            progress,
+        )
+        .await?;
+
+        let diff = heal
+            .applied_patch
+            .as_ref()
+            .map(|p| summarize_topology_patch(page, p));
+
+        let layout_preview = compute_layout_preview(&heal, req, cancel, progress)?;
+
+        let (has_destructive_deletes, affected_elements, summary_text) = match &diff {
+            Some(d) => (
+                d.has_destructive_deletes,
+                d.affected_elements,
+                d.patch_summary.clone(),
+            ),
+            None => (false, 0, "unapplied AI proposal".to_string()),
+        };
+
+        let approval_decision = self.policy.evaluate_approval(
+            &req.actor,
+            &ProposedAction::CommitAiProposal {
+                has_destructive_deletes,
+                affected_elements,
+                summary: summary_text,
+            },
+        );
+
+        let ttl = req.ttl_secs.clamp(60, 86_400);
+        let provenance = build_provenance(ProvenanceBuildInput {
+            doc: base_doc,
+            page_id: &req.page_id,
+            base_topo_fp: &base_topo_fp,
+            base_full_fp: &base_full_fp,
+            provider_id: &heal.provider_id,
+            model_id: &heal.model_id,
+            request_id: &req.request_id,
+            capabilities: provider.capabilities(),
+            created_at_epoch_secs: req.now_epoch_secs,
+            expires_at_epoch_secs: req.now_epoch_secs.saturating_add(ttl),
+            prompt_redactions: heal.prompt_redactions,
+        });
+
+        let requires_approval =
+            approval_decision.requires_approval() || approval_decision.is_denied();
+
+        Ok(AiProposalPreview {
+            status: heal.status,
+            provenance,
+            rounds_used: heal.rounds_used,
+            traces: heal.traces,
+            proposed_document: heal.proposed_document,
+            patch: heal.applied_patch,
+            diff,
+            conflicts: heal.conflicts,
+            validation: heal.validation,
+            layout_preview,
+            approval_decision,
+            requires_approval,
+            last_raw_response_redacted: heal.last_raw_response_redacted,
+        })
+    }
+}
+
+fn build_starter_document(req: &GenerateTopologyRequest) -> ArchitectureDocument {
+    let starter = ArchitectureDocument {
+        schema_version: CURRENT_SCHEMA_VERSION,
+        spec_revision: CURRENT_SPEC_REVISION.to_string(),
+        document_revision: 0,
+        meta: DocumentMeta {
+            id: req.document_id.clone(),
+            title: req.document_title.clone(),
+            description: Some("Generated via prompt2aws semantic AI engine".to_string()),
+            default_region: Some("us-east-1".to_string()),
+            aws_account_alias: None,
+            catalog_ref: None,
+            tags: vec!["ai-generated".to_string()],
+        },
+        pages: vec![ArchitecturePage {
+            id: req.page_id.clone(),
+            name: req.page_name.clone(),
+            direction: FlowDirection::Lr,
+            profiles: vec!["aws".to_string()],
+            topology: Topology::default(),
+            layout_overrides: LayoutOverrides::default(),
+            projections: Default::default(),
+        }],
+        profiles: DocumentProfiles::default(),
+        extensions: BTreeMap::new(),
+    };
+    canonicalize_document(&starter)
+}
+
+fn compute_layout_preview(
+    heal: &SemanticHealOutcome,
+    req: &PatchTopologyRequest,
+    cancel: &dyn CancellationCheck,
+    progress: &dyn AiProgressSink,
+) -> Result<Option<LayoutResult>, ApplicationError> {
+    if heal.status != SemanticHealStatus::ReadyForApproval {
+        return Ok(None);
+    }
+    let Some(ref proposed) = heal.proposed_document else {
+        return Ok(None);
+    };
+    progress.on_progress(AiProgressEvent {
+        request_id: req.request_id.clone(),
+        provider: heal.provider_id.clone(),
+        stage: AiProgressStage::RenderingPreview,
+        round: heal.rounds_used,
+        max_rounds: req.heal_config.max_heal_rounds,
+        message: "Computing deterministic Rust layout preview...".to_string(),
+    });
+    let computed = match layout_page(
+        proposed,
+        &req.page_id,
+        &req.layout_options,
+        &ApproxTextMeasurer,
+        &|| cancel.is_cancelled(),
+    ) {
+        Ok(res) => res,
+        Err(err) => {
+            progress.on_progress(AiProgressEvent {
+                request_id: req.request_id.clone(),
+                provider: heal.provider_id.clone(),
+                stage: AiProgressStage::Failed,
+                round: heal.rounds_used,
+                max_rounds: req.heal_config.max_heal_rounds,
+                message: format!("Layout preview failed: {}", err.error_code()),
+            });
+            return Err(err.into());
+        }
+    };
+    progress.on_progress(AiProgressEvent {
+        request_id: req.request_id.clone(),
+        provider: heal.provider_id.clone(),
+        stage: AiProgressStage::Ready,
+        round: heal.rounds_used,
+        max_rounds: req.heal_config.max_heal_rounds,
+        message: "Visual preview ready for approval.".to_string(),
+    });
+    Ok(Some(computed))
+}

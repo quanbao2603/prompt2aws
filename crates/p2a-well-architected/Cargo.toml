@@ -10,12 +10,13 @@ description = "Pure, deterministic AWS Well-Architected 6-pillar review engine a
 
 [dependencies]
 p2a-schema.workspace = true
-p2a-security.workspace = true
+p2a-security-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 hex.workspace = true
 schemars.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

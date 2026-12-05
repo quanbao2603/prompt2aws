@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Request, State};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
@@ -14,14 +14,21 @@ use crate::state::ServerState;
 pub const TOKEN_HEADER_NAME: &str = "x-p2a-token";
 
 /// Generates a 256-bit cryptographically random session token encoded as lowercase hex.
-pub fn generate_session_token() -> String {
+///
+/// Hard-fails if the OS CSPRNG is unavailable — zero predictable fallback (`P0-1`, `P0-4`).
+pub fn generate_session_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
-    if getrandom::fill(&mut bytes).is_err() {
-        // Fallback entropy using process ID and timestamp only if OS RNG unexpectedly fails.
-        let pid = std::process::id().to_le_bytes();
-        bytes[0..4].copy_from_slice(&pid);
-    }
-    hex::encode(bytes)
+    getrandom::fill(&mut bytes)
+        .map_err(|err| format!("OS CSPRNG failed while generating local session token: {err}"))?;
+    Ok(hex::encode(bytes))
+}
+
+/// Generates a 128-bit cryptographically random nonce encoded as lowercase hex.
+pub fn generate_random_nonce() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|err| format!("OS CSPRNG failed while generating approval nonce: {err}"))?;
+    Ok(hex::encode(bytes))
 }
 
 /// Constant-time byte comparison to prevent timing side-channels on `X-P2A-Token`.
@@ -36,24 +43,144 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// Checks whether an HTTP `Host` header targets loopback (`127.0.0.1` or `localhost`).
+/// Checks whether an HTTP `Host` header (RFC 3986 authority `host [ ":" port ]`)
+/// targets local loopback (`127.0.0.1`, `localhost`, or `[::1]`).
 pub fn is_allowed_host(host: &str) -> bool {
-    let h = host.trim().to_ascii_lowercase();
-    let bare = h.split(':').next().unwrap_or_default();
-    matches!(bare, "127.0.0.1" | "localhost" | "[::1]")
+    let trimmed = host.trim();
+    if trimmed.is_empty()
+        || trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        || trimmed.contains(['/', '\\', '@', '?', '#'])
+    {
+        return false;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let (host_part, port_part) = if let Some(rest) = lower.strip_prefix('[') {
+        let Some((bracketed, after)) = rest.split_once(']') else {
+            return false;
+        };
+        let port_opt = if after.is_empty() {
+            None
+        } else if let Some(p) = after.strip_prefix(':') {
+            Some(p)
+        } else {
+            return false;
+        };
+        (format!("[{bracketed}]"), port_opt)
+    } else if let Some((h, p)) = lower.split_once(':') {
+        // Unbracketed authority cannot contain more than one colon.
+        if p.contains(':') {
+            return false;
+        }
+        (h.to_string(), Some(p))
+    } else {
+        (lower, None)
+    };
+
+    if let Some(port_str) = port_part {
+        if port_str.is_empty()
+            || !port_str.bytes().all(|b| b.is_ascii_digit())
+            || port_str.parse::<u16>().is_err()
+        {
+            return false;
+        }
+    }
+
+    matches!(host_part.as_str(), "127.0.0.1" | "localhost" | "[::1]")
 }
 
 /// Checks whether an HTTP `Origin` header comes from local loopback only (defeats CSRF).
 pub fn is_allowed_origin(origin: &str) -> bool {
-    let o = origin.trim().to_ascii_lowercase();
-    let rest = o
+    let trimmed = origin.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower
         .strip_prefix("http://")
-        .or_else(|| o.strip_prefix("https://"))
+        .or_else(|| lower.strip_prefix("https://"))
         .unwrap_or_default();
-    if rest.is_empty() || rest.contains('/') || rest.contains('@') {
+    if rest.is_empty() || rest.contains(['/', '\\', '@', '?', '#']) {
         return false;
     }
     is_allowed_host(rest)
+}
+
+/// Enforces mandatory loopback `Host` header and optional loopback `Origin` header,
+/// rejecting missing `Host`, duplicate `Host`, non-UTF-8 bytes, or non-loopback authorities with `403`.
+fn validate_host_and_origin(headers: &HeaderMap) -> Result<(), ApiError> {
+    let mut host_iter = headers.get_all(header::HOST).iter();
+    let Some(raw_host) = host_iter.next() else {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "SECURITY_HOST_MISSING",
+            "Host header is required and must target loopback (127.0.0.1, localhost, or [::1])",
+            false,
+        ));
+    };
+    if host_iter.next().is_some() {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "SECURITY_HOST_REJECTED",
+            "Multiple Host headers are forbidden",
+            false,
+        ));
+    }
+    let Ok(host_val) = raw_host.to_str() else {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "SECURITY_HOST_REJECTED",
+            "Host header contains non-UTF-8 bytes",
+            false,
+        ));
+    };
+    if !is_allowed_host(host_val) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "SECURITY_HOST_REJECTED",
+            "Host header must target loopback (127.0.0.1, localhost, or [::1])",
+            false,
+        ));
+    }
+
+    for raw_origin in headers.get_all(header::ORIGIN) {
+        let Ok(origin_val) = raw_origin.to_str() else {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "SECURITY_ORIGIN_REJECTED",
+                "Origin header contains non-UTF-8 bytes",
+                false,
+            ));
+        };
+        if !is_allowed_origin(origin_val) {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "SECURITY_ORIGIN_REJECTED",
+                "Cross-origin requests from non-loopback origins are forbidden",
+                false,
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Axum middleware enforcing `Host` and `Origin` loopback validation without requiring `X-P2A-Token`.
+///
+/// Applied to `/` (`index_bootstrap_handler`) and all static/fallback routes so DNS rebinding
+/// cannot read `window.__P2A_BOOTSTRAP__.token` (`P0-4`).
+pub async fn host_guard(req: Request, next: Next) -> Response {
+    if let Err(err) = validate_host_and_origin(req.headers()) {
+        return err.into_response();
+    }
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    response
 }
 
 /// Axum middleware applied to all `/api/v1/*` routes.
@@ -62,30 +189,9 @@ pub async fn security_guard(
     req: Request,
     next: Next,
 ) -> Response {
-    // 1. Host header check (prevents DNS rebinding attacks).
-    if let Some(host_val) = req.headers().get("host").and_then(|v| v.to_str().ok()) {
-        if !is_allowed_host(host_val) {
-            return ApiError::new(
-                StatusCode::FORBIDDEN,
-                "SECURITY_HOST_REJECTED",
-                "Host header must target loopback (127.0.0.1 or localhost)",
-                false,
-            )
-            .into_response();
-        }
-    }
-
-    // 2. Origin header check (prevents cross-site requests from external browser tabs).
-    if let Some(origin_val) = req.headers().get("origin").and_then(|v| v.to_str().ok()) {
-        if !is_allowed_origin(origin_val) {
-            return ApiError::new(
-                StatusCode::FORBIDDEN,
-                "SECURITY_ORIGIN_REJECTED",
-                "Cross-origin requests from non-loopback origins are forbidden",
-                false,
-            )
-            .into_response();
-        }
+    // 1 & 2. Host + Origin header validation (prevents DNS rebinding & cross-origin CSRF).
+    if let Err(err) = validate_host_and_origin(req.headers()) {
+        return err.into_response();
     }
 
     // 3. Reject session tokens leaked into URL query strings (prevents browser history / referrer leaks).
@@ -103,11 +209,21 @@ pub async fn security_guard(
     }
 
     // 4. Constant-time `X-P2A-Token` verification with expiry & rotation support.
-    let provided = req
-        .headers()
-        .get(TOKEN_HEADER_NAME)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
+    let provided = match req.headers().get(TOKEN_HEADER_NAME) {
+        Some(raw) => match raw.to_str() {
+            Ok(s) => s,
+            Err(_) => {
+                return ApiError::new(
+                    StatusCode::UNAUTHORIZED,
+                    "SECURITY_TOKEN_INVALID",
+                    "X-P2A-Token header contains invalid bytes",
+                    false,
+                )
+                .into_response();
+            }
+        },
+        None => "",
+    };
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())

@@ -35,8 +35,27 @@ impl PersistenceError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Coded { code, .. } => code,
-            Self::Sqlite(_) => persistence_error_codes::DB_OPEN_FAILED,
+            Self::Sqlite(err) => match err {
+                rusqlite::Error::SqliteFailure(ffi, _)
+                    if ffi.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    persistence_error_codes::CONFLICT
+                }
+                rusqlite::Error::SqliteFailure(ffi, _)
+                    if matches!(
+                        ffi.code,
+                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                    ) =>
+                {
+                    persistence_error_codes::LOCK_BUSY
+                }
+                _ => persistence_error_codes::DB_OPEN_FAILED,
+            },
         }
+    }
+
+    pub fn is_retryable(&self) -> bool {
+        self.code() == persistence_error_codes::LOCK_BUSY
     }
 }
 
@@ -46,6 +65,12 @@ impl From<PersistenceError> for PortError {
             persistence_error_codes::CONFLICT => PortError::conflict(err.to_string()),
             persistence_error_codes::NOT_FOUND => PortError::not_found(err.to_string()),
             persistence_error_codes::PATH_TRAVERSAL => PortError::policy_denied(err.to_string()),
+            persistence_error_codes::LOCK_BUSY => PortError::new(
+                port_error_codes::INTERNAL,
+                PortErrorCategory::Internal,
+                err.to_string(),
+                true,
+            ),
             _ => PortError::new(
                 port_error_codes::INTERNAL,
                 PortErrorCategory::Internal,

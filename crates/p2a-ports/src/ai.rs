@@ -2,12 +2,14 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::cancellation::CancellationCheck;
-use crate::error::PortError;
+use crate::error::{port_error_codes, PortError, PortErrorCategory};
 use crate::network::NetworkState;
+use crate::secret::SecretString;
 
 /// Runtime-independent boxed future for async hexagonal ports.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -41,42 +43,50 @@ pub struct AiImageAttachment {
 
 impl AiImageAttachment {
     /// Validates MIME allowlist, base64 character hygiene, and ~4 MiB size budget.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), PortError> {
         let mime = self.mime_type.trim().to_ascii_lowercase();
         if !ALLOWED_IMAGE_MIME_TYPES.contains(&mime.as_str()) {
-            return Err(format!(
+            return Err(PortError::invalid_input(format!(
                 "unsupported image mime_type '{}'; expected image/png, image/jpeg, or image/webp",
                 self.mime_type
-            ));
+            )));
         }
         let data = self.base64_data.trim();
         if data.is_empty() {
-            return Err("image base64_data must not be empty".to_string());
+            return Err(PortError::invalid_input(
+                "image base64_data must not be empty",
+            ));
         }
         if data.len() > MAX_IMAGE_BASE64_BYTES {
-            return Err(format!(
-                "image base64_data exceeds maximum budget ({} > {} bytes, ~4 MiB raw)",
-                data.len(),
-                MAX_IMAGE_BASE64_BYTES
+            return Err(PortError::new(
+                port_error_codes::SIZE_LIMIT,
+                PortErrorCategory::SizeLimit,
+                format!(
+                    "image base64_data exceeds maximum budget ({} > {} bytes, ~4 MiB raw)",
+                    data.len(),
+                    MAX_IMAGE_BASE64_BYTES
+                ),
+                false,
             ));
         }
         if data.starts_with("data:") {
-            return Err(
-                "image base64_data must be raw base64 without a 'data:...;base64,' URI prefix"
-                    .to_string(),
-            );
+            return Err(PortError::invalid_input(
+                "image base64_data must be raw base64 without a 'data:...;base64,' URI prefix",
+            ));
         }
         if !data
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_'))
         {
-            return Err("image base64_data contains invalid non-base64 characters".to_string());
+            return Err(PortError::invalid_input(
+                "image base64_data contains invalid non-base64 characters",
+            ));
         }
         Ok(())
     }
 
     /// Returns a normalized copy (lowercased MIME, trimmed base64) after validating.
-    pub fn normalized(&self) -> Result<Self, String> {
+    pub fn normalized(&self) -> Result<Self, PortError> {
         self.validate()?;
         Ok(Self {
             mime_type: self.mime_type.trim().to_ascii_lowercase(),
@@ -129,4 +139,73 @@ pub trait AiProviderPort: Send + Sync {
         request: AiCompletionRequest,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>>;
+}
+
+/// Bounded connectivity probe request for an AI provider (`P1-3`).
+///
+/// Intentionally does not implement `Serialize`/`Deserialize` because it may hold
+/// an ephemeral zeroizing `api_key_override` (`AGENTS.md` §7.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AiProbeRequest {
+    pub provider: String,
+    pub model: Option<String>,
+    pub ollama_endpoint: Option<String>,
+    pub custom_base_url: Option<String>,
+    pub aws_region: Option<String>,
+    pub api_key_override: Option<SecretString>,
+    /// When `true`, falls back to the wired `SecretStore` if `api_key_override` is `None`.
+    pub allow_default_secret_store: bool,
+}
+
+/// Machine-readable, redacted connectivity probe outcome (`P1-3`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiProbeResponse {
+    pub provider: String,
+    pub ok: bool,
+    /// `"connected" | "missing_key" | "unreachable" | "auth_failed" | "invalid_url"`
+    pub status: String,
+    pub message: String,
+    pub latency_ms: u64,
+}
+
+/// Single-purpose outbound port for bounded AI provider connectivity probes (`P1-3`).
+pub trait AiProviderProbePort: Send + Sync {
+    fn probe_provider<'a>(
+        &'a self,
+        req: AiProbeRequest,
+        cancel: &'a dyn CancellationCheck,
+    ) -> BoxFuture<'a, Result<AiProbeResponse, PortError>>;
+}
+
+/// Request specifying an AI provider adapter to build via `AiProviderFactoryPort` (`P1-3`).
+///
+/// Intentionally does not implement `Serialize`/`Deserialize` because it may carry
+/// an ephemeral zeroizing `api_key_override` (`AGENTS.md` §7.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AiProviderBuildRequest {
+    pub provider: String,
+    pub model: Option<String>,
+    pub ollama_endpoint: Option<String>,
+    pub custom_base_url: Option<String>,
+    pub aws_region: Option<String>,
+    pub api_key_override: Option<SecretString>,
+    /// When `true`, falls back to the wired `SecretStore` if `api_key_override` is `None`.
+    pub allow_default_secret_store: bool,
+}
+
+/// Single-purpose factory port building `Arc<dyn AiProviderPort>` without exposing concrete
+/// outbound adapter types to `p2a-application` or inbound apps (`P1-3`).
+pub trait AiProviderFactoryPort: Send + Sync {
+    fn build_provider(
+        &self,
+        req: &AiProviderBuildRequest,
+    ) -> Result<Arc<dyn AiProviderPort>, PortError>;
+
+    /// Normalizes and validates an outbound endpoint URL for `protocol` under the active
+    /// SSRF policy without exposing outer network-policy types to pure crates.
+    fn normalize_and_validate_endpoint(
+        &self,
+        protocol: &str,
+        raw_url: &str,
+    ) -> Result<String, PortError>;
 }

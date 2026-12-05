@@ -1,0 +1,191 @@
+//! RAM-only session BYOK and custom AI model profile management + connectivity probe routes.
+
+use std::sync::Arc;
+
+use axum::extract::{Path as AxumPath, State};
+use axum::Json;
+use p2a_application::{ProbeModelRequest, SaveModelProfileRequest};
+
+use crate::dto::{
+    ApiError, SaveSessionModelRequestDto, SessionByokRequestDto, SessionByokTestRequestDto,
+    SessionModelProfileDto, SessionModelTestRequestDto, API_CONTRACT_VERSION,
+};
+use crate::routes::{server_join_error, unix_now_millis, CancelOnDrop};
+use crate::state::ServerState;
+
+/// `GET /api/v1/session/byok` — Returns ONLY boolean provider readiness & optional non-secret base URL.
+pub async fn get_byok_status_handler(
+    State(state): State<Arc<ServerState>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let services = Arc::clone(&state.services);
+    let status = tokio::task::spawn_blocking(move || services.models.byok_status())
+        .await
+        .map_err(server_join_error)?;
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "providers": status.providers,
+        "openai_compatible_base_url": status.openai_compatible_base_url
+    })))
+}
+
+/// `POST /api/v1/session/byok` — Stores or clears a volatile RAM-only BYOK key (and optional base URL)
+/// for this server session.
+pub async fn set_byok_session_handler(
+    State(state): State<Arc<ServerState>>,
+    Json(req): Json<SessionByokRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let services = Arc::clone(&state.services);
+    let status = tokio::task::spawn_blocking(move || {
+        let base_url_opt = req.base_url.as_ref().map(|opt| opt.as_deref());
+        services
+            .models
+            .upsert_byok_key(&req.provider, req.api_key.as_deref(), base_url_opt)
+    })
+    .await
+    .map_err(server_join_error)?
+    .map_err(ApiError::from_app)?;
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "providers": status.providers,
+        "openai_compatible_base_url": status.openai_compatible_base_url
+    })))
+}
+
+/// `POST /api/v1/session/byok/test` — Runs a bounded, redacted connectivity probe against the
+/// selected AI provider (`mock | ollama | openai | gemini | bedrock | openai_compatible`).
+pub async fn test_byok_session_handler(
+    State(state): State<Arc<ServerState>>,
+    Json(req): Json<SessionByokTestRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let cancel_guard = CancelOnDrop::new();
+    let probe = state
+        .services
+        .models
+        .probe_provider(
+            ProbeModelRequest {
+                profile_id: None,
+                protocol_or_provider: req.provider,
+                model_id: req.model,
+                base_url: None,
+                aws_region: None,
+                inline_api_key: None,
+                use_session_byok_fallback: true,
+            },
+            cancel_guard.flag(),
+        )
+        .await
+        .map_err(ApiError::from_app)?;
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "provider": probe.provider,
+        "ok": probe.ok,
+        "status": probe.status,
+        "message": probe.message,
+        "latency_ms": probe.latency_ms
+    })))
+}
+
+/// `GET /api/v1/session/models` — Lists RAM-only session custom AI model profiles (NEVER returns API keys).
+pub async fn list_session_models_handler(
+    State(state): State<Arc<ServerState>>,
+) -> Json<serde_json::Value> {
+    let models: Vec<SessionModelProfileDto> = state
+        .services
+        .models
+        .list_profiles()
+        .unwrap_or_default()
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "models": models
+    }))
+}
+
+/// `POST /api/v1/session/models` — Validates, normalizes, and upserts a RAM-only custom AI model profile.
+pub async fn save_session_model_handler(
+    State(state): State<Arc<ServerState>>,
+    Json(req): Json<SaveSessionModelRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (model, models) = state
+        .services
+        .models
+        .save_profile(
+            SaveModelProfileRequest {
+                id: req.id,
+                provider_preset: req.provider_preset,
+                protocol: req.protocol,
+                model_id: req.model_id,
+                api_key: req.api_key,
+                base_url: req.base_url,
+            },
+            unix_now_millis(),
+        )
+        .map_err(ApiError::from_app)?;
+
+    let model_dto: SessionModelProfileDto = model.into();
+    let models_dto: Vec<SessionModelProfileDto> = models.into_iter().map(Into::into).collect();
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "model": model_dto,
+        "models": models_dto
+    })))
+}
+
+/// `DELETE /api/v1/session/models/{id}` — Deletes a RAM-only custom model profile AND wipes its RAM secret.
+pub async fn delete_session_model_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let models: Vec<SessionModelProfileDto> = state
+        .services
+        .models
+        .delete_profile(&id)
+        .map_err(ApiError::from_app)?
+        .into_iter()
+        .map(Into::into)
+        .collect();
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "deleted_id": id,
+        "models": models
+    })))
+}
+
+/// `POST /api/v1/session/models/test` — Runs a bounded, redacted connectivity test using either
+/// inline unsaved credentials or a saved `profile_id`'s RAM secret without mutating stored profiles.
+pub async fn test_session_model_handler(
+    State(state): State<Arc<ServerState>>,
+    Json(req): Json<SessionModelTestRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let cancel_guard = CancelOnDrop::new();
+    let probe = state
+        .services
+        .models
+        .probe_provider(
+            ProbeModelRequest {
+                profile_id: req.profile_id,
+                protocol_or_provider: req.protocol,
+                model_id: req.model_id,
+                base_url: req.base_url,
+                aws_region: None,
+                inline_api_key: req.api_key,
+                use_session_byok_fallback: false,
+            },
+            cancel_guard.flag(),
+        )
+        .await
+        .map_err(ApiError::from_app)?;
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "provider": probe.provider,
+        "ok": probe.ok,
+        "status": probe.status,
+        "message": probe.message,
+        "latency_ms": probe.latency_ms
+    })))
+}

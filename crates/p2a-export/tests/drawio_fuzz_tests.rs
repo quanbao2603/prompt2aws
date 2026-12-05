@@ -40,3 +40,55 @@ fn drawio_import_fuzz_resilience_blocks_xxe_malformed_and_oversized_xml_without_
         "oversized XML exceeding parser budget must fail cleanly"
     );
 }
+
+#[test]
+fn drawio_import_enforces_max_cells_resource_budget() {
+    use p2a_export::{export_error_codes, ExportError, DEFAULT_MAX_DRAWIO_CELLS};
+
+    assert_eq!(
+        DrawioImportOptions::default().max_cells,
+        DEFAULT_MAX_DRAWIO_CELLS
+    );
+
+    // Build an XML payload with 6 <mxCell> elements (2 root + 4 vertices).
+    let mut cells = String::from(r#"<mxCell id="0"/><mxCell id="1" parent="0"/>"#);
+    for idx in 2..6 {
+        cells.push_str(&format!(
+            r#"<mxCell id="n{idx}" value="Node {idx}" vertex="1" parent="1"><mxGeometry x="0" y="0" width="64" height="64" as="geometry"/></mxCell>"#
+        ));
+    }
+    let xml = format!(
+        r#"<mxfile><diagram id="d1" name="Budget"><mxGraphModel><root>{cells}</root></mxGraphModel></diagram></mxfile>"#
+    );
+
+    // Exact cap of 6 cells succeeds.
+    let ok = import_drawio(
+        xml.as_bytes(),
+        &DrawioImportOptions {
+            max_cells: 6,
+            ..DrawioImportOptions::default()
+        },
+    );
+    assert!(ok.is_ok(), "6 cells within max_cells=6 should succeed");
+
+    // Cap of 5 cells rejects with coded ExportError::LimitExceeded.
+    let err = import_drawio(
+        xml.as_bytes(),
+        &DrawioImportOptions {
+            max_cells: 5,
+            ..DrawioImportOptions::default()
+        },
+    );
+    assert!(matches!(
+        err,
+        Err(ExportError::LimitExceeded {
+            limit: "drawio_max_cells",
+            actual: 6,
+            max: 5,
+        })
+    ));
+    if let Err(e) = err {
+        assert_eq!(e.error_code(), export_error_codes::LIMIT_EXCEEDED);
+        assert!(!e.is_retryable());
+    }
+}

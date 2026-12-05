@@ -14,6 +14,10 @@ pub enum AuthProviderArg {
     Openai,
     Gemini,
     Bedrock,
+    #[value(name = "openai_compatible", alias = "openai-compatible")]
+    OpenaiCompatible,
+    #[value(name = "anthropic_compatible", alias = "anthropic-compatible")]
+    AnthropicCompatible,
 }
 
 impl AuthProviderArg {
@@ -22,6 +26,8 @@ impl AuthProviderArg {
             Self::Openai => "openai",
             Self::Gemini => "gemini",
             Self::Bedrock => "bedrock",
+            Self::OpenaiCompatible => "openai_compatible",
+            Self::AnthropicCompatible => "anthropic_compatible",
         }
     }
 
@@ -30,6 +36,8 @@ impl AuthProviderArg {
             Self::Openai => SecretKey::openai_api_key(),
             Self::Gemini => SecretKey::gemini_api_key(),
             Self::Bedrock => SecretKey::bedrock_api_key(),
+            Self::OpenaiCompatible => SecretKey::openai_compatible_api_key(),
+            Self::AnthropicCompatible => SecretKey::anthropic_compatible_api_key(),
         }
     }
 }
@@ -125,6 +133,8 @@ pub fn run_auth_with_io<R: BufRead, W1: Write, W2: Write>(
                 AuthProviderArg::Openai,
                 AuthProviderArg::Gemini,
                 AuthProviderArg::Bedrock,
+                AuthProviderArg::OpenaiCompatible,
+                AuthProviderArg::AnthropicCompatible,
             ];
             let mut rows = Vec::with_capacity(providers.len());
             for p in providers {
@@ -238,6 +248,37 @@ mod tests {
         assert!(res.is_ok());
         let after = String::from_utf8_lossy(&out);
         assert!(after.contains("openai     not-configured"));
+        assert!(after.contains("openai_compatible not-configured"));
+        assert!(after.contains("anthropic_compatible not-configured"));
         assert!(!after.contains(secret_val));
+
+        // 5. Compatible providers (`openai_compatible`, `anthropic_compatible`) round-trip cleanly.
+        for provider in [
+            AuthProviderArg::OpenaiCompatible,
+            AuthProviderArg::AnthropicCompatible,
+        ] {
+            out.clear();
+            let res = run_auth_with_io(
+                AuthCommands::Set { provider },
+                &store,
+                "sk-compat-secret-xyz\n".as_bytes(),
+                &mut out,
+                &mut err,
+            );
+            assert!(res.is_ok());
+            assert!(!String::from_utf8_lossy(&out).contains("sk-compat-secret-xyz"));
+        }
+        out.clear();
+        let res = run_auth_with_io(
+            AuthCommands::Status { json: true },
+            &store,
+            io::empty(),
+            &mut out,
+            &mut err,
+        );
+        assert!(res.is_ok());
+        let compat_json = String::from_utf8_lossy(&out);
+        assert!(compat_json.contains("\"openai_compatible\": \"configured\""));
+        assert!(compat_json.contains("\"anthropic_compatible\": \"configured\""));
     }
 }

@@ -1,0 +1,160 @@
+//! Local-first SQLite repository implementing `DocumentRepository`, `VersionRepository`,
+//! `AuditLogPort`, and `RuntimeRunRepository` with WAL mode, backup-before-migrate,
+//! future-version rejection, transactional CAS, and secret redaction (`AGENTS.md` §16.0).
+
+mod audit;
+mod backup;
+mod documents;
+mod migrations;
+mod runs;
+mod versions;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+pub use migrations::CURRENT_DB_MIGRATION_VERSION;
+pub use p2a_ports::DocumentVersionRecord;
+use p2a_ports::PortError;
+use p2a_schema::{
+    canonicalize_document, fingerprint_full, fingerprint_topology, to_canonical_json,
+    ArchitectureDocument,
+};
+use rusqlite::Connection;
+
+use crate::error::{persistence_error_codes, PersistenceError};
+use migrations::{configure_pragmas, run_migrations};
+
+/// Canonicalized document paired with its deterministic fingerprints and serialized JSON.
+pub(super) struct PreparedDocument {
+    pub canonical: ArchitectureDocument,
+    pub topo_fp: String,
+    pub full_fp: String,
+    pub json: String,
+}
+
+/// Thread-safe local SQLite repository (designed to be called via `spawn_blocking` from async handlers).
+pub struct SqliteRepository {
+    pub(super) conn: Mutex<Connection>,
+    pub(super) db_path: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for SqliteRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqliteRepository")
+            .field("db_path", &self.db_path)
+            .finish()
+    }
+}
+
+impl SqliteRepository {
+    /// Opens or creates a SQLite database file, configures WAL + `foreign_keys=ON`,
+    /// creates a backup before applying pending migrations, and verifies migration versions.
+    pub fn open(path: &Path) -> Result<Self, PersistenceError> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|err| {
+                    PersistenceError::coded(
+                        persistence_error_codes::IO_FAILED,
+                        format!("failed creating DB directory '{}': {err}", parent.display()),
+                    )
+                })?;
+            }
+        }
+        let existed = path.exists() && fs::metadata(path).map(|m| m.len() > 0).unwrap_or(false);
+        let conn = Connection::open(path)?;
+        configure_pragmas(&conn)?;
+        run_migrations(&conn, if existed { Some(path) } else { None })?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            db_path: Some(path.to_path_buf()),
+        })
+    }
+
+    /// Opens an ephemeral in-memory SQLite database (for fast isolated tests).
+    pub fn open_in_memory() -> Result<Self, PersistenceError> {
+        let conn = Connection::open_in_memory()?;
+        configure_pragmas(&conn)?;
+        run_migrations(&conn, None)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            db_path: None,
+        })
+    }
+
+    /// Returns the currently applied maximum schema migration version.
+    pub fn migration_version(&self) -> Result<i64, PersistenceError> {
+        let guard = self.lock_conn()?;
+        let ver: Option<i64> =
+            guard.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })?;
+        Ok(ver.unwrap_or(0))
+    }
+
+    pub(super) fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>, PersistenceError> {
+        self.conn.lock().map_err(|_| {
+            PersistenceError::coded(
+                persistence_error_codes::DB_OPEN_FAILED,
+                "SQLite repository mutex poisoned",
+            )
+        })
+    }
+
+    /// Executes `op` inside a single `BEGIN IMMEDIATE ... COMMIT` transaction, rolling back
+    /// cleanly on any error.
+    pub(super) fn with_immediate_tx<T, F>(&self, op: F) -> Result<T, PortError>
+    where
+        F: FnOnce(&Connection) -> Result<T, PersistenceError>,
+    {
+        let guard = self.lock_conn().map_err(PortError::from)?;
+        guard
+            .execute_batch("BEGIN IMMEDIATE;")
+            .map_err(PersistenceError::from)
+            .map_err(PortError::from)?;
+
+        match op(&guard) {
+            Ok(outcome) => {
+                guard
+                    .execute_batch("COMMIT;")
+                    .map_err(PersistenceError::from)
+                    .map_err(PortError::from)?;
+                Ok(outcome)
+            }
+            Err(err) => {
+                let _ = guard.execute_batch("ROLLBACK;");
+                Err(PortError::from(err))
+            }
+        }
+    }
+}
+
+pub(super) fn prepare_document(
+    doc: &ArchitectureDocument,
+) -> Result<PreparedDocument, PersistenceError> {
+    let canonical = canonicalize_document(doc);
+    let topo_fp = fingerprint_topology(&canonical).map_err(|err| {
+        PersistenceError::coded(
+            persistence_error_codes::SERIALIZATION_FAILED,
+            err.to_string(),
+        )
+    })?;
+    let full_fp = fingerprint_full(&canonical).map_err(|err| {
+        PersistenceError::coded(
+            persistence_error_codes::SERIALIZATION_FAILED,
+            err.to_string(),
+        )
+    })?;
+    let json = to_canonical_json(&canonical).map_err(|err| {
+        PersistenceError::coded(
+            persistence_error_codes::SERIALIZATION_FAILED,
+            err.to_string(),
+        )
+    })?;
+    Ok(PreparedDocument {
+        canonical,
+        topo_fp,
+        full_fp,
+        json,
+    })
+}

@@ -1,27 +1,25 @@
 import { MarkerType } from "@xyflow/react";
 import { describe, expect, it } from "vitest";
 
-import type { ArchitectureDocument, CatalogIconEntry, LayoutResult } from "../api/types";
-import { getAwsServiceDescription } from "./awsServiceInfo";
+import type { ArchitectureDocument, CatalogMetadataResponse, LayoutResult } from "../api/types";
 import {
-  buildAddCatalogNodeTopologyPatch,
-  buildAddContainerTopologyPatch,
-  buildAdoptContainedNodesTopologyPatch,
+  buildBatchDeleteElementsTopologyPatch,
+  buildBatchPinLayoutPatch,
   buildConnectNodesTopologyPatch,
   buildDeleteElementTopologyPatch,
   buildPinContainerLayoutPatch,
   buildPinNodeLayoutPatch,
-  buildQuickConnectTopologyPatch,
+  buildRoundedOrthogonalSvgPath,
+  buildServiceMetadataIndex,
   buildUnpinLayoutPatch,
   buildUpdateNodeTopologyPatch,
-  collectUnpinnedLayoutAnchors,
+  computeArrowTransform,
   computeDirectionalPosition,
-  computeSmartEdgeRoute,
-  expandPinBatchWithAnchors,
-  findVisuallyContainedNodes,
+  computeRustEdgeLabelCenter,
   layoutResultToReactFlow,
-  planVisualHierarchySync,
-  resolveValidParentForContainer
+  lookupServiceDescription,
+  normalizeOrthogonalPoints,
+  resolveContainerGroupAsset
 } from "./layoutAdapter";
 
 const SAMPLE_DOC: ArchitectureDocument = {
@@ -54,9 +52,7 @@ const SAMPLE_DOC: ArchitectureDocument = {
             catalog_ref: { slug: "ecs" }
           }
         ],
-        edges: [
-          { id: "e_1", from: "alb", to: "ecs", label: "HTTPS 443", relation: "sync" }
-        ]
+        edges: [{ id: "e_1", from: "alb", to: "ecs", label: "HTTPS 443", relation: "sync" }]
       },
       layout_overrides: {
         nodes: {
@@ -115,13 +111,52 @@ const SAMPLE_LAYOUT: LayoutResult = {
   }
 };
 
+const SAMPLE_METADATA: CatalogMetadataResponse = {
+  api_version: "1",
+  container_allowed_parents: {
+    aws_cloud: [],
+    vpc: ["aws_cloud", "region"]
+  },
+  services: [
+    {
+      entry_id: "service:compute:aws-lambda",
+      slug: "aws-lambda",
+      name: "AWS Lambda",
+      scope: "Regional",
+      short_label: "Lambda",
+      description: "Serverless compute for event-driven functions.",
+      semantic_tags: ["compute", "serverless"]
+    },
+    {
+      entry_id: "service:storage:amazon-simple-storage-service",
+      slug: "amazon-simple-storage-service",
+      name: "Amazon S3",
+      scope: "Regional",
+      short_label: "S3",
+      description: "Object storage built for durability and static hosting.",
+      semantic_tags: ["storage"]
+    }
+  ],
+  quick_connect_slugs: ["aws-lambda", "amazon-simple-storage-service"],
+  builtin_containers: [
+    {
+      id: "group:aws-cloud-logo",
+      kind: "aws_cloud",
+      name: "AWS Cloud",
+      slug: "aws-cloud-logo",
+      asset: "icons/groups/aws-cloud-logo_dark.svg",
+      asset_dark: "icons/groups/aws-cloud-logo.svg"
+    }
+  ]
+};
+
 describe("layoutAdapter pure Rust-to-ReactFlow invariants", () => {
   it("preserves exact Rust coordinates, dimensions, and orthogonal waypoints without JS re-layout", () => {
     const { nodes, edges } = layoutResultToReactFlow(SAMPLE_DOC, SAMPLE_LAYOUT, {
-      bottleneckNodeIds: new Set(["ecs"])
+      bottleneckNodeIds: new Set(["ecs"]),
+      builtinContainers: SAMPLE_METADATA.builtin_containers
     });
 
-    // Containers sorted shallowest -> deepest before service nodes
     const ids = nodes.map((n) => n.id);
     expect(ids.slice(0, 3)).toEqual(["aws_cloud", "vpc_1", "subnet_pub"]);
     expect(ids.slice(3)).toEqual(["alb", "ecs"]);
@@ -140,6 +175,7 @@ describe("layoutAdapter pure Rust-to-ReactFlow invariants", () => {
     expect(edges[0].type).toBe("orthogonalRust");
     expect(edges[0].data).toMatchObject({
       points: SAMPLE_LAYOUT.edges.e_1.points,
+      labelRect: SAMPLE_LAYOUT.edges.e_1.label_rect,
       label: "HTTPS 443"
     });
   });
@@ -148,99 +184,87 @@ describe("layoutAdapter pure Rust-to-ReactFlow invariants", () => {
     expect(layoutResultToReactFlow(null, null)).toEqual({ nodes: [], edges: [] });
   });
 
-  it("builds pin/unpin LayoutPatch payloads without mutating topology fields", () => {
-    const pinNode = buildPinNodeLayoutPatch("page_main", 2, "sha256:full", "alb", 145.6, 209.4, "r1");
-    expect(pinNode.patch.patch_kind).toBe("layout");
-    expect(pinNode.patch.operations[0]).toEqual({
+  it("pins ONLY explicitly dragged elements with ZERO implicit full-diagram anchors", () => {
+    const batch = buildBatchPinLayoutPatch(
+      "page_main",
+      2,
+      "sha256:full",
+      [{ type: "node", id: "alb", x: 145.6, y: 209.4 }],
+      "drag-1"
+    );
+    expect(batch.patch.patch_kind).toBe("layout");
+    expect(batch.patch.operations).toHaveLength(1);
+    expect(batch.patch.operations[0]).toEqual({
       op: "pin_node",
       id: "alb",
       position: { x: 146, y: 209 }
     });
 
+    const pinNode = buildPinNodeLayoutPatch("page_main", 2, "sha256:full", "alb", 145.6, 209.4, "r1");
+    expect(pinNode.patch.operations).toEqual([
+      { op: "pin_node", id: "alb", position: { x: 146, y: 209 } }
+    ]);
+
     const pinCont = buildPinContainerLayoutPatch("page_main", 2, "sha256:full", "vpc_1", 50.2, 80.7, "r2");
-    expect(pinCont.patch.operations[0]).toEqual({
-      op: "pin_container",
-      id: "vpc_1",
-      position: { x: 50, y: 81 }
-    });
+    expect(pinCont.patch.operations).toEqual([
+      { op: "pin_container", id: "vpc_1", position: { x: 50, y: 81 } }
+    ]);
 
     const unpin = buildUnpinLayoutPatch("page_main", 3, "sha256:full", "node", "alb", "r3");
-    expect(unpin.patch.operations[0]).toEqual({ op: "unpin_node", id: "alb" });
+    expect(unpin.patch.operations).toEqual([{ op: "unpin_node", id: "alb" }]);
   });
 
-  it("builds unique add_node TopologyPatch avoiding ID collisions and preserving parent", () => {
-    const entry: CatalogIconEntry = {
-      id: "aws:service:lambda",
-      kind: "service",
-      name: "AWS Lambda",
-      slug: "lambda",
-      asset: "icons/lambda.svg"
-    };
-    const patch = buildAddCatalogNodeTopologyPatch(
-      "page_main",
-      1,
-      "sha256:topo123",
-      entry,
-      new Set(["lambda_1"]),
-      "vpc_1",
-      "req-add"
-    );
-    expect(patch.patch.patch_kind).toBe("topology");
-    expect(patch.patch.operations[0]).toEqual({
-      op: "add_node",
-      node: {
-        id: "lambda_2",
-        kind: "service",
-        label: "AWS Lambda",
-        parent: "vpc_1",
-        catalog_ref: {
-          catalog_id: "aws-icons",
-          entry_id: "aws:service:lambda",
-          kind: "service",
-          slug: "lambda",
-          asset: "icons/lambda.svg"
-        }
-      }
-    });
-  });
-
-  it("builds add_container TopologyPatch and resolves valid AWS hierarchy parents", () => {
-    const containers = [
-      { id: "aws_cloud", kind: "aws_cloud", label: "AWS Cloud" },
-      { id: "vpc_1", kind: "vpc", label: "VPC", parent: "aws_cloud" }
+  it("builds Rust-authoritative orthogonal SVG paths, exact arrowhead tangents, and labelRect centers", () => {
+    const raw = [
+      { x: 100, y: 100 },
+      { x: 200, y: 100 },
+      { x: 200, y: 100 }, // duplicate point stripped
+      { x: 200, y: 220 },
+      { x: 340, y: 220 }
     ];
-    const resolved = resolveValidParentForContainer("private_subnet", containers, "aws_cloud");
-    expect(resolved.error).toBeUndefined();
-    expect(resolved.parentId).toBe("vpc_1");
+    const norm = normalizeOrthogonalPoints(raw);
+    expect(norm).toEqual([
+      { x: 100, y: 100 },
+      { x: 200, y: 100 },
+      { x: 200, y: 220 },
+      { x: 340, y: 220 }
+    ]);
 
-    const built = buildAddContainerTopologyPatch(
-      "page_main",
-      2,
-      "sha256:topo123",
-      {
-        id: "group:private-subnet",
-        kind: "group",
-        name: "Private Subnet",
-        slug: "private-subnet",
-        asset: "icons/groups/private-subnet.svg"
-      },
-      new Set(["aws_cloud", "vpc_1"]),
-      resolved.parentId,
-      "req-add-c"
-    );
-    expect(built.containerKind).toBe("private_subnet");
-    expect(built.payload.patch.operations[0]).toEqual({
-      op: "add_container",
-      container: {
-        id: "private_subnet_1",
-        kind: "private_subnet",
-        label: "Private Subnet",
-        parent: "vpc_1"
-      }
-    });
+    const path = buildRoundedOrthogonalSvgPath(norm, { cornerRadius: 8, endPullback: 3 });
+    expect(path.startsWith("M 100 100")).toBe(true);
+    expect(path).toContain("Q 200 100");
+    expect(path).toContain("Q 200 220");
+    expect(path.endsWith("L 337 220")).toBe(true);
+
+    const endArrow = computeArrowTransform(norm[2], norm[3]);
+    expect(endArrow).toEqual({ x: 340, y: 220, angleDeg: 0 });
+    const startArrow = computeArrowTransform(norm[1], norm[0]);
+    expect(startArrow).toEqual({ x: 100, y: 100, angleDeg: 180 });
+
+    const labelFromRustRect = computeRustEdgeLabelCenter(norm, { x: 240, y: 200, w: 60, h: 20 });
+    expect(labelFromRustRect).toEqual({ x: 270, y: 210 });
+
+    const labelFallback = computeRustEdgeLabelCenter(norm, undefined);
+    expect(labelFallback.x).toBeGreaterThanOrEqual(100);
+    expect(labelFallback.y).toBeGreaterThanOrEqual(100);
   });
 
-  it("builds update_node and cascade delete TopologyPatch payloads", () => {
+  it("resolves descriptions and dark/light container icons from Rust catalog metadata", () => {
+    const idx = buildServiceMetadataIndex(SAMPLE_METADATA);
+    expect(lookupServiceDescription("aws-lambda", "Worker", idx)).toContain("Serverless compute");
+    expect(lookupServiceDescription("amazon-simple-storage-service", "Logs", idx)).toContain(
+      "Object storage"
+    );
+    expect(lookupServiceDescription("unknown_slug", "Custom", idx)).toContain("Custom");
+    expect(resolveContainerGroupAsset("aws_cloud", SAMPLE_METADATA.builtin_containers, false)).toBe(
+      "icons/groups/aws-cloud-logo_dark.svg"
+    );
+    expect(resolveContainerGroupAsset("aws_cloud", SAMPLE_METADATA.builtin_containers, true)).toBe(
+      "icons/groups/aws-cloud-logo.svg"
+    );
+  });
+
+  it("builds update, connect, directional quick-connect position, and cascade-safe batch delete patches", () => {
     const upd = buildUpdateNodeTopologyPatch(
       "page_main",
       1,
@@ -269,79 +293,26 @@ describe("layoutAdapter pure Rust-to-ReactFlow invariants", () => {
       id: "subnet_pub",
       cascade: true
     });
-  });
 
-  it("builds atomic quick-connect add_node + add_edge patch, directional position, and AWS descriptions", () => {
-    const built = buildQuickConnectTopologyPatch(
+    // Deleting vpc_1 + child subnet_pub + child node alb collapses to single cascade delete of vpc_1.
+    const batchDel = buildBatchDeleteElementsTopologyPatch(
       "page_main",
-      3,
+      1,
       "sha256:topo123",
-      "alb",
-      {
-        id: "service:storage:amazon-simple-storage-service",
-        kind: "service",
-        name: "Amazon S3",
-        slug: "amazon-simple-storage-service",
-        asset: "icons/services/storage/amazon-simple-storage-service.svg"
-      },
-      new Set(["alb"]),
-      new Set(["e1"]),
-      "subnet_pub",
-      "req-qc"
+      [
+        { type: "container", id: "vpc_1" },
+        { type: "container", id: "subnet_pub" },
+        { type: "node", id: "alb" }
+      ],
+      SAMPLE_DOC.pages[0].topology.containers,
+      SAMPLE_DOC.pages[0].topology.nodes,
+      SAMPLE_DOC.pages[0].topology.edges,
+      true,
+      "req-bdel"
     );
-    expect(built.newNodeId).toBe("amazon_simple_storage_service_1");
-    expect(built.payload.patch.operations).toHaveLength(2);
-    expect(built.payload.patch.operations[1]).toEqual({
-      op: "add_edge",
-      edge: {
-        id: built.newEdgeId,
-        from: "alb",
-        to: built.newNodeId,
-        direction: "one_way"
-      }
-    });
-
-    const rightPos = computeDirectionalPosition({ x: 100, y: 200, w: 72, h: 64 }, "right");
-    expect(rightPos.x).toBeGreaterThan(250);
-    expect(rightPos.y).toBe(200);
-    const topPos = computeDirectionalPosition({ x: 100, y: 200, w: 72, h: 64 }, "top");
-    expect(topPos.x).toBe(100);
-    expect(topPos.y).toBeLessThan(100);
-
-    expect(getAwsServiceDescription("amazon-simple-storage-service", "Access Logs")).toContain(
-      "Object storage"
-    );
-    expect(getAwsServiceDescription("aws-lambda", "Worker")).toContain("Serverless compute");
-  });
-
-  it("smart-routes edges cleanly per OpenArchFlow geometry with service label clearance", () => {
-    // Target to upper-right -> exits right, enters left perpendicularly.
-    const toRight = computeSmartEdgeRoute(
-      { x: 200, y: 200, w: 64, h: 64, isService: true },
-      { x: 420, y: 120, w: 64, h: 64, isService: true }
-    );
-    expect(toRight.srcSide).toBe("right");
-    expect(toRight.tgtSide).toBe("left");
-    expect(toRight.srcX).toBe(268);
-    expect(toRight.tgtX).toBe(416);
-
-    // Target to lower-left with |dx| >= |dy| -> exits left, enters right (never grazes top edge).
-    const toLowerLeft = computeSmartEdgeRoute(
-      { x: 300, y: 200, w: 64, h: 64, isService: true },
-      { x: 100, y: 340, w: 64, h: 64, isService: true }
-    );
-    expect(toLowerLeft.srcSide).toBe("left");
-    expect(toLowerLeft.tgtSide).toBe("right");
-
-    // Target directly below -> exits bottom BELOW the service label (+26px) and enters top center.
-    const toBelow = computeSmartEdgeRoute(
-      { x: 200, y: 100, w: 64, h: 64, isService: true },
-      { x: 210, y: 300, w: 64, h: 64, isService: true }
-    );
-    expect(toBelow.srcSide).toBe("bottom");
-    expect(toBelow.tgtSide).toBe("top");
-    expect(toBelow.srcY).toBe(190); // 100 + 64 + 26 label clearance
-    expect(toBelow.tgtY).toBe(296); // 300 - 4 gap
+    expect(batchDel.patch.operations).toEqual([
+      { op: "delete_container", id: "vpc_1", cascade: true }
+    ]);
 
     const conn = buildConnectNodesTopologyPatch(
       "page_main",
@@ -360,76 +331,12 @@ describe("layoutAdapter pure Rust-to-ReactFlow invariants", () => {
       }
     ]);
 
-    const adoptions = findVisuallyContainedNodes(
-      [{ id: "aws_cloud", kind: "aws_cloud", label: "AWS Cloud" }],
-      [
-        { id: "n_in", kind: "service", label: "Lambda" },
-        { id: "n_out", kind: "service", label: "Users" }
-      ],
-      {
-        page_id: "page_main",
-        topology_fingerprint: "sha256:t",
-        full_fingerprint: "sha256:f",
-        bounds: { x: 0, y: 0, w: 600, h: 400 },
-        containers: {
-          aws_cloud: {
-            outer_rect: { x: 100, y: 100, w: 400, h: 300 },
-            header_rect: { x: 100, y: 100, w: 400, h: 28 },
-            content_rect: { x: 112, y: 136, w: 376, h: 252 }
-          }
-        },
-        nodes: {
-          n_in: { body_rect: { x: 200, y: 200, w: 64, h: 64 }, label_rect: { x: 200, y: 268, w: 64, h: 16 }, label_lines: ["Lambda"] },
-          n_out: { body_rect: { x: 10, y: 10, w: 64, h: 64 }, label_rect: { x: 10, y: 78, w: 64, h: 16 }, label_lines: ["Users"] }
-        },
-        edges: {}
-      }
-    );
-    expect(adoptions).toEqual([{ nodeId: "n_in", containerId: "aws_cloud" }]);
-    const adoptPatch = buildAdoptContainedNodesTopologyPatch("page_main", 5, "sha256:topo", adoptions, "req-ad");
-    expect(adoptPatch.patch.operations).toEqual([
-      { op: "move_node_parent", id: "n_in", parent: "aws_cloud" }
-    ]);
-
-    // Existing node already inside aws_cloud dragged into nested Custom Component Group ->
-    // planVisualHierarchySync adopts BOTH the nested container into aws_cloud AND the node into the inner container!
-    const nestedPlan = planVisualHierarchySync(
-      [
-        { id: "aws_cloud", kind: "aws_cloud", label: "AWS Cloud" },
-        { id: "web_ui", kind: "component_group", label: "Web UI component" }
-      ],
-      [{ id: "amplify", kind: "service", label: "AWS Amplify", parent: "aws_cloud" }],
-      {
-        page_id: "page_main",
-        topology_fingerprint: "sha256:t",
-        full_fingerprint: "sha256:f",
-        bounds: { x: 0, y: 0, w: 900, h: 600 },
-        containers: {
-          aws_cloud: {
-            outer_rect: { x: 40, y: 40, w: 800, h: 500 },
-            header_rect: { x: 40, y: 40, w: 800, h: 28 },
-            content_rect: { x: 52, y: 76, w: 776, h: 452 }
-          },
-          web_ui: {
-            outer_rect: { x: 100, y: 120, w: 300, h: 220 },
-            header_rect: { x: 100, y: 120, w: 300, h: 28 },
-            content_rect: { x: 112, y: 156, w: 276, h: 172 }
-          }
-        },
-        nodes: {
-          amplify: {
-            body_rect: { x: 180, y: 190, w: 64, h: 64 },
-            label_rect: { x: 180, y: 258, w: 64, h: 16 },
-            label_lines: ["AWS Amplify"]
-          }
-        },
-        edges: {}
-      }
-    );
-    expect(nestedPlan.containerMoves).toEqual([{ containerId: "web_ui", parent: "aws_cloud" }]);
-    expect(nestedPlan.nodeMoves).toEqual([
-      { nodeId: "amplify", candidates: ["web_ui", "aws_cloud", null] }
-    ]);
+    const rightPos = computeDirectionalPosition({ x: 100, y: 200, w: 72, h: 64 }, "right");
+    expect(rightPos.x).toBeGreaterThan(250);
+    expect(rightPos.y).toBe(200);
+    const topPos = computeDirectionalPosition({ x: 100, y: 200, w: 72, h: 64 }, "top");
+    expect(topPos.x).toBe(100);
+    expect(topPos.y).toBeLessThan(100);
   });
 
   it("attaches previewStatus badges and animated flag when previewDiff sets are passed", () => {
@@ -602,87 +509,5 @@ describe("layoutAdapter pure Rust-to-ReactFlow invariants", () => {
 
     expect(none?.markerStart).toBeUndefined();
     expect(none?.markerEnd).toBeUndefined();
-  });
-
-  it("collectUnpinnedLayoutAnchors anchors unpinned containers (x,y,w,h) and nodes (x,y) while skipping pinned & excluded IDs", () => {
-    const layout: LayoutResult = {
-      ...SAMPLE_LAYOUT,
-      containers: {
-        aws_cloud: { ...SAMPLE_LAYOUT.containers.aws_cloud, pinned: false },
-        vpc_1: { ...SAMPLE_LAYOUT.containers.vpc_1, pinned: true },
-        subnet_pub: { ...SAMPLE_LAYOUT.containers.subnet_pub, pinned: false }
-      },
-      nodes: {
-        alb: { ...SAMPLE_LAYOUT.nodes.alb, pinned: true },
-        ecs: { ...SAMPLE_LAYOUT.nodes.ecs, pinned: false }
-      }
-    };
-
-    const anchors = collectUnpinnedLayoutAnchors(layout, new Set(["subnet_pub"]));
-    expect(anchors).toEqual([
-      { type: "container", id: "aws_cloud", x: 20, y: 20, w: 720, h: 480 },
-      { type: "node", id: "ecs", x: 420, y: 200 }
-    ]);
-    expect(collectUnpinnedLayoutAnchors(null, new Set())).toEqual([]);
-  });
-
-  it("expandPinBatchWithAnchors anchors unpinned aws_cloud on root node drag and translates pinned descendants on container drag", () => {
-    const containers = [
-      { id: "aws_cloud", kind: "aws_cloud", label: "AWS Cloud" },
-      { id: "vpc_1", kind: "vpc", label: "Main VPC", parent: "aws_cloud" },
-      { id: "subnet_pub", kind: "public_subnet", label: "Public Subnet", parent: "vpc_1" }
-    ];
-    const nodes = [
-      { id: "alb", kind: "service", label: "ALB", parent: "subnet_pub" },
-      { id: "ecs", kind: "service", label: "ECS", parent: "vpc_1" },
-      { id: "s3_root", kind: "service", label: "S3" }
-    ];
-    const layout: LayoutResult = {
-      ...SAMPLE_LAYOUT,
-      containers: {
-        aws_cloud: { ...SAMPLE_LAYOUT.containers.aws_cloud, pinned: false },
-        vpc_1: { ...SAMPLE_LAYOUT.containers.vpc_1, pinned: true },
-        subnet_pub: { ...SAMPLE_LAYOUT.containers.subnet_pub, pinned: false }
-      },
-      nodes: {
-        alb: { ...SAMPLE_LAYOUT.nodes.alb, pinned: true },
-        ecs: { ...SAMPLE_LAYOUT.nodes.ecs, pinned: false },
-        s3_root: {
-          body_rect: { x: 800, y: 100, w: 64, h: 64 },
-          label_rect: { x: 800, y: 168, w: 64, h: 16 },
-          label_lines: ["S3"],
-          pinned: false
-        }
-      }
-    };
-
-    // 1. Dragging root s3_root into unpinned aws_cloud anchors aws_cloud, subnet_pub, and ecs.
-    const rootDrag = expandPinBatchWithAnchors(
-      [{ type: "node", id: "s3_root", x: 200, y: 200 }],
-      containers,
-      nodes,
-      layout
-    );
-    expect(rootDrag).toEqual([
-      { type: "node", id: "s3_root", x: 200, y: 200 },
-      { type: "container", id: "aws_cloud", x: 20, y: 20, w: 720, h: 480 },
-      { type: "container", id: "subnet_pub", x: 100, y: 150, w: 260, h: 180 },
-      { type: "node", id: "ecs", x: 420, y: 200 }
-    ]);
-
-    // 2. Dragging aws_cloud by (+50, +30) excludes unpinned descendants (subnet_pub, ecs),
-    // translates already-pinned descendants (vpc_1, alb) by (+50, +30), and anchors unpinned root sibling s3_root.
-    const containerDrag = expandPinBatchWithAnchors(
-      [{ type: "container", id: "aws_cloud", x: 70, y: 50 }],
-      containers,
-      nodes,
-      layout
-    );
-    expect(containerDrag).toEqual([
-      { type: "container", id: "aws_cloud", x: 70, y: 50 },
-      { type: "container", id: "vpc_1", x: 110, y: 120, w: 600, h: 360 },
-      { type: "node", id: "alb", x: 190, y: 230 },
-      { type: "node", id: "s3_root", x: 800, y: 100 }
-    ]);
   });
 });

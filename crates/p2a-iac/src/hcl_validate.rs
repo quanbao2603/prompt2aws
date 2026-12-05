@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use p2a_security::Redactor;
+use p2a_security_core::Redactor;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -68,176 +68,218 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("sha256:{}", hex::encode(h.finalize()))
 }
 
+struct LineBraceScan {
+    opens: usize,
+    closes: usize,
+    unterminated_string: bool,
+}
+
+fn scan_line_braces(trimmed: &str) -> LineBraceScan {
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut opens = 0usize;
+    let mut closes = 0usize;
+    for ch in trimmed.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_str {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_str = !in_str;
+            continue;
+        }
+        if !in_str {
+            if ch == '{' {
+                opens += 1;
+            } else if ch == '}' {
+                closes += 1;
+            }
+        }
+    }
+    LineBraceScan {
+        opens,
+        closes,
+        unterminated_string: in_str,
+    }
+}
+
+struct HclBlockParser<'a> {
+    file_name: &'a str,
+    blocks: Vec<ParsedHclBlock>,
+    diags: Vec<HclDiagnostic>,
+    depth: usize,
+    current_header: Option<(usize, String, Vec<String>)>,
+    current_body: String,
+    current_attrs: BTreeMap<String, String>,
+    in_block_comment: bool,
+}
+
+impl<'a> HclBlockParser<'a> {
+    fn new(file_name: &'a str) -> Self {
+        Self {
+            file_name,
+            blocks: Vec::new(),
+            diags: Vec::new(),
+            depth: 0,
+            current_header: None,
+            current_body: String::new(),
+            current_attrs: BTreeMap::new(),
+            in_block_comment: false,
+        }
+    }
+
+    fn push_error(&mut self, code: &str, line: usize, message: impl Into<String>) {
+        self.diags.push(HclDiagnostic {
+            code: code.to_string(),
+            severity: HclSeverity::Error,
+            file: self.file_name.to_string(),
+            line,
+            message: message.into(),
+        });
+    }
+
+    /// Returns `true` to abort parsing immediately after a hard resource-limit diagnostic.
+    fn process_line(&mut self, line_no: usize, raw_line: &str) -> bool {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+            return false;
+        }
+        if self.in_block_comment {
+            if trimmed.contains("*/") {
+                self.in_block_comment = false;
+            }
+            return false;
+        }
+        if trimmed.starts_with("/*") {
+            if !trimmed.contains("*/") {
+                self.in_block_comment = true;
+            }
+            return false;
+        }
+
+        let scan = scan_line_braces(trimmed);
+        if scan.unterminated_string {
+            self.push_error(
+                "IAC_HCL_UNTERMINATED_STRING",
+                line_no,
+                "unterminated string literal in HCL",
+            );
+        }
+
+        if self.depth == 0 && scan.opens > 0 {
+            let before_brace = trimmed.split('{').next().unwrap_or_default().trim();
+            let (btype, labels) = parse_block_header(before_brace);
+            if btype.is_empty() {
+                self.push_error(
+                    "IAC_HCL_SYNTAX_ERROR",
+                    line_no,
+                    "expected HCL block keyword before '{'",
+                );
+            } else {
+                self.current_header = Some((line_no, btype, labels));
+                self.current_body.clear();
+                self.current_attrs.clear();
+            }
+        } else if self.depth >= 1 {
+            self.current_body.push_str(raw_line);
+            self.current_body.push('\n');
+            if self.depth == 1 {
+                if let Some((k, v)) = parse_key_value(trimmed) {
+                    self.current_attrs.insert(k, v);
+                }
+            }
+        }
+
+        self.update_depth_and_close(line_no, scan.opens, scan.closes)
+    }
+
+    fn update_depth_and_close(&mut self, line_no: usize, opens: usize, closes: usize) -> bool {
+        if opens > 0 {
+            self.depth = self.depth.saturating_add(opens);
+            if self.depth > MAX_HCL_DEPTH {
+                self.push_error(
+                    "IAC_HCL_DEPTH_LIMIT",
+                    line_no,
+                    format!("HCL nesting depth exceeded {MAX_HCL_DEPTH}"),
+                );
+                return true;
+            }
+        }
+        if closes > self.depth {
+            self.push_error(
+                "IAC_HCL_UNBALANCED_BRACES",
+                line_no,
+                "unexpected closing '}' in HCL",
+            );
+            self.depth = 0;
+        } else {
+            self.depth -= closes;
+        }
+
+        if self.depth == 0 {
+            if let Some((start_line, block_type, labels)) = self.current_header.take() {
+                if self.blocks.len() >= MAX_HCL_BLOCKS {
+                    self.push_error(
+                        "IAC_HCL_BLOCK_LIMIT",
+                        line_no,
+                        format!("HCL block count exceeded {MAX_HCL_BLOCKS}"),
+                    );
+                    return true;
+                }
+                self.blocks.push(ParsedHclBlock {
+                    file: self.file_name.to_string(),
+                    line: start_line,
+                    block_type,
+                    labels,
+                    attributes: std::mem::take(&mut self.current_attrs),
+                    raw_body: std::mem::take(&mut self.current_body),
+                });
+            }
+        }
+        false
+    }
+}
+
 /// Parses top-level HCL blocks with strict byte/depth/block limits and balanced syntax checking.
 pub fn parse_hcl_blocks(
     file_name: &str,
     source: &str,
 ) -> (Vec<ParsedHclBlock>, Vec<HclDiagnostic>) {
-    let mut blocks = Vec::new();
-    let mut diags = Vec::new();
-
+    let mut parser = HclBlockParser::new(file_name);
     if source.len() > MAX_HCL_BYTES {
-        diags.push(HclDiagnostic {
-            code: "IAC_HCL_SIZE_LIMIT".to_string(),
-            severity: HclSeverity::Error,
-            file: file_name.to_string(),
-            line: 1,
-            message: format!(
+        parser.push_error(
+            "IAC_HCL_SIZE_LIMIT",
+            1,
+            format!(
                 "HCL input exceeds max budget ({} > {MAX_HCL_BYTES} bytes)",
                 source.len()
             ),
-        });
-        return (blocks, diags);
+        );
+        return (parser.blocks, parser.diags);
     }
-
-    let mut depth: usize = 0;
-    let mut current_header: Option<(usize, String, Vec<String>)> = None;
-    let mut current_body = String::new();
-    let mut current_attrs: BTreeMap<String, String> = BTreeMap::new();
-    let mut in_block_comment = false;
 
     for (idx, raw_line) in source.lines().enumerate() {
-        let line_no = idx + 1;
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
-            continue;
-        }
-        if in_block_comment {
-            if trimmed.contains("*/") {
-                in_block_comment = false;
-            }
-            continue;
-        }
-        if trimmed.starts_with("/*") {
-            if !trimmed.contains("*/") {
-                in_block_comment = true;
-            }
-            continue;
-        }
-
-        // Count quotes and braces outside strings on this line
-        let mut in_str = false;
-        let mut escaped = false;
-        let mut opens = 0usize;
-        let mut closes = 0usize;
-        for ch in trimmed.chars() {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            if ch == '\\' && in_str {
-                escaped = true;
-                continue;
-            }
-            if ch == '"' {
-                in_str = !in_str;
-                continue;
-            }
-            if !in_str {
-                if ch == '{' {
-                    opens += 1;
-                } else if ch == '}' {
-                    closes += 1;
-                }
-            }
-        }
-        if in_str {
-            diags.push(HclDiagnostic {
-                code: "IAC_HCL_UNTERMINATED_STRING".to_string(),
-                severity: HclSeverity::Error,
-                file: file_name.to_string(),
-                line: line_no,
-                message: "unterminated string literal in HCL".to_string(),
-            });
-        }
-
-        if depth == 0 && opens > 0 {
-            let before_brace = trimmed.split('{').next().unwrap_or_default().trim();
-            let (btype, labels) = parse_block_header(before_brace);
-            if btype.is_empty() {
-                diags.push(HclDiagnostic {
-                    code: "IAC_HCL_SYNTAX_ERROR".to_string(),
-                    severity: HclSeverity::Error,
-                    file: file_name.to_string(),
-                    line: line_no,
-                    message: "expected HCL block keyword before '{'".to_string(),
-                });
-            } else {
-                current_header = Some((line_no, btype, labels));
-                current_body.clear();
-                current_attrs.clear();
-            }
-        } else if depth >= 1 {
-            current_body.push_str(raw_line);
-            current_body.push('\n');
-            if depth == 1 {
-                if let Some((k, v)) = parse_key_value(trimmed) {
-                    current_attrs.insert(k, v);
-                }
-            }
-        }
-
-        if opens > 0 {
-            depth = depth.saturating_add(opens);
-            if depth > MAX_HCL_DEPTH {
-                diags.push(HclDiagnostic {
-                    code: "IAC_HCL_DEPTH_LIMIT".to_string(),
-                    severity: HclSeverity::Error,
-                    file: file_name.to_string(),
-                    line: line_no,
-                    message: format!("HCL nesting depth exceeded {MAX_HCL_DEPTH}"),
-                });
-                return (blocks, diags);
-            }
-        }
-        if closes > depth {
-            diags.push(HclDiagnostic {
-                code: "IAC_HCL_UNBALANCED_BRACES".to_string(),
-                severity: HclSeverity::Error,
-                file: file_name.to_string(),
-                line: line_no,
-                message: "unexpected closing '}' in HCL".to_string(),
-            });
-            depth = 0;
-        } else {
-            depth -= closes;
-        }
-
-        if depth == 0 {
-            if let Some((start_line, block_type, labels)) = current_header.take() {
-                if blocks.len() >= MAX_HCL_BLOCKS {
-                    diags.push(HclDiagnostic {
-                        code: "IAC_HCL_BLOCK_LIMIT".to_string(),
-                        severity: HclSeverity::Error,
-                        file: file_name.to_string(),
-                        line: line_no,
-                        message: format!("HCL block count exceeded {MAX_HCL_BLOCKS}"),
-                    });
-                    return (blocks, diags);
-                }
-                blocks.push(ParsedHclBlock {
-                    file: file_name.to_string(),
-                    line: start_line,
-                    block_type,
-                    labels,
-                    attributes: std::mem::take(&mut current_attrs),
-                    raw_body: std::mem::take(&mut current_body),
-                });
-            }
+        if parser.process_line(idx + 1, raw_line) {
+            return (parser.blocks, parser.diags);
         }
     }
 
-    if depth != 0 {
-        diags.push(HclDiagnostic {
-            code: "IAC_HCL_UNBALANCED_BRACES".to_string(),
-            severity: HclSeverity::Error,
-            file: file_name.to_string(),
-            line: source.lines().count().max(1),
-            message: format!("unclosed HCL block(s): {depth} brace(s) still open at EOF"),
-        });
+    if parser.depth != 0 {
+        parser.push_error(
+            "IAC_HCL_UNBALANCED_BRACES",
+            source.lines().count().max(1),
+            format!(
+                "unclosed HCL block(s): {} brace(s) still open at EOF",
+                parser.depth
+            ),
+        );
     }
 
-    (blocks, diags)
+    (parser.blocks, parser.diags)
 }
 
 fn parse_block_header(header: &str) -> (String, Vec<String>) {
@@ -296,141 +338,17 @@ pub fn validate_hcl_files(files: &BTreeMap<String, String>) -> HclValidationRepo
         diagnostics.append(&mut parse_diags);
         block_count += blocks.len();
 
-        // Threat-model line scan for provisioners, remote backend credentials, and plaintext secrets
-        for (idx, line) in content.lines().enumerate() {
-            let line_no = idx + 1;
-            let trimmed = line.trim();
-            if trimmed.starts_with('#') || trimmed.starts_with("//") {
-                continue;
-            }
-            if trimmed.contains("provisioner")
-                && (trimmed.contains("local-exec") || trimmed.contains("remote-exec"))
-            {
-                diagnostics.push(HclDiagnostic {
-                    code: "IAC_PROVISIONER_BLOCKED".to_string(),
-                    severity: HclSeverity::Error,
-                    file: name.clone(),
-                    line: line_no,
-                    message: "Terraform local-exec/remote-exec provisioner blocks are forbidden by security policy".to_string(),
-                });
-            }
-            if trimmed.starts_with("backend ") && !trimmed.contains("\"local\"") {
-                diagnostics.push(HclDiagnostic {
-                    code: "IAC_REMOTE_BACKEND_BLOCKED".to_string(),
-                    severity: HclSeverity::Error,
-                    file: name.clone(),
-                    line: line_no,
-                    message: "Remote Terraform backend blocks are blocked in offline/sandboxed validation".to_string(),
-                });
-            }
-            let (_, red_rep) = redactor.redact_text(trimmed);
-            if red_rep.redacted_count > 0 {
-                diagnostics.push(HclDiagnostic {
-                    code: "IAC_SECRET_DETECTED".to_string(),
-                    severity: HclSeverity::Error,
-                    file: name.clone(),
-                    line: line_no,
-                    message: "Plaintext secret or credential pattern detected in HCL source"
-                        .to_string(),
-                });
-            }
-        }
-
+        scan_threat_model_lines(name, content, &redactor, &mut diagnostics);
         for b in &blocks {
             if b.block_type == "resource" {
-                if b.labels.len() < 2 {
-                    diagnostics.push(HclDiagnostic {
-                        code: "IAC_HCL_INVALID_RESOURCE".to_string(),
-                        severity: HclSeverity::Error,
-                        file: b.file.clone(),
-                        line: b.line,
-                        message: "resource block must declare both type and name labels"
-                            .to_string(),
-                    });
-                } else {
-                    let addr = format!("{}.{}", b.labels[0], b.labels[1]);
-                    if !seen_addresses.insert(addr.clone()) {
-                        diagnostics.push(HclDiagnostic {
-                            code: "IAC_DUPLICATE_RESOURCE".to_string(),
-                            severity: HclSeverity::Error,
-                            file: b.file.clone(),
-                            line: b.line,
-                            message: format!("duplicate Terraform resource address '{addr}'"),
-                        });
-                    } else {
-                        resource_addresses.push(addr);
-                    }
-                }
-
-                // Static security checks on resource body
-                if b.raw_body.contains("0.0.0.0/0")
-                    && (b.raw_body.contains("22")
-                        || b.raw_body.contains("3389")
-                        || b.raw_body.contains("5432")
-                        || b.raw_body.contains("3306"))
-                {
-                    diagnostics.push(HclDiagnostic {
-                        code: "IAC_PUBLIC_INGRESS".to_string(),
-                        severity: HclSeverity::Warning,
-                        file: b.file.clone(),
-                        line: b.line,
-                        message:
-                            "Security group resource allows 0.0.0.0/0 ingress on a sensitive port"
-                                .to_string(),
-                    });
-                }
-                if b.labels.first().is_some_and(|t| t.starts_with("aws_iam_"))
-                    && (b.raw_body.contains("\"*\"") || b.raw_body.contains(":*"))
-                {
-                    diagnostics.push(HclDiagnostic {
-                        code: "IAC_IAM_WILDCARD".to_string(),
-                        severity: HclSeverity::Warning,
-                        file: b.file.clone(),
-                        line: b.line,
-                        message: "IAM resource contains wildcard '*' privileges".to_string(),
-                    });
-                }
-                if b.raw_body.contains("storage_encrypted = false")
-                    || b.raw_body.contains("publicly_accessible = true")
-                {
-                    diagnostics.push(HclDiagnostic {
-                        code: "IAC_INSECURE_DATASTORE".to_string(),
-                        severity: HclSeverity::Warning,
-                        file: b.file.clone(),
-                        line: b.line,
-                        message:
-                            "Datastore disables storage_encrypted or enables publicly_accessible"
-                                .to_string(),
-                    });
-                }
+                validate_resource_block(
+                    b,
+                    &mut seen_addresses,
+                    &mut resource_addresses,
+                    &mut diagnostics,
+                );
             } else if b.block_type == "module" {
-                if let Some(src) = b.attributes.get("source") {
-                    let cleaned = src.trim_matches('"');
-                    if cleaned.contains("..") {
-                        diagnostics.push(HclDiagnostic {
-                            code: "IAC_MODULE_PATH_ESCAPE".to_string(),
-                            severity: HclSeverity::Error,
-                            file: b.file.clone(),
-                            line: b.line,
-                            message: format!(
-                                "module source '{cleaned}' attempts parent directory traversal"
-                            ),
-                        });
-                    } else if cleaned.starts_with("http://")
-                        || cleaned.starts_with("https://")
-                        || cleaned.starts_with("git::")
-                    {
-                        diagnostics.push(HclDiagnostic {
-                            code: "IAC_EXTERNAL_MODULE_BLOCKED".to_string(),
-                            severity: HclSeverity::Error,
-                            file: b.file.clone(),
-                            line: b.line,
-                            message: format!(
-                                "external unallowlisted module source '{cleaned}' is blocked offline"
-                            ),
-                        });
-                    }
-                }
+                validate_module_block(b, &mut diagnostics);
             }
         }
     }
@@ -444,5 +362,149 @@ pub fn validate_hcl_files(files: &BTreeMap<String, String>) -> HclValidationRepo
         block_count,
         resource_addresses,
         diagnostics,
+    }
+}
+
+fn scan_threat_model_lines(
+    file: &str,
+    content: &str,
+    redactor: &Redactor,
+    diagnostics: &mut Vec<HclDiagnostic>,
+) {
+    for (idx, line) in content.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') || trimmed.starts_with("//") {
+            continue;
+        }
+        if trimmed.contains("provisioner")
+            && (trimmed.contains("local-exec") || trimmed.contains("remote-exec"))
+        {
+            diagnostics.push(HclDiagnostic {
+                code: "IAC_PROVISIONER_BLOCKED".to_string(),
+                severity: HclSeverity::Error,
+                file: file.to_string(),
+                line: line_no,
+                message: "Terraform local-exec/remote-exec provisioner blocks are forbidden by security policy".to_string(),
+            });
+        }
+        if trimmed.starts_with("backend ") && !trimmed.contains("\"local\"") {
+            diagnostics.push(HclDiagnostic {
+                code: "IAC_REMOTE_BACKEND_BLOCKED".to_string(),
+                severity: HclSeverity::Error,
+                file: file.to_string(),
+                line: line_no,
+                message:
+                    "Remote Terraform backend blocks are blocked in offline/sandboxed validation"
+                        .to_string(),
+            });
+        }
+        let (_, red_rep) = redactor.redact_text(trimmed);
+        if red_rep.redacted_count > 0 {
+            diagnostics.push(HclDiagnostic {
+                code: "IAC_SECRET_DETECTED".to_string(),
+                severity: HclSeverity::Error,
+                file: file.to_string(),
+                line: line_no,
+                message: "Plaintext secret or credential pattern detected in HCL source"
+                    .to_string(),
+            });
+        }
+    }
+}
+
+fn validate_resource_block(
+    b: &ParsedHclBlock,
+    seen_addresses: &mut BTreeSet<String>,
+    resource_addresses: &mut Vec<String>,
+    diagnostics: &mut Vec<HclDiagnostic>,
+) {
+    if b.labels.len() < 2 {
+        diagnostics.push(HclDiagnostic {
+            code: "IAC_HCL_INVALID_RESOURCE".to_string(),
+            severity: HclSeverity::Error,
+            file: b.file.clone(),
+            line: b.line,
+            message: "resource block must declare both type and name labels".to_string(),
+        });
+    } else {
+        let addr = format!("{}.{}", b.labels[0], b.labels[1]);
+        if !seen_addresses.insert(addr.clone()) {
+            diagnostics.push(HclDiagnostic {
+                code: "IAC_DUPLICATE_RESOURCE".to_string(),
+                severity: HclSeverity::Error,
+                file: b.file.clone(),
+                line: b.line,
+                message: format!("duplicate Terraform resource address '{addr}'"),
+            });
+        } else {
+            resource_addresses.push(addr);
+        }
+    }
+
+    if b.raw_body.contains("0.0.0.0/0")
+        && (b.raw_body.contains("22")
+            || b.raw_body.contains("3389")
+            || b.raw_body.contains("5432")
+            || b.raw_body.contains("3306"))
+    {
+        diagnostics.push(HclDiagnostic {
+            code: "IAC_PUBLIC_INGRESS".to_string(),
+            severity: HclSeverity::Warning,
+            file: b.file.clone(),
+            line: b.line,
+            message: "Security group resource allows 0.0.0.0/0 ingress on a sensitive port"
+                .to_string(),
+        });
+    }
+    if b.labels.first().is_some_and(|t| t.starts_with("aws_iam_"))
+        && (b.raw_body.contains("\"*\"") || b.raw_body.contains(":*"))
+    {
+        diagnostics.push(HclDiagnostic {
+            code: "IAC_IAM_WILDCARD".to_string(),
+            severity: HclSeverity::Warning,
+            file: b.file.clone(),
+            line: b.line,
+            message: "IAM resource contains wildcard '*' privileges".to_string(),
+        });
+    }
+    if b.raw_body.contains("storage_encrypted = false")
+        || b.raw_body.contains("publicly_accessible = true")
+    {
+        diagnostics.push(HclDiagnostic {
+            code: "IAC_INSECURE_DATASTORE".to_string(),
+            severity: HclSeverity::Warning,
+            file: b.file.clone(),
+            line: b.line,
+            message: "Datastore disables storage_encrypted or enables publicly_accessible"
+                .to_string(),
+        });
+    }
+}
+
+fn validate_module_block(b: &ParsedHclBlock, diagnostics: &mut Vec<HclDiagnostic>) {
+    let Some(src) = b.attributes.get("source") else {
+        return;
+    };
+    let cleaned = src.trim_matches('"');
+    if cleaned.contains("..") {
+        diagnostics.push(HclDiagnostic {
+            code: "IAC_MODULE_PATH_ESCAPE".to_string(),
+            severity: HclSeverity::Error,
+            file: b.file.clone(),
+            line: b.line,
+            message: format!("module source '{cleaned}' attempts parent directory traversal"),
+        });
+    } else if cleaned.starts_with("http://")
+        || cleaned.starts_with("https://")
+        || cleaned.starts_with("git::")
+    {
+        diagnostics.push(HclDiagnostic {
+            code: "IAC_EXTERNAL_MODULE_BLOCKED".to_string(),
+            severity: HclSeverity::Error,
+            file: b.file.clone(),
+            line: b.line,
+            message: format!("external unallowlisted module source '{cleaned}' is blocked offline"),
+        });
     }
 }

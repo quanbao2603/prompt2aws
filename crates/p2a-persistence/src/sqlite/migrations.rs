@@ -1,0 +1,129 @@
+//! SQLite pragma setup and forward-only schema migrations with pre-migration backup.
+
+use std::fs;
+use std::path::Path;
+
+use rusqlite::{params, Connection};
+use sha2::{Digest, Sha256};
+
+use crate::error::{persistence_error_codes, PersistenceError};
+
+pub const CURRENT_DB_MIGRATION_VERSION: i64 = 2;
+const MIGRATION_0001_SQL: &str = include_str!("../../migrations/0001_init.sql");
+const MIGRATION_0002_SQL: &str = include_str!("../../migrations/0002_runtime_runs_updated_at.sql");
+
+pub(super) fn configure_pragmas(conn: &Connection) -> Result<(), PersistenceError> {
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA busy_timeout = 5000;",
+    )?;
+    Ok(())
+}
+
+pub(super) fn run_migrations(
+    conn: &Connection,
+    existing_file: Option<&Path>,
+) -> Result<(), PersistenceError> {
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations')",
+        [],
+        |row| row.get(0),
+    )?;
+
+    let current_ver: i64 = if has_table {
+        conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )?
+    } else {
+        0
+    };
+
+    if current_ver > CURRENT_DB_MIGRATION_VERSION {
+        return Err(PersistenceError::coded(
+            persistence_error_codes::FUTURE_MIGRATION,
+            format!(
+                "database migration version {current_ver} is newer than supported version {CURRENT_DB_MIGRATION_VERSION}; upgrade prompt2aws"
+            ),
+        ));
+    }
+
+    if current_ver < CURRENT_DB_MIGRATION_VERSION {
+        if let Some(path) = existing_file {
+            backup_before_migration(conn, path)?;
+        }
+        apply_pending_migrations(conn, current_ver)?;
+    }
+
+    Ok(())
+}
+
+fn backup_before_migration(conn: &Connection, path: &Path) -> Result<(), PersistenceError> {
+    // Flush & truncate WAL first so the copied SQLite file is self-contained, and propagate I/O errors.
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    let backup = path.with_extension(format!("sqlite.bak-pre-v{CURRENT_DB_MIGRATION_VERSION}"));
+    fs::copy(path, &backup).map_err(|err| {
+        PersistenceError::coded(
+            persistence_error_codes::IO_FAILED,
+            format!(
+                "failed creating pre-migration SQLite backup '{}': {err}",
+                backup.display()
+            ),
+        )
+    })?;
+    Ok(())
+}
+
+fn apply_pending_migrations(conn: &Connection, current_ver: i64) -> Result<(), PersistenceError> {
+    let checksum_v1 = hex::encode(Sha256::digest(MIGRATION_0001_SQL.as_bytes()));
+    let checksum_v2 = hex::encode(Sha256::digest(MIGRATION_0002_SQL.as_bytes()));
+    conn.execute_batch("BEGIN IMMEDIATE;")?;
+    let apply_res = (|| -> Result<(), PersistenceError> {
+        if current_ver < 1 {
+            conn.execute_batch(MIGRATION_0001_SQL)?;
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, checksum, applied_at) VALUES (?1, ?2, ?3)",
+                params![1i64, checksum_v1, 0i64],
+            )?;
+        }
+        if current_ver < 2 {
+            let has_updated_at = table_has_column(conn, "runtime_runs", "updated_at_epoch_secs")?;
+            if !has_updated_at {
+                conn.execute_batch(MIGRATION_0002_SQL)?;
+            }
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, checksum, applied_at) VALUES (?1, ?2, ?3)",
+                params![2i64, checksum_v2, 0i64],
+            )?;
+        }
+        Ok(())
+    })();
+    match apply_res {
+        Ok(()) => {
+            conn.execute_batch("COMMIT;")?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            Err(err)
+        }
+    }
+}
+
+fn table_has_column(
+    conn: &Connection,
+    table_name: &str,
+    column_name: &str,
+) -> Result<bool, PersistenceError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table_name})"))?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for col in rows {
+        if col? == column_name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}

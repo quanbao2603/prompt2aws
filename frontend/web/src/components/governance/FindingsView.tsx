@@ -1,0 +1,279 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { CheckCircle2, Download, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
+
+import { downloadTextFile } from "../../api/artifactDownload";
+import type { GovernanceApiPort } from "../../api/client";
+import type { ArchitectureReviewBundle, HclValidationReport } from "../../api/types";
+
+export interface FindingsViewProps {
+  api: GovernanceApiPort;
+  docId: string;
+  onHighlightAffected: (ids: string[]) => void;
+  onJumpToCanvas: () => void;
+}
+
+const BUDGET_DEBOUNCE_MS = 300;
+
+export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
+  api,
+  docId,
+  onHighlightAffected,
+  onJumpToCanvas
+}) => {
+  const [bundle, setBundle] = useState<ArchitectureReviewBundle | null>(null);
+  const [hclReport, setHclReport] = useState<HclValidationReport | null>(null);
+  const [budget, setBudget] = useState("");
+  const [debouncedBudget, setDebouncedBudget] = useState("");
+  const [strict, setStrict] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Debounce budget input by 300ms to prevent API storm while typing (`P2-3`).
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedBudget(budget), BUDGET_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [budget]);
+
+  const executeReview = useCallback(
+    async (budgetStr: string) => {
+      if (!docId) return;
+      setLoading(true);
+      setError(null);
+      try {
+        const parsedBudget = budgetStr.trim() ? Number(budgetStr) : undefined;
+        const [revRes, valRes] = await Promise.all([
+          api.getReview(docId, { budget: parsedBudget, strict }),
+          api.validateIac(docId)
+        ]);
+        setBundle(revRes.bundle);
+        setHclReport(valRes.report);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [api, docId, strict]
+  );
+
+  useEffect(() => {
+    void executeReview(debouncedBudget);
+  }, [executeReview, debouncedBudget]);
+
+  if (!docId) {
+    return (
+      <div className="flex h-full items-center justify-center text-sm text-[var(--p2a-text-muted)]">
+        Load or create a diagram to run AWS Well-Architected &amp; Guardrails review.
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full flex-col bg-[var(--p2a-surface-subtle)] text-[var(--p2a-text)]">
+      <div className="p2a-panel flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5">
+        <div>
+          <h2 className="text-sm font-bold">
+            AWS Well-Architected &amp; Security/Cost Guardrails
+          </h2>
+          {bundle ? (
+            <p className="text-[11px] text-[var(--p2a-text-muted)]">
+              {bundle.review.ruleset_version} &bull; {bundle.review.ruleset_hash.slice(0, 22)}...
+              &bull; Est. ${bundle.pricing.total_monthly_usd_est.toFixed(2)}/mo
+            </p>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1 text-xs text-[var(--p2a-text-secondary)]">
+            <span>Budget ($/mo):</span>
+            <input
+              type="number"
+              min="0"
+              placeholder="e.g. 500"
+              aria-label="Budget ($/mo)"
+              value={budget}
+              onChange={(e) => setBudget(e.target.value)}
+              className="p2a-input h-7 w-24 rounded border px-2 text-xs"
+            />
+          </label>
+          <label className="flex items-center gap-1 text-xs text-[var(--p2a-text-secondary)]">
+            <input
+              type="checkbox"
+              checked={strict}
+              onChange={(e) => setStrict(e.target.checked)}
+            />
+            Strict Gate
+          </label>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void executeReview(budget)}
+            className="inline-flex h-7 items-center gap-1 rounded bg-[#232F3E] px-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Re-evaluate
+          </button>
+          {bundle ? (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadTextFile(
+                    `${docId}.well-architected.md`,
+                    bundle.markdown_report,
+                    "text/markdown;charset=utf-8"
+                  )
+                }
+                className="p2a-card inline-flex h-7 items-center gap-1 rounded border px-2 text-xs hover:bg-[var(--p2a-surface-hover)]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Markdown
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadTextFile(
+                    `${docId}.well-architected.json`,
+                    JSON.stringify(bundle, null, 2),
+                    "application/json"
+                  )
+                }
+                className="p2a-card inline-flex h-7 items-center gap-1 rounded border px-2 text-xs hover:bg-[var(--p2a-surface-hover)]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                JSON
+              </button>
+            </>
+          ) : null}
+        </div>
+      </div>
+
+      {error ? (
+        <div className="p2a-badge-danger m-4 rounded border px-3 py-2 text-xs">{error}</div>
+      ) : null}
+
+      <div className="flex-1 space-y-3 overflow-y-auto p-4">
+        {bundle ? (
+          <>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+              <div className="p2a-card rounded border p-2.5">
+                <div className="text-[10px] font-semibold uppercase text-[var(--p2a-text-muted)]">
+                  Guardrail Gate
+                </div>
+                <div
+                  className={`mt-1 inline-flex items-center gap-1 text-sm font-bold ${
+                    bundle.review.guardrail_passed
+                      ? "text-[var(--p2a-success-text)]"
+                      : "text-[var(--p2a-danger-text)]"
+                  }`}
+                >
+                  {bundle.review.guardrail_passed ? (
+                    <ShieldCheck className="h-4 w-4" />
+                  ) : (
+                    <ShieldAlert className="h-4 w-4" />
+                  )}
+                  {bundle.review.guardrail_passed ? "PASS" : "BLOCKED"}
+                </div>
+              </div>
+              <div className="p2a-card rounded border p-2.5">
+                <div className="text-[10px] font-semibold uppercase text-[var(--p2a-text-muted)]">
+                  Open
+                </div>
+                <div className="mt-1 text-lg font-bold text-[var(--p2a-accent-text)]">
+                  {bundle.review.summary.open_count}
+                </div>
+              </div>
+              <div className="p2a-card rounded border p-2.5">
+                <div className="text-[10px] font-semibold uppercase text-[var(--p2a-text-muted)]">
+                  Unknown (Missing Meta)
+                </div>
+                <div className="mt-1 text-lg font-bold text-[var(--p2a-text-secondary)]">
+                  {bundle.review.summary.unknown_count}
+                </div>
+              </div>
+              <div className="p2a-card rounded border p-2.5">
+                <div className="text-[10px] font-semibold uppercase text-[var(--p2a-text-muted)]">
+                  Blocking
+                </div>
+                <div className="mt-1 text-lg font-bold text-[var(--p2a-danger-text)]">
+                  {bundle.review.summary.blocking_guardrails}
+                </div>
+              </div>
+              <div className="p2a-card rounded border p-2.5">
+                <div className="text-[10px] font-semibold uppercase text-[var(--p2a-text-muted)]">
+                  Offline HCL Check
+                </div>
+                <div
+                  className={`mt-1 inline-flex items-center gap-1 text-sm font-bold ${
+                    hclReport?.valid
+                      ? "text-[var(--p2a-success-text)]"
+                      : "text-[var(--p2a-danger-text)]"
+                  }`}
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  {hclReport
+                    ? `${hclReport.valid ? "PASS" : "FAIL"} (${hclReport.resource_addresses.length} res)`
+                    : "..."}
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              {bundle.review.findings.map((f) => (
+                <div key={f.finding_id} className="p2a-card rounded border p-3 shadow-2xs">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded bg-[var(--p2a-surface-chip)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--p2a-text-secondary)]">
+                          {f.rule_id}
+                        </span>
+                        <span className="rounded bg-[var(--p2a-info-bg)] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[var(--p2a-info-text)]">
+                          {f.pillar.replace(/_/g, " ")}
+                        </span>
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                            f.severity === "critical" || f.severity === "high"
+                              ? "p2a-badge-danger"
+                              : f.severity === "unknown"
+                                ? "border-[var(--p2a-border)] bg-[var(--p2a-surface-chip)] text-[var(--p2a-text-secondary)]"
+                                : "p2a-btn-accent"
+                          }`}
+                        >
+                          {f.severity}
+                        </span>
+                        <span className="rounded border border-[var(--p2a-border)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--p2a-text-muted)]">
+                          {f.status}
+                        </span>
+                      </div>
+                      <h3 className="text-xs font-bold">{f.title}</h3>
+                      <p className="text-xs text-[var(--p2a-text-secondary)]">{f.rationale}</p>
+                    </div>
+                    {f.affected_ids.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onHighlightAffected(f.affected_ids);
+                          onJumpToCanvas();
+                        }}
+                        className="p2a-btn-accent shrink-0 rounded border px-2 py-1 text-[11px] font-medium hover:opacity-85"
+                      >
+                        Highlight ({f.affected_ids.length})
+                      </button>
+                    ) : null}
+                  </div>
+                  {f.remediation.length > 0 ? (
+                    <div className="mt-2 rounded bg-[var(--p2a-surface-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--p2a-text-secondary)]">
+                      <span className="font-semibold">Remediation: </span>
+                      {f.remediation.map((r) => r.step).join(" | ")}
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </>
+        ) : null}
+      </div>
+    </div>
+  );
+};
+
+export default FindingsWorkbenchView;

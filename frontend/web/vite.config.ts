@@ -10,12 +10,19 @@ export default defineConfig({
         manualChunks(id) {
           const norm = id.replace(/\\/g, "/");
           if (norm.includes("@xyflow/react")) return "react-flow";
-          if (norm.includes("node_modules/react") || norm.includes("node_modules/react-dom")) {
+          if (
+            norm.includes("node_modules/react/") ||
+            norm.includes("node_modules/react-dom/") ||
+            norm.includes("node_modules/scheduler/")
+          ) {
             return "react-vendor";
           }
           if (norm.includes("lucide-react")) return "icons-vendor";
-          if (norm.endsWith("/src/canvas/layoutAdapter.ts")) return "canvas-adapter";
-          if (norm.endsWith("/src/api/client.ts")) return "api-client";
+          if (norm.includes("/src/canvas/")) return "canvas-adapter";
+          if (norm.includes("/src/api/")) return "api-client";
+          if (norm.includes("/src/components/workbench/")) return "workbench-views";
+          if (norm.includes("/src/components/governance/")) return "governance-views";
+          if (norm.includes("/src/components/ai/")) return "ai-drawer";
           return undefined;
         }
       }

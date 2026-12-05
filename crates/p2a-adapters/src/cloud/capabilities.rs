@@ -1,7 +1,8 @@
-//! Distinct, honest `CapabilityMatrix` tables for AWS Live vs MiniStack (`AGENTS.md` §8).
+//! Distinct, honest `CapabilityMatrix` tables for AWS Live vs MiniStack (`AGENTS.md` §8, `P1-7`).
 //!
-//! MiniStack NEVER claims full parity with live AWS: services like CloudFront, Aurora,
-//! Neptune, and Cost & Usage Report explicitly have `can_discover = false`.
+//! MiniStack NEVER claims capabilities it does not implement: until live MiniStack resource
+//! discovery & log endpoints are wired, ALL services honestly report `can_discover = false`
+//! and `can_read_logs = false` while accurately reflecting local diagram rendering support.
 
 use std::collections::BTreeMap;
 
@@ -43,15 +44,19 @@ pub fn aws_live_capabilities() -> BTreeMap<String, CapabilityMatrix> {
     map
 }
 
-/// Narrowed honest capability matrix for local MiniStack emulation (`AGENTS.md` §8).
+/// Truthful capability matrix for local MiniStack emulation (`AGENTS.md` §8, `P1-7`).
+///
+/// Live MiniStack resource enumeration & log query endpoints are not yet implemented
+/// (`MiniStackDiscoveryAdapter` currently provides health-check verification only),
+/// so `can_discover` and `can_read_logs` are strictly `false` for all services.
 pub fn ministack_capabilities() -> BTreeMap<String, CapabilityMatrix> {
     let mut map = BTreeMap::new();
-    let supported = |can_read_logs: bool| CapabilityMatrix {
-        can_discover: true,
+    let local_render_only = CapabilityMatrix {
+        can_discover: false,
         can_render: true,
         can_deploy: false,
         can_destroy: false,
-        can_read_logs,
+        can_read_logs: false,
         can_price: false,
         supports_local: true,
         requires_approval: true,
@@ -67,17 +72,10 @@ pub fn ministack_capabilities() -> BTreeMap<String, CapabilityMatrix> {
         requires_approval: true,
     };
 
-    for (svc, logs) in [
-        ("vpc", false),
-        ("subnet", false),
-        ("ec2", false),
-        ("lambda", true),
-        ("s3", false),
-        ("dynamodb", false),
-        ("sqs", false),
-        ("sns", false),
+    for svc in [
+        "vpc", "subnet", "ec2", "lambda", "s3", "dynamodb", "sqs", "sns",
     ] {
-        map.insert(svc.to_string(), supported(logs));
+        map.insert(svc.to_string(), local_render_only.clone());
     }
     for svc in [
         "cloudfront",
