@@ -3,10 +3,12 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
-use p2a_application::{AppServices, RenderArchitectureRequest, WorkspaceDocumentService};
+use p2a_application::{
+    AppServices, ApplicationError, RenderArchitectureRequest, WorkspaceDocumentService,
+};
 use p2a_ports::{ApprovalAction, ApprovalActor, ApprovalToken, NeverCancelled};
 use p2a_schema::{
     fingerprint_full, fingerprint_topology, ArchitecturePage, Topology, TopologyOperation,
@@ -83,18 +85,39 @@ pub async fn save_document_handler(
     })))
 }
 
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct LayoutDocumentQuery {
+    #[serde(default)]
+    pub page_id: Option<String>,
+}
+
 pub async fn layout_document_handler(
     State(state): State<Arc<ServerState>>,
     AxumPath(id): AxumPath<String>,
+    Query(q): Query<LayoutDocumentQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let page_id = q
+        .page_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let services = Arc::clone(&state.services);
     let rendered = tokio::task::spawn_blocking(move || {
         let Some(doc) = services.workspace().open_document(&id)? else {
             return Ok(None);
         };
+        if let Some(ref pid) = page_id {
+            if !doc.pages.iter().any(|p| p.id == *pid) {
+                return Err(ApplicationError::PageNotFound {
+                    page_id: pid.clone(),
+                });
+            }
+        }
         let res = services.render_architecture(
             &doc,
-            &RenderArchitectureRequest::default(),
+            &RenderArchitectureRequest {
+                page_id,
+                ..Default::default()
+            },
             &NeverCancelled,
         )?;
         Ok(Some((doc, res)))

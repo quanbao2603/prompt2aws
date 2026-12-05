@@ -4642,3 +4642,551 @@ pages:
         "each atomic command must create strictly +1 version snapshot for 1-step Undo"
     );
 }
+
+#[tokio::test]
+async fn server_u5_multipage_crud_page_scoped_queries_approval_and_last_page_guard() {
+    let (app, token) = make_test_app();
+    let doc = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    // 1. Save Golden AWS document (single page: page_main, rev 0)
+    let save_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": null,
+                        "summary": "Initial multi-page seed",
+                        "document": doc
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(save_resp.status(), StatusCode::OK);
+
+    // 2. Blocking deletion of sole remaining page even with approved=true -> 400 APP_CANNOT_DELETE_LAST_PAGE
+    let last_del_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/documents/golden_aws_workload_discovery/pages/page_main")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 0,
+                        "approved": true
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(last_del_resp.status(), StatusCode::BAD_REQUEST);
+    let last_del_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(last_del_resp.into_body(), 256 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(last_del_json["code"], "APP_CANNOT_DELETE_LAST_PAGE");
+
+    // 3. Create page 2 via POST /pages (rev 0 -> rev 1)
+    let add_page_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/golden_aws_workload_discovery/pages")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 0,
+                        "name": "Disaster Recovery",
+                        "direction": "TB"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(add_page_resp.status(), StatusCode::OK);
+    let add_page_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(add_page_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(add_page_json["page_id"], "page_2");
+    assert_eq!(add_page_json["document_revision"], 1);
+    assert_eq!(
+        add_page_json["document"]["pages"]
+            .as_array()
+            .unwrap_or_else(|| unreachable!())
+            .len(),
+        2
+    );
+
+    // 4. Rename page_2 via PATCH /pages/page_2 (rev 1 -> rev 2)
+    let rename_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/api/v1/documents/golden_aws_workload_discovery/pages/page_2")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 1,
+                        "name": "DR Failover Region"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(rename_resp.status(), StatusCode::OK);
+    let rename_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(rename_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(rename_json["document_revision"], 2);
+    assert_eq!(
+        rename_json["document"]["pages"][1]["name"],
+        "DR Failover Region"
+    );
+
+    // 5. Add an S3 node specifically onto page_2 (rev 2 -> rev 3) so page_2 is non-empty and distinct
+    let add_elem_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/golden_aws_workload_discovery/commands/add-element")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 2,
+                        "page_id": "page_2",
+                        "element_type": "node",
+                        "catalog_entry_id": "service:storage:amazon-simple-storage-service",
+                        "label": "DR Backup Bucket"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(add_elem_resp.status(), StatusCode::OK);
+    let add_elem_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(add_elem_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(add_elem_json["summary"]["document_revision"], 3);
+
+    // 6. Verify ?page_id=page_2 scoping on /layout, /review, /workbench/terraform, and /export (plus 404 on unknown)
+    let layout_p2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/golden_aws_workload_discovery/layout?page_id=page_2")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(layout_p2.status(), StatusCode::OK);
+    let layout_p2_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(layout_p2.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let layouts_arr = layout_p2_json["layouts"]
+        .as_array()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(layouts_arr.len(), 1);
+    assert_eq!(layouts_arr[0]["page_id"], "page_2");
+    assert_eq!(
+        layouts_arr[0]["nodes"]
+            .as_object()
+            .unwrap_or_else(|| unreachable!())
+            .len(),
+        1
+    );
+
+    let layout_missing = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/golden_aws_workload_discovery/layout?page_id=no_such_page")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(layout_missing.status(), StatusCode::NOT_FOUND);
+
+    let review_p2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/golden_aws_workload_discovery/review?page_id=page_2")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(review_p2.status(), StatusCode::OK);
+    let review_p2_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(review_p2.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let review_all = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/golden_aws_workload_discovery/review")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(review_all.status(), StatusCode::OK);
+    let review_all_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(review_all.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        review_p2_json["bundle"]["pricing"]["line_items"]
+            .as_array()
+            .unwrap_or_else(|| unreachable!())
+            .len(),
+        1,
+        "review?page_id=page_2 must only evaluate page_2"
+    );
+    assert!(
+        review_all_json["bundle"]["pricing"]["line_items"]
+            .as_array()
+            .unwrap_or_else(|| unreachable!())
+            .len()
+            > 1
+    );
+
+    let review_missing = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/golden_aws_workload_discovery/review?page_id=no_such_page")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(review_missing.status(), StatusCode::NOT_FOUND);
+
+    let tf_p2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/golden_aws_workload_discovery/workbench/terraform?page_id=page_2")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(tf_p2.status(), StatusCode::OK);
+    let tf_p2_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(tf_p2.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(tf_p2_json["bundle"]["provenance"]["page_id"], "page_2");
+    assert!(tf_p2_json["bundle"]["files"]["main.tf"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("aws_s3_bucket"));
+
+    let export_p2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/golden_aws_workload_discovery/export?page_id=page_2")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "format": "svg"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(export_p2.status(), StatusCode::OK);
+    let export_p2_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(export_p2.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let svg_data = export_p2_json["content"]["data"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(svg_data.contains("DR Backup Bucket"));
+    assert!(!svg_data.contains("CloudFront"));
+
+    // 7. Reject deleting non-empty page_2 without approval (428) or with forged token (403)
+    let unapproved_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/documents/golden_aws_workload_discovery/pages/page_2")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 3,
+                        "approved": false
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(unapproved_del.status(), StatusCode::PRECONDITION_REQUIRED);
+
+    let forged_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/documents/golden_aws_workload_discovery/pages/page_2")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 3,
+                        "approved": true,
+                        "approval_token": {
+                            "token_id": "tok_forged",
+                            "proposal_id": "delete_page:page_2",
+                            "action": "delete_container_with_children",
+                            "actor": { "kind": "web_user" },
+                            "document_id": "golden_aws_workload_discovery",
+                            "expected_revision": 3,
+                            "topology_fingerprint": "sha256:bad",
+                            "expires_at_epoch_secs": 9999999999u64,
+                            "nonce": "bad-nonce",
+                            "signature": "0000"
+                        }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(forged_del.status(), StatusCode::FORBIDDEN);
+
+    // 8. Approved delete of non-empty page_2 succeeds (rev 3 -> rev 4)
+    let approved_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/documents/golden_aws_workload_discovery/pages/page_2")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 3,
+                        "approved": true
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(approved_del.status(), StatusCode::OK);
+    let approved_del_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(approved_del.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(approved_del_json["document_revision"], 4);
+    assert_eq!(
+        approved_del_json["document"]["pages"]
+            .as_array()
+            .unwrap_or_else(|| unreachable!())
+            .len(),
+        1
+    );
+
+    // 9. Add empty page_2 (rev 4 -> rev 5) and delete it WITHOUT approved=true (allowed because empty!)
+    let add_empty_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/golden_aws_workload_discovery/pages")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 4,
+                        "name": "Scratch Page"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(add_empty_resp.status(), StatusCode::OK);
+
+    let del_empty_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/documents/golden_aws_workload_discovery/pages/page_2")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 5
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(del_empty_resp.status(), StatusCode::OK);
+    let del_empty_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(del_empty_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(del_empty_json["document_revision"], 6);
+    assert_eq!(
+        del_empty_json["document"]["pages"]
+            .as_array()
+            .unwrap_or_else(|| unreachable!())
+            .len(),
+        1
+    );
+}

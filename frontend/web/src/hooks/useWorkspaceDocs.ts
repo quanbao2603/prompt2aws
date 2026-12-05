@@ -24,6 +24,7 @@ import {
   isExampleDocument,
   isExampleDocumentId,
   readDocIdFromHash,
+  readPageIdFromHash,
   useDocumentActions,
   writeDocIdToHash
 } from "./useDocumentActions";
@@ -43,6 +44,7 @@ export interface LatestDocSnapshot {
 export interface CommitDocOptions {
   resetRedo?: boolean;
   selectDoc?: boolean;
+  pageId?: string;
   fit?: boolean;
   clearSelection?: boolean;
 }
@@ -70,6 +72,7 @@ export function useWorkspaceDocs({
   const [catalogMode, setCatalogMode] = useState("metadata-only");
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [activeDocId, setActiveDocId] = useState("");
+  const [activePageId, setActivePageId] = useState("page_main");
   const [activeDoc, setActiveDoc] = useState<ArchitectureDocument | null>(null);
   const [layout, setLayout] = useState<LayoutResult | null>(null);
   const [revision, setRevision] = useState(0);
@@ -115,18 +118,27 @@ export function useWorkspaceDocs({
       rev: number,
       nextTopoFp: string,
       nextFullFp: string,
-      nextLayout: LayoutResult | null
+      nextLayout: LayoutResult | null,
+      explicitPageId?: string
     ) => {
       const resolvedLayout = doc === null ? null : nextLayout ?? latestDocRef.current.layout;
+      const fallbackPageId = doc?.pages?.[0]?.id ?? "page_main";
+      const resolvedPageId =
+        explicitPageId ??
+        resolvedLayout?.page_id ??
+        (doc?.pages?.some((p) => p.id === latestDocRef.current.pageId)
+          ? latestDocRef.current.pageId
+          : fallbackPageId);
       latestDocRef.current = {
         docId,
         revision: rev,
         topoFp: nextTopoFp,
         fullFp: nextFullFp,
-        pageId: resolvedLayout?.page_id ?? doc?.pages?.[0]?.id ?? "page_main",
+        pageId: resolvedPageId,
         doc,
         layout: resolvedLayout
       };
+      return resolvedPageId;
     },
     []
   );
@@ -141,11 +153,21 @@ export function useWorkspaceDocs({
       nextLayout: LayoutResult | null,
       opts?: CommitDocOptions
     ) => {
-      syncLatestDocState(docId, doc, rev, nextTopoFp, nextFullFp, nextLayout);
+      const resolvedPageId = syncLatestDocState(
+        docId,
+        doc,
+        rev,
+        nextTopoFp,
+        nextFullFp,
+        nextLayout,
+        opts?.pageId
+      );
       if (opts?.resetRedo !== false) setRedoStack([]);
-      if (opts?.selectDoc) {
-        setActiveDocId(docId);
-        writeDocIdToHash(docId);
+      if (opts?.selectDoc) setActiveDocId(docId);
+      setActivePageId(resolvedPageId);
+      if (opts?.selectDoc || opts?.pageId) {
+        const firstPageId = doc.pages[0]?.id;
+        writeDocIdToHash(docId, firstPageId && resolvedPageId !== firstPageId ? resolvedPageId : undefined);
       }
       setActiveDoc(doc);
       setRevision(rev);
@@ -172,17 +194,28 @@ export function useWorkspaceDocs({
   }, []);
 
   const loadDocument = useCallback(
-    async (docId: string, opts?: { autoResetExample?: boolean }) => {
+    async (docId: string, opts?: { autoResetExample?: boolean; pageId?: string }) => {
       onClearProposal();
       if (!docId) {
         syncLatestDocState("", null, 0, "", "", null);
+        setActivePageId("page_main");
         setActiveDoc(null);
         setLayout(null);
         setVersions([]);
         writeDocIdToHash("");
         return;
       }
-      const layoutRes = await api.getLayout(docId);
+      const requestedPageId =
+        opts?.pageId ??
+        (docId === latestDocRef.current.docId ? latestDocRef.current.pageId : readPageIdFromHash()) ??
+        "";
+      let layoutRes;
+      try {
+        layoutRes = await api.getLayout(docId, requestedPageId || undefined);
+      } catch (err) {
+        if (!requestedPageId) throw err;
+        layoutRes = await api.getLayout(docId);
+      }
       if (opts?.autoResetExample && isExampleDocument(layoutRes.document)) {
         const resetRes = await api.resetSample(docId);
         const nextLayout = resetRes.layouts[0] ?? null;
@@ -200,7 +233,11 @@ export function useWorkspaceDocs({
         return;
       }
       const vers = await api.listVersions(docId);
-      const nextLayout = layoutRes.layouts[0] ?? null;
+      const nextLayout =
+        (requestedPageId ? layoutRes.layouts.find((l) => l.page_id === requestedPageId) : undefined) ??
+        layoutRes.layouts[0] ??
+        null;
+      const resolvedPageId = nextLayout?.page_id ?? layoutRes.document.pages[0]?.id ?? "page_main";
       commitDocState(
         docId,
         layoutRes.document,
@@ -208,11 +245,39 @@ export function useWorkspaceDocs({
         layoutRes.topology_fingerprint || nextLayout?.topology_fingerprint || "",
         layoutRes.full_fingerprint || nextLayout?.full_fingerprint || "",
         nextLayout,
-        { resetRedo: false, selectDoc: true, clearSelection: true, fit: true }
+        { resetRedo: false, selectDoc: true, pageId: resolvedPageId, clearSelection: true, fit: true }
       );
       setVersions(vers);
     },
     [api, onClearProposal, syncLatestDocState, commitDocState, refreshDocLists, showInfo]
+  );
+
+  const handleSwitchPage = useCallback(
+    async (pageId: string) => {
+      const curDocId = latestDocRef.current.docId;
+      if (!curDocId || !pageId || pageId === latestDocRef.current.pageId) return;
+      onClearSelection();
+      setBusy(true);
+      try {
+        const layoutRes = await api.getLayout(curDocId, pageId);
+        const nextLayout =
+          layoutRes.layouts.find((l) => l.page_id === pageId) ?? layoutRes.layouts[0] ?? null;
+        commitDocState(
+          curDocId,
+          layoutRes.document,
+          layoutRes.document_revision,
+          layoutRes.topology_fingerprint || nextLayout?.topology_fingerprint || "",
+          layoutRes.full_fingerprint || nextLayout?.full_fingerprint || "",
+          nextLayout,
+          { resetRedo: false, pageId, clearSelection: true, fit: true }
+        );
+      } catch (err) {
+        showError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [api, onClearSelection, commitDocState, showError]
   );
 
   const refreshAll = useCallback(
@@ -329,6 +394,7 @@ export function useWorkspaceDocs({
     documents,
     setDocuments,
     activeDocId,
+    activePageId,
     activeDoc,
     layout,
     revision,
@@ -355,6 +421,7 @@ export function useWorkspaceDocs({
     commitDocState,
     refreshDocLists,
     loadDocument,
+    handleSwitchPage,
     refreshAll,
     ...actions
   };

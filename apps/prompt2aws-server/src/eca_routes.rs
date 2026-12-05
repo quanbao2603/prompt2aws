@@ -9,7 +9,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
@@ -26,24 +25,49 @@ use serde::Deserialize;
 
 use crate::dto::{
     ApiError, DriftCompareRequestDto, IacImportPreviewRequestDto, IacValidateRequestDto,
-    ReviewQuery, API_CONTRACT_VERSION,
+    API_CONTRACT_VERSION,
 };
 use crate::middleware::generate_random_nonce;
-use crate::routes::CancelOnDrop;
+use crate::routes::{server_join_error, unix_now_secs, CancelOnDrop};
 use crate::state::ServerState;
 
-fn unix_now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+fn filter_doc_for_page(
+    doc: ArchitectureDocument,
+    page_id: Option<String>,
+) -> Result<ArchitectureDocument, ApiError> {
+    let Some(pid) = page_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(doc);
+    };
+    let Some(page) = doc.pages.iter().find(|p| p.id == pid).cloned() else {
+        return Err(ApiError::from_app(ApplicationError::PageNotFound {
+            page_id: pid,
+        }));
+    };
+    let mut filtered = doc;
+    filtered.pages = vec![page];
+    Ok(filtered)
+}
+
+/// Query parameters for `GET /api/v1/documents/{id}/review` (ECA-7 + multi-page `page_id`).
+#[derive(Debug, Default, Deserialize)]
+pub struct ReviewRouteQuery {
+    pub budget: Option<f64>,
+    #[serde(default)]
+    pub strict: bool,
+    #[serde(default)]
+    pub include_not_applicable: bool,
+    #[serde(default)]
+    pub page_id: Option<String>,
 }
 
 /// `GET /api/v1/documents/{id}/review` — Well-Architected & Security/Cost Guardrails review (read-only).
 pub async fn review_document_handler(
     State(state): State<Arc<ServerState>>,
     AxumPath(doc_id): AxumPath<String>,
-    Query(q): Query<ReviewQuery>,
+    Query(q): Query<ReviewRouteQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
     let now = unix_now_secs();
@@ -60,10 +84,11 @@ pub async fn review_document_handler(
                 false,
             ));
         };
+        let doc_for_review = filter_doc_for_page(doc.clone(), q.page_id)?;
         let bundle = services
             .governance
             .review_document(
-                &doc,
+                &doc_for_review,
                 q.budget,
                 Vec::new(),
                 now,
@@ -73,7 +98,7 @@ pub async fn review_document_handler(
             .map_err(ApiError::from_app)?;
 
         // Persist non-destructive audit/review artifact into local SQLite runtime_runs.
-        let fp = fingerprint_topology(&doc).unwrap_or_default();
+        let fp = fingerprint_topology(&doc_for_review).unwrap_or_default();
         let run_id = format!("waf_{}_{}", doc.meta.id, now);
         services
             .runtime_runs
@@ -108,14 +133,7 @@ pub async fn review_document_handler(
         }))
     })
     .await
-    .map_err(|err| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SERVER_JOIN",
-            err.to_string(),
-            false,
-        )
-    })??;
+    .map_err(server_join_error)??;
 
     Ok(Json(payload))
 }
@@ -252,14 +270,7 @@ pub async fn review_autofix_preview_handler(
         Ok::<_, ApiError>((af_preview, ai_preview, token))
     })
     .await
-    .map_err(|err| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SERVER_JOIN",
-            err.to_string(),
-            false,
-        )
-    })??;
+    .map_err(server_join_error)??;
 
     let proposal_id = ai_preview.provenance.proposal_id.clone();
     let resp = serde_json::json!({
@@ -324,14 +335,7 @@ pub async fn validate_document_iac_handler(
         }))
     })
     .await
-    .map_err(|err| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SERVER_JOIN",
-            err.to_string(),
-            false,
-        )
-    })??;
+    .map_err(server_join_error)??;
 
     Ok(Json(payload))
 }
@@ -384,14 +388,7 @@ pub async fn drift_compare_handler(
         }))
     })
     .await
-    .map_err(|err| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SERVER_JOIN",
-            err.to_string(),
-            false,
-        )
-    })??;
+    .map_err(server_join_error)??;
 
     Ok(Json(payload))
 }
@@ -418,14 +415,7 @@ pub async fn import_iac_preview_handler(
         }))
     })
     .await
-    .map_err(|err| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SERVER_JOIN",
-            err.to_string(),
-            false,
-        )
-    })??;
+    .map_err(server_join_error)??;
 
     Ok(Json(payload))
 }

@@ -6,6 +6,7 @@ import type {
   ArchitectureDocument,
   CatalogIconEntry,
   CatalogMetadataResponse,
+  IntPoint,
   LayoutResult,
   ResolvedTheme,
   ThemePreset
@@ -13,6 +14,7 @@ import type {
 import {
   buildServiceMetadataIndex,
   layoutResultToReactFlow,
+  type AlignMode,
   type DeleteElementTarget,
   type PinElementTarget,
   type PreviewDiffSets,
@@ -43,12 +45,18 @@ export interface ArchitectureCanvasProps {
   catalogMetadata?: CatalogMetadataResponse | null;
   fitSignal: number;
   showMiniMap?: boolean;
+  topologyFingerprint?: string;
   previewDiff?: PreviewDiffSets;
   previewOverlay?: CanvasPreviewOverlay;
   viewportCenterRef?: React.MutableRefObject<(() => { x: number; y: number }) | null>;
   onSelect: (sel: SelectedElement | null) => void;
   onPinElements: (items: PinElementTarget[]) => void;
   onDeleteElements: (items: DeleteElementTarget[]) => void;
+  onSetEdgeWaypoints?: (edgeId: string, waypoints: IntPoint[]) => void;
+  onAlignSelected?: (selectedIds: string[], mode: AlignMode) => void;
+  onCopySelected?: (selectedIds: string[]) => void;
+  onPasteClipboard?: () => void;
+  onDuplicateSelected?: (selectedIds: string[]) => void;
   onQuickConnectService?: (
     sourceNodeId: string,
     direction: QuickConnectDirection,
@@ -73,12 +81,18 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   catalogMetadata = null,
   fitSignal,
   showMiniMap = false,
+  topologyFingerprint,
   previewDiff,
   previewOverlay,
   viewportCenterRef,
   onSelect,
   onPinElements,
   onDeleteElements,
+  onSetEdgeWaypoints,
+  onAlignSelected,
+  onCopySelected,
+  onPasteClipboard,
+  onDuplicateSelected,
   onQuickConnectService,
   onConnectNodes,
   onLoadSample,
@@ -145,11 +159,17 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
                 fitSignal={fitSignal}
                 showMiniMap={showMiniMap}
                 selectedId={selected?.id ?? null}
+                topologyFingerprint={topologyFingerprint ?? layout.topology_fingerprint}
                 previewOverlay={previewOverlay}
                 viewportCenterRef={viewportCenterRef}
                 onSelect={onSelect}
                 onPinElements={onPinElements}
                 onDeleteElements={onDeleteElements}
+                onSetEdgeWaypoints={onSetEdgeWaypoints}
+                onAlignSelected={onAlignSelected}
+                onCopySelected={onCopySelected}
+                onPasteClipboard={onPasteClipboard}
+                onDuplicateSelected={onDuplicateSelected}
                 onQuickConnectService={onQuickConnectService}
                 onConnectNodes={onConnectNodes}
               />

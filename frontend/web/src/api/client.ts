@@ -146,8 +146,20 @@ export class LocalCanvasApiClient implements LocalCanvasApiPort {
     return this.docs.importDrawio(xml, options);
   }
 
-  getLayout(docId: string) {
-    return this.docs.getLayout(docId);
+  getLayout(docId: string, pageId?: string) {
+    return this.docs.getLayout(docId, pageId);
+  }
+
+  addPage(docId: string, expectedRevision: number, name: string, direction?: string) {
+    return this.docs.addPage(docId, expectedRevision, name, direction);
+  }
+
+  renamePage(docId: string, pageId: string, expectedRevision: number, name: string) {
+    return this.docs.renamePage(docId, pageId, expectedRevision, name);
+  }
+
+  deletePage(docId: string, pageId: string, expectedRevision: number, approved?: boolean) {
+    return this.docs.deletePage(docId, pageId, expectedRevision, approved);
   }
 
   applyLayoutPatch(docId: string, payload: LayoutPatchRequestPayload) {
@@ -177,7 +189,12 @@ export class LocalCanvasApiClient implements LocalCanvasApiPort {
   exportArtifact(
     docId: string,
     format: ExportFormat,
-    options?: { theme?: ThemePreset | ResolvedTheme; scale?: number; strictAws?: boolean }
+    options?: {
+      theme?: ThemePreset | ResolvedTheme;
+      scale?: number;
+      strictAws?: boolean;
+      pageId?: string;
+    }
   ) {
     return this.docs.exportArtifact(docId, format, options);
   }

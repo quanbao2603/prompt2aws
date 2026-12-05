@@ -3,24 +3,35 @@
  * `autoLayoutAtomic`) and targeted pin-only `LayoutPatch` (`P0-8`).
  */
 
-import { useCallback, type MutableRefObject } from "react";
+import { useCallback, useRef, type MutableRefObject } from "react";
 
 import type { DocumentApiPort } from "../api/client";
 import type {
+  ArchitectureDocument,
   CatalogIconEntry,
   DocumentSummary,
+  IntPoint,
+  LayoutPatchRequestPayload,
   LayoutResult,
   TopologyPatchRequestPayload,
   VersionSummary
 } from "../api/types";
 import {
+  buildAlignLayoutPatch,
   buildBatchDeleteElementsTopologyPatch,
   buildBatchPinLayoutPatch,
   buildConnectNodesTopologyPatch,
   buildDeleteElementTopologyPatch,
+  buildDuplicatePinLayoutPatch,
+  buildDuplicateTopologyAndPinOps,
+  buildDuplicateTopologyPatch,
+  buildSetEdgeRouteLayoutPatch,
   buildUpdateContainerTopologyPatch,
   buildUpdateNodeTopologyPatch,
+  captureClipboardSnapshot,
   computeDirectionalPosition,
+  type AlignMode,
+  type CanvasClipboardSnapshot,
   type DeleteElementTarget,
   type PinElementTarget,
   type QuickConnectDirection
@@ -55,6 +66,14 @@ export interface UseCanvasMutationsOptions {
   setBusy: (busy: boolean) => void;
   showInfo: (msg: string) => void;
   showError: (err: unknown) => void;
+}
+
+function pickPage(doc: ArchitectureDocument | null, pageId: string) {
+  return doc?.pages?.find((p) => p.id === pageId) ?? doc?.pages?.[0] ?? null;
+}
+
+function pickLayout(layouts: LayoutResult[], pageId: string): LayoutResult | null {
+  return layouts.find((l) => l.page_id === pageId) ?? layouts[0] ?? null;
 }
 
 function computeViewportPinPosition(
@@ -99,47 +118,65 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
     showError
   } = opts;
 
-  /** Pins ONLY the explicitly dragged/resized element(s) — zero implicit full-diagram anchors. */
-  const handlePinElements = useCallback(
-    (items: PinElementTarget[]) => {
-      if (items.length === 0) return Promise.resolve();
-      return enqueueWrite(async () => {
+  const clipboardRef = useRef<CanvasClipboardSnapshot | null>(null);
+  const pasteCountRef = useRef(0);
+
+  const enqueueLayoutMutation = useCallback(
+    (
+      buildPayload: (cur: LatestDocSnapshot) => {
+        payload: LayoutPatchRequestPayload;
+        successMsg: string;
+      } | null
+    ) =>
+      enqueueWrite(async () => {
         const cur = latestDocRef.current;
         if (!cur.docId) return;
+        const built = buildPayload(cur);
+        if (!built) return;
         setBusy(true);
         try {
-          const payload = buildBatchPinLayoutPatch(
-            cur.pageId,
-            cur.revision,
-            cur.fullFp,
-            items,
-            `drag-${Date.now()}`
-          );
-          const res = await api.applyLayoutPatch(cur.docId, payload);
+          const res = await api.applyLayoutPatch(cur.docId, built.payload);
           commitDocState(
             cur.docId,
             res.document,
             res.summary.document_revision,
             res.topology_fingerprint,
             res.full_fingerprint,
-            res.layouts[0] ?? null
+            pickLayout(res.layouts, cur.pageId),
+            { pageId: cur.pageId }
           );
           setDocuments((prev) => prev.map((d) => (d.id === res.summary.id ? res.summary : d)));
           setVersions(await api.listVersions(cur.docId));
-          showInfo(
-            items.length === 1
-              ? `Saved position for "${items[0].id}" at (${Math.round(items[0].x)}, ${Math.round(items[0].y)}).`
-              : `Saved positions for ${items.length} elements.`
-          );
+          showInfo(built.successMsg);
         } catch (err) {
           showError(err);
           void loadDocument(cur.docId);
         } finally {
           setBusy(false);
         }
-      });
-    },
+      }),
     [api, enqueueWrite, latestDocRef, commitDocState, setDocuments, setVersions, loadDocument, setBusy, showInfo, showError]
+  );
+
+  /** Pins ONLY the explicitly dragged/resized element(s) — zero implicit full-diagram anchors. */
+  const handlePinElements = useCallback(
+    (items: PinElementTarget[]) => {
+      if (items.length === 0) return Promise.resolve();
+      return enqueueLayoutMutation((cur) => ({
+        payload: buildBatchPinLayoutPatch(
+          cur.pageId,
+          cur.revision,
+          cur.fullFp,
+          items,
+          `drag-${Date.now()}`
+        ),
+        successMsg:
+          items.length === 1
+            ? `Saved position for "${items[0].id}" at (${Math.round(items[0].x)}, ${Math.round(items[0].y)}).`
+            : `Saved positions for ${items.length} elements.`
+      }));
+    },
+    [enqueueLayoutMutation]
   );
 
   const enqueueTopologyMutation = useCallback(
@@ -165,7 +202,8 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
             res.summary.document_revision,
             res.topology_fingerprint,
             res.full_fingerprint,
-            res.layouts[0] ?? null
+            pickLayout(res.layouts, cur.pageId),
+            { pageId: cur.pageId }
           );
           await refreshDocLists(cur.docId);
           showInfo(built.successMsg);
@@ -208,12 +246,15 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
             res.summary.document_revision,
             res.topology_fingerprint,
             res.full_fingerprint,
-            res.layouts[0] ?? null
+            pickLayout(res.layouts, cur.pageId),
+            { pageId: cur.pageId }
           );
           setSelected({ type: res.added_type, id: res.added_id });
           await refreshDocLists(cur.docId);
           if (res.added_type === "container") {
-            const added = res.document.pages[0]?.topology?.containers?.find((c) => c.id === res.added_id);
+            const added = pickPage(res.document, cur.pageId)?.topology?.containers?.find(
+              (c) => c.id === res.added_id
+            );
             const parentSuffix = added?.parent ? ` inside "${added.parent}"` : "";
             showInfo(`Added AWS container "${entry.name}" (${added?.kind ?? "container"})${parentSuffix}.`);
           } else {
@@ -233,7 +274,9 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
     (sourceNodeId: string, direction: QuickConnectDirection, entry: CatalogIconEntry) => {
       void enqueueWrite(async () => {
         const cur = latestDocRef.current;
-        const sourceNode = cur.doc?.pages?.[0]?.topology?.nodes?.find((n) => n.id === sourceNodeId);
+        const sourceNode = pickPage(cur.doc, cur.pageId)?.topology?.nodes?.find(
+          (n) => n.id === sourceNodeId
+        );
         if (!cur.docId || !cur.doc || !sourceNode) return;
         const sourceRect = cur.layout?.nodes?.[sourceNodeId]?.body_rect ?? null;
         setBusy(true);
@@ -255,7 +298,8 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
             res.summary.document_revision,
             res.topology_fingerprint,
             res.full_fingerprint,
-            res.layouts[0] ?? null
+            pickLayout(res.layouts, cur.pageId),
+            { pageId: cur.pageId }
           );
           setSelected({ type: "node", id: res.added_id });
           await refreshDocLists(cur.docId);
@@ -288,8 +332,8 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
           res.summary.document_revision,
           res.topology_fingerprint,
           res.full_fingerprint,
-          res.layouts[0] ?? null,
-          { fit: true }
+          pickLayout(res.layouts, cur.pageId),
+          { pageId: cur.pageId, fit: true }
         );
         await refreshDocLists(cur.docId);
         showInfo("Auto-layout applied — diagram standardized cleanly.");
@@ -305,7 +349,7 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
     (sourceNodeId: string, targetNodeId: string) => {
       if (!sourceNodeId || !targetNodeId || sourceNodeId === targetNodeId) return;
       void enqueueTopologyMutation((cur) => {
-        const page = cur.doc?.pages?.[0];
+        const page = pickPage(cur.doc, cur.pageId);
         if (!page) return null;
         const srcNode = page.topology?.nodes?.find((n) => n.id === sourceNodeId);
         const tgtNode = page.topology?.nodes?.find((n) => n.id === targetNodeId);
@@ -364,7 +408,7 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
     (items: DeleteElementTarget[]) => {
       if (items.length === 0) return;
       void enqueueTopologyMutation((cur) => {
-        const page = cur.doc?.pages?.[0];
+        const page = pickPage(cur.doc, cur.pageId);
         if (!page) return null;
         const payload = buildBatchDeleteElementsTopologyPatch(
           cur.pageId,
@@ -389,6 +433,140 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
     [enqueueTopologyMutation, setSelected]
   );
 
+  const handleSetEdgeWaypoints = useCallback(
+    (edgeId: string, waypoints: IntPoint[]) =>
+      enqueueLayoutMutation((cur) => {
+        if (!cur.doc) return null;
+        const page = pickPage(cur.doc, cur.pageId);
+        return {
+          payload: buildSetEdgeRouteLayoutPatch(
+            cur.pageId,
+            cur.revision,
+            cur.fullFp,
+            edgeId,
+            waypoints,
+            page?.layout_overrides?.edges?.[edgeId]
+          ),
+          successMsg:
+            waypoints.length === 0
+              ? `Restored automatic routing for "${edgeId}".`
+              : `Updated route for "${edgeId}".`
+        };
+      }),
+    [enqueueLayoutMutation]
+  );
+
+  const handleAlignSelected = useCallback(
+    (selectedIds: string[], mode: AlignMode) =>
+      enqueueLayoutMutation((cur) => {
+        if (!cur.layout) return null;
+        const payload = buildAlignLayoutPatch(
+          cur.pageId,
+          cur.revision,
+          cur.fullFp,
+          selectedIds,
+          cur.layout,
+          mode
+        );
+        return payload
+          ? { payload, successMsg: `Aligned ${payload.patch.operations.length} elements (${mode}).` }
+          : null;
+      }),
+    [enqueueLayoutMutation]
+  );
+
+  const duplicateFromSnapshot = useCallback(
+    (snapshot: CanvasClipboardSnapshot, pasteCount: number) =>
+      enqueueWrite(async () => {
+        const cur = latestDocRef.current;
+        const page = pickPage(cur.doc, cur.pageId);
+        if (!cur.docId || !cur.doc || !page) return;
+        const plan = buildDuplicateTopologyAndPinOps(snapshot, page, {
+          offsetX: 40,
+          offsetY: 40,
+          pasteCount
+        });
+        if (plan.topologyOperations.length === 0) return;
+        setBusy(true);
+        try {
+          const topoRes = await api.applyTopologyPatch(
+            cur.docId,
+            buildDuplicateTopologyPatch(cur.pageId, cur.revision, cur.topoFp, plan.topologyOperations)
+          );
+          let finalDoc = topoRes.document;
+          let finalRev = topoRes.summary.document_revision;
+          let finalTopoFp = topoRes.topology_fingerprint;
+          let finalFullFp = topoRes.full_fingerprint;
+          let finalLayouts = topoRes.layouts;
+
+          if (plan.pinOperations.length > 0) {
+            const layoutRes = await api.applyLayoutPatch(
+              cur.docId,
+              buildDuplicatePinLayoutPatch(cur.pageId, finalRev, finalFullFp, plan.pinOperations)
+            );
+            finalDoc = layoutRes.document;
+            finalRev = layoutRes.summary.document_revision;
+            finalTopoFp = layoutRes.topology_fingerprint;
+            finalFullFp = layoutRes.full_fingerprint;
+            finalLayouts = layoutRes.layouts;
+          }
+
+          commitDocState(
+            cur.docId,
+            finalDoc,
+            finalRev,
+            finalTopoFp,
+            finalFullFp,
+            pickLayout(finalLayouts, cur.pageId),
+            { pageId: cur.pageId }
+          );
+          if (plan.duplicatedIds.length === 1) {
+            setSelected(plan.duplicatedIds[0]);
+          }
+          await refreshDocLists(cur.docId);
+          showInfo(`Duplicated ${plan.duplicatedIds.length} element(s).`);
+        } catch (err) {
+          showError(err);
+          void loadDocument(cur.docId);
+        } finally {
+          setBusy(false);
+        }
+      }),
+    [api, enqueueWrite, latestDocRef, commitDocState, setSelected, refreshDocLists, loadDocument, setBusy, showInfo, showError]
+  );
+
+  const handleCopySelected = useCallback(
+    (selectedIds: string[]) => {
+      const cur = latestDocRef.current;
+      const page = pickPage(cur.doc, cur.pageId);
+      const snap = captureClipboardSnapshot(new Set(selectedIds), page, cur.layout);
+      if (!snap) return;
+      clipboardRef.current = snap;
+      pasteCountRef.current = 0;
+      const count = snap.containers.length + snap.nodes.length;
+      showInfo(`Copied ${count} element(s) to memory.`);
+    },
+    [latestDocRef, showInfo]
+  );
+
+  const handlePasteClipboard = useCallback(() => {
+    const snap = clipboardRef.current;
+    if (!snap) return;
+    pasteCountRef.current += 1;
+    void duplicateFromSnapshot(snap, pasteCountRef.current);
+  }, [duplicateFromSnapshot]);
+
+  const handleDuplicateSelected = useCallback(
+    (selectedIds: string[]) => {
+      const cur = latestDocRef.current;
+      const page = pickPage(cur.doc, cur.pageId);
+      const snap = captureClipboardSnapshot(new Set(selectedIds), page, cur.layout);
+      if (!snap) return;
+      void duplicateFromSnapshot(snap, 1);
+    },
+    [latestDocRef, duplicateFromSnapshot]
+  );
+
   return {
     handlePinElements,
     handleAddCatalogService,
@@ -398,6 +576,11 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
     handleUpdateNode,
     handleUpdateContainer,
     handleDeleteElement,
-    handleDeleteElements
+    handleDeleteElements,
+    handleSetEdgeWaypoints,
+    handleAlignSelected,
+    handleCopySelected,
+    handlePasteClipboard,
+    handleDuplicateSelected
   };
 }

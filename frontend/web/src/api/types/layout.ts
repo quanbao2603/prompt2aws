@@ -43,6 +43,19 @@ export interface LayoutResult {
   edges: Record<string, EdgeRoute>;
 }
 
+export interface PortAnchor {
+  side: "top" | "right" | "bottom" | "left";
+  offset: number;
+}
+
+export interface EdgeLayoutOverride {
+  source_port?: PortAnchor | null;
+  target_port?: PortAnchor | null;
+  waypoints?: IntPoint[];
+  label_offset?: IntPoint | null;
+  color?: string | null;
+}
+
 export interface LayoutOverrides {
   containers?: Record<
     string,
@@ -70,15 +83,25 @@ export interface LayoutOverrides {
       size?: { w: number; h: number };
     }
   >;
-  edges?: Record<string, unknown>;
+  edges?: Record<string, EdgeLayoutOverride>;
 }
 
-export interface LayoutOperationPayload {
-  op: "pin_node" | "unpin_node" | "pin_container" | "unpin_container";
-  id: string;
-  position?: { x: number; y: number };
-  size?: { w: number; h: number };
-}
+export type LayoutOperationPayload =
+  | {
+      op: "pin_node" | "unpin_node" | "pin_container" | "unpin_container";
+      id: string;
+      position?: { x: number; y: number };
+      size?: { w: number; h: number };
+    }
+  | {
+      op: "set_edge_route";
+      id: string;
+      source_port?: PortAnchor | null;
+      target_port?: PortAnchor | null;
+      waypoints: Array<{ x: number; y: number }>;
+      label_offset?: { x: number; y: number } | null;
+      color?: string | null;
+    };
 
 export interface LayoutPatchRequestPayload {
   expected_document_revision: number;
@@ -101,8 +124,11 @@ export type TopologyOperationPayload =
         id: string;
         kind: string;
         label: string;
-        subtitle?: string;
-        parent?: string;
+        subtitle?: string | null;
+        parent?: string | null;
+        icon_ref?: { asset?: string | null; slug?: string | null } | null;
+        border_style?: string | null;
+        metadata?: Record<string, unknown>;
       };
     }
   | {
@@ -111,16 +137,18 @@ export type TopologyOperationPayload =
         id: string;
         kind: string;
         label: string;
-        subtitle?: string;
-        parent?: string;
+        subtitle?: string | null;
+        parent?: string | null;
         catalog_ref?: {
-          catalog_id: string;
-          entry_id: string;
-          kind: string;
+          catalog_id?: string;
+          entry_id?: string | null;
+          kind?: string | null;
           slug: string;
-          asset?: string;
-        };
-        icon_ref?: { asset?: string; slug?: string };
+          asset?: string | null;
+          category?: string | null;
+        } | null;
+        icon_ref?: { asset?: string | null; slug?: string | null } | null;
+        metadata?: Record<string, unknown>;
       };
     }
   | {
@@ -162,8 +190,10 @@ export type TopologyOperationPayload =
         id: string;
         from: string;
         to: string;
-        label?: string;
-        direction?: "one_way" | "bidirectional" | "none";
+        label?: string | null;
+        direction?: "one_way" | "bidirectional" | "none" | string;
+        relation?: string | null;
+        style?: unknown;
       };
     }
   | {

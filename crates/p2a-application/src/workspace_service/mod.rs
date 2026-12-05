@@ -9,11 +9,13 @@ mod commands;
 mod container_builder;
 mod element_builder;
 mod history;
+mod pages;
 
 pub use atomic_canvas::{
     AddElementRequest, AddElementResult, AddElementType, AutoLayoutRequest, AutoLayoutResult,
     QuickConnectFrom,
 };
+pub use pages::{delete_page_proposal_id, PageMutationResult};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

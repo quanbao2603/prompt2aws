@@ -16,6 +16,7 @@ import type {
   HealthResponse,
   LayoutPatchRequestPayload,
   LayoutResult,
+  PageMutationResponse,
   ResolvedTheme,
   SampleId,
   SseEnvelope,
@@ -69,7 +70,25 @@ export interface DocumentApiPort {
     validation: ValidationReport;
     document: ArchitectureDocument;
   }>;
-  getLayout(docId: string): Promise<DocumentLayoutResponse>;
+  getLayout(docId: string, pageId?: string): Promise<DocumentLayoutResponse>;
+  addPage(
+    docId: string,
+    expectedRevision: number,
+    name: string,
+    direction?: string
+  ): Promise<PageMutationResponse>;
+  renamePage(
+    docId: string,
+    pageId: string,
+    expectedRevision: number,
+    name: string
+  ): Promise<PageMutationResponse>;
+  deletePage(
+    docId: string,
+    pageId: string,
+    expectedRevision: number,
+    approved?: boolean
+  ): Promise<PageMutationResponse>;
   applyLayoutPatch(
     docId: string,
     payload: LayoutPatchRequestPayload
@@ -89,7 +108,12 @@ export interface DocumentApiPort {
   exportArtifact(
     docId: string,
     format: ExportFormat,
-    options?: { theme?: ThemePreset | ResolvedTheme; scale?: number; strictAws?: boolean }
+    options?: {
+      theme?: ThemePreset | ResolvedTheme;
+      scale?: number;
+      strictAws?: boolean;
+      pageId?: string;
+    }
   ): Promise<ExportArtifactResponse>;
   subscribeEvents(
     onEvent: (envelope: SseEnvelope) => void,
@@ -193,9 +217,44 @@ export function createDocumentApi(transport: TransportPort) {
       });
     },
 
-    getLayout(docId: string) {
+    getLayout(docId: string, pageId?: string) {
+      const qs = pageId ? `?page_id=${encodeURIComponent(pageId)}` : "";
       return transport.requestJson<DocumentLayoutResponse>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/layout`
+        `/api/v1/documents/${encodeURIComponent(docId)}/layout${qs}`
+      );
+    },
+
+    addPage(docId: string, expectedRevision: number, name: string, direction?: string) {
+      return transport.requestJson<PageMutationResponse>(
+        `/api/v1/documents/${encodeURIComponent(docId)}/pages`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            expected_document_revision: expectedRevision,
+            name,
+            ...(direction ? { direction } : {})
+          })
+        }
+      );
+    },
+
+    renamePage(docId: string, pageId: string, expectedRevision: number, name: string) {
+      return transport.requestJson<PageMutationResponse>(
+        `/api/v1/documents/${encodeURIComponent(docId)}/pages/${encodeURIComponent(pageId)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ expected_document_revision: expectedRevision, name })
+        }
+      );
+    },
+
+    deletePage(docId: string, pageId: string, expectedRevision: number, approved = false) {
+      return transport.requestJson<PageMutationResponse>(
+        `/api/v1/documents/${encodeURIComponent(docId)}/pages/${encodeURIComponent(pageId)}`,
+        {
+          method: "DELETE",
+          body: JSON.stringify({ expected_document_revision: expectedRevision, approved })
+        }
       );
     },
 
@@ -250,7 +309,12 @@ export function createDocumentApi(transport: TransportPort) {
     exportArtifact(
       docId: string,
       format: ExportFormat,
-      options?: { theme?: ThemePreset | ResolvedTheme; scale?: number; strictAws?: boolean }
+      options?: {
+        theme?: ThemePreset | ResolvedTheme;
+        scale?: number;
+        strictAws?: boolean;
+        pageId?: string;
+      }
     ) {
       const backendTheme = options?.theme === "light" ? "aws_official" : "dark";
       return transport.requestJson<ExportArtifactResponse>(
@@ -261,7 +325,8 @@ export function createDocumentApi(transport: TransportPort) {
             format,
             theme: backendTheme,
             scale: options?.scale ?? 1.0,
-            strict_aws: options?.strictAws ?? false
+            strict_aws: options?.strictAws ?? false,
+            ...(options?.pageId ? { page_id: options.pageId } : {})
           })
         }
       );

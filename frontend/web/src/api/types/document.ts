@@ -150,6 +150,18 @@ export interface DocumentLayoutResponse {
   layouts: LayoutResult[];
 }
 
+export interface PageMutationResponse {
+  api_version?: string;
+  page_id: string;
+  document: ArchitectureDocument;
+  document_revision: number;
+  topology_fingerprint: string;
+  full_fingerprint: string;
+  summary: DocumentSummary;
+  version: VersionSummary;
+  layouts: LayoutResult[];
+}
+
 export interface CatalogIconEntry {
   id: string;
   kind: string;

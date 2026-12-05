@@ -1,33 +1,44 @@
 /**
- * Rust-authoritative orthogonal edge component (`P0-8`).
+ * Rust-authoritative orthogonal edge component (`P0-8`) with selected-edge waypoint editing.
  *
  * Renders the exact SVG `<path>` from Rust `EdgeRoute.points`, exact arrowheads from
  * Rust start/end segment tangents, and positions the edge label at Rust `EdgeRoute.label_rect`.
- * ONLY falls back to smooth-step interpolation while either endpoint node is actively
- * being dragged (`srcNode.dragging || tgtNode.dragging`) or when `d.points` has < 2 points.
+ * When `selected` and `CanvasEdgeRouteContext` is active, renders draggable 10px-snapped
+ * waypoint handles emitting a single `SetEdgeRoute` on `pointerup` (double-click clears).
  */
 
-import React, { useContext } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import {
   BaseEdge,
   EdgeLabelRenderer,
   getSmoothStepPath,
   Position,
   useInternalNode,
+  useReactFlow,
   type EdgeProps
 } from "@xyflow/react";
 
+import type { IntPoint } from "../../api/types";
 import {
+  applyHandleDragWaypoints,
   buildRoundedOrthogonalSvgPath,
   computeArrowTransform,
   computeDragFallbackRoute,
+  computeEdgeHandles,
   computeRustEdgeLabelCenter,
   normalizeOrthogonalPoints,
+  orthogonalizePreviewPoints,
+  snapToGrid,
   type ArrowTransform,
   type EdgeSide,
+  type EdgeWaypointHandle,
   type OrthogonalRustEdgeData
 } from "../../canvas/layoutAdapter";
 import { CanvasThemeContext } from "./canvasContext";
+
+export const CanvasEdgeRouteContext = createContext<
+  ((edgeId: string, waypoints: IntPoint[]) => void) | null
+>(null);
 
 const SIDE_TO_POS: Record<EdgeSide, Position> = {
   top: Position.Top,
@@ -52,6 +63,13 @@ const rfPositionToSide = (pos: Position | undefined): EdgeSide =>
         ? "bottom"
         : "left";
 
+interface DragPreviewState {
+  handleKey: string;
+  handlePos: IntPoint;
+  waypoints: IntPoint[];
+  points: IntPoint[];
+}
+
 export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
   id,
   source,
@@ -69,7 +87,14 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
   const srcNode = useInternalNode(source);
   const tgtNode = useInternalNode(target);
   const { resolvedTheme } = useContext(CanvasThemeContext);
+  const onSetEdgeWaypoints = useContext(CanvasEdgeRouteContext);
+  const { screenToFlowPosition } = useReactFlow();
   const isDark = resolvedTheme === "dark";
+
+  const [dragPreview, setDragPreview] = useState<DragPreviewState | null>(null);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => cleanupDragRef.current?.(), []);
 
   const direction = (d.direction ?? "one_way").toLowerCase();
   const showEndArrow = direction !== "none";
@@ -79,6 +104,7 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
   const normalizedRustPoints =
     Array.isArray(d.points) && d.points.length >= 2 ? normalizeOrthogonalPoints(d.points) : [];
   const useRustRoute = !isEndpointDragging && normalizedRustPoints.length >= 2;
+  const activePoints = dragPreview ? dragPreview.points : normalizedRustPoints;
 
   let edgePath: string;
   let labelX: number;
@@ -87,15 +113,15 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
   let startArrow: ArrowTransform;
 
   if (useRustRoute) {
-    edgePath = buildRoundedOrthogonalSvgPath(normalizedRustPoints, {
+    edgePath = buildRoundedOrthogonalSvgPath(activePoints, {
       cornerRadius: 8,
       startPullback: showStartArrow ? 3 : 0,
       endPullback: showEndArrow ? 3 : 0
     });
-    const lastIdx = normalizedRustPoints.length - 1;
-    endArrow = computeArrowTransform(normalizedRustPoints[lastIdx - 1], normalizedRustPoints[lastIdx]);
-    startArrow = computeArrowTransform(normalizedRustPoints[1], normalizedRustPoints[0]);
-    const labelCenter = computeRustEdgeLabelCenter(normalizedRustPoints, d.labelRect);
+    const lastIdx = activePoints.length - 1;
+    endArrow = computeArrowTransform(activePoints[lastIdx - 1], activePoints[lastIdx]);
+    startArrow = computeArrowTransform(activePoints[1], activePoints[0]);
+    const labelCenter = computeRustEdgeLabelCenter(activePoints, dragPreview ? null : d.labelRect);
     labelX = labelCenter.x;
     labelY = labelCenter.y;
   } else {
@@ -145,6 +171,58 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
     startArrow = { x: eSrcX, y: eSrcY, angleDeg: ENTRY_ANGLE[srcSide] };
   }
 
+  const startHandleDrag = (ev: React.PointerEvent<SVGCircleElement>, handle: EdgeWaypointHandle) => {
+    if (!onSetEdgeWaypoints || !useRustRoute || ev.button !== 0) return;
+    ev.stopPropagation();
+    ev.preventDefault();
+    cleanupDragRef.current?.();
+
+    const basePoints = normalizedRustPoints;
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    let latestWaypoints: IntPoint[] | null = null;
+
+    const onMove = (moveEv: PointerEvent) => {
+      if (Math.hypot(moveEv.clientX - startX, moveEv.clientY - startY) < 2 && !latestWaypoints) {
+        return;
+      }
+      const flowPt = screenToFlowPosition({ x: moveEv.clientX, y: moveEv.clientY });
+      const snapped: IntPoint = { x: snapToGrid(flowPt.x, 10), y: snapToGrid(flowPt.y, 10) };
+      const waypoints = applyHandleDragWaypoints(basePoints, handle, snapped, 10);
+      const previewPts = orthogonalizePreviewPoints(
+        basePoints[0],
+        waypoints,
+        basePoints[basePoints.length - 1]
+      );
+      latestWaypoints = waypoints;
+      setDragPreview({ handleKey: handle.key, handlePos: snapped, waypoints, points: previewPts });
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      cleanupDragRef.current = null;
+    };
+    const onUp = () => {
+      cleanup();
+      setDragPreview(null);
+      if (latestWaypoints) onSetEdgeWaypoints(id, latestWaypoints);
+    };
+    const onCancel = () => {
+      cleanup();
+      setDragPreview(null);
+    };
+
+    cleanupDragRef.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+  };
+
+  const showHandles = Boolean(selected && useRustRoute && onSetEdgeWaypoints);
+  const handles = showHandles ? computeEdgeHandles(normalizedRustPoints) : [];
+
   const isPreviewAdded = d.previewStatus === "added";
   const isDashed =
     isPreviewAdded ||
@@ -193,6 +271,31 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
           transform={`translate(${startArrow.x},${startArrow.y}) rotate(${startArrow.angleDeg})`}
         />
       ) : null}
+      {handles.map((h, idx) => {
+        const pos = dragPreview?.handleKey === h.key ? dragPreview.handlePos : h;
+        return (
+          <circle
+            key={h.key}
+            cx={pos.x}
+            cy={pos.y}
+            r={h.kind === "bend" ? 5.5 : 4.5}
+            fill={h.kind === "bend" ? "#FF9900" : "#ffffff"}
+            stroke="#FF9900"
+            strokeWidth={2}
+            data-testid={`edge-waypoint-handle-${id}-${idx}`}
+            data-waypoint-kind={h.kind}
+            style={{ pointerEvents: "all", cursor: "grab" }}
+            onPointerDown={(ev) => startHandleDrag(ev, h)}
+            onDoubleClick={(ev) => {
+              ev.stopPropagation();
+              ev.preventDefault();
+              cleanupDragRef.current?.();
+              setDragPreview(null);
+              onSetEdgeWaypoints?.(id, []);
+            }}
+          />
+        );
+      })}
       {d.label ? (
         <EdgeLabelRenderer>
           <div

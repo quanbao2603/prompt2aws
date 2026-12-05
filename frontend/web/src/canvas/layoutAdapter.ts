@@ -8,3 +8,5 @@ export * from "./rustEdgePath";
 export * from "./pinPatchBuilder";
 export * from "./topologyPatchBuilder";
 export * from "./containerPresentation";
+export * from "./edgeWaypointBuilder";
+export * from "./clipboardAlign";

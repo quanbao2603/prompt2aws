@@ -16,7 +16,7 @@ export interface PinElementTarget {
   h?: number;
 }
 
-function makeLayoutPatch(
+export function makeLayoutPatch(
   pageId: string,
   expectedRevision: number,
   baseFullFingerprint: string,

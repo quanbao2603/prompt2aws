@@ -10,6 +10,7 @@ pub mod canvas_commands;
 pub mod catalog;
 pub mod documents;
 pub mod export;
+pub mod pages;
 pub mod versions;
 
 use std::sync::Arc;
@@ -18,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
 use axum::middleware;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::Router;
 use p2a_ports::AtomicCancelFlag;
 
@@ -118,6 +119,11 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
         .route("/documents/import-yaml", post(import_yaml_handler))
         .route("/documents/from-sample", post(create_from_sample_handler))
         .route("/documents/{id}", get(documents::get_document_handler))
+        .route("/documents/{id}/pages", post(pages::add_page_handler))
+        .route(
+            "/documents/{id}/pages/{page_id}",
+            patch(pages::rename_page_handler).delete(pages::delete_page_handler),
+        )
         .route("/documents/{id}/reset-sample", post(reset_sample_handler))
         .route("/documents/{id}/save-copy", post(save_copy_handler))
         .route(

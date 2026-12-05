@@ -18,6 +18,9 @@ export default defineConfig({
             return "react-vendor";
           }
           if (norm.includes("lucide-react")) return "icons-vendor";
+          if (norm.includes("PageTabsBar") || norm.includes("SelectionAlignBar")) {
+            return "canvas-pro";
+          }
           if (norm.includes("/src/canvas/")) return "canvas-adapter";
           if (norm.includes("/src/api/")) return "api-client";
           if (norm.includes("/src/components/workbench/")) return "workbench-views";

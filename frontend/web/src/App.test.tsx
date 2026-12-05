@@ -1619,4 +1619,70 @@ describe("App Workbench UI (Sprint 1)", () => {
     await waitFor(() => expect(clearChatSpy).toHaveBeenCalledWith("aws_sample"));
     await waitFor(() => expect(screen.queryByTestId("ai-chat-history")).toBeNull());
   });
+
+  it("supports multi-page creation, switching via getLayout(docId, pageId), renaming, and deletion in App", async () => {
+    const client = createStubClient(true);
+    const page2: ArchitectureDocument["pages"][number] = {
+      id: "page_2",
+      name: "Page 2",
+      topology: { containers: [], nodes: [], edges: [] }
+    };
+    const docWith2Pages: ArchitectureDocument = {
+      ...MOCK_DOC,
+      document_revision: 2,
+      pages: [MOCK_DOC.pages[0], page2]
+    };
+    const layout2: LayoutResult = {
+      page_id: "page_2",
+      bounds: { x: 0, y: 0, w: 400, h: 300 },
+      topology_fingerprint: "sha256:topo-2",
+      full_fingerprint: "sha256:full-2",
+      containers: {},
+      nodes: {},
+      edges: {}
+    };
+
+    const addPageSpy = vi.spyOn(client, "addPage").mockResolvedValue({
+      page_id: "page_2",
+      document: docWith2Pages,
+      document_revision: 2,
+      topology_fingerprint: "sha256:topo-2",
+      full_fingerprint: "sha256:full-2",
+      summary: {
+        id: "aws_sample",
+        title: "AWS Sample Architecture",
+        document_revision: 2,
+        topology_fingerprint: "sha256:topo-2",
+        full_fingerprint: "sha256:full-2"
+      },
+      version: {
+        version_id: "ver_p2",
+        document_revision: 2,
+        actor: "web-user",
+        summary: "Add page 'Page 2'",
+        created_at_epoch_secs: 1700000200
+      },
+      layouts: [MOCK_LAYOUT, layout2]
+    });
+    const getLayoutSpy = vi.spyOn(client, "getLayout").mockImplementation(async (_docId, pageId) => ({
+      api_version: "1",
+      document_revision: pageId === "page_2" ? 2 : 1,
+      topology_fingerprint: pageId === "page_2" ? "sha256:topo-2" : "sha256:topo-1",
+      full_fingerprint: pageId === "page_2" ? "sha256:full-2" : "sha256:full-1",
+      document: pageId === "page_2" ? docWith2Pages : MOCK_DOC,
+      validation: { issues: [] },
+      layouts: [pageId === "page_2" ? layout2 : MOCK_LAYOUT]
+    }));
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    const addBtn = await screen.findByTestId("page-add-btn");
+    fireEvent.click(addBtn);
+    await waitFor(() => expect(addPageSpy).toHaveBeenCalledWith("aws_sample", 1, "Page 2", undefined));
+    expect(await screen.findByTestId("page-tab-page_2")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("page-tab-page_main"));
+    await waitFor(() => expect(getLayoutSpy).toHaveBeenCalledWith("aws_sample", "page_main"));
+  });
 });

@@ -19,13 +19,16 @@ import type { CatalogApiPort } from "../../api/client";
 import type {
   CatalogIconEntry,
   CatalogMetadataResponse,
+  IntPoint,
   ResolvedTheme,
   ThemePreset
 } from "../../api/types";
-import type {
-  DeleteElementTarget,
-  PinElementTarget,
-  QuickConnectDirection
+import {
+  dispatchCanvasClipboardShortcut,
+  type AlignMode,
+  type DeleteElementTarget,
+  type PinElementTarget,
+  type QuickConnectDirection
 } from "../../canvas/layoutAdapter";
 import type { SelectedElement } from "../../hooks/useCanvasMutations";
 import {
@@ -34,9 +37,11 @@ import {
   CanvasQuickConnectContext,
   OrthogonalRustEdge
 } from "./CanvasNodes";
+import { CanvasEdgeRouteContext } from "./OrthogonalRustEdge";
 import type { QuickConnectAnchor } from "./QuickConnectPicker";
 
 const QuickConnectPicker = React.lazy(() => import("./QuickConnectPicker"));
+const SelectionAlignBar = React.lazy(() => import("./SelectionAlignBar"));
 
 export interface CanvasPreviewOverlay {
   active: boolean;
@@ -72,11 +77,17 @@ export interface CanvasViewportProps {
   fitSignal: number;
   showMiniMap: boolean;
   selectedId: string | null;
+  topologyFingerprint?: string;
   previewOverlay?: CanvasPreviewOverlay;
   viewportCenterRef?: React.MutableRefObject<(() => { x: number; y: number }) | null>;
   onSelect: (sel: SelectedElement | null) => void;
   onPinElements: (items: PinElementTarget[]) => void;
   onDeleteElements: (items: DeleteElementTarget[]) => void;
+  onSetEdgeWaypoints?: (edgeId: string, waypoints: IntPoint[]) => void;
+  onAlignSelected?: (selectedIds: string[], mode: AlignMode) => void;
+  onCopySelected?: (selectedIds: string[]) => void;
+  onPasteClipboard?: () => void;
+  onDuplicateSelected?: (selectedIds: string[]) => void;
   onQuickConnectService?: (
     sourceNodeId: string,
     direction: QuickConnectDirection,
@@ -96,11 +107,17 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   fitSignal,
   showMiniMap,
   selectedId,
+  topologyFingerprint,
   previewOverlay,
   viewportCenterRef,
   onSelect,
   onPinElements,
   onDeleteElements,
+  onSetEdgeWaypoints,
+  onAlignSelected,
+  onCopySelected,
+  onPasteClipboard,
+  onDuplicateSelected,
   onQuickConnectService,
   onConnectNodes
 }) => {
@@ -180,11 +197,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         startVpY: vp.y,
         zoom: vp.zoom
       };
-      try {
-        ev.currentTarget.setPointerCapture(ev.pointerId);
-      } catch {
-        // Ignore synthetic pointer events.
-      }
+      try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
       setCtrlPanning(true);
     }
   };
@@ -206,12 +219,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     ev.stopPropagation();
     panDragRef.current = null;
     try {
-      if (ev.currentTarget.hasPointerCapture(drag.pointerId)) {
-        ev.currentTarget.releasePointerCapture(drag.pointerId);
-      }
-    } catch {
-      // Ignore synthetic events.
-    }
+      if (ev.currentTarget.hasPointerCapture(drag.pointerId)) ev.currentTarget.releasePointerCapture(drag.pointerId);
+    } catch { /* ignore */ }
     setCtrlPanning(false);
   };
 
@@ -227,6 +236,27 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   );
 
   const previewActive = Boolean(previewOverlay?.active);
+  const selectedNodeIds = useMemo(() => nodes.filter((n) => n.selected).map((n) => n.id), [nodes]);
+  const selectedIdsRef = useRef<string[]>([]);
+  selectedIdsRef.current = selectedNodeIds;
+
+  useEffect(() => {
+    if (previewActive) return undefined;
+    const onKeyDown = (e: KeyboardEvent) =>
+      dispatchCanvasClipboardShortcut(e, selectedIdsRef.current, {
+        onCopy: onCopySelected,
+        onPaste: onPasteClipboard,
+        onDuplicate: onDuplicateSelected
+      });
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [previewActive, onCopySelected, onPasteClipboard, onDuplicateSelected]);
+
+  const edgeRouteCtxValue = useMemo(
+    () => (!previewActive && onSetEdgeWaypoints ? onSetEdgeWaypoints : null),
+    [previewActive, onSetEdgeWaypoints]
+  );
+
   const quickConnectCtxValue = useMemo(
     () =>
       !previewActive && onQuickConnectService
@@ -242,12 +272,14 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
   return (
     <CanvasQuickConnectContext.Provider value={quickConnectCtxValue}>
-      <div
-        ref={canvasWrapRef}
-        className={`relative h-full w-full ${ctrlPanning ? "cursor-grabbing" : ""}`}
-        style={{ backgroundColor: bgHex, colorScheme: resolvedTheme }}
-        data-testid="architecture-canvas"
-        data-canvas-theme={theme}
+      <CanvasEdgeRouteContext.Provider value={edgeRouteCtxValue}>
+        <div
+          ref={canvasWrapRef}
+          className={`relative h-full w-full ${ctrlPanning ? "cursor-grabbing" : ""}`}
+          style={{ backgroundColor: bgHex, colorScheme: resolvedTheme }}
+          data-testid="architecture-canvas"
+          data-canvas-theme={theme}
+          data-topology-fingerprint={topologyFingerprint ?? ""}
         onMouseDownCapture={(ev) => {
           if (ev.button === 0 && ev.ctrlKey) {
             ev.preventDefault();
@@ -306,9 +338,15 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             ];
             if (targets.length > 0) onDeleteElements(targets);
           }}
-          onNodeClick={(_ev, node) =>
-            onSelect({ type: node.type === "awsContainer" ? "container" : "node", id: node.id })
-          }
+          onNodeClick={(ev, node) => {
+            if (ev.shiftKey) return;
+            lastExternalSelectedRef.current = node.id;
+            onSelect({ type: node.type === "awsContainer" ? "container" : "node", id: node.id });
+          }}
+          onEdgeClick={() => {
+            lastExternalSelectedRef.current = null;
+            onSelect(null);
+          }}
           onPaneClick={() => {
             setQuickConnectAnchor(null);
             onSelect(null);
@@ -342,39 +380,31 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         </ReactFlow>
 
         {previewActive ? (
-          <div
-            role="status"
-            data-testid="canvas-preview-banner"
-            className="p2a-drawer pointer-events-auto absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-emerald-500/60 px-3.5 py-1.5 text-xs shadow-xl backdrop-blur-md"
-          >
+          <div role="status" data-testid="canvas-preview-banner" className="p2a-drawer pointer-events-auto absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-emerald-500/60 px-3.5 py-1.5 text-xs shadow-xl backdrop-blur-md">
             <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
             <span className="whitespace-nowrap font-semibold">AI Preview Mode — Not committed yet</span>
-            {previewOverlay?.summary ? (
-              <span className="hidden max-w-[180px] truncate text-[11px] opacity-75 md:inline">
-                {previewOverlay.summary}
-              </span>
-            ) : null}
+            {previewOverlay?.summary ? <span className="hidden max-w-[180px] truncate text-[11px] opacity-75 md:inline">{previewOverlay.summary}</span> : null}
             {previewOverlay?.onApprove ? (
-              <button
-                type="button"
-                disabled={previewOverlay.busy}
-                onClick={previewOverlay.onApprove}
-                className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
-              >
+              <button type="button" disabled={previewOverlay.busy} onClick={previewOverlay.onApprove} className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-40">
                 Approve &amp; Commit
               </button>
             ) : null}
             {previewOverlay?.onDiscard ? (
-              <button
-                type="button"
-                disabled={previewOverlay.busy}
-                onClick={previewOverlay.onDiscard}
-                className="p2a-card rounded-full border px-2.5 py-0.5 text-[11px] font-medium hover:bg-[var(--p2a-surface-hover)] disabled:opacity-40"
-              >
+              <button type="button" disabled={previewOverlay.busy} onClick={previewOverlay.onDiscard} className="p2a-card rounded-full border px-2.5 py-0.5 text-[11px] font-medium hover:bg-[var(--p2a-surface-hover)] disabled:opacity-40">
                 Discard
               </button>
             ) : null}
           </div>
+        ) : null}
+
+        {!previewActive && selectedNodeIds.length >= 2 && onAlignSelected ? (
+          <Suspense fallback={null}>
+            <SelectionAlignBar
+              selectedCount={selectedNodeIds.length}
+              onAlign={(mode) => onAlignSelected(selectedNodeIds, mode)}
+              onDuplicate={onDuplicateSelected ? () => onDuplicateSelected(selectedNodeIds) : undefined}
+            />
+          </Suspense>
         ) : null}
 
         {!previewActive && quickConnectAnchor && onQuickConnectService ? (
@@ -394,7 +424,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             />
           </Suspense>
         ) : null}
-      </div>
+        </div>
+      </CanvasEdgeRouteContext.Provider>
     </CanvasQuickConnectContext.Provider>
   );
 };

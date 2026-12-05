@@ -52,9 +52,24 @@ export function readDocIdFromHash(): string {
   }
 }
 
-export function writeDocIdToHash(docId: string): void {
+export function readPageIdFromHash(): string {
+  if (typeof window === "undefined") return "";
+  const match = window.location.hash.match(/(?:^#|&)page=([^&]+)/);
+  if (!match) return "";
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return "";
+  }
+}
+
+export function writeDocIdToHash(docId: string, pageId?: string): void {
   if (typeof window === "undefined") return;
-  const target = docId ? `#doc=${encodeURIComponent(docId)}` : "";
+  const target = docId
+    ? pageId
+      ? `#doc=${encodeURIComponent(docId)}&page=${encodeURIComponent(pageId)}`
+      : `#doc=${encodeURIComponent(docId)}`
+    : "";
   if (window.location.hash !== target) {
     try {
       window.history.replaceState(
@@ -333,9 +348,11 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
       if (!activeDocId) return;
       setBusy(true);
       try {
+        const pageId = latestDocRef.current.pageId;
         const artifact = await api.exportArtifact(activeDocId, format, {
           theme: resolvedTheme,
-          scale
+          scale,
+          ...(pageId ? { pageId } : {})
         });
         triggerArtifactDownload(activeDocId, artifact);
         showInfo(`Exported ${format.toUpperCase()} (${artifact.fidelity}) — downloaded file.`);
@@ -345,7 +362,99 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
         setBusy(false);
       }
     },
-    [api, activeDocId, resolvedTheme, setBusy, showInfo, showError]
+    [api, activeDocId, latestDocRef, resolvedTheme, setBusy, showInfo, showError]
+  );
+
+  const handleAddPage = useCallback(
+    (name: string, direction?: string) =>
+      enqueueWrite(async () => {
+        const cur = latestDocRef.current;
+        if (!cur.docId || !name.trim()) return;
+        setBusy(true);
+        try {
+          const res = await api.addPage(cur.docId, cur.revision, name.trim(), direction);
+          const nextLayout = res.layouts.find((l) => l.page_id === res.page_id) ?? res.layouts[0] ?? null;
+          commitDocState(
+            cur.docId,
+            res.document,
+            res.document_revision,
+            res.topology_fingerprint,
+            res.full_fingerprint,
+            nextLayout,
+            { pageId: res.page_id, clearSelection: true, fit: true }
+          );
+          await refreshDocLists(cur.docId);
+          showInfo(`Added page "${name.trim()}".`);
+        } catch (err) {
+          showError(err);
+        } finally {
+          setBusy(false);
+        }
+      }),
+    [api, enqueueWrite, latestDocRef, commitDocState, refreshDocLists, setBusy, showInfo, showError]
+  );
+
+  const handleRenamePage = useCallback(
+    (pageId: string, name: string) =>
+      enqueueWrite(async () => {
+        const cur = latestDocRef.current;
+        if (!cur.docId || !name.trim()) return;
+        setBusy(true);
+        try {
+          const res = await api.renamePage(cur.docId, pageId, cur.revision, name.trim());
+          const keepId = cur.pageId || pageId;
+          const nextLayout = res.layouts.find((l) => l.page_id === keepId) ?? res.layouts[0] ?? null;
+          commitDocState(
+            cur.docId,
+            res.document,
+            res.document_revision,
+            res.topology_fingerprint,
+            res.full_fingerprint,
+            nextLayout,
+            { pageId: keepId }
+          );
+          await refreshDocLists(cur.docId);
+          showInfo(`Renamed page to "${name.trim()}".`);
+        } catch (err) {
+          showError(err);
+        } finally {
+          setBusy(false);
+        }
+      }),
+    [api, enqueueWrite, latestDocRef, commitDocState, refreshDocLists, setBusy, showInfo, showError]
+  );
+
+  const handleDeletePage = useCallback(
+    (pageId: string, approved: boolean) =>
+      enqueueWrite(async () => {
+        const cur = latestDocRef.current;
+        if (!cur.docId) return;
+        setBusy(true);
+        try {
+          const res = await api.deletePage(cur.docId, pageId, cur.revision, approved);
+          const nextPageId =
+            cur.pageId === pageId
+              ? res.document.pages[0]?.id ?? "page_main"
+              : cur.pageId || res.document.pages[0]?.id || "page_main";
+          const nextLayout = res.layouts.find((l) => l.page_id === nextPageId) ?? res.layouts[0] ?? null;
+          commitDocState(
+            cur.docId,
+            res.document,
+            res.document_revision,
+            res.topology_fingerprint,
+            res.full_fingerprint,
+            nextLayout,
+            { pageId: nextPageId, clearSelection: cur.pageId === pageId, fit: cur.pageId === pageId }
+          );
+          await refreshDocLists(cur.docId);
+          showInfo("Deleted page.");
+        } catch (err) {
+          showError(err);
+        } finally {
+          setBusy(false);
+        }
+      }),
+    [api, enqueueWrite, latestDocRef, commitDocState, refreshDocLists, setBusy, showInfo, showError]
   );
 
   const handleApproveDiscoveredDoc = useCallback(
@@ -379,6 +488,9 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
     handleRenameDocument,
     handleFileImport,
     handleExport,
-    handleApproveDiscoveredDoc
+    handleApproveDiscoveredDoc,
+    handleAddPage,
+    handleRenamePage,
+    handleDeletePage
   };
 }

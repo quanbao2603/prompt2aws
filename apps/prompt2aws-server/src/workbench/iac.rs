@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
-use p2a_application::IacTargetFormat;
+use p2a_application::{ApplicationError, IacTargetFormat};
 use serde::Deserialize;
 
 use crate::dto::{ApiError, API_CONTRACT_VERSION};
@@ -59,6 +59,13 @@ pub async fn workbench_terraform_handler(
         else {
             return Err(doc_not_found_error());
         };
+        if let Some(ref pid) = page_id {
+            if !doc.pages.iter().any(|p| p.id == *pid) {
+                return Err(ApiError::from_app(ApplicationError::PageNotFound {
+                    page_id: pid.clone(),
+                }));
+            }
+        }
         services
             .iac
             .generate_iac_bundle(&doc, page_id.as_deref(), format, Default::default())

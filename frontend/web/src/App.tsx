@@ -18,6 +18,7 @@ const PropertiesPanel = lazy(() =>
 const VersionHistoryModal = lazy(() =>
   import("./components/VersionHistoryModal").then((m) => ({ default: m.VersionHistoryModal }))
 );
+const PageTabsBar = lazy(() => import("./components/canvas/PageTabsBar"));
 
 interface AppProps {
   client?: LocalCanvasApiPort;
@@ -282,80 +283,102 @@ export const App: React.FC<AppProps> = ({ client }) => {
           aria-label="Architecture Workspace"
           data-topology-fingerprint={ws.topoFp}
           data-document-revision={ws.revision}
-          className="relative min-w-0 flex-1 overflow-hidden"
+          className="relative flex min-w-0 flex-1 flex-col overflow-hidden"
         >
           {activeTab === "canvas" ? (
             <>
-              <ArchitectureCanvas
-                api={api}
-                document={
-                  ai.isVisualPreview
-                    ? ai.proposal!.proposed_document!
-                    : autofixActive
-                      ? autofixPreview!.proposed_document
-                      : ws.activeDoc
-                }
-                layout={
-                  ai.isVisualPreview ? ai.previewLayout : autofixActive ? autofixLayout : ws.layout
-                }
-                theme={theme}
-                resolvedTheme={resolvedTheme}
-                selected={selected}
-                bottleneckNodeIds={bottleneckNodeIds}
-                iconAssetBySlug={ws.iconAssetBySlug}
-                catalogEntries={ws.catalogEntries}
-                catalogMetadata={ws.catalogMetadata}
-                fitSignal={ws.fitSignal}
-                showMiniMap={showMiniMap}
-                previewDiff={ai.isVisualPreview ? ai.previewDiff : autofixDiff}
-                previewOverlay={activePreviewOverlay}
-                viewportCenterRef={viewportCenterRef}
-                onSelect={setSelected}
-                onPinElements={(items) => void mutations.handlePinElements(items)}
-                onDeleteElements={mutations.handleDeleteElements}
-                onQuickConnectService={mutations.handleQuickConnectService}
-                onConnectNodes={mutations.handleConnectNodes}
-                onLoadSample={() => void ws.handleCreateSample("aws_workload_discovery")}
-                onImportFile={() => fileInputRef.current?.click()}
-                onOpenAiGenerate={openAiGenerate}
-              />
-
-              <CanvasToolDock
-                leftPanel={leftPanel}
-                showMiniMap={showMiniMap}
-                hasSelection={Boolean(selected)}
-                hasActiveDoc={Boolean(ws.activeDocId)}
-                canUndo={history.canUndo}
-                canRedo={history.canRedo}
-                busy={ws.busy}
-                onToggleLeftPanel={(p) => setLeftPanel((prev) => (prev === p ? null : p))}
-                onUndo={history.handleUndo}
-                onRedo={history.handleRedo}
-                onDeleteSelected={() => {
-                  if (selected) mutations.handleDeleteElement(selected.type, selected.id);
-                }}
-                onAutoLayout={mutations.handleAutoLayout}
-                onFitView={ws.triggerFit}
-                onToggleMiniMap={() => setShowMiniMap((v) => !v)}
-                onToggleInspector={() => {
-                  if (selected) setSelected(null);
-                }}
-              />
-
-              {leftPanel ? (
-                <LeftPanelDrawer
+              <div className="relative min-h-0 flex-1 overflow-hidden">
+                <ArchitectureCanvas
                   api={api}
-                  leftPanel={leftPanel}
+                  document={
+                    ai.isVisualPreview
+                      ? ai.proposal!.proposed_document!
+                      : autofixActive
+                        ? autofixPreview!.proposed_document
+                        : ws.activeDoc
+                  }
+                  layout={
+                    ai.isVisualPreview ? ai.previewLayout : autofixActive ? autofixLayout : ws.layout
+                  }
+                  theme={theme}
                   resolvedTheme={resolvedTheme}
                   selected={selected}
-                  ws={ws}
-                  ai={ai}
-                  models={models}
-                  mutations={mutations}
+                  bottleneckNodeIds={bottleneckNodeIds}
+                  iconAssetBySlug={ws.iconAssetBySlug}
+                  catalogEntries={ws.catalogEntries}
+                  catalogMetadata={ws.catalogMetadata}
+                  fitSignal={ws.fitSignal}
+                  showMiniMap={showMiniMap}
+                  topologyFingerprint={ws.topoFp}
+                  previewDiff={ai.isVisualPreview ? ai.previewDiff : autofixDiff}
+                  previewOverlay={activePreviewOverlay}
+                  viewportCenterRef={viewportCenterRef}
                   onSelect={setSelected}
-                  onTabChange={setLeftPanel}
-                  onClose={() => setLeftPanel(null)}
+                  onPinElements={(items) => void mutations.handlePinElements(items)}
+                  onDeleteElements={mutations.handleDeleteElements}
+                  onSetEdgeWaypoints={(eid, wps) => void mutations.handleSetEdgeWaypoints(eid, wps)}
+                  onAlignSelected={(ids, mode) => void mutations.handleAlignSelected(ids, mode)}
+                  onCopySelected={mutations.handleCopySelected}
+                  onPasteClipboard={mutations.handlePasteClipboard}
+                  onDuplicateSelected={mutations.handleDuplicateSelected}
+                  onQuickConnectService={mutations.handleQuickConnectService}
+                  onConnectNodes={mutations.handleConnectNodes}
+                  onLoadSample={() => void ws.handleCreateSample("aws_workload_discovery")}
+                  onImportFile={() => fileInputRef.current?.click()}
+                  onOpenAiGenerate={openAiGenerate}
                 />
+
+                <CanvasToolDock
+                  leftPanel={leftPanel}
+                  showMiniMap={showMiniMap}
+                  hasSelection={Boolean(selected)}
+                  hasActiveDoc={Boolean(ws.activeDocId)}
+                  canUndo={history.canUndo}
+                  canRedo={history.canRedo}
+                  busy={ws.busy}
+                  onToggleLeftPanel={(p) => setLeftPanel((prev) => (prev === p ? null : p))}
+                  onUndo={history.handleUndo}
+                  onRedo={history.handleRedo}
+                  onDeleteSelected={() => {
+                    if (selected) mutations.handleDeleteElement(selected.type, selected.id);
+                  }}
+                  onAutoLayout={mutations.handleAutoLayout}
+                  onFitView={ws.triggerFit}
+                  onToggleMiniMap={() => setShowMiniMap((v) => !v)}
+                  onToggleInspector={() => {
+                    if (selected) setSelected(null);
+                  }}
+                />
+
+                {leftPanel ? (
+                  <LeftPanelDrawer
+                    api={api}
+                    leftPanel={leftPanel}
+                    resolvedTheme={resolvedTheme}
+                    selected={selected}
+                    ws={ws}
+                    ai={ai}
+                    models={models}
+                    mutations={mutations}
+                    onSelect={setSelected}
+                    onTabChange={setLeftPanel}
+                    onClose={() => setLeftPanel(null)}
+                  />
+                ) : null}
+              </div>
+
+              {ws.activeDoc && !ai.isVisualPreview && !autofixActive ? (
+                <Suspense fallback={null}>
+                  <PageTabsBar
+                    pages={ws.activeDoc.pages}
+                    activePageId={ws.activePageId}
+                    busy={ws.busy}
+                    onSelectPage={(pid) => void ws.handleSwitchPage(pid)}
+                    onAddPage={(name) => void ws.handleAddPage(name)}
+                    onRenamePage={(pid, name) => void ws.handleRenamePage(pid, name)}
+                    onDeletePage={(pid, approved) => void ws.handleDeletePage(pid, approved)}
+                  />
+                </Suspense>
               ) : null}
             </>
           ) : (
