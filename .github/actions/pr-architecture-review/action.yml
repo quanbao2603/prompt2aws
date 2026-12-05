@@ -1,0 +1,184 @@
+name: "prompt2aws PR Architecture Review"
+description: "Run offline Well-Architected review, security/cost guardrails, IaC drift diff, SVG render, and idempotent PR review comment."
+
+inputs:
+  diagram_path:
+    description: "Workspace-relative path to canonical .p2a.yaml or .p2a.json architecture document."
+    required: true
+  iac_path:
+    description: "Optional workspace-relative path to Terraform (.tf / dir), TF JSON, or CloudFormation/CDK template."
+    required: false
+    default: ""
+  iac_kind:
+    description: "External IaC source kind: terraform | tfjson | cloudformation."
+    required: false
+    default: "terraform"
+  budget_usd:
+    description: "Optional monthly USD budget threshold."
+    required: false
+    default: ""
+  strict_guardrails:
+    description: "Enforce strict blocking on Critical and High open findings."
+    required: false
+    default: "true"
+  post_comment:
+    description: "Upsert PR review comment when running on a pull_request event (requires pull-requests: write)."
+    required: false
+    default: "false"
+  cli_bin:
+    description: "Optional path to prebuilt prompt2aws CLI binary (builds prompt2aws-cli if unset)."
+    required: false
+    default: ""
+
+outputs:
+  comment_path:
+    description: "Workspace-relative path to generated PR review Markdown comment."
+    value: ${{ steps.review.outputs.comment_path }}
+  svg_path:
+    description: "Workspace-relative path to rendered architecture SVG artifact."
+    value: ${{ steps.review.outputs.svg_path }}
+  guardrail_status:
+    description: "Guardrail evaluation outcome: PASS or BLOCKED."
+    value: ${{ steps.review.outputs.guardrail_status }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Resolve or build prompt2aws CLI
+      id: resolve-cli
+      shell: bash
+      env:
+        INPUT_CLI_BIN: ${{ inputs.cli_bin }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        if [ -n "$INPUT_CLI_BIN" ]; then
+          CLI_BIN="$INPUT_CLI_BIN"
+        else
+          MANIFEST="$ACTION_PATH/../../../Cargo.toml"
+          TARGET_DIR="$ACTION_PATH/../../../target"
+          cargo build --release -p prompt2aws-cli --manifest-path "$MANIFEST"
+          if [ -x "$TARGET_DIR/release/prompt2aws" ]; then
+            CLI_BIN="$TARGET_DIR/release/prompt2aws"
+          elif [ -x "$TARGET_DIR/release/prompt2aws.exe" ]; then
+            CLI_BIN="$TARGET_DIR/release/prompt2aws.exe"
+          else
+            echo "::error::Failed to locate built prompt2aws CLI binary"
+            exit 1
+          fi
+        fi
+        echo "cli_bin=$CLI_BIN" >> "$GITHUB_OUTPUT"
+
+    - name: Run prompt2aws review, guardrails, drift diff, SVG render & generate comment
+      id: review
+      shell: bash
+      env:
+        CLI_BIN: ${{ steps.resolve-cli.outputs.cli_bin }}
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_DIAGRAM: ${{ inputs.diagram_path }}
+        INPUT_IAC: ${{ inputs.iac_path }}
+        INPUT_IAC_KIND: ${{ inputs.iac_kind }}
+        INPUT_BUDGET: ${{ inputs.budget_usd }}
+        INPUT_STRICT: ${{ inputs.strict_guardrails }}
+      run: |
+        set -euo pipefail
+        OUT_DIR=".prompt2aws-pr-review"
+        mkdir -p "$OUT_DIR"
+
+        BUDGET_ARGS=()
+        if [ -n "$INPUT_BUDGET" ]; then
+          BUDGET_ARGS=(--budget "$INPUT_BUDGET")
+        fi
+
+        STRICT_ARGS=()
+        if [ "$INPUT_STRICT" = "true" ]; then
+          STRICT_ARGS=(--strict)
+        fi
+
+        "$CLI_BIN" review "$INPUT_DIAGRAM" "${BUDGET_ARGS[@]}" --format json > "$OUT_DIR/review.json"
+
+        set +e
+        "$CLI_BIN" guardrails "$INPUT_DIAGRAM" "${STRICT_ARGS[@]}" "${BUDGET_ARGS[@]}" --json > "$OUT_DIR/guardrails.json"
+        GUARDRAIL_EXIT=$?
+        set -e
+
+        DRIFT_ARG=()
+        if [ -n "$INPUT_IAC" ]; then
+          "$CLI_BIN" sync diff --diagram "$INPUT_DIAGRAM" --source "$INPUT_IAC" --kind "$INPUT_IAC_KIND" --json > "$OUT_DIR/drift.json"
+          DRIFT_ARG=(--drift-json "$OUT_DIR/drift.json")
+        fi
+
+        "$CLI_BIN" render "$INPUT_DIAGRAM" --format svg --out "$OUT_DIR/architecture.svg"
+
+        node "$ACTION_PATH/../../../scripts/pr-review-comment.mjs" \
+          --workspace "$PWD" \
+          --diagram "$INPUT_DIAGRAM" \
+          --iac "$INPUT_IAC" \
+          --iac-kind "$INPUT_IAC_KIND" \
+          --budget "$INPUT_BUDGET" \
+          --strict "$INPUT_STRICT" \
+          --review-json "$OUT_DIR/review.json" \
+          --guardrails-json "$OUT_DIR/guardrails.json" \
+          "${DRIFT_ARG[@]}" \
+          --out "$OUT_DIR/pr-comment.md"
+
+        STATUS="PASS"
+        if [ "$GUARDRAIL_EXIT" -ne 0 ]; then
+          STATUS="BLOCKED"
+        fi
+        echo "comment_path=$OUT_DIR/pr-comment.md" >> "$GITHUB_OUTPUT"
+        echo "svg_path=$OUT_DIR/architecture.svg" >> "$GITHUB_OUTPUT"
+        echo "guardrail_status=$STATUS" >> "$GITHUB_OUTPUT"
+        echo "guardrail_exit=$GUARDRAIL_EXIT" >> "$GITHUB_OUTPUT"
+
+    - name: Upsert idempotent PR review comment
+      if: inputs.post_comment == 'true' && github.event.pull_request.number != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GITHUB_API_URL: ${{ github.api_url }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        COMMENT_PATH: ${{ steps.review.outputs.comment_path }}
+      run: |
+        node - <<'EOF'
+        const fs = require("node:fs");
+        const MARKER = "<!-- prompt2aws-pr-review -->";
+        const body = fs.readFileSync(process.env.COMMENT_PATH, "utf8");
+        const apiBase = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/, "");
+        const repo = process.env.GITHUB_REPOSITORY;
+        const pr = process.env.PR_NUMBER;
+        const headers = {
+          Authorization: `Bearer ${process.env.GH_TOKEN}`,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "Content-Type": "application/json",
+        };
+        (async () => {
+          let existingId = null;
+          for (let page = 1; page <= 10 && !existingId; page++) {
+            const res = await fetch(`${apiBase}/repos/${repo}/issues/${pr}/comments?per_page=100&page=${page}`, { headers });
+            if (!res.ok) throw new Error(`Failed listing PR comments: HTTP ${res.status}`);
+            const comments = await res.json();
+            if (!Array.isArray(comments) || comments.length === 0) break;
+            const match = comments.find((c) => typeof c.body === "string" && c.body.includes(MARKER));
+            if (match) existingId = match.id;
+          }
+          const url = existingId
+            ? `${apiBase}/repos/${repo}/issues/comments/${existingId}`
+            : `${apiBase}/repos/${repo}/issues/${pr}/comments`;
+          const method = existingId ? "PATCH" : "POST";
+          const saveRes = await fetch(url, { method, headers, body: JSON.stringify({ body }) });
+          if (!saveRes.ok) throw new Error(`Failed upserting PR comment: HTTP ${saveRes.status}`);
+        })().catch((err) => {
+          console.error(err);
+          process.exit(1);
+        });
+        EOF
+
+    - name: Enforce guardrail exit status
+      if: inputs.strict_guardrails == 'true' && steps.review.outputs.guardrail_exit != '0'
+      shell: bash
+      run: |
+        echo "::error::prompt2aws architecture guardrails check BLOCKED (strict_guardrails=true)"
+        exit 1

@@ -78,7 +78,7 @@ try {
             if ($LASTEXITCODE -ne 0) { return }
             cargo check -j 1 -p p2a-export --no-default-features --target wasm32-unknown-unknown
             if ($LASTEXITCODE -ne 0) { return }
-            cargo check -j 1 -p p2a-iac -p p2a-well-architected -p p2a-drift -p p2a-simulation -p p2a-ports -p p2a-security -p p2a-ai -p p2a-wasm --target wasm32-unknown-unknown
+            cargo check -j 1 -p p2a-iac -p p2a-well-architected -p p2a-drift -p p2a-simulation -p p2a-ports -p p2a-security-core -p p2a-ai -p p2a-wasm --target wasm32-unknown-unknown
             if ($LASTEXITCODE -ne 0) { return }
             & (Join-Path $PSScriptRoot "build-wasm-demo.ps1")
         }

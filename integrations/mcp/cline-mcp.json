@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "prompt2aws": {
+      "command": "prompt2aws-mcp",
+      "args": [
+        "--workspace",
+        "${PWD}",
+        "--db",
+        "${PWD}/.prompt2aws/workspace.db"
+      ],
+      "disabled": false,
+      "autoApprove": []
+    }
+  }
+}
