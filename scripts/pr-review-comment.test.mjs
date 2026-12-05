@@ -251,3 +251,45 @@ test("(e) Secret redaction, Markdown/HTML sanitization, and path traversal rejec
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }
 });
+
+test("(f) Underscore-adjacent secrets are redacted in redactSecrets and renderPrReviewComment", () => {
+  const awsUnderscore = "node_" + "AKIA" + "1234567890ABCDEF";
+  const ghpUnderscore = "id_" + "ghp_" + "AbCdEf1234567890GhIjKlMn";
+  const skUnderscore = "key_" + "sk-proj-" + "AbCdEf1234567890GhIj";
+  const benign = "disk-throughput-monitor-v2";
+
+  const redacted = redactSecrets(`${awsUnderscore} ${ghpUnderscore} ${skUnderscore} ${benign}`);
+  assert.equal(redacted.includes("1234567890ABCDEF"), false);
+  assert.equal(redacted.includes("AbCdEf1234567890GhIjKlMn"), false);
+  assert.equal(redacted.includes("AbCdEf1234567890GhIj"), false);
+  assert.equal(redacted, `node_[REDACTED] id_[REDACTED] key_[REDACTED] ${benign}`);
+
+  const bundle = makeBundle({
+    guardrailPassed: false,
+    estUsd: 25,
+    unpricedNodeIds: [awsUnderscore, ghpUnderscore],
+    findings: [
+      {
+        rule_id: "SEC-TEST-002",
+        pillar: "security",
+        severity: "high",
+        status: "open",
+        title: `Leaked ${skUnderscore}`,
+        affected_ids: [awsUnderscore],
+      },
+    ],
+    openCount: 1,
+    blockingCount: 1,
+  });
+
+  const md = renderPrReviewComment({
+    diagramPath: `arch/my_${"AKIA"}IOSFODNN7EXAMPLE.p2a.yaml`,
+    reviewBundle: bundle,
+  });
+
+  assert.equal(md.includes("1234567890ABCDEF"), false);
+  assert.equal(md.includes("AbCdEf1234567890GhIjKlMn"), false);
+  assert.equal(md.includes("AbCdEf1234567890GhIj"), false);
+  assert.equal(md.includes("IOSFODNN7EXAMPLE"), false);
+  assert.match(md, /\\\[REDACTED\\\]/);
+});

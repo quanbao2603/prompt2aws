@@ -542,4 +542,244 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     }));
     expect(finalStorage).toEqual({ local: 0, session: 0 });
   });
+
+  async function openSavedAwsExample(page: import("@playwright/test").Page) {
+    await page.goto("/");
+    await expect(page.locator("header")).toBeVisible();
+    await page.getByRole("button", { name: /\+ Sample/i }).click();
+    await page.getByRole("button", { name: /AWS Workload \(VPC \+ ALB \+ ECS \+ RDS\)/i }).click();
+    await expect(page.getByTestId("status-banner")).toContainText("Loaded AWS example");
+    await page.getByRole("button", { name: /Save Copy/i }).click();
+    await expect(page.getByTestId("status-banner")).toContainText("Saved persistent copy");
+  }
+
+  test("E2E-1 (WA 1-Click Auto-Fix): Preview Fix shows diff + Cost Delta and Approve & Commit resolves finding", async ({
+    page
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await openSavedAwsExample(page);
+
+    await page.getByTestId("workbench-tools-trigger").click();
+    await page.getByRole("menuitem", { name: /^Findings/i }).click();
+    await expect(page.getByText(/AWS Well-Architected & Security\/Cost Guardrails/i)).toBeVisible();
+
+    const firstFixBtn = page.locator("[data-testid^='preview-fix-']").first();
+    await expect(firstFixBtn).toBeVisible();
+    const fixTestId = await firstFixBtn.getAttribute("data-testid");
+    expect(fixTestId).toBeTruthy();
+
+    await firstFixBtn.click();
+
+    const previewBanner = page.getByTestId("canvas-preview-banner");
+    await expect(previewBanner).toBeVisible();
+    await expect(previewBanner).toContainText("AI Preview Mode — Not committed yet");
+    await expect(previewBanner).toContainText(/\$\d+\.\d{2}\/mo/);
+
+    await previewBanner.getByRole("button", { name: /Approve & Commit/i }).click();
+    await expect(previewBanner).toHaveCount(0);
+
+    await page.getByTestId("workbench-tools-trigger").click();
+    await page.getByRole("menuitem", { name: /^Findings/i }).click();
+    await expect(page.getByText(/AWS Well-Architected & Security\/Cost Guardrails/i)).toBeVisible();
+    if (fixTestId) {
+      await expect(page.getByTestId(fixTestId)).toHaveCount(0);
+    }
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("E2E-2 (IaC Starter Switcher): Terraform HCL (no wildcard) -> CloudFormation YAML -> AWS CDK TS", async ({
+    page
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await openSavedAwsExample(page);
+
+    await page.getByTestId("workbench-tools-trigger").click();
+    await page.getByRole("menuitem", { name: /^Terraform/i }).click();
+    await expect(page.getByText(/Terraform HCL Baseline/i)).toBeVisible();
+
+    const securityTab = page.getByRole("button", { name: /^security\.tf$/ });
+    if ((await securityTab.count()) > 0) {
+      await securityTab.click();
+    }
+    const tfCode = await page.locator("pre").first().innerText();
+    expect(tfCode).toMatch(/aws_security_group|aws_iam_policy/);
+    expect(tfCode).not.toMatch(/"Action"\s*:\s*"\*"/);
+    expect(tfCode).not.toMatch(/"Resource"\s*:\s*"\*"/);
+
+    await page.getByTestId("iac-format-cloudformation").click();
+    await expect(page.getByText(/CloudFormation YAML/i)).toBeVisible();
+    await expect(page.locator("pre").first()).toContainText("AWSTemplateFormatVersion");
+
+    await page.getByTestId("iac-format-cdk").click();
+    await expect(page.getByRole("heading", { name: /AWS CDK TypeScript/i })).toBeVisible();
+    await expect(page.locator("pre").first()).toContainText("aws-cdk-lib");
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("E2E-3 (Multi-Page): create Page 2 -> add node -> switch Page 1 <-> Page 2 -> reload persists", async ({
+    page
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await openSavedAwsExample(page);
+
+    const tabsBar = page.getByTestId("page-tabs-bar");
+    await expect(tabsBar).toBeVisible();
+    await expect(tabsBar.locator("[role='tab']")).toHaveCount(1);
+
+    await page.getByTestId("page-add-btn").click();
+    await expect(page.getByTestId("status-banner")).toContainText("Added page");
+    await expect(tabsBar.locator("[role='tab']")).toHaveCount(2);
+
+    // Page 2 becomes active (empty); add an AWS Lambda node on Page 2.
+    await expect(page.locator(".react-flow__node-awsService")).toHaveCount(0);
+    await page.getByTestId("dock-catalog").click();
+    await page.getByRole("button", { name: /^Services$/ }).click();
+    await page.getByPlaceholder("Search EC2, Lambda, RDS, S3...").fill("Lambda");
+    await page.getByRole("button", { name: /Add AWS Lambda to canvas/i }).first().click();
+    await expect(page.getByTestId("status-banner")).toContainText('Added AWS service "AWS Lambda"');
+    await page.getByTestId("dock-catalog").click();
+    await expect(page.locator(".react-flow__node-awsService")).toHaveCount(1);
+
+    // Switch Page 1 <-> Page 2.
+    await tabsBar.locator("[role='tab']").nth(0).click();
+    await expect(page.locator(".react-flow__node-awsService").nth(1)).toBeVisible();
+    await tabsBar.locator("[role='tab']").nth(1).click();
+    await expect(page.locator(".react-flow__node-awsService")).toHaveCount(1);
+
+    // Reload browser and verify both pages and Page 2's node persist.
+    await page.reload();
+    await expect(page.getByTestId("page-tabs-bar").locator("[role='tab']")).toHaveCount(2);
+    await page.getByTestId("page-tabs-bar").locator("[role='tab']").nth(1).click();
+    await expect(page.locator(".react-flow__node-awsService")).toHaveCount(1);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("E2E-4 (Edge Waypoint + Multi-Select Align + Ctrl+D): route drag preserves topology fingerprint across reload & Ctrl+D duplicates", async ({
+    page
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await openSavedAwsExample(page);
+
+    const main = page.locator("main[aria-label='Architecture Workspace']");
+    const firstEdge = page.locator(".react-flow__edge").first();
+    await expect(firstEdge).toBeVisible();
+    const edgeId = await firstEdge.getAttribute("data-id");
+    expect(edgeId).toBeTruthy();
+
+    const topoBefore = await main.getAttribute("data-topology-fingerprint");
+    const revBefore = Number(await main.getAttribute("data-document-revision"));
+
+    // Select edge by clicking directly on its SVG stroke midpoint and drag its first waypoint handle.
+    const clickPoint = await page.evaluate((eid) => {
+      const path = document.querySelector(
+        `.react-flow__edge[data-id='${eid}'] path.react-flow__edge-path`
+      ) as SVGPathElement | null;
+      if (!path) return null;
+      const len = path.getTotalLength();
+      const pt = path.getPointAtLength(len * 0.5);
+      const ctm = path.getScreenCTM();
+      if (!ctm) return null;
+      const screenPt = pt.matrixTransform(ctm);
+      return { x: screenPt.x, y: screenPt.y };
+    }, edgeId);
+    expect(clickPoint).not.toBeNull();
+    if (clickPoint) {
+      await page.mouse.click(clickPoint.x, clickPoint.y);
+    }
+    const handle = page.locator(`[data-testid^='edge-waypoint-handle-${edgeId}-']`).first();
+    await expect(handle).toBeVisible();
+    const handleBox = await handle.boundingBox();
+    expect(handleBox).not.toBeNull();
+    if (handleBox) {
+      await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(handleBox.x + handleBox.width / 2 + 50, handleBox.y + handleBox.height / 2 + 40, {
+        steps: 8
+      });
+      await page.mouse.up();
+    }
+
+    await expect(page.getByTestId("status-banner")).toContainText(`Updated route for "${edgeId}"`);
+    expect(await main.getAttribute("data-topology-fingerprint")).toBe(topoBefore);
+    expect(Number(await main.getAttribute("data-document-revision"))).toBeGreaterThan(revBefore);
+
+    const routePathAfterDrag = await page
+      .locator(`.react-flow__edge[data-id='${edgeId}'] path.react-flow__edge-path`)
+      .getAttribute("d");
+    expect(routePathAfterDrag).toBeTruthy();
+
+    // Reload and verify the routed waypoints persist.
+    await page.reload();
+    await expect(page.locator(`.react-flow__edge[data-id='${edgeId}']`)).toBeVisible();
+    const routePathAfterReload = await page
+      .locator(`.react-flow__edge[data-id='${edgeId}'] path.react-flow__edge-path`)
+      .getAttribute("d");
+    expect(routePathAfterReload).toBe(routePathAfterDrag);
+
+    // Multi-select 2 nodes with Shift+click -> verify SelectionAlignBar appears and aligns without topology change.
+    const services = page.locator(".react-flow__node-awsService");
+    const countBeforeDup = await services.count();
+    expect(countBeforeDup).toBeGreaterThanOrEqual(2);
+    await services.nth(0).click({ force: true });
+    await page.keyboard.down("Shift");
+    await services.nth(1).click({ force: true });
+    await page.keyboard.up("Shift");
+    const alignBar = page.getByTestId("selection-align-bar");
+    await expect(alignBar).toBeVisible();
+    await alignBar.getByTestId("align-left").click();
+    await expect(main).toHaveAttribute("data-topology-fingerprint", topoBefore ?? "");
+
+    // Single-select a node and press Ctrl+D -> duplicates cleanly.
+    await page.locator(".react-flow__pane").click({ position: { x: 12, y: 12 }, force: true });
+    await services.nth(0).click({ force: true });
+    await page.keyboard.press("Control+d");
+    await expect(page.getByTestId("status-banner")).toContainText("Duplicated 1 element(s).");
+    await expect(page.locator(".react-flow__node-awsService")).toHaveCount(countBeforeDup + 1);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("E2E-5 (Persistent Redacted AI Chat History + Zero Browser Storage): SQLite restores redacted chat across reload", async ({
+    page
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await openSavedAwsExample(page);
+
+    await page.getByTestId("dock-ai").click();
+    const aiDrawer = page.getByTestId("ai-assistant-drawer");
+    await expect(aiDrawer).toBeVisible();
+
+    const leakedSecret = "sk-proj-e2esecretvalue1234567890abcdef";
+    const promptBox = aiDrawer.getByLabel("AI Prompt");
+    await promptBox.fill(`Add CloudWatch audit log using key ${leakedSecret}`);
+    await aiDrawer.getByRole("button", { name: /Propose Semantic Patch/i }).click();
+    await expect(aiDrawer.getByTestId("ai-proposal-card")).toBeVisible();
+    await expect(aiDrawer.getByTestId("ai-chat-history")).toBeVisible();
+
+    // Reload browser -> open AI drawer -> verify chat restored from SQLite with secret redacted.
+    await page.reload();
+    await page.getByTestId("dock-ai").click();
+    const restoredHistory = page.getByTestId("ai-assistant-drawer").getByTestId("ai-chat-history");
+    await expect(restoredHistory).toBeVisible();
+    await expect(restoredHistory).toContainText("Add CloudWatch audit log");
+    const historyText = await restoredHistory.innerText();
+    expect(historyText).not.toContain(leakedSecret);
+
+    const storageCounts = await page.evaluate(() => ({
+      local: window.localStorage.length,
+      session: window.sessionStorage.length
+    }));
+    expect(storageCounts).toEqual({ local: 0, session: 0 });
+    expect(pageErrors).toEqual([]);
+  });
 });

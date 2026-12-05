@@ -9,16 +9,16 @@ const MAX_DRIFT_ROWS = 20;
 
 const SECRET_PATTERNS = [
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED]"],
-  [/\b(?:AKIA|ASIA|AROA|AIDA)[0-9A-Z]{16}\b/g, "[REDACTED]"],
-  [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b/g, "[REDACTED]"],
-  [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[REDACTED]"],
-  [/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}\b/g, "[REDACTED]"],
-  [/\bAIza[0-9A-Za-z_-]{20,}\b/g, "[REDACTED]"],
-  [/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, "[REDACTED]"],
-  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [REDACTED]"],
-  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]"],
+  [/(?<![A-Za-z0-9])(?:AKIA|ASIA|AROA|AIDA)[0-9A-Z]{16}(?![A-Za-z0-9])/g, "[REDACTED]"],
+  [/(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}(?![A-Za-z0-9])/g, "[REDACTED]"],
+  [/(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9])/g, "[REDACTED]"],
+  [/(?<![A-Za-z0-9])sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}(?![A-Za-z0-9])/g, "[REDACTED]"],
+  [/(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}(?![A-Za-z0-9])/g, "[REDACTED]"],
+  [/(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9])/g, "[REDACTED]"],
+  [/(?<![A-Za-z0-9])(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [REDACTED]"],
+  [/(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9])/g, "[REDACTED]"],
   [
-    /\b(aws_secret_access_key|aws_session_token|api_key|apikey|client_secret|private_key|access_token|refresh_token|password|passwd|secret|authorization|token)\b(\s*[:=]\s*)(['"]?)[^\s,'";\r\n]{6,}\3/gi,
+    /(?<![A-Za-z0-9])(aws_secret_access_key|aws_session_token|api_key|apikey|client_secret|private_key|access_token|refresh_token|password|passwd|secret|authorization|token)(?![A-Za-z0-9])(\s*[:=]\s*)(['"]?)[^\s,'";\r\n]{6,}\3/gi,
     "$1$2[REDACTED]",
   ],
 ];
