@@ -1,0 +1,186 @@
+{
+  "schema_version": 1,
+  "suite_id": "vision-benchmark-real-v1",
+  "cases": [
+    {
+      "case_id": "01-typical-serverless-architecture",
+      "image_file": "1.png",
+      "tier": "A",
+      "is_preflight": false,
+      "expected_file": "1.expected.json",
+      "title": "Typical Serverless Architecture",
+      "notes": "High-density serverless diagram with repeated Lambda functions distinguished by subtitle, Step Functions orchestration, WebSocket push, Async Tasks with Er error path, and unattached Security & Monitoring bars."
+    },
+    {
+      "case_id": "02-organizations-cross-account-backup",
+      "image_file": "2.jpg",
+      "tier": "A",
+      "is_preflight": false,
+      "expected_file": "2.expected.json",
+      "title": "AWS Organizations Cross-Account Backup",
+      "notes": "Two cross-account backup scenarios (DynamoDB and RDS) across Management and Central Backup aws_account containers with Backup Vault and KMS key pairs."
+    },
+    {
+      "case_id": "03-iot-twinmaker-car",
+      "image_file": "3.jpg",
+      "tier": "A",
+      "is_preflight": false,
+      "expected_file": "3.expected.json",
+      "title": "AWS IoT TwinMaker Electric Car Telemetry",
+      "notes": "Simulated Electric Car Data -> IoT SiteWise -> IoT Core -> Lambda -> Timestream -> Lambda <-> IoT TwinMaker <-> S3 & Managed Grafana."
+    },
+    {
+      "case_id": "04-workload-discovery-callouts",
+      "image_file": "4.jpg",
+      "tier": "B",
+      "is_preflight": false,
+      "expected_file": "4.expected.json",
+      "title": "AWS Workload Discovery (18 Callouts Variant)",
+      "notes": "Tier B stress-test variant of 9.jpg with 18 numbered black callout badges (1..18) and reduced resolution."
+    },
+    {
+      "case_id": "05-modern-data-lake-analytics",
+      "image_file": "5.jpg",
+      "tier": "A",
+      "is_preflight": false,
+      "expected_file": "5.expected.json",
+      "title": "Modern Data Lake & Analytics",
+      "notes": "Ingestion, 3-tier S3 (Landing/Raw/Curated) + Glue Workflows + Step Functions, Lake Formation governance, Consumption (Athena/QuickSight/Redshift/SageMaker), and unattached Security & Monitoring bar."
+    },
+    {
+      "case_id": "06-classic-vpc-web",
+      "image_file": "6.png",
+      "tier": "A",
+      "is_preflight": false,
+      "expected_file": "6.expected.json",
+      "title": "Classic VPC Web (Bidirectional Baseline)",
+      "notes": "Users <-> EC2 <-> S3 & RDS with bidirectional traffic edges and Linux Academy watermark to ignore."
+    },
+    {
+      "case_id": "07-websocket-push",
+      "image_file": "7.png",
+      "tier": "A",
+      "is_preflight": false,
+      "expected_file": "7.expected.json",
+      "title": "Serverless WebSocket Push Sub-diagram",
+      "notes": "Back-end to front-end push with reversed-looking upward arrows to DynamoDB Connections and external Asynchronous trigger legend."
+    },
+    {
+      "case_id": "08-landing-zone-multi-account",
+      "image_file": "8.png",
+      "tier": "A",
+      "is_preflight": false,
+      "expected_file": "8.expected.json",
+      "title": "AWS Landing Zone Multi-Account Organizations",
+      "notes": "AWS Cloud provisioning pipeline fanning out to 3 parallel aws_account containers (Shared Services, Log Archive, Security) with repeated Account baseline nodes."
+    },
+    {
+      "case_id": "09-workload-discovery-t-junction",
+      "image_file": "9.jpg",
+      "tier": "A",
+      "is_preflight": false,
+      "expected_file": "9.expected.json",
+      "title": "AWS Workload Discovery (Gold T-Junction Benchmark)",
+      "notes": "Crisp 1024x576 multi-component diagram testing T-junctions from AppSync and Fargate, Container image vs ECR, and 4 distinct S3 buckets."
+    },
+    {
+      "case_id": "10-low-res-thumbnail-diagnostic",
+      "image_file": "10.png",
+      "tier": "C",
+      "is_preflight": false,
+      "expected_file": null,
+      "title": "Ultra Low-Res Multi-AZ Thumbnail (Diagnostic)",
+      "notes": "301x168 px pixelated thumbnail used for Tier C diagnostic handling of illegible tiny labels."
+    },
+    {
+      "case_id": "11-cloudfront-microfrontends",
+      "image_file": "11.png",
+      "tier": "A",
+      "is_preflight": false,
+      "expected_file": "11.expected.json",
+      "title": "CloudFront Microfrontends + Lambda@Edge",
+      "notes": "Web App -> CloudFront T-junction to 3x S3 Microfrontends + Fleet of Microservices EC2 + dashed optional paths to ACM, WAF, Lambda@Edge."
+    },
+    {
+      "case_id": "12-async-tasks-dlq",
+      "image_file": "12.png",
+      "tier": "A",
+      "is_preflight": false,
+      "expected_file": "12.expected.json",
+      "title": "Async Tasks Error Dead-Letter Pattern",
+      "notes": "External Email & Chats nodes plus small red Er error-loop badge on Lambda -> SNS -> SQS path."
+    },
+    {
+      "case_id": "13-multi-diagram-collage-diagnostic",
+      "image_file": "13.jpg",
+      "tier": "C",
+      "is_preflight": false,
+      "expected_file": null,
+      "title": "5-Diagram DevOps.VN Collage (Diagnostic)",
+      "notes": "Composite collage of 5 separate diagrams including Kubernetes; Tier C diagnostic case for non-single-diagram inputs."
+    },
+    {
+      "case_id": "14-cropped-ecs-vpc-corner",
+      "image_file": "14.png",
+      "tier": "B",
+      "is_preflight": false,
+      "expected_file": "14.expected.json",
+      "title": "Cropped VPC / ECS Cluster Corner",
+      "notes": "Tier B stress-test cropped screenshot with boundary-clipped arrows; model should not hallucinate off-frame nodes."
+    },
+    {
+      "case_id": "15-minimal-serverless-api",
+      "image_file": "15.png",
+      "tier": "A",
+      "is_preflight": true,
+      "expected_file": "15.expected.json",
+      "title": "Minimal Serverless API (Preflight Ping)",
+      "notes": "6 nodes: Users -> S3; API Gateway -> Lambda -> DynamoDB; IAM -> Lambda"
+    },
+    {
+      "case_id": "16-workload-discovery-letterbox",
+      "image_file": "16.jpg",
+      "tier": "B",
+      "is_preflight": false,
+      "expected_file": "16.expected.json",
+      "title": "AWS Workload Discovery (Letterbox Low-Res Variant)",
+      "notes": "Tier B stress-test letterboxed 480x359 YouTube-framed variant of 4.jpg."
+    },
+    {
+      "case_id": "17-multiaz-cicd-multi-tier",
+      "image_file": "17.png",
+      "tier": "A",
+      "is_preflight": false,
+      "expected_file": "17.expected.json",
+      "title": "Multi-AZ CI/CD Multi-Tier Architecture",
+      "notes": "External Developer/Git/GitHub Actions/CI/Packer -> AMI -> Multi-AZ VPC with cross-AZ Auto Scaling Group, ALB, CloudWatch Alarms/Logs, ACM, S3, Aurora DB1/DB2, and KMS."
+    },
+    {
+      "case_id": "18-complex-vpc-web-service",
+      "image_file": "18.jpg",
+      "tier": "A",
+      "is_preflight": false,
+      "expected_file": "18.expected.json",
+      "title": "Complex Multi-Subnet VPC Web Service",
+      "notes": "Route 53 -> CloudFront -> S3 & ALB; Bastion & ALB -> ASG 3x EC2 -> SQS/RDS Primary+Replica/Redis; decorative Main VPC icon; 4 parallel edges to IAM Roles."
+    },
+    {
+      "case_id": "19-serverless-gamelift-backend",
+      "image_file": "19.png",
+      "tier": "A",
+      "is_preflight": false,
+      "expected_file": "19.expected.json",
+      "title": "Serverless GameLift Backend",
+      "notes": "13 orange step badges (1..13), Players & Developer actors, GameLift Queue & Fleet, 2x DynamoDB tables, Cognito, API GW, 2x Lambda, SNS, S3, CloudWatch."
+    },
+    {
+      "case_id": "20-multiaz-ecs-fargate-cicd",
+      "image_file": "20.jpg",
+      "tier": "A",
+      "is_preflight": false,
+      "expected_file": "20.expected.json",
+      "title": "Multi-AZ ECS Fargate + CodePipeline CI/CD",
+      "notes": "Multi-AZ VPC with IGW, ALB, NAT Gateways, Fargate Tasks/Services, orthogonal wires to CloudWatch Logs/DynamoDB/ECR/AppConfig, and numbered CI/CD flow 1..6."
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "id": "14-cropped-ecs-vpc-corner",
+  "description": "Tier B cropped VPC / ECS corner containing Route 53, ELB, Web ECS Cluster, Scan ECS Cluster, Aurora Serverless DB, and EFS without inventing off-frame nodes.",
+  "ground_truth": {
+    "case_id": "14-cropped-ecs-vpc-corner",
+    "containers": [
+      { "id": "c1", "kind": "vpc", "label": "VPC", "aliases": [] },
+      { "id": "c2", "kind": "component_group", "label": "Web ECS Cluster", "parent": "c1", "aliases": ["Web ECS"] },
+      { "id": "c3", "kind": "component_group", "label": "Scan ECS Cluster", "parent": "c1", "aliases": ["Scan ECS"] }
+    ],
+    "nodes": [
+      { "id": "n1", "slug": "amazon-route-53", "label": "Route 53", "aliases": ["Amazon Route 53"] },
+      { "id": "n2", "slug": "elastic-load-balancing", "label": "ELB", "aliases": ["Elastic Load Balancing", "ALB"] },
+      { "id": "n3", "slug": "amazon-elastic-container-service", "label": "Frontend Task", "aliases": ["ECS Task", "Frontend Task"] },
+      { "id": "n4", "slug": "aws-fargate", "label": "Frontend Container", "aliases": ["ECS Container", "Fargate", "Frontend Container"] },
+      { "id": "n5", "slug": "amazon-elastic-container-service", "label": "Backend Task", "aliases": ["ECS Task", "Backend Task"] },
+      { "id": "n6", "slug": "aws-fargate", "label": "Backend Container", "aliases": ["ECS Container", "Fargate", "Backend Container"] },
+      { "id": "n7", "slug": "amazon-elastic-container-service", "label": "Scan Task 1", "aliases": ["ECS Task", "Scan Task 1"] },
+      { "id": "n8", "slug": "aws-fargate", "label": "Scan Container 1", "aliases": ["ECS Container", "Fargate", "Scan Container 1"] },
+      { "id": "n9", "slug": "amazon-elastic-container-service", "label": "Scan Task n", "aliases": ["ECS Task", "Scan Task n"] },
+      { "id": "n10", "slug": "aws-fargate", "label": "Scan Container n", "aliases": ["ECS Container", "Fargate", "Scan Container n"] },
+      { "id": "n11", "slug": "amazon-aurora", "label": "Aurora Serverless DB", "aliases": ["Amazon Aurora", "Aurora"] },
+      { "id": "n12", "slug": "amazon-efs", "label": "EFS", "aliases": ["Amazon EFS"] }
+    ],
+    "edges": [
+      { "source_id": "n2", "target_id": "n4", "source_label_or_slug": "ELB", "target_label_or_slug": "Frontend Container", "bidirectional": false },
+      { "source_id": "n4", "target_id": "n6", "source_label_or_slug": "Frontend Container", "target_label_or_slug": "Backend Container", "bidirectional": false },
+      { "source_id": "n6", "target_id": "n11", "source_label_or_slug": "Backend Container", "target_label_or_slug": "Aurora Serverless DB", "bidirectional": false },
+      { "source_id": "n6", "target_id": "n12", "source_label_or_slug": "Backend Container", "target_label_or_slug": "EFS", "bidirectional": false },
+      { "source_id": "n10", "target_id": "n12", "source_label_or_slug": "Scan Container n", "target_label_or_slug": "EFS", "bidirectional": false }
+    ]
+  }
+}

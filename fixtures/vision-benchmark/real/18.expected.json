@@ -1,0 +1,58 @@
+{
+  "id": "18-complex-vpc-web-service",
+  "description": "Complex Multi-Subnet VPC Web Service with Route 53, CloudFront, S3 Static Assets, Bastion Host, ALB, ASG (3x EC2 Web Servers), SQS Task Queue, Lambda Worker, RDS Primary & Replica, Redis, decorative Main VPC icon, and 4 parallel edges to IAM Roles.",
+  "ground_truth": {
+    "case_id": "18-complex-vpc-web-service",
+    "containers": [
+      { "id": "c1", "kind": "vpc", "label": "VPC", "aliases": ["Main VPC"] },
+      { "id": "c2", "kind": "public_subnet", "label": "Public Subnet", "parent": "c1", "aliases": [] },
+      { "id": "c3", "kind": "private_subnet", "label": "Private Subnet - App", "parent": "c1", "aliases": [] },
+      { "id": "c4", "kind": "auto_scaling_group", "label": "Auto Scaling Group", "parent": "c3", "aliases": ["ASG"] },
+      { "id": "c5", "kind": "private_subnet", "label": "Private Subnet - Processing", "parent": "c1", "aliases": [] },
+      { "id": "c6", "kind": "private_subnet", "label": "Private Subnet - Data", "parent": "c1", "aliases": [] }
+    ],
+    "nodes": [
+      { "id": "n1", "slug": "amazon-route-53", "label": "DNS", "aliases": ["Route 53", "Amazon Route 53"] },
+      { "id": "n2", "slug": "amazon-cloudfront", "label": "CloudFront", "aliases": ["Amazon CloudFront"] },
+      { "id": "n3", "slug": "amazon-simple-storage-service", "label": "Static Assets", "aliases": ["Amazon S3", "S3", "Static Assets"] },
+      { "id": "n4", "slug": "aws-identity-and-access-management", "label": "IAM Roles", "aliases": ["IAM", "AWS IAM"] },
+      { "id": "n5", "slug": "amazon-ec2", "label": "Bastion Host", "subtitle": "Bastion Host", "aliases": ["EC2", "Amazon EC2", "Bastion Host"] },
+      { "id": "n6", "slug": "elastic-load-balancing-application-load-balancer", "label": "Load Balancer", "aliases": ["ALB", "ELB", "Application Load Balancer"] },
+      { "id": "n7", "slug": "amazon-virtual-private-cloud", "label": "Main VPC", "aliases": ["VPC", "Amazon VPC"] },
+      { "id": "n8", "slug": "amazon-ec2", "label": "Web Server 1", "subtitle": "Web Server 1", "aliases": ["EC2", "Amazon EC2", "Web Server 1"] },
+      { "id": "n9", "slug": "amazon-ec2", "label": "Web Server 3", "subtitle": "Web Server 3", "aliases": ["EC2", "Amazon EC2", "Web Server 3"] },
+      { "id": "n10", "slug": "amazon-ec2", "label": "Web Server 2", "subtitle": "Web Server 2", "aliases": ["EC2", "Amazon EC2", "Web Server 2"] },
+      { "id": "n11", "slug": "amazon-simple-queue-service", "label": "Task Queue", "aliases": ["SQS", "Amazon SQS", "Task Queue"] },
+      { "id": "n12", "slug": "aws-lambda", "label": "Worker Function", "aliases": ["Lambda", "AWS Lambda", "Worker Function"] },
+      { "id": "n13", "slug": "amazon-rds", "label": "RDS Primary", "subtitle": "RDS Primary", "aliases": ["RDS", "Amazon RDS", "RDS Primary"] },
+      { "id": "n14", "slug": "amazon-rds", "label": "RDS Replica", "subtitle": "RDS Replica", "aliases": ["RDS", "Amazon RDS", "RDS Replica"] },
+      { "id": "n15", "slug": "amazon-elasticache", "label": "Redis", "subtitle": "Redis", "aliases": ["ElastiCache", "Amazon ElastiCache", "Redis"] }
+    ],
+    "edges": [
+      { "source_id": "n1", "target_id": "n2", "source_label_or_slug": "DNS", "target_label_or_slug": "CloudFront", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n3", "source_label_or_slug": "CloudFront", "target_label_or_slug": "Static Assets", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n6", "source_label_or_slug": "CloudFront", "target_label_or_slug": "Load Balancer", "bidirectional": false },
+      { "source_id": "n5", "target_id": "n8", "source_label_or_slug": "Bastion Host", "target_label_or_slug": "Web Server 1", "bidirectional": false },
+      { "source_id": "n5", "target_id": "n9", "source_label_or_slug": "Bastion Host", "target_label_or_slug": "Web Server 3", "bidirectional": false },
+      { "source_id": "n5", "target_id": "n10", "source_label_or_slug": "Bastion Host", "target_label_or_slug": "Web Server 2", "bidirectional": false },
+      { "source_id": "n6", "target_id": "n8", "source_label_or_slug": "Load Balancer", "target_label_or_slug": "Web Server 1", "bidirectional": false },
+      { "source_id": "n6", "target_id": "n9", "source_label_or_slug": "Load Balancer", "target_label_or_slug": "Web Server 3", "bidirectional": false },
+      { "source_id": "n6", "target_id": "n10", "source_label_or_slug": "Load Balancer", "target_label_or_slug": "Web Server 2", "bidirectional": false },
+      { "source_id": "n8", "target_id": "n11", "source_label_or_slug": "Web Server 1", "target_label_or_slug": "Task Queue", "bidirectional": false },
+      { "source_id": "n9", "target_id": "n11", "source_label_or_slug": "Web Server 3", "target_label_or_slug": "Task Queue", "bidirectional": false },
+      { "source_id": "n10", "target_id": "n11", "source_label_or_slug": "Web Server 2", "target_label_or_slug": "Task Queue", "bidirectional": false },
+      { "source_id": "n8", "target_id": "n13", "source_label_or_slug": "Web Server 1", "target_label_or_slug": "RDS Primary", "bidirectional": false },
+      { "source_id": "n9", "target_id": "n13", "source_label_or_slug": "Web Server 3", "target_label_or_slug": "RDS Primary", "bidirectional": false },
+      { "source_id": "n10", "target_id": "n13", "source_label_or_slug": "Web Server 2", "target_label_or_slug": "RDS Primary", "bidirectional": false },
+      { "source_id": "n8", "target_id": "n15", "source_label_or_slug": "Web Server 1", "target_label_or_slug": "Redis", "bidirectional": false },
+      { "source_id": "n9", "target_id": "n15", "source_label_or_slug": "Web Server 3", "target_label_or_slug": "Redis", "bidirectional": false },
+      { "source_id": "n10", "target_id": "n15", "source_label_or_slug": "Web Server 2", "target_label_or_slug": "Redis", "bidirectional": false },
+      { "source_id": "n13", "target_id": "n14", "source_label_or_slug": "RDS Primary", "target_label_or_slug": "RDS Replica", "bidirectional": false },
+      { "source_id": "n11", "target_id": "n12", "source_label_or_slug": "Task Queue", "target_label_or_slug": "Worker Function", "bidirectional": false },
+      { "source_id": "n8", "target_id": "n4", "source_label_or_slug": "Web Server 1", "target_label_or_slug": "IAM Roles", "bidirectional": false },
+      { "source_id": "n9", "target_id": "n4", "source_label_or_slug": "Web Server 3", "target_label_or_slug": "IAM Roles", "bidirectional": false },
+      { "source_id": "n10", "target_id": "n4", "source_label_or_slug": "Web Server 2", "target_label_or_slug": "IAM Roles", "bidirectional": false },
+      { "source_id": "n12", "target_id": "n4", "source_label_or_slug": "Worker Function", "target_label_or_slug": "IAM Roles", "bidirectional": false }
+    ]
+  }
+}

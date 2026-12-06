@@ -1,0 +1,42 @@
+{
+  "id": "19-serverless-gamelift-backend",
+  "description": "Serverless GameLift Backend with 13 numbered orange badges, Players & Developer actors, Serverless Backend container, Cognito, API Gateway, 2x Lambda, 2x DynamoDB, SNS, GameLift Queue & Fleet, S3, and CloudWatch.",
+  "ground_truth": {
+    "case_id": "19-serverless-gamelift-backend",
+    "containers": [
+      { "id": "c1", "kind": "component_group", "label": "Serverless Backend", "aliases": [] }
+    ],
+    "nodes": [
+      { "id": "n1", "slug": "users", "label": "Players", "kind": "actor", "aliases": ["Users", "Player"] },
+      { "id": "n2", "slug": "amazon-cognito", "label": "Amazon Cognito", "subtitle": "User Identities", "aliases": ["Cognito"] },
+      { "id": "n3", "slug": "amazon-api-gateway", "label": "Amazon API Gateway", "aliases": ["API Gateway"] },
+      { "id": "n4", "slug": "aws-lambda", "label": "AWS Lambda", "subtitle": "Backend Logic", "aliases": ["Lambda", "Lambda Backend Logic"] },
+      { "id": "n5", "slug": "amazon-dynamodb", "label": "Amazon DynamoDB", "subtitle": "Matchmaking Tickets", "aliases": ["DynamoDB", "DynamoDB Matchmaking Tickets"] },
+      { "id": "n6", "slug": "amazon-dynamodb", "label": "Amazon DynamoDB", "subtitle": "Player Data", "aliases": ["DynamoDB", "DynamoDB Player Data"] },
+      { "id": "n7", "slug": "aws-lambda", "label": "AWS Lambda", "subtitle": "Process Tickets", "aliases": ["Lambda", "Lambda Process Tickets"] },
+      { "id": "n8", "slug": "amazon-simple-notification-service", "label": "Amazon SNS", "subtitle": "Topic", "aliases": ["SNS"] },
+      { "id": "n9", "slug": "amazon-gamelift", "label": "Amazon GameLift", "subtitle": "Matchmaking and Fleet Management through a Queue", "aliases": ["GameLift", "GameLift Queue"] },
+      { "id": "n10", "slug": "amazon-gamelift", "label": "Amazon GameLift Fleet", "subtitle": "Game Servers", "aliases": ["GameLift Fleet", "GameLift", "Game Servers"] },
+      { "id": "n11", "slug": "amazon-simple-storage-service", "label": "Amazon S3", "subtitle": "Game Builds", "aliases": ["S3"] },
+      { "id": "n12", "slug": "external", "label": "Developer", "kind": "actor", "aliases": ["Dev"] },
+      { "id": "n13", "slug": "amazon-cloudwatch", "label": "Amazon CloudWatch", "subtitle": "Metrics & Logs", "aliases": ["CloudWatch"] }
+    ],
+    "edges": [
+      { "source_id": "n1", "target_id": "n2", "source_label_or_slug": "Players", "target_label_or_slug": "Amazon Cognito", "bidirectional": false },
+      { "source_id": "n1", "target_id": "n3", "source_label_or_slug": "Players", "target_label_or_slug": "Amazon API Gateway", "bidirectional": false },
+      { "source_id": "n3", "target_id": "n2", "source_label_or_slug": "Amazon API Gateway", "target_label_or_slug": "Amazon Cognito", "bidirectional": false },
+      { "source_id": "n3", "target_id": "n4", "source_label_or_slug": "Amazon API Gateway", "target_label_or_slug": "Lambda Backend Logic", "bidirectional": false },
+      { "source_id": "n4", "target_id": "n6", "source_label_or_slug": "Lambda Backend Logic", "target_label_or_slug": "DynamoDB Player Data", "bidirectional": false },
+      { "source_id": "n4", "target_id": "n5", "source_label_or_slug": "Lambda Backend Logic", "target_label_or_slug": "DynamoDB Matchmaking Tickets", "bidirectional": false },
+      { "source_id": "n4", "target_id": "n9", "source_label_or_slug": "Lambda Backend Logic", "target_label_or_slug": "Amazon GameLift", "bidirectional": false },
+      { "source_id": "n9", "target_id": "n10", "source_label_or_slug": "Amazon GameLift", "target_label_or_slug": "Amazon GameLift Fleet", "bidirectional": false },
+      { "source_id": "n8", "target_id": "n7", "source_label_or_slug": "Amazon SNS", "target_label_or_slug": "Lambda Process Tickets", "bidirectional": false },
+      { "source_id": "n7", "target_id": "n5", "source_label_or_slug": "Lambda Process Tickets", "target_label_or_slug": "DynamoDB Matchmaking Tickets", "bidirectional": false },
+      { "source_id": "n1", "target_id": "n10", "source_label_or_slug": "Players", "target_label_or_slug": "Amazon GameLift Fleet", "bidirectional": false },
+      { "source_id": "n10", "target_id": "n11", "source_label_or_slug": "Amazon GameLift Fleet", "target_label_or_slug": "Amazon S3", "bidirectional": false },
+      { "source_id": "n10", "target_id": "n13", "source_label_or_slug": "Amazon GameLift Fleet", "target_label_or_slug": "Amazon CloudWatch", "bidirectional": false },
+      { "source_id": "n12", "target_id": "n11", "source_label_or_slug": "Developer", "target_label_or_slug": "Amazon S3", "bidirectional": false },
+      { "source_id": "n12", "target_id": "n13", "source_label_or_slug": "Developer", "target_label_or_slug": "Amazon CloudWatch", "bidirectional": false }
+    ]
+  }
+}

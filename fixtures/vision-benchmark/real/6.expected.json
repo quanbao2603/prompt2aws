@@ -1,0 +1,22 @@
+{
+  "id": "06-classic-vpc-web",
+  "description": "Classic AWS VPC web baseline with Users <-> Amazon EC2 <-> Amazon S3 & Amazon RDS using bidirectional arrows.",
+  "ground_truth": {
+    "case_id": "06-classic-vpc-web",
+    "containers": [
+      { "id": "c1", "kind": "aws_cloud", "label": "AWS", "aliases": ["AWS Cloud"] },
+      { "id": "c2", "kind": "vpc", "label": "VPC", "parent": "c1", "aliases": ["Virtual Private Cloud"] }
+    ],
+    "nodes": [
+      { "id": "n1", "slug": "users", "label": "Users", "kind": "actor", "aliases": ["User"] },
+      { "id": "n2", "slug": "amazon-simple-storage-service", "label": "Amazon S3", "subtitle": "(Storage)", "aliases": ["S3", "Amazon S3 (Storage)"] },
+      { "id": "n3", "slug": "amazon-ec2", "label": "Amazon EC2", "subtitle": "(Compute Power)", "aliases": ["EC2", "Amazon EC2 (Compute Power)"] },
+      { "id": "n4", "slug": "amazon-rds", "label": "Amazon RDS", "subtitle": "(Database)", "aliases": ["RDS", "Amazon RDS (Database)"] }
+    ],
+    "edges": [
+      { "source_id": "n1", "target_id": "n3", "source_label_or_slug": "Users", "target_label_or_slug": "Amazon EC2", "bidirectional": true },
+      { "source_id": "n3", "target_id": "n2", "source_label_or_slug": "Amazon EC2", "target_label_or_slug": "Amazon S3", "bidirectional": true },
+      { "source_id": "n3", "target_id": "n4", "source_label_or_slug": "Amazon EC2", "target_label_or_slug": "Amazon RDS", "bidirectional": true }
+    ]
+  }
+}

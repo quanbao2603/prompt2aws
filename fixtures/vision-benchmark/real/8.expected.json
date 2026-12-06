@@ -1,0 +1,40 @@
+{
+  "id": "08-landing-zone-multi-account",
+  "description": "AWS Landing Zone multi-account Organizations architecture fanning out from AWS Cloud to Shared Services, Log Archive, and Security accounts.",
+  "ground_truth": {
+    "case_id": "08-landing-zone-multi-account",
+    "containers": [
+      { "id": "c1", "kind": "aws_cloud", "label": "AWS Cloud", "aliases": ["AWS"] },
+      { "id": "c2", "kind": "aws_account", "label": "Shared Services Account", "aliases": ["Shared Services"] },
+      { "id": "c3", "kind": "aws_account", "label": "Log Archive Account", "aliases": ["Log Archive"] },
+      { "id": "c4", "kind": "aws_account", "label": "Security Account", "aliases": ["Security"] }
+    ],
+    "nodes": [
+      { "id": "n1", "slug": "amazon-simple-storage-service", "label": "Amazon S3 bucket", "subtitle": "(manifest file)", "aliases": ["S3", "Amazon S3"] },
+      { "id": "n2", "slug": "aws-codepipeline", "label": "AWS CodePipeline", "aliases": ["CodePipeline"] },
+      { "id": "n3", "slug": "aws-organizations", "label": "AWS Organizations", "aliases": ["Organizations"] },
+      { "id": "n4", "slug": "aws-iam-identity-center", "label": "AWS Single Sign-On", "aliases": ["AWS SSO", "SSO", "IAM Identity Center"] },
+      { "id": "n5", "slug": "aws-cloudformation", "label": "Account baseline", "subtitle": "AWS Cloud", "aliases": ["CloudFormation", "StackSets", "Account baseline"] },
+      { "id": "n6", "slug": "aws-service-catalog", "label": "AWS Service Catalog", "aliases": ["Service Catalog"] },
+      { "id": "n7", "slug": "aws-systems-manager", "label": "AWS Parameter store", "aliases": ["Parameter Store", "SSM", "AWS Systems Manager"] },
+      { "id": "n8", "slug": "aws-organizations", "label": "Core OU", "aliases": ["Organizations", "Organizational Unit", "Core OU"] },
+      { "id": "n9", "slug": "aws-cloudformation", "label": "Account baseline", "subtitle": "Shared Services", "aliases": ["CloudFormation", "Account baseline"] },
+      { "id": "n10", "slug": "amazon-virtual-private-cloud", "label": "Amazon VPC", "subtitle": "(network baseline)", "aliases": ["VPC"] },
+      { "id": "n11", "slug": "aws-cloudformation", "label": "Account baseline", "subtitle": "Log Archive", "aliases": ["CloudFormation", "Account baseline"] },
+      { "id": "n12", "slug": "aws-cloudtrail", "label": "Aggregate CloudTrail and Config Logs", "aliases": ["CloudTrail", "AWS CloudTrail", "AWS Config"] },
+      { "id": "n13", "slug": "aws-cloudformation", "label": "Account baseline", "subtitle": "Security", "aliases": ["CloudFormation", "Account baseline"] },
+      { "id": "n14", "slug": "aws-identity-and-access-management", "label": "Security cross-account roles", "aliases": ["IAM", "AWS IAM", "IAM Role"] },
+      { "id": "n15", "slug": "amazon-guardduty", "label": "Amazon GuardDuty", "subtitle": "(master)", "aliases": ["GuardDuty"] },
+      { "id": "n16", "slug": "amazon-simple-notification-service", "label": "Amazon SNS", "subtitle": "(security notifications)", "aliases": ["SNS"] }
+    ],
+    "edges": [
+      { "source_id": "n1", "target_id": "n2", "source_label_or_slug": "Amazon S3 bucket", "target_label_or_slug": "AWS CodePipeline", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n5", "source_label_or_slug": "AWS CodePipeline", "target_label_or_slug": "Account baseline", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n6", "source_label_or_slug": "AWS CodePipeline", "target_label_or_slug": "AWS Service Catalog", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n7", "source_label_or_slug": "AWS CodePipeline", "target_label_or_slug": "AWS Parameter store", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n3", "source_label_or_slug": "AWS CodePipeline", "target_label_or_slug": "AWS Organizations", "bidirectional": false },
+      { "source_id": "n3", "target_id": "n4", "source_label_or_slug": "AWS Organizations", "target_label_or_slug": "AWS Single Sign-On", "bidirectional": false },
+      { "source_id": "n3", "target_id": "n8", "source_label_or_slug": "AWS Organizations", "target_label_or_slug": "Core OU", "bidirectional": false }
+    ]
+  }
+}

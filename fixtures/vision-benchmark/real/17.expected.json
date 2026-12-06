@@ -1,0 +1,56 @@
+{
+  "id": "17-multiaz-cicd-multi-tier",
+  "description": "Multi-AZ CI/CD Multi-Tier architecture combining external Developer/Git/GitHub Actions/CI/Packer with AWS Cloud, VPC, 2 Availability Zones, Public/Private Subnets, cross-AZ Auto Scaling Group, ALB, CloudWatch Alarms/Logs, ACM, S3, Aurora DB1/DB2, and KMS.",
+  "ground_truth": {
+    "case_id": "17-multiaz-cicd-multi-tier",
+    "containers": [
+      { "id": "c1", "kind": "aws_cloud", "label": "AWS Cloud", "aliases": ["AWS"] },
+      { "id": "c2", "kind": "vpc", "label": "VPC", "parent": "c1", "aliases": [] },
+      { "id": "c3", "kind": "availability_zone", "label": "Availability Zone", "subtitle": "AZ 1", "parent": "c2", "aliases": ["AZ 1", "Availability Zone 1"] },
+      { "id": "c4", "kind": "public_subnet", "label": "Public subnet", "subtitle": "AZ 1", "parent": "c3", "aliases": ["Public Subnet 1"] },
+      { "id": "c5", "kind": "private_subnet", "label": "Private subnet", "subtitle": "AZ 1", "parent": "c3", "aliases": ["Private Subnet 1"] },
+      { "id": "c6", "kind": "availability_zone", "label": "Availability Zone", "subtitle": "AZ 2", "parent": "c2", "aliases": ["AZ 2", "Availability Zone 2"] },
+      { "id": "c7", "kind": "public_subnet", "label": "Public subnet", "subtitle": "AZ 2", "parent": "c6", "aliases": ["Public Subnet 2"] },
+      { "id": "c8", "kind": "private_subnet", "label": "Private subnet", "subtitle": "AZ 2", "parent": "c6", "aliases": ["Private Subnet 2"] },
+      { "id": "c9", "kind": "auto_scaling_group", "label": "Auto Scaling group", "parent": "c2", "aliases": ["Auto Scaling Group", "ASG"] }
+    ],
+    "nodes": [
+      { "id": "n1", "slug": "external", "label": "Developer", "kind": "actor", "aliases": ["Dev", "Engineer"] },
+      { "id": "n2", "slug": "external", "label": "Git", "kind": "external_system", "aliases": ["Git Repo"] },
+      { "id": "n3", "slug": "external", "label": "Github action", "kind": "external_system", "aliases": ["GitHub Actions", "Github actions"] },
+      { "id": "n4", "slug": "external", "label": "CI", "kind": "external_system", "aliases": ["CI Runner", "Test"] },
+      { "id": "n5", "slug": "external", "label": "Hashi Corp Packer", "kind": "external_system", "aliases": ["Packer", "HashiCorp Packer"] },
+      { "id": "n6", "slug": "users", "label": "User", "kind": "actor", "aliases": ["Users"] },
+      { "id": "n7", "slug": "amazon-cloudfront", "label": "CloudFront", "aliases": ["Amazon CloudFront", "Cloud Front"] },
+      { "id": "n8", "slug": "amazon-ec2", "label": "AMI", "subtitle": "AMI", "aliases": ["Amazon Machine Image", "EC2 AMI"] },
+      { "id": "n9", "slug": "aws-key-management-service", "label": "KMS", "aliases": ["AWS KMS"] },
+      { "id": "n10", "slug": "aws-certificate-manager", "label": "ACM", "aliases": ["AWS Certificate Manager"] },
+      { "id": "n11", "slug": "amazon-cloudwatch", "label": "CloudWatch Alarms", "subtitle": "Alarms", "aliases": ["Amazon CloudWatch", "CloudWatch Alarms"] },
+      { "id": "n12", "slug": "amazon-cloudwatch", "label": "CloudWatch Logs", "subtitle": "Logs", "aliases": ["Amazon CloudWatch", "CloudWatch Logs"] },
+      { "id": "n13", "slug": "elastic-load-balancing-application-load-balancer", "label": "ALB", "aliases": ["Application Load Balancer", "ELB"] },
+      { "id": "n14", "slug": "amazon-ec2", "label": "EC2", "subtitle": "AZ 1", "aliases": ["Amazon EC2"] },
+      { "id": "n15", "slug": "amazon-ec2", "label": "EC2", "subtitle": "AZ 2", "aliases": ["Amazon EC2"] },
+      { "id": "n16", "slug": "amazon-simple-storage-service", "label": "S3", "subtitle": "(Static contents)", "aliases": ["Amazon S3", "S3 (Static contents)"] },
+      { "id": "n17", "slug": "amazon-aurora", "label": "DB1 (Activate)", "aliases": ["Amazon Aurora", "Aurora", "Amazon RDS", "RDS", "DB1"] },
+      { "id": "n18", "slug": "amazon-aurora", "label": "DB2 (Stand by)", "aliases": ["Amazon Aurora", "Aurora", "Amazon RDS", "RDS", "DB2"] }
+    ],
+    "edges": [
+      { "source_id": "n1", "target_id": "n2", "source_label_or_slug": "Developer", "target_label_or_slug": "Git", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n3", "source_label_or_slug": "Git", "target_label_or_slug": "Github action", "bidirectional": false },
+      { "source_id": "n3", "target_id": "n4", "source_label_or_slug": "Github action", "target_label_or_slug": "CI", "bidirectional": false },
+      { "source_id": "n4", "target_id": "n3", "source_label_or_slug": "CI", "target_label_or_slug": "Github action", "bidirectional": false },
+      { "source_id": "n3", "target_id": "n5", "source_label_or_slug": "Github action", "target_label_or_slug": "Hashi Corp Packer", "bidirectional": false },
+      { "source_id": "n5", "target_id": "n8", "source_label_or_slug": "Hashi Corp Packer", "target_label_or_slug": "AMI", "bidirectional": false },
+      { "source_id": "n6", "target_id": "n7", "source_label_or_slug": "User", "target_label_or_slug": "CloudFront", "bidirectional": false },
+      { "source_id": "n7", "target_id": "n13", "source_label_or_slug": "CloudFront", "target_label_or_slug": "ALB", "bidirectional": false },
+      { "source_id": "n10", "target_id": "n13", "source_label_or_slug": "ACM", "target_label_or_slug": "ALB", "bidirectional": false },
+      { "source_id": "n13", "target_id": "n14", "source_label_or_slug": "ALB", "target_label_or_slug": "EC2 AZ 1", "bidirectional": false },
+      { "source_id": "n13", "target_id": "n15", "source_label_or_slug": "ALB", "target_label_or_slug": "EC2 AZ 2", "bidirectional": false },
+      { "source_id": "n14", "target_id": "n12", "source_label_or_slug": "EC2 AZ 1", "target_label_or_slug": "CloudWatch Logs", "bidirectional": false },
+      { "source_id": "n15", "target_id": "n16", "source_label_or_slug": "EC2 AZ 2", "target_label_or_slug": "S3", "bidirectional": false },
+      { "source_id": "n14", "target_id": "n17", "source_label_or_slug": "EC2 AZ 1", "target_label_or_slug": "DB1 (Activate)", "bidirectional": false },
+      { "source_id": "n15", "target_id": "n17", "source_label_or_slug": "EC2 AZ 2", "target_label_or_slug": "DB1 (Activate)", "bidirectional": false },
+      { "source_id": "n17", "target_id": "n18", "source_label_or_slug": "DB1 (Activate)", "target_label_or_slug": "DB2 (Stand by)", "bidirectional": false }
+    ]
+  }
+}
