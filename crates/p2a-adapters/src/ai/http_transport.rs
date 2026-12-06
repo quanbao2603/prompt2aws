@@ -13,7 +13,7 @@ use reqwest::header::HeaderMap;
 use reqwest::Method;
 
 pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 15;
-pub const DEFAULT_TOTAL_TIMEOUT_SECS: u64 = 90;
+pub const DEFAULT_TOTAL_TIMEOUT_SECS: u64 = 180;
 pub const DEFAULT_MAX_RETRIES: u8 = 4;
 pub const DEFAULT_RETRY_BASE_DELAY_MS: u64 = 1000;
 pub const MAX_RETRY_AFTER_SECS: u64 = 15;
