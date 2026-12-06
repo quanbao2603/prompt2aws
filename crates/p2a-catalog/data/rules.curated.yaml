@@ -50,6 +50,28 @@ services:
     short_label: "IAM"
     description: "Fine-grained identity, roles, and permissions management across AWS resources."
 
+  "service:management-tools:aws-organizations":
+    scope: global
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    forbidden_parent_kinds: [vpc, availability_zone, public_subnet, private_subnet, security_group, auto_scaling_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.organizations"
+    terraform_resource: "aws_organizations_organization"
+    semantic_tags: [governance, multi-account, security]
+    short_label: "Organizations"
+    description: "Centralized governance, billing, and policy management across multiple AWS accounts."
+
+  "service:security-identity:aws-iam-identity-center":
+    scope: global
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    forbidden_parent_kinds: [vpc, availability_zone, public_subnet, private_subnet, security_group, auto_scaling_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.single_sign_on"
+    terraform_resource: "aws_ssoadmin_permission_set"
+    semantic_tags: [security, auth, identity, sso]
+    short_label: "Identity Center"
+    description: "Centralized workforce single sign-on (SSO) access across AWS accounts and cloud apps."
+
   # ---- Regional Non-VPC Services (Hard Forbidden Inside Subnets) ----
   "service:storage:amazon-simple-storage-service":
     scope: regional
@@ -493,10 +515,330 @@ services:
     short_label: "VPC Endpoint"
     description: "Privately connects your VPC to supported AWS services without traversing the public internet."
 
+  # ---- Additional Benchmark & Workload Services ----
+  "service:storage:aws-backup":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc]
+    forbidden_parent_kinds: [public_subnet, private_subnet, security_group, auto_scaling_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.backup"
+    terraform_resource: "aws_backup_vault"
+    semantic_tags: [storage, backup, resilience, governance]
+    short_label: "Backup"
+    description: "Centralized backup service automating data protection across AWS services and hybrid workloads."
+
+  "service:management-tools:aws-service-catalog":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    forbidden_parent_kinds: [public_subnet, private_subnet, security_group, auto_scaling_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.service_catalog"
+    terraform_resource: "aws_servicecatalog_portfolio"
+    semantic_tags: [governance, provisioning, catalog]
+    short_label: "Service Catalog"
+    description: "Self-service catalog of approved IT and infrastructure products governed across accounts."
+
+  "service:security-identity:amazon-guardduty":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc]
+    forbidden_parent_kinds: [public_subnet, private_subnet, security_group, auto_scaling_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.guardduty"
+    terraform_resource: "aws_guardduty_detector"
+    semantic_tags: [security, threat-detection, monitoring]
+    short_label: "GuardDuty"
+    description: "Intelligent threat detection continuously monitoring AWS accounts, workloads, and data."
+
+  "service:security-identity:aws-certificate-manager":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc]
+    forbidden_parent_kinds: [public_subnet, private_subnet, security_group, auto_scaling_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.certificate_manager"
+    terraform_resource: "aws_acm_certificate"
+    semantic_tags: [security, tls, certificates]
+    short_label: "ACM"
+    description: "Managed service to provision, manage, and deploy public and private SSL/TLS certificates."
+
+  "service:management-tools:aws-systems-manager":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc, private_subnet]
+    forbidden_parent_kinds: [public_subnet]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.systems_manager"
+    terraform_resource: "aws_ssm_parameter"
+    semantic_tags: [management, configuration, parameters, governance]
+    short_label: "SSM"
+    description: "Unified operational hub for Parameter Store, configuration, and hybrid fleet management."
+
+  "service:business-applications:amazon-quick":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc]
+    forbidden_parent_kinds: [public_subnet, private_subnet, security_group, auto_scaling_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.quicksight"
+    terraform_resource: "aws_quicksight_data_source"
+    semantic_tags: [analytics, bi, visualization]
+    short_label: "QuickSight"
+    description: "Scalable serverless business intelligence (BI) service for interactive dashboards and insights."
+
+  "service:business-applications:amazon-simple-email-service":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    forbidden_parent_kinds: [public_subnet, private_subnet, security_group, auto_scaling_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.simple_email_service"
+    terraform_resource: "aws_ses_domain_identity"
+    semantic_tags: [messaging, email, notifications]
+    short_label: "SES"
+    description: "Cost-effective cloud email service for transactional, marketing, and bulk email delivery."
+
+  "service:business-applications:aws-chatbot":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    forbidden_parent_kinds: [public_subnet, private_subnet, security_group, auto_scaling_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.chatbot"
+    terraform_resource: "aws_chatbot_slack_channel_configuration"
+    semantic_tags: [messaging, chatops, notifications]
+    short_label: "Chatbot"
+    description: "Interactive ChatOps agent delivering AWS alerts and operational commands to chat channels."
+
+  "service:artificial-intelligence:amazon-sagemaker":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc, availability_zone, private_subnet, public_subnet]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.sagemaker"
+    terraform_resource: "aws_sagemaker_notebook_instance"
+    semantic_tags: [ml, ai, analytics, compute]
+    short_label: "SageMaker"
+    description: "Fully managed platform to build, train, and deploy machine learning models at scale."
+
+  "service:migration-modernization:aws-database-migration-service":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc, availability_zone, private_subnet, public_subnet]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.database_migration_service"
+    terraform_resource: "aws_dms_replication_instance"
+    semantic_tags: [migration, database, etl]
+    short_label: "DMS"
+    description: "Managed service to migrate and replicate relational, NoSQL, and data warehouse databases."
+
+  "service:migration-modernization:aws-datasync":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc, private_subnet, public_subnet]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.datasync"
+    terraform_resource: "aws_datasync_task"
+    semantic_tags: [migration, storage, transfer]
+    short_label: "DataSync"
+    description: "Online data movement service automating transfers between on-premises and AWS storage."
+
+  "service:analytics:aws-lake-formation":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    forbidden_parent_kinds: [public_subnet, private_subnet, security_group, auto_scaling_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.lake_formation"
+    terraform_resource: "aws_lakeformation_permissions"
+    semantic_tags: [analytics, governance, data-lake, security]
+    short_label: "Lake Formation"
+    description: "Centralized service to build, secure, and govern fine-grained permissions on data lakes."
+
+  "service:application-integration:amazon-appflow":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc]
+    forbidden_parent_kinds: [public_subnet, private_subnet, security_group, auto_scaling_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.appflow"
+    terraform_resource: "aws_appflow_flow"
+    semantic_tags: [integration, etl, saas]
+    short_label: "AppFlow"
+    description: "Managed integration service securely transferring data between SaaS apps and AWS services."
+
+  "service:analytics:aws-data-exchange":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    forbidden_parent_kinds: [public_subnet, private_subnet, security_group, auto_scaling_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.data_exchange"
+    terraform_resource: "aws_dataexchange_data_set"
+    semantic_tags: [analytics, data-exchange, third-party]
+    short_label: "Data Exchange"
+    description: "Managed marketplace to find, subscribe to, and use third-party datasets in the AWS Cloud."
+
+  "service:migration-modernization:aws-transfer-family":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc, public_subnet, private_subnet]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.transfer_family"
+    terraform_resource: "aws_transfer_server"
+    semantic_tags: [migration, sftp, transfer, storage]
+    short_label: "Transfer Family"
+    description: "Fully managed SFTP, FTPS, and FTP file transfer service into Amazon S3 and Amazon EFS."
+
+  "service:analytics:amazon-kinesis-data-firehose":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc]
+    forbidden_parent_kinds: [public_subnet, private_subnet]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.kinesis_data_firehose"
+    terraform_resource: "aws_kinesis_firehose_delivery_stream"
+    semantic_tags: [analytics, streaming, ingestion, serverless]
+    short_label: "Firehose"
+    description: "Fully managed streaming ETL service loading real-time data into S3, Redshift, and OpenSearch."
+
+  "service:databases:amazon-timestream":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc]
+    forbidden_parent_kinds: [public_subnet, private_subnet, security_group, auto_scaling_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.timestream"
+    terraform_resource: "aws_timestreamwrite_database"
+    semantic_tags: [database, time-series, iot, stateful]
+    short_label: "Timestream"
+    description: "Fast, scalable, serverless time-series database for IoT and operational telemetry."
+
+  "service:internet-of-things:aws-iot-core":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    forbidden_parent_kinds: [public_subnet, private_subnet, security_group, auto_scaling_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.iot_core"
+    terraform_resource: "aws_iot_topic_rule"
+    semantic_tags: [iot, messaging, ingestion, edge]
+    short_label: "IoT Core"
+    description: "Managed cloud platform connecting billions of IoT devices and routing messages reliably."
+
+  "service:internet-of-things:aws-iot-sitewise":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc, on_premises]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.iot_sitewise"
+    terraform_resource: "aws_iotsitewise_asset_model"
+    semantic_tags: [iot, industrial, ingestion]
+    short_label: "IoT SiteWise"
+    description: "Managed service collecting, organizing, and analyzing industrial equipment data at scale."
+
+  "service:internet-of-things:aws-iot-twinmaker":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    forbidden_parent_kinds: [public_subnet, private_subnet, security_group, auto_scaling_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.iot_twinmaker"
+    terraform_resource: "aws_iottwinmaker_workspace"
+    semantic_tags: [iot, digital-twin, visualization]
+    short_label: "IoT TwinMaker"
+    description: "Service for building digital twins of real-world systems using IoT and 3D data."
+
+  "service:management-tools:amazon-managed-grafana":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc, private_subnet]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.managed_service_for_grafana"
+    terraform_resource: "aws_grafana_workspace"
+    semantic_tags: [observability, monitoring, visualization, dashboards]
+    short_label: "Managed Grafana"
+    description: "Fully managed Grafana service for querying, visualizing, and alerting on metrics and logs."
+
+  "service:games:amazon-gamelift":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc, availability_zone, public_subnet, private_subnet]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.gamelift"
+    terraform_resource: "aws_gamelift_fleet"
+    semantic_tags: [compute, gaming, fleet]
+    short_label: "GameLift"
+    description: "Dedicated game server hosting solution managing session placement, scaling, and matchmaking."
+
+  "service:management-tools:aws-appconfig":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.appconfig"
+    terraform_resource: "aws_appconfig_application"
+    semantic_tags: [configuration, feature-flags, ci-cd]
+    short_label: "AppConfig"
+    description: "Managed capability to create, validate, and safely deploy dynamic application configurations."
+
+  "service:developer-tools:aws-codecommit":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.codecommit"
+    terraform_resource: "aws_codecommit_repository"
+    semantic_tags: [developer-tools, git, source-control]
+    short_label: "CodeCommit"
+    description: "Managed private Git repository service hosting source code and artifacts securely."
+
+  "service:developer-tools:aws-codepipeline":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.codepipeline"
+    terraform_resource: "aws_codepipeline"
+    semantic_tags: [developer-tools, ci-cd, orchestration]
+    short_label: "CodePipeline"
+    description: "Continuous delivery service automating build, test, and deploy release pipelines."
+
+  "service:management-tools:aws-cloudtrail":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc]
+    forbidden_parent_kinds: [public_subnet, private_subnet]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.cloudtrail"
+    terraform_resource: "aws_cloudtrail"
+    semantic_tags: [governance, audit, compliance, logging]
+    short_label: "CloudTrail"
+    description: "Auditing and governance service recording AWS API activity and account events."
+
+  "service:management-tools:aws-cloudformation":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc]
+    forbidden_parent_kinds: [public_subnet, private_subnet]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.cloudformation"
+    terraform_resource: "aws_cloudformation_stack"
+    semantic_tags: [governance, iac, provisioning]
+    short_label: "CloudFormation"
+    description: "Infrastructure-as-code service modeling and provisioning AWS resources via templates."
+
+  "service:compute:amazon-ec2-auto-scaling":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region, vpc, availability_zone, public_subnet, private_subnet, auto_scaling_group]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.ec2_auto_scaling"
+    terraform_resource: "aws_autoscaling_group"
+    semantic_tags: [compute, scaling, resilience]
+    short_label: "Auto Scaling"
+    description: "Automated capacity scaling maintaining EC2 fleet availability and target performance."
+
 aliases:
   s3: "service:storage:amazon-simple-storage-service"
   ec2: "service:compute:amazon-ec2"
   lambda: "service:compute:aws-lambda"
+  lambda-at-edge: "service:compute:aws-lambda"
+  lambda-edge: "service:compute:aws-lambda"
   cloudfront: "service:networking-content-delivery:amazon-cloudfront"
   waf: "service:security-identity:aws-waf"
   appsync: "service:application-integration:aws-appsync"
@@ -514,17 +856,25 @@ aliases:
   ecr: "service:containers:amazon-elastic-container-registry"
   eks: "service:containers:amazon-elastic-kubernetes-service"
   codebuild: "service:developer-tools:aws-codebuild"
+  code-build: "service:developer-tools:aws-codebuild"
+  codecommit: "service:developer-tools:aws-codecommit"
+  code-commit: "service:developer-tools:aws-codecommit"
+  codepipeline: "service:developer-tools:aws-codepipeline"
+  code-pipeline: "service:developer-tools:aws-codepipeline"
   rds: "service:databases:amazon-rds"
   aurora: "service:databases:amazon-aurora"
   elasticache: "service:databases:amazon-elasticache"
   redis: "service:databases:amazon-elasticache"
   sqs: "service:application-integration:amazon-simple-queue-service"
+  task-queue: "service:application-integration:amazon-simple-queue-service"
   sns: "service:application-integration:amazon-simple-notification-service"
   apigw: "service:networking-content-delivery:amazon-api-gateway"
   route53: "service:networking-content-delivery:amazon-route-53"
   iam: "service:security-identity:aws-identity-and-access-management"
   kms: "service:security-identity:aws-key-management-service"
   cloudwatch: "service:management-tools:amazon-cloudwatch"
+  cloudwatch-alarms: "service:management-tools:amazon-cloudwatch"
+  cloudwatch-logs: "service:management-tools:amazon-cloudwatch"
   alb: "resource:networking-content-delivery:elastic-load-balancing-application-load-balancer"
   nlb: "resource:networking-content-delivery:elastic-load-balancing-network-load-balancer"
   nat: "resource:networking-content-delivery:amazon-vpc-nat-gateway"
@@ -538,3 +888,58 @@ aliases:
   tools-and-sdks: "service:developer-tools:aws-tools-and-sdks"
   container-image: "resource:containers:amazon-elastic-container-registry-image"
   cost-and-usage-report: "service:cloud-financial-management:aws-cost-and-usage-report"
+  ami: "service:compute:amazon-ec2"
+  bastion-host: "service:compute:amazon-ec2"
+  ec2-auto-scaling: "service:compute:amazon-ec2-auto-scaling"
+  auto-scaling: "service:compute:amazon-ec2-auto-scaling"
+  asg: "service:compute:amazon-ec2-auto-scaling"
+  efs: "service:storage:amazon-efs"
+  backup: "service:storage:aws-backup"
+  backup-vault: "service:storage:aws-backup"
+  organizations: "service:management-tools:aws-organizations"
+  service-catalog: "service:management-tools:aws-service-catalog"
+  sso: "service:security-identity:aws-iam-identity-center"
+  single-sign-on: "service:security-identity:aws-iam-identity-center"
+  iam-identity-center: "service:security-identity:aws-iam-identity-center"
+  guardduty: "service:security-identity:amazon-guardduty"
+  acm: "service:security-identity:aws-certificate-manager"
+  certificate-manager: "service:security-identity:aws-certificate-manager"
+  ssl-certificates: "service:security-identity:aws-certificate-manager"
+  ssm: "service:management-tools:aws-systems-manager"
+  systems-manager: "service:management-tools:aws-systems-manager"
+  parameter-store: "service:management-tools:aws-systems-manager"
+  quicksight: "service:business-applications:amazon-quick"
+  amazon-quicksight: "service:business-applications:amazon-quick"
+  amazon-quick: "service:business-applications:amazon-quick"
+  quick: "service:business-applications:amazon-quick"
+  ses: "service:business-applications:amazon-simple-email-service"
+  simple-email-service: "service:business-applications:amazon-simple-email-service"
+  chatbot: "service:business-applications:aws-chatbot"
+  sagemaker: "service:artificial-intelligence:amazon-sagemaker"
+  dms: "service:migration-modernization:aws-database-migration-service"
+  database-migration-service: "service:migration-modernization:aws-database-migration-service"
+  data-migration-service: "service:migration-modernization:aws-database-migration-service"
+  datasync: "service:migration-modernization:aws-datasync"
+  lake-formation: "service:analytics:aws-lake-formation"
+  appflow: "service:application-integration:amazon-appflow"
+  data-exchange: "service:analytics:aws-data-exchange"
+  sftp: "service:migration-modernization:aws-transfer-family"
+  transfer-family: "service:migration-modernization:aws-transfer-family"
+  firehose: "service:analytics:amazon-kinesis-data-firehose"
+  kinesis-firehose: "service:analytics:amazon-kinesis-data-firehose"
+  kinesis-data-firehose: "service:analytics:amazon-kinesis-data-firehose"
+  amazon-data-firehose: "service:analytics:amazon-kinesis-data-firehose"
+  aws-kinesis-data-firehose: "service:analytics:amazon-kinesis-data-firehose"
+  timestream: "service:databases:amazon-timestream"
+  iot-core: "service:internet-of-things:aws-iot-core"
+  sitewise: "service:internet-of-things:aws-iot-sitewise"
+  twinmaker: "service:internet-of-things:aws-iot-twinmaker"
+  managed-grafana: "service:management-tools:amazon-managed-grafana"
+  managed-service-for-grafana: "service:management-tools:amazon-managed-grafana"
+  grafana: "service:management-tools:amazon-managed-grafana"
+  gamelift: "service:games:amazon-gamelift"
+  appconfig: "service:management-tools:aws-appconfig"
+  app-config: "service:management-tools:aws-appconfig"
+  cloudtrail: "service:management-tools:aws-cloudtrail"
+  cloudformation: "service:management-tools:aws-cloudformation"
+  cfn: "service:management-tools:aws-cloudformation"

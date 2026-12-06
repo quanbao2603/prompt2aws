@@ -2,7 +2,7 @@
 
 use p2a_schema::AiSelection;
 
-pub const SYSTEM_PROMPT_VERSION: &str = "p2a-ai-prompt/3";
+pub const SYSTEM_PROMPT_VERSION: &str = "p2a-ai-prompt/4";
 
 /// Compact, schema-valid 1-shot `TopologyPatch` v1 example for surgical patches on existing pages.
 pub const FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE: &str = r#"{"patch_kind":"topology","patch_version":1,"target_page_id":"page_main","base_topology_fingerprint":"sha256:COPY_FROM_CONTEXT","summary":"Add S3 static bucket connected from CloudFront","source":{"actor":"ai","request_id":"req-1"},"operations":[{"op":"add_node","node":{"id":"static_assets_s3","kind":"service","label":"Static Assets Bucket","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:storage:amazon-simple-storage-service","kind":"service","slug":"amazon-simple-storage-service"}}},{"op":"add_edge","edge":{"id":"edge_cf_to_s3","from":"cloudfront","to":"static_assets_s3","label":"Origin HTTPS","direction":"one_way"}}]}"#;
@@ -15,29 +15,36 @@ pub const FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE: &str = r#"{"patch_kind":"topolog
 /// Compact, schema-valid 1-shot `TopologyPatch` v1 example for Pass-2 surgical Visual Edge Audits.
 pub const FEW_SHOT_VISUAL_EDGE_AUDIT_EXAMPLE: &str = r#"{"patch_kind":"topology","patch_version":1,"target_page_id":"page_main","base_topology_fingerprint":"sha256:COPY_FROM_CONTEXT","summary":"Fix misattributed database fan-out edge and add missing ECR pull arrow","source":{"actor":"ai","request_id":"audit-1"},"operations":[{"op":"delete_edge","id":"edge_wrong_db_to_lambda"},{"op":"add_edge","edge":{"id":"edge_appsync_to_lambda","from":"appsync","to":"gremlin_lambda","label":"Invoke","direction":"one_way"}},{"op":"add_edge","edge":{"id":"edge_fargate_to_ecr","from":"fargate","to":"ecr_image","label":"Pull image","direction":"one_way"}}]}"#;
 
-const VISION_RECONSTRUCTION_PROTOCOL: &str = "\n\nVISION / DIAGRAM RECONSTRUCTION — 4-STEP PROTOCOL:\n\
-An architecture diagram image is attached. Faithfully reconstruct the ENTIRE visible architecture into a single valid `TopologyPatch` v1 JSON by following all 4 steps in order:\n\
-\n\
-STEP 1 — EXACT CONTAINER HIERARCHY & EXTERNAL ACTORS:\n\
-- Reconstruct every visible boundary box (`aws_cloud`, `aws_account`, `region`, `vpc`, `availability_zone`, `public_subnet`, `private_subnet`, `security_group`, `auto_scaling_group`) and every dashed/grouped sub-box as `component_group`.\n\
-- Place external actors visible outside `AWS Cloud` (e.g. `Users`, clients, external systems) at root scope with `\"parent\": null` and `\"kind\": \"actor\"`.\n\
-- Emit parent `add_container` operations BEFORE child `add_container` and `add_node` operations.\n\
-\n\
-STEP 2 — EVERY NODE WITH OFFICIAL SERVICE NAME & SUBTITLE:\n\
-- Emit an `add_node` for EVERY visible AWS service, resource, and actor icon — never omit repeated icons (each S3 bucket, Lambda function, or DynamoDB table gets its own distinct snake_case `id`).\n\
-- Put the official AWS service/resource name in `label` and the specific instance, bucket, table, or function suffix in `subtitle` (e.g. `\"label\": \"Amazon S3 bucket\", \"subtitle\": \"WebUIBucket\"`, `\"label\": \"AWS Lambda\", \"subtitle\": \"Gremlin Resolver\"`).\n\
-- Populate `catalog_ref` with `catalog_id: \"aws-icons\"` and matching `entry_id`/`slug` from `catalog_hints`.\n\
-\n\
-STEP 3 — TRACE EVERY ARROW, BRANCHED BUS / T-JUNCTION, BORDER ARROW & DIRECTION:\n\
-- Trace EVERY connector line and arrowhead in the image from source to target.\n\
-- CRITICAL — Branched orthogonal bus lines & T-junctions: a single stem leaving a service (such as AWS AppSync, AWS Fargate, Amazon CloudFront, or AWS Lambda) frequently splits at a T-junction or shared bus into 2–4 targets across different `component_group` boxes. Follow EVERY branch to its endpoint and emit one `add_edge` per branch!\n\
-- Container-border arrows: when an arrow terminates on or leaves the border of a container/group box, connect it cleanly to that container's `id` (or the clear target service inside it if the line enters the box).\n\
-- Arrowhead direction: emit `\"direction\": \"bidirectional\"` for every `<-->` double-headed arrow and `\"direction\": \"one_way\"` for every single-headed arrow.\n\
-\n\
-STEP 4 — MANDATORY PRE-OUTPUT CONNECTIVITY AUDIT:\n\
-- Before finalizing JSON, inspect EVERY `component_group` and EVERY node against the attached image.\n\
-- If ANY line crosses a container or `component_group` border in the image, that `add_edge` MUST be emitted — NEVER leave a visually connected `component_group` orphaned with zero cross-group edges!\n\
-- NEVER invent coordinates, widths, heights, waypoints, or XML — Rust computes deterministic layout automatically.";
+const VISION_RECONSTRUCTION_PROTOCOL: &str = r#"
+
+VISION / DIAGRAM RECONSTRUCTION — 4-STEP PROTOCOL:
+An architecture diagram image is attached. Faithfully reconstruct the ENTIRE visible architecture into a single valid `TopologyPatch` v1 JSON by following all 4 steps in order:
+
+STEP 1 — EXACT CONTAINER HIERARCHY & EXTERNAL ACTORS:
+- Reconstruct every visible boundary box (`aws_cloud`, `aws_account`, `region`, `vpc`, `availability_zone`, `public_subnet`, `private_subnet`, `security_group`, `auto_scaling_group`) and every dashed/grouped sub-box as `component_group`.
+- Multi-account diagrams: use `ContainerKind::AwsAccount` (`"aws_account"`).
+- Cross-AZ spanning blocks (`ALB`, `auto_scaling_group`, `ECS`): place shared cross-AZ resources/containers directly under `vpc` (or a `component_group` under `vpc`) — NEVER nest `availability_zone` inside `auto_scaling_group` (as `availability_zone` only allows `region` or `vpc` as parent).
+- Place external actors visible outside `AWS Cloud` (e.g. `Users`, clients) and non-AWS tools/actors (`Git`, `GitHub Actions`, `Packer`, `Email`, `Chats`, `Developer`, `Simulated Car`) at root scope with `"parent": null` and `"kind": "external_system"` or `"kind": "actor"` with `"catalog_ref": null`.
+- Emit parent `add_container` operations BEFORE child `add_container` and `add_node` operations.
+
+STEP 2 — EVERY NODE WITH OFFICIAL SERVICE NAME & SUBTITLE:
+- Emit an `add_node` for EVERY visible AWS service, resource, and actor icon — never omit repeated icons (each S3 bucket, Lambda function, or DynamoDB table gets its own distinct snake_case `id`).
+- Numbered step badges (`1..18`, `1..13`, `1..6`) and tiny error loops (`Er`) belong in `edge.label` (if useful) — NEVER create nodes for them.
+- Ignore titles, watermarks, and legend boxes (`Asynchronous trigger`, `A typical block`, etc.); preserve distinct `subtitle`s on repeated services.
+- Put the official AWS service/resource name in `label` and the specific instance, bucket, table, or function suffix in `subtitle` (e.g. `"label": "Amazon S3 bucket", "subtitle": "WebUIBucket"`, `"label": "AWS Lambda", "subtitle": "Gremlin Resolver"`).
+- Populate `catalog_ref` with `catalog_id: "aws-icons"` and matching `entry_id`/`slug` from `catalog_hints` (and `"catalog_ref": null` for non-AWS `external_system`/`actor` nodes).
+
+STEP 3 — TRACE EVERY ARROW, BRANCHED BUS / T-JUNCTION, BORDER ARROW & DIRECTION:
+- Trace EVERY connector line and arrowhead in the image from source to target.
+- CRITICAL — Branched orthogonal bus lines & T-junctions: a single stem leaving a service (such as AWS AppSync, AWS Fargate, Amazon CloudFront, or AWS Lambda) frequently splits at a T-junction or shared bus into 2–4 targets across different `component_group` boxes. Follow EVERY branch to its endpoint and emit one `add_edge` per branch!
+- Container-border arrows: when an arrow terminates on or leaves the border of a container/group box, connect it cleanly to that container's `id` (or the clear target service inside it if the line enters the box).
+- Arrowhead direction: emit `"direction": "bidirectional"` for every `<-->` double-headed arrow and `"direction": "one_way"` for every single-headed arrow.
+
+STEP 4 — MANDATORY PRE-OUTPUT COMPLETENESS & CONNECTIVITY AUDIT:
+- NEVER return `"operations": []` in Pass 1 when reconstructing an image onto an empty page; on dense diagrams keep `summary` and `edge.label` concise so complete JSON fits within output token limits.
+- Before finalizing JSON, inspect EVERY `component_group` and EVERY node against the attached image.
+- If ANY line crosses a container or `component_group` border in the image, that `add_edge` MUST be emitted — NEVER leave a visually connected `component_group` orphaned with zero cross-group edges!
+- NEVER invent coordinates, widths, heights, waypoints, or XML — Rust computes deterministic layout automatically."#;
 
 pub(crate) fn build_system_prompt(
     visual_edge_audit: bool,

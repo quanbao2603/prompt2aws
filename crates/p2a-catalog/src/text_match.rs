@@ -181,6 +181,47 @@ pub(crate) fn normalize_slug(input: &str) -> String {
     normalize_words(input).replace(' ', "-")
 }
 
+const NON_AWS_EXTERNAL_TOOLS: &[&str] = &[
+    "git",
+    "github",
+    "github actions",
+    "github action",
+    "packer",
+    "hashicorp packer",
+    "hashi corp packer",
+    "email",
+    "chats",
+    "chat",
+    "slack",
+    "jira",
+    "developer workstation",
+    "simulated car",
+    "simulated electric car",
+    "simulated electric car data",
+    "third party data",
+    "saas partner data",
+    "streaming data",
+    "operational data",
+    "others channels",
+    "other channels",
+    "external identity provider",
+    "front end clients",
+    "ci",
+];
+
+/// Returns `true` when `label` normalizes to a known non-AWS external tool, actor, or data source
+/// (and is not explicitly prefixed with `"aws "` or `"amazon "`).
+///
+/// Prevents bare labels like `"Email"` or `"Chats"` from force-matching AWS SES or AWS Chatbot,
+/// while allowing `"Amazon Simple Email Service"` and `"AWS Chatbot"` to resolve normally.
+pub fn is_non_aws_external_tool(label: &str) -> bool {
+    let norm = normalize_words(label);
+    if norm.is_empty() || norm.starts_with("aws ") || norm.starts_with("amazon ") {
+        return false;
+    }
+    NON_AWS_EXTERNAL_TOOLS.contains(&norm.as_str())
+}
+
 pub(crate) fn contains_whole_phrase(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() || needle.len() > haystack.len() {
         return false;

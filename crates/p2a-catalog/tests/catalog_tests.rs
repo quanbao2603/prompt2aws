@@ -1,10 +1,10 @@
 use std::io::{Cursor, Write};
 
 use p2a_catalog::{
-    catalog_error_codes, clean_category_svg, discover_aws_icon_archive_url, parse_aws_icon_zip,
-    release_date_from_url, service_acronym, validate_archive_entry_path, ArchiveParseOptions,
-    ArchiveProvenance, CatalogAssetMode, CatalogError, CatalogRegistry, ResolvedRule,
-    RuleCoverageStatus,
+    catalog_error_codes, clean_category_svg, discover_aws_icon_archive_url,
+    is_non_aws_external_tool, parse_aws_icon_zip, release_date_from_url, service_acronym,
+    validate_archive_entry_path, ArchiveParseOptions, ArchiveProvenance, CatalogAssetMode,
+    CatalogError, CatalogRegistry, ResolvedRule, RuleCoverageStatus,
 };
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
@@ -709,6 +709,279 @@ services:
     assert!(lambda_rule.semantic_tags.is_empty());
     assert_eq!(lambda_rule.short_label, None);
     assert_eq!(lambda_rule.description, None);
+
+    Ok(())
+}
+
+#[test]
+fn resolves_all_25_plus_benchmark_services_and_real_diagram_aliases() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
+    let catalog = registry.catalog();
+    assert_eq!(catalog.counts.categories, catalog.categories.len());
+    assert_eq!(
+        catalog.counts.services,
+        catalog
+            .icons
+            .iter()
+            .filter(|i| i.kind == p2a_schema::CatalogEntryKind::Service)
+            .count()
+    );
+    assert_eq!(
+        catalog.counts.resources,
+        catalog
+            .icons
+            .iter()
+            .filter(|i| i.kind == p2a_schema::CatalogEntryKind::Resource)
+            .count()
+    );
+    assert_eq!(
+        catalog.counts.groups,
+        catalog
+            .icons
+            .iter()
+            .filter(|i| i.kind == p2a_schema::CatalogEntryKind::Group)
+            .count()
+    );
+
+    // QuickSight canonical reconciliation -> service:business-applications:amazon-quick
+    for query in [
+        "quicksight",
+        "amazon-quicksight",
+        "amazon-quick",
+        "QuickSight",
+        "Amazon Quick",
+    ] {
+        let hit = registry
+            .resolve_smart(None, None, query)
+            .ok_or_else(|| format!("expected QuickSight resolution for '{query}'"))?;
+        assert_eq!(hit.id, "service:business-applications:amazon-quick");
+        assert_eq!(hit.name, "Amazon Quick");
+        assert_eq!(hit.aka.as_deref(), Some("QuickSight"));
+    }
+
+    // All 25+ new benchmark services & real diagram labels/aliases must resolve cleanly.
+    let cases: &[(&str, Option<&str>, &str)] = &[
+        (
+            "AWS Organizations",
+            Some("organizations"),
+            "aws-organizations",
+        ),
+        ("Backup Vault", Some("backup-vault"), "aws-backup"),
+        (
+            "AWS Service Catalog",
+            Some("service-catalog"),
+            "aws-service-catalog",
+        ),
+        ("AWS Single Sign-On", Some("sso"), "aws-iam-identity-center"),
+        (
+            "AWS IAM Identity Center",
+            Some("single-sign-on"),
+            "aws-iam-identity-center",
+        ),
+        ("Amazon GuardDuty", Some("guardduty"), "amazon-guardduty"),
+        ("ACM", Some("acm"), "aws-certificate-manager"),
+        ("SSL Certificates", None, "aws-certificate-manager"),
+        (
+            "Parameter Store",
+            Some("parameter-store"),
+            "aws-systems-manager",
+        ),
+        ("Systems Manager", None, "aws-systems-manager"),
+        ("Amazon SageMaker", Some("sagemaker"), "amazon-sagemaker"),
+        (
+            "AWS Data Migration Service",
+            Some("dms"),
+            "aws-database-migration-service",
+        ),
+        ("AWS DataSync", Some("datasync"), "aws-datasync"),
+        (
+            "AWS Lake Formation",
+            Some("lake-formation"),
+            "aws-lake-formation",
+        ),
+        ("Amazon AppFlow", Some("appflow"), "amazon-appflow"),
+        (
+            "AWS Data Exchange",
+            Some("data-exchange"),
+            "aws-data-exchange",
+        ),
+        ("SFTP", Some("sftp"), "aws-transfer-family"),
+        ("AWS SFTP", None, "aws-transfer-family"),
+        (
+            "Kinesis Firehose",
+            Some("firehose"),
+            "amazon-kinesis-data-firehose",
+        ),
+        (
+            "Amazon Kinesis Data Firehose",
+            Some("aws-kinesis-data-firehose"),
+            "amazon-kinesis-data-firehose",
+        ),
+        ("Amazon Timestream", Some("timestream"), "amazon-timestream"),
+        ("AWS IoT Core", Some("iot-core"), "aws-iot-core"),
+        ("AWS IoT SiteWise", Some("sitewise"), "aws-iot-sitewise"),
+        ("AWS IoT TwinMaker", Some("twinmaker"), "aws-iot-twinmaker"),
+        (
+            "Amazon Managed Service for Grafana",
+            Some("managed-grafana"),
+            "amazon-managed-grafana",
+        ),
+        ("Amazon GameLift", Some("gamelift"), "amazon-gamelift"),
+        ("AWS App Config", Some("appconfig"), "aws-appconfig"),
+        ("Code Commit", Some("codecommit"), "aws-codecommit"),
+        ("Code Pipeline", Some("codepipeline"), "aws-codepipeline"),
+        ("AWS CloudTrail", Some("cloudtrail"), "aws-cloudtrail"),
+        ("AWS CloudFormation", None, "aws-cloudformation"),
+        ("Amazon EC2 Auto Scaling", None, "amazon-ec2-auto-scaling"),
+        ("Lambda @Edge", Some("lambda-at-edge"), "aws-lambda"),
+        (
+            "CloudWatch Alarms",
+            Some("cloudwatch-alarms"),
+            "amazon-cloudwatch",
+        ),
+        (
+            "CloudWatch Logs",
+            Some("cloudwatch-logs"),
+            "amazon-cloudwatch",
+        ),
+        ("AMI", Some("ami"), "amazon-ec2"),
+        ("Bastion Host", Some("bastion-host"), "amazon-ec2"),
+        (
+            "Task Queue",
+            Some("task-queue"),
+            "amazon-simple-queue-service",
+        ),
+        ("EFS", Some("efs"), "amazon-efs"),
+    ];
+
+    for &(label, alias_slug, expected_slug) in cases {
+        let by_label = registry
+            .resolve_smart(None, None, label)
+            .ok_or_else(|| format!("expected label '{label}' to resolve"))?;
+        assert_eq!(by_label.slug, expected_slug, "label '{label}' mismatch");
+
+        if let Some(slug) = alias_slug {
+            let by_alias = registry
+                .resolve_alias(slug)
+                .ok_or_else(|| format!("expected alias '{slug}' to resolve"))?;
+            assert_eq!(by_alias.slug, expected_slug, "alias '{slug}' mismatch");
+        }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn non_aws_external_tools_return_none_while_aws_ses_and_chatbot_resolve() -> TestResult {
+    let embedded = CatalogRegistry::from_embedded()?;
+
+    // Also verify with a catalog containing general-icons "Email" / "Chat" entries to ensure
+    // bare "Email" and "Chats" never force-match when entry_id & slug are absent/empty.
+    let mut synced_catalog = embedded.catalog().clone();
+    synced_catalog
+        .icons
+        .push(p2a_schema::catalog::CatalogIconEntry {
+            id: "resource:general-icons:email".to_string(),
+            kind: p2a_schema::CatalogEntryKind::Resource,
+            name: "Email".to_string(),
+            full_name: Some("Email".to_string()),
+            slug: "email".to_string(),
+            category: Some("general-icons".to_string()),
+            service_entry_id: None,
+            aka: None,
+            asset: "icons/resources/general-icons/email.svg".to_string(),
+            asset_dark: None,
+        });
+    synced_catalog
+        .icons
+        .push(p2a_schema::catalog::CatalogIconEntry {
+            id: "resource:general-icons:chat".to_string(),
+            kind: p2a_schema::CatalogEntryKind::Resource,
+            name: "Chat".to_string(),
+            full_name: Some("Chats".to_string()),
+            slug: "chat".to_string(),
+            category: Some("general-icons".to_string()),
+            service_entry_id: None,
+            aka: None,
+            asset: "icons/resources/general-icons/chat.svg".to_string(),
+            asset_dark: None,
+        });
+    let rules =
+        CatalogRegistry::parse_curated_rules_yaml(p2a_catalog::EMBEDDED_CURATED_RULES_YAML)?;
+    let synced = CatalogRegistry::from_parts(synced_catalog, rules, CatalogAssetMode::WithAssets)?;
+
+    let non_aws_labels = [
+        "Git",
+        "GitHub",
+        "GitHub Actions",
+        "Github action",
+        "Packer",
+        "HashiCorp Packer",
+        "Hashi Corp Packer",
+        "Email",
+        "Chats",
+        "Chat",
+        "Slack",
+        "Jira",
+        "Developer Workstation",
+        "Simulated Car",
+        "Simulated Electric Car",
+        "Simulated Electric Car Data",
+        "Third-party Data",
+        "SAAS/ Partner Data",
+        "Streaming Data",
+        "Operational Data",
+        "Others channels",
+        "Other channels",
+        "External Identity Provider",
+        "Front-end Clients",
+        "CI",
+    ];
+
+    for label in non_aws_labels {
+        assert!(
+            is_non_aws_external_tool(label),
+            "expected '{label}' to be recognized as non-AWS external tool"
+        );
+        assert_eq!(
+            embedded.resolve_smart_with_subtitle(None, None, label, None),
+            None,
+            "embedded should return None for '{label}'"
+        );
+        assert_eq!(
+            embedded.resolve_smart_with_subtitle(Some(""), Some(""), label, Some("SES")),
+            None,
+            "embedded should return None for empty entry_id/slug on '{label}'"
+        );
+        assert_eq!(
+            synced.resolve_smart_with_subtitle(None, None, label, None),
+            None,
+            "synced should return None for '{label}'"
+        );
+        assert_eq!(
+            synced.resolve_smart_with_subtitle(None, Some("external"), label, None),
+            None,
+            "synced should return None for external slug on '{label}'"
+        );
+    }
+
+    assert!(!is_non_aws_external_tool("Amazon Simple Email Service"));
+    assert!(!is_non_aws_external_tool("AWS Chatbot"));
+
+    let ses = embedded
+        .resolve_smart_with_subtitle(None, None, "Amazon Simple Email Service", None)
+        .ok_or("Amazon Simple Email Service should resolve")?;
+    assert_eq!(ses.slug, "amazon-simple-email-service");
+
+    let chatbot = embedded
+        .resolve_smart_with_subtitle(None, None, "AWS Chatbot", None)
+        .ok_or("AWS Chatbot should resolve")?;
+    assert_eq!(chatbot.slug, "aws-chatbot");
+
+    let explicit_ses = synced
+        .resolve_smart_with_subtitle(None, Some("ses"), "Email", None)
+        .ok_or("explicit slug 'ses' should resolve")?;
+    assert_eq!(explicit_ses.slug, "amazon-simple-email-service");
 
     Ok(())
 }

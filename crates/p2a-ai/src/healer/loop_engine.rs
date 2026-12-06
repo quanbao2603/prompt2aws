@@ -20,8 +20,9 @@ use crate::parser::extract_and_parse_wire_patch;
 use crate::progress::{AiProgressEvent, AiProgressStage};
 use crate::prompt::{build_completion_request, PromptBuildInput};
 
-const VISION_MIN_CATALOG_HINTS: usize = 48;
-const VISION_MIN_OUTPUT_TOKENS: u32 = 8192;
+const VISION_MIN_CATALOG_HINTS: usize = 96;
+const VISION_MIN_OUTPUT_TOKENS: u32 = 16384;
+const AI_VISION_EMPTY_EXTRACTION_CODE: &str = "AI_VISION_EMPTY_EXTRACTION";
 
 enum RoundOutcome {
     Done(Box<SemanticHealOutcome>),
@@ -117,8 +118,14 @@ fn prepare_run_context(req: SemanticHealRequest<'_>) -> Result<HealRunCtx<'_>, A
     } else {
         req.config.max_catalog_hints
     };
+    let provider_max_output_tokens = req.provider.capabilities().max_output_tokens;
     let effective_max_output_tokens = if has_images {
-        req.config.max_output_tokens.max(VISION_MIN_OUTPUT_TOKENS)
+        let desired = req.config.max_output_tokens.max(VISION_MIN_OUTPUT_TOKENS);
+        if provider_max_output_tokens > 0 {
+            desired.min(provider_max_output_tokens)
+        } else {
+            desired
+        }
     } else {
         req.config.max_output_tokens
     };
@@ -349,6 +356,33 @@ async fn validate_and_finalize_round(
             ctx.config.max_heal_rounds
         ),
     );
+    let base_is_empty = ctx
+        .base_doc
+        .pages
+        .iter()
+        .find(|p| p.id == ctx.page_id)
+        .is_some_and(|p| p.topology.containers.is_empty() && p.topology.nodes.is_empty());
+    let candidate_is_empty = candidate
+        .pages
+        .iter()
+        .find(|p| p.id == ctx.page_id)
+        .is_some_and(|p| p.topology.containers.is_empty() && p.topology.nodes.is_empty());
+    if ctx.has_images && base_is_empty && candidate_is_empty {
+        record_round_error(
+            ctx,
+            state,
+            RoundFailure {
+                round,
+                usage: &response.usage,
+                outcome: HealRoundOutcome::ValidationFailed,
+                code: AI_VISION_EMPTY_EXTRACTION_CODE,
+                message: "Vision reconstruction returned an empty topology (0 containers, 0 nodes) on an empty starter page; inspect the attached diagram image and emit the full add_container, add_node, and add_edge operations in TopologyPatch v1.".to_string(),
+                progress_prefix: "Empty vision extraction",
+            },
+        );
+        return Ok(RoundOutcome::RetryNextRound);
+    }
+
     let val_report = ctx
         .validator
         .validate(&candidate, ctx.config.validator_options);

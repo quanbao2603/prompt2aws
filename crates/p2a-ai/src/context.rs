@@ -5,57 +5,12 @@ use std::collections::BTreeSet;
 use p2a_catalog::{CatalogRegistry, ResolvedRule};
 use p2a_schema::{AiSelection, ArchitectureDocument, CatalogHint};
 
-pub const DEFAULT_MAX_CATALOG_HINTS: usize = 24;
+#[path = "context_seeds.rs"]
+mod context_seeds;
 
-/// Comprehensive seed list of common AWS architecture services, actors, and resources
-/// injected into `catalog_hints` when Vision image attachments are present.
-const VISION_CORE_CATALOG_SEEDS: &[&str] = &[
-    "users",
-    "cloudfront",
-    "waf",
-    "route53",
-    "s3",
-    "cognito",
-    "appsync",
-    "apigw",
-    "lambda",
-    "dynamodb",
-    "rds",
-    "aurora",
-    "neptune",
-    "elasticache",
-    "opensearch",
-    "athena",
-    "cur",
-    "ecs",
-    "fargate",
-    "ecr",
-    "eks",
-    "ec2",
-    "alb",
-    "sqs",
-    "sns",
-    "eventbridge",
-    "step functions",
-    "amplify",
-    "codebuild",
-    "config",
-    "cloudwatch",
-    "iam",
-    "kms",
-    "sdk",
-    "container image",
-    "kinesis",
-    "glue",
-    "nat",
-    "igw",
-    "vpce",
-    "vpc",
-    "secrets manager",
-    "efs",
-    "redshift",
-    "nlb",
-];
+use context_seeds::VISION_CORE_CATALOG_SEEDS;
+
+pub const DEFAULT_MAX_CATALOG_HINTS: usize = 24;
 
 /// Selects a compact, deterministic set of `CatalogHint`s relevant to the user prompt,
 /// active selection, and current page topology (never dumps the full catalog or raw SVG).
@@ -72,7 +27,7 @@ pub fn select_catalog_hints(
 
 /// Request-aware variant of `select_catalog_hints`.
 ///
-/// When `has_images == true`, allows up to 64 hints and seeds a comprehensive set of 40+
+/// When `has_images == true`, allows up to 96 hints and seeds a comprehensive set of 70+
 /// common AWS architecture services, actors, and resources so Vision diagram reconstructions
 /// have canonical `entry_id`s available even when the text prompt is short (e.g. "Reconstruct this").
 pub fn select_catalog_hints_for_request(
@@ -84,7 +39,7 @@ pub fn select_catalog_hints_for_request(
     max_hints: usize,
     has_images: bool,
 ) -> Vec<CatalogHint> {
-    let limit = max_hints.clamp(1, 64);
+    let limit = max_hints.clamp(1, 96);
     let mut picked_ids: BTreeSet<String> = BTreeSet::new();
     let mut hints: Vec<CatalogHint> = Vec::new();
 

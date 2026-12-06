@@ -2,9 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use p2a_schema::model::{ContainerKind, Edge, EdgeDirection, Node, NodeKind};
+use p2a_schema::model::{Container, ContainerKind, Edge, EdgeDirection, Node, NodeKind};
 use p2a_schema::{ArchitectureDocument, Severity, ValidationIssue};
 use serde::{Deserialize, Serialize};
+
+use crate::healer::vision_sanity::{collect_vision_sanity_issues, is_isolated_node_exempt};
 
 /// Diagnostic code emitted when a Vision reconstruction leaves a populated `component_group`
 /// completely isolated with zero cross-group edges.
@@ -156,12 +158,21 @@ pub fn find_isolated_vision_nodes(
         touched_nodes.insert(edge.from.as_str());
         touched_nodes.insert(edge.to.as_str());
     }
+    let containers_by_id: BTreeMap<&str, &Container> = page
+        .topology
+        .containers
+        .iter()
+        .map(|c| (c.id.as_str(), c))
+        .collect();
 
     let mut isolated: Vec<(String, String, Option<String>)> = page
         .topology
         .nodes
         .iter()
-        .filter(|node| !touched_nodes.contains(node.id.as_str()))
+        .filter(|node| {
+            !touched_nodes.contains(node.id.as_str())
+                && !is_isolated_node_exempt(node, &containers_by_id)
+        })
         .map(|node| (node.id.clone(), node.label.clone(), node.parent.clone()))
         .collect();
     isolated.sort_by(|a, b| a.0.cmp(&b.0));
@@ -196,6 +207,12 @@ pub fn find_suspicious_aws_edge_anomalies(
         &mut issues,
     );
     collect_governance_edge_anomalies(&page.topology.edges, &nodes_by_id, &mut issues);
+    collect_vision_sanity_issues(
+        &page.topology.nodes,
+        &page.topology.edges,
+        &nodes_by_id,
+        &mut issues,
+    );
 
     issues.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.message.cmp(&b.message)));
     issues
@@ -340,7 +357,7 @@ fn build_isolated_node_issues(
         .collect()
 }
 
-fn node_identity_tokens(node: &Node) -> (String, String, String) {
+pub(crate) fn node_identity_tokens(node: &Node) -> (String, String, String) {
     let entry_id = node
         .catalog_ref
         .as_ref()
@@ -355,7 +372,7 @@ fn node_identity_tokens(node: &Node) -> (String, String, String) {
     (entry_id, slug, label)
 }
 
-fn is_database_node(node: &Node) -> bool {
+pub(crate) fn is_database_node(node: &Node) -> bool {
     if node.kind == NodeKind::Database {
         return true;
     }
@@ -373,7 +390,7 @@ fn is_database_node(node: &Node) -> bool {
         .any(|kw| entry_id.contains(kw) || slug.contains(kw) || contains_ascii_word(&label, kw))
 }
 
-fn is_storage_or_backup_node(node: &Node) -> bool {
+pub(crate) fn is_storage_or_backup_node(node: &Node) -> bool {
     if is_database_node(node) {
         return true;
     }
@@ -443,7 +460,7 @@ fn is_actor_users_node(node: &Node) -> bool {
         || contains_ascii_word(&label, "users")
 }
 
-fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
+pub(crate) fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() || needle.len() > haystack.len() {
         return false;
     }

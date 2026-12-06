@@ -33,3 +33,4 @@ pub use registry::{
 };
 pub use rules::{compute_uncovered_services, FallbackRule, ResolvedRule, RuleCoverageStatus};
 pub use svg_clean::clean_category_svg;
+pub use text_match::is_non_aws_external_tool;

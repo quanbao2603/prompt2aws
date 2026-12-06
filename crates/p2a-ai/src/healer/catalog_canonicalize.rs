@@ -1,6 +1,6 @@
 //! Pure deterministic `catalog_ref` canonicalization against the active `CatalogRegistry`.
 
-use p2a_catalog::CatalogRegistry;
+use p2a_catalog::{is_non_aws_external_tool, CatalogRegistry};
 use p2a_schema::catalog::CatalogIconEntry;
 use p2a_schema::model::{CatalogRef, Node, NodeKind};
 use p2a_schema::patch::{NodeChanges, TopologyOperation};
@@ -47,12 +47,21 @@ fn canonicalize_add_node(node: &mut Node, registry: &CatalogRegistry) {
         if let Some(inferred_kind) = inferred_node_kind_for_catalog_entry(entry) {
             node.kind = inferred_kind;
         }
+    } else if is_non_aws_external_tool(&node.label) {
+        if node.kind != NodeKind::Actor {
+            node.kind = NodeKind::ExternalSystem;
+        }
+        node.catalog_ref = None;
     }
 }
 
 fn canonicalize_update_node(changes: &mut NodeChanges, registry: &CatalogRegistry) {
     let label_ref = changes.label.as_deref().unwrap_or("");
     let subtitle_ref = changes.subtitle.as_ref().and_then(|opt| opt.as_deref());
+    let non_aws_tool = changes
+        .label
+        .as_deref()
+        .is_some_and(is_non_aws_external_tool);
     match &mut changes.catalog_ref {
         Some(Some(cref)) => {
             let resolved = registry.resolve_smart_with_subtitle(
@@ -68,10 +77,18 @@ fn canonicalize_update_node(changes: &mut NodeChanges, registry: &CatalogRegistr
                 if let Some(inferred_kind) = inferred_node_kind_for_catalog_entry(entry) {
                     changes.kind = Some(inferred_kind);
                 }
+            } else if non_aws_tool {
+                if changes.kind != Some(NodeKind::Actor) {
+                    changes.kind = Some(NodeKind::ExternalSystem);
+                }
+                changes.catalog_ref = Some(None);
             }
         }
         Some(None) => {
             // Explicit clear requested by patch; do not re-populate.
+            if non_aws_tool && changes.kind != Some(NodeKind::Actor) {
+                changes.kind = Some(NodeKind::ExternalSystem);
+            }
         }
         None => {
             if changes.label.is_some() || subtitle_ref.is_some() {
@@ -83,6 +100,11 @@ fn canonicalize_update_node(changes: &mut NodeChanges, registry: &CatalogRegistr
                     if let Some(inferred_kind) = inferred_node_kind_for_catalog_entry(entry) {
                         changes.kind = Some(inferred_kind);
                     }
+                } else if non_aws_tool {
+                    if changes.kind != Some(NodeKind::Actor) {
+                        changes.kind = Some(NodeKind::ExternalSystem);
+                    }
+                    changes.catalog_ref = Some(None);
                 }
             }
         }

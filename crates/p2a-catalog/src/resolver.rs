@@ -6,8 +6,8 @@ use p2a_schema::model::CatalogEntryKind;
 use crate::registry::CatalogRegistry;
 use crate::text_match::{
     contains_whole_phrase, is_container_image_hint, is_explicit_resource_query,
-    kind_from_entry_id_prefix, kind_rank, longest_icon_phrase_match, normalize_slug,
-    normalize_words, update_best_phrase,
+    is_non_aws_external_tool, kind_from_entry_id_prefix, kind_rank, longest_icon_phrase_match,
+    normalize_slug, normalize_words, update_best_phrase,
 };
 
 impl CatalogRegistry {
@@ -66,6 +66,9 @@ impl CatalogRegistry {
 
         let clean_eid = entry_id.map(str::trim).filter(|s| !s.is_empty());
         let clean_slug = slug.map(str::trim).filter(|s| !s.is_empty());
+        if clean_eid.is_none() && clean_slug.is_none() && is_non_aws_external_tool(label) {
+            return None;
+        }
         let eid_tail = clean_eid
             .and_then(|eid| eid.rsplit(':').next())
             .filter(|s| !s.is_empty());
@@ -92,6 +95,9 @@ impl CatalogRegistry {
             }
         }
 
+        if is_non_aws_external_tool(label) {
+            return None;
+        }
         if let Some(entry) = self.resolve_by_normalized_text(label, prefer_resource) {
             return Some(entry);
         }
@@ -253,6 +259,9 @@ impl CatalogRegistry {
         text: &str,
         prefer_resource: bool,
     ) -> Option<&CatalogIconEntry> {
+        if is_non_aws_external_tool(text) {
+            return None;
+        }
         let norm_label = normalize_words(text);
         if norm_label.is_empty() {
             return None;

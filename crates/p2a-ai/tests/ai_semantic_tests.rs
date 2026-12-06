@@ -77,7 +77,7 @@ impl AiProviderPort for ScriptedProvider {
             supports_vision: false,
             supports_tool_calls: false,
             max_context_bytes: 128 * 1024,
-            max_output_tokens: 4096,
+            max_output_tokens: 16_384,
             network_state: NetworkState::LocalOnly,
             data_residency: "local-test".to_string(),
         }
@@ -2090,4 +2090,716 @@ fn vision_pass2_accumulates_tokens_and_respects_max_total_tokens_budget() {
     );
     assert_eq!(outcome_capped.traces.len(), 1);
     assert_eq!(outcome_capped.cumulative_tokens, 180);
+}
+
+#[test]
+fn wave_b3_4b_seeds_96_non_aws_canonicalize_and_prompt_v4_work() {
+    use p2a_ai::{
+        canonicalize_patch_catalog_refs, select_catalog_hints_for_request, SYSTEM_PROMPT_VERSION,
+    };
+    use p2a_schema::layout::LayoutOverrides;
+    use p2a_schema::model::{ArchitecturePage, DocumentMeta, FlowDirection, NodeKind, Topology};
+    use p2a_schema::patch::TopologyOperation;
+    use p2a_schema::{ArchitectureDocument, CURRENT_SCHEMA_VERSION, CURRENT_SPEC_REVISION};
+
+    let registry = CatalogRegistry::from_embedded()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    let empty_doc = ArchitectureDocument {
+        schema_version: CURRENT_SCHEMA_VERSION,
+        spec_revision: CURRENT_SPEC_REVISION.to_string(),
+        document_revision: 0,
+        meta: DocumentMeta {
+            id: "b3_4b_seeds_doc".to_string(),
+            title: "B3-4B Seeds".to_string(),
+            description: None,
+            default_region: Some("us-east-1".to_string()),
+            aws_account_alias: None,
+            catalog_ref: None,
+            tags: Vec::new(),
+        },
+        pages: vec![ArchitecturePage {
+            id: "page_main".to_string(),
+            name: "Main".to_string(),
+            direction: FlowDirection::Lr,
+            profiles: vec!["aws".to_string()],
+            topology: Topology::default(),
+            layout_overrides: LayoutOverrides::default(),
+            projections: Default::default(),
+        }],
+        profiles: Default::default(),
+        extensions: Default::default(),
+    };
+
+    // 1. Hint cap raised to 96 includes extended benchmark services while preserving first 45 seeds.
+    let hints_96 = select_catalog_hints_for_request(
+        &registry,
+        "Reconstruct",
+        &empty_doc,
+        "page_main",
+        &AiSelection::default(),
+        96,
+        true,
+    );
+    assert!(
+        hints_96.len() > 64,
+        "expected > 64 vision hints at cap 96, got {}",
+        hints_96.len()
+    );
+    for expected_slug in [
+        "aws-organizations",
+        "aws-backup",
+        "amazon-guardduty",
+        "aws-certificate-manager",
+        "amazon-quick",
+        "amazon-sagemaker",
+        "aws-iot-core",
+        "amazon-timestream",
+        "amazon-gamelift",
+        "aws-codepipeline",
+        "aws-cloudtrail",
+    ] {
+        assert!(
+            hints_96.iter().any(|h| h.slug == expected_slug),
+            "missing expected extended vision seed slug '{expected_slug}'"
+        );
+    }
+
+    // 2. Non-AWS external tools normalize to ExternalSystem (unless Actor) with catalog_ref = None,
+    //    while AWS SES / AWS Chatbot resolve normally.
+    let raw_patch = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "sha256:test",
+        "summary": "Non-AWS external tools + AWS SES",
+        "source": { "actor": "ai", "request_id": "req-ext" },
+        "operations": [
+            { "op": "add_node", "node": { "id": "gh_actions", "kind": "service", "label": "GitHub Actions", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "", "kind": "service", "slug": "external" } } },
+            { "op": "add_node", "node": { "id": "packer_tool", "kind": "service", "label": "Packer" } },
+            { "op": "add_node", "node": { "id": "email_ext", "kind": "service", "label": "Email" } },
+            { "op": "add_node", "node": { "id": "dev_actor", "kind": "actor", "label": "Developer Workstation" } },
+            { "op": "add_node", "node": { "id": "aws_ses", "kind": "service", "label": "Amazon Simple Email Service" } },
+            { "op": "update_node", "id": "existing_tool", "changes": { "label": "Chats", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "external:chats", "kind": "service", "slug": "chats" } } }
+        ]
+    })
+    .to_string();
+
+    let mut patch = extract_and_parse_wire_patch(&raw_patch)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    canonicalize_patch_catalog_refs(&mut patch, &registry);
+
+    match &patch.operations[0] {
+        TopologyOperation::AddNode { node } => {
+            assert_eq!(node.kind, NodeKind::ExternalSystem);
+            assert!(node.catalog_ref.is_none());
+        }
+        _ => unreachable!(),
+    }
+    match &patch.operations[1] {
+        TopologyOperation::AddNode { node } => {
+            assert_eq!(node.kind, NodeKind::ExternalSystem);
+            assert!(node.catalog_ref.is_none());
+        }
+        _ => unreachable!(),
+    }
+    match &patch.operations[2] {
+        TopologyOperation::AddNode { node } => {
+            assert_eq!(node.kind, NodeKind::ExternalSystem);
+            assert!(node.catalog_ref.is_none());
+        }
+        _ => unreachable!(),
+    }
+    match &patch.operations[3] {
+        TopologyOperation::AddNode { node } => {
+            assert_eq!(node.kind, NodeKind::Actor);
+            assert!(node.catalog_ref.is_none());
+        }
+        _ => unreachable!(),
+    }
+    match &patch.operations[4] {
+        TopologyOperation::AddNode { node } => {
+            assert_eq!(
+                node.catalog_ref.as_ref().map(|c| c.slug.as_str()),
+                Some("amazon-simple-email-service")
+            );
+        }
+        _ => unreachable!(),
+    }
+    match &patch.operations[5] {
+        TopologyOperation::UpdateNode { changes, .. } => {
+            assert_eq!(changes.kind, Some(NodeKind::ExternalSystem));
+            assert_eq!(changes.catalog_ref, Some(None));
+        }
+        _ => unreachable!(),
+    }
+
+    // 3. SYSTEM_PROMPT_VERSION bumped to p2a-ai-prompt/4 and vision rules + conciseness included.
+    assert_eq!(SYSTEM_PROMPT_VERSION, "p2a-ai-prompt/4");
+    let valid_img = AiImageAttachment {
+        mime_type: "image/png".to_string(),
+        base64_data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_string(),
+    };
+    let (vis_req, _) = p2a_ai::build_completion_request(p2a_ai::PromptBuildInput {
+        request_id: "prompt-v4",
+        model: None,
+        user_prompt: "Reconstruct",
+        document: &empty_doc,
+        page_id: "page_main",
+        selection: AiSelection::default(),
+        catalog_hints: Vec::new(),
+        validation_errors: Vec::new(),
+        heal_round: 1,
+        max_output_tokens: 16384,
+        max_context_bytes: 128 * 1024,
+        image_attachments: vec![valid_img],
+        visual_edge_audit: false,
+    })
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(vis_req.system_prompt.contains("p2a-ai-prompt/4"));
+    assert!(vis_req.system_prompt.contains("aws_account"));
+    assert!(vis_req.system_prompt.contains("external_system"));
+    assert!(vis_req.system_prompt.contains("auto_scaling_group"));
+    assert!(vis_req
+        .system_prompt
+        .contains("NEVER return `\"operations\": []` in Pass 1"));
+}
+
+#[test]
+fn wave_b3_4b_parser_prose_extraction_and_empty_patch_trap_work() {
+    use p2a_schema::layout::LayoutOverrides;
+    use p2a_schema::model::{ArchitecturePage, DocumentMeta, FlowDirection, Topology};
+    use p2a_schema::{ArchitectureDocument, CURRENT_SCHEMA_VERSION, CURRENT_SPEC_REVISION};
+
+    // 1. Parser extracts JSON cleanly despite prose before/after ```json``` fence or bare `{ ... }`.
+    let base_json = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "sha256:abc",
+        "summary": "Uses } brace inside string",
+        "source": { "actor": "ai", "request_id": "r-prose" },
+        "operations": []
+    })
+    .to_string();
+
+    let fenced_with_prose =
+        format!("Sure! Here is the topology patch:\n```json\n{base_json}\n```\nHope this helps!");
+    let parsed_fenced = extract_and_parse_wire_patch(&fenced_with_prose);
+    assert!(
+        parsed_fenced.is_ok(),
+        "fenced prose parse failed: {:?}",
+        parsed_fenced.err()
+    );
+
+    let bare_with_prose = format!("Analysis complete. Output:\n{base_json}\nEnd of response.");
+    let parsed_bare = extract_and_parse_wire_patch(&bare_with_prose);
+    assert!(
+        parsed_bare.is_ok(),
+        "bare prose parse failed: {:?}",
+        parsed_bare.err()
+    );
+
+    // Still rejects <mxCell> / <mxfile> / <mxGraphModel> even alongside a JSON object, and forbidden keys.
+    let smuggled_xml = format!("Here is <mxCell id=\"0\"/> and {base_json}");
+    assert!(extract_and_parse_wire_patch(&smuggled_xml).is_err());
+    let smuggled_coords = "Intro text {\"patch_kind\":\"topology\",\"patch_version\":1,\"target_page_id\":\"page_main\",\"base_topology_fingerprint\":\"sha256:a\",\"summary\":\"s\",\"source\":{\"actor\":\"ai\",\"request_id\":\"r\"},\"operations\":[{\"op\":\"add_node\",\"node\":{\"id\":\"n1\",\"kind\":\"service\",\"label\":\"S3\",\"x\":10}}]}";
+    assert!(extract_and_parse_wire_patch(smuggled_coords).is_err());
+
+    // 2. Empty-Patch Trap + VISION_MIN_OUTPUT_TOKENS (16384 capped by provider capabilities).
+    let empty_doc = ArchitectureDocument {
+        schema_version: CURRENT_SCHEMA_VERSION,
+        spec_revision: CURRENT_SPEC_REVISION.to_string(),
+        document_revision: 0,
+        meta: DocumentMeta {
+            id: "empty_trap_doc".to_string(),
+            title: "Empty Trap".to_string(),
+            description: None,
+            default_region: Some("us-east-1".to_string()),
+            aws_account_alias: None,
+            catalog_ref: None,
+            tags: Vec::new(),
+        },
+        pages: vec![ArchitecturePage {
+            id: "page_main".to_string(),
+            name: "Main".to_string(),
+            direction: FlowDirection::Lr,
+            profiles: vec!["aws".to_string()],
+            topology: Topology::default(),
+            layout_overrides: LayoutOverrides::default(),
+            projections: Default::default(),
+        }],
+        profiles: Default::default(),
+        extensions: Default::default(),
+    };
+    let base_fp = fingerprint_topology(&empty_doc).ok().unwrap_or_default();
+    let registry = CatalogRegistry::from_embedded()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    let empty_ops_reply = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": base_fp,
+        "summary": "Empty ops",
+        "source": { "actor": "ai", "request_id": "trap-1" },
+        "operations": []
+    })
+    .to_string();
+
+    let real_ops_reply = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": base_fp,
+        "summary": "Recovered full topology",
+        "source": { "actor": "ai", "request_id": "trap-2" },
+        "operations": [
+            { "op": "add_container", "container": { "id": "aws_cloud", "kind": "aws_cloud", "label": "AWS Cloud" } },
+            { "op": "add_node", "node": { "id": "users", "kind": "actor", "label": "Users" } },
+            { "op": "add_node", "node": { "id": "s3_web", "kind": "service", "label": "Amazon S3", "parent": "aws_cloud" } },
+            { "op": "add_edge", "edge": { "id": "e1", "from": "users", "to": "s3_web", "direction": "one_way" } }
+        ]
+    })
+    .to_string();
+
+    let valid_img = AiImageAttachment {
+        mime_type: "image/png".to_string(),
+        base64_data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_string(),
+    };
+    let vis_cfg = SemanticHealConfig {
+        max_heal_rounds: 2,
+        max_output_tokens: 4096,
+        image_attachments: vec![valid_img.clone()],
+        ..Default::default()
+    };
+
+    // Round 1 returns empty -> triggers AI_VISION_EMPTY_EXTRACTION retry -> Round 2 succeeds!
+    let provider_recover = ScriptedProvider::new(vec![empty_ops_reply.clone(), real_ops_reply]);
+    let outcome_recover = block_on_ready(run_semantic_healing(
+        &provider_recover,
+        &registry,
+        &empty_doc,
+        "page_main",
+        "Reconstruct diagram",
+        AiSelection::default(),
+        "trap-recover",
+        &vis_cfg,
+        &NeverCancelled,
+    ))
+    .and_then(Result::ok)
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(outcome_recover.status, SemanticHealStatus::ReadyForApproval);
+    assert_eq!(outcome_recover.rounds_used, 2);
+    assert_eq!(
+        outcome_recover.traces[0].outcome,
+        HealRoundOutcome::ValidationFailed
+    );
+    assert!(provider_recover.prompts()[1].contains("AI_VISION_EMPTY_EXTRACTION"));
+    assert_eq!(provider_recover.max_tokens(), vec![16_384, 16_384]);
+
+    // If all rounds return empty with images -> ValidationFailed (never ReadyForApproval!).
+    let provider_always_empty =
+        ScriptedProvider::new(vec![empty_ops_reply.clone(), empty_ops_reply.clone()]);
+    let outcome_empty_fail = block_on_ready(run_semantic_healing(
+        &provider_always_empty,
+        &registry,
+        &empty_doc,
+        "page_main",
+        "Reconstruct diagram",
+        AiSelection::default(),
+        "trap-fail",
+        &vis_cfg,
+        &NeverCancelled,
+    ))
+    .and_then(Result::ok)
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        outcome_empty_fail.status,
+        SemanticHealStatus::ValidationFailed
+    );
+    assert!(outcome_empty_fail.proposed_document.is_none());
+    assert!(outcome_empty_fail
+        .validation
+        .issues
+        .iter()
+        .any(|i| i.code == "AI_VISION_EMPTY_EXTRACTION"));
+
+    // Non-image empty ops on empty page still preserves existing ReadyForApproval behavior.
+    let non_vis_cfg = SemanticHealConfig {
+        max_heal_rounds: 2,
+        image_attachments: Vec::new(),
+        ..Default::default()
+    };
+    let provider_non_img = ScriptedProvider::new(vec![empty_ops_reply]);
+    let outcome_non_img = block_on_ready(run_semantic_healing(
+        &provider_non_img,
+        &registry,
+        &empty_doc,
+        "page_main",
+        "No changes needed",
+        AiSelection::default(),
+        "non-vis-empty",
+        &non_vis_cfg,
+        &NeverCancelled,
+    ))
+    .and_then(Result::ok)
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(outcome_non_img.status, SemanticHealStatus::ReadyForApproval);
+    assert_eq!(outcome_non_img.rounds_used, 1);
+
+    // Provider max_output_tokens cap (e.g. 8192) clamps VISION_MIN_OUTPUT_TOKENS (16384 -> 8192).
+    struct CappedVisionProvider(Mutex<Vec<u32>>);
+    impl AiProviderPort for CappedVisionProvider {
+        fn provider_id(&self) -> &str {
+            "capped-8k"
+        }
+        fn capabilities(&self) -> AiProviderCapabilities {
+            AiProviderCapabilities {
+                provider_id: "capped-8k".to_string(),
+                model_id: "cap-1".to_string(),
+                supports_structured_json: true,
+                supports_vision: true,
+                supports_tool_calls: false,
+                max_context_bytes: 128 * 1024,
+                max_output_tokens: 8192,
+                network_state: NetworkState::LocalOnly,
+                data_residency: "local-test".to_string(),
+            }
+        }
+        fn complete_structured<'a>(
+            &'a self,
+            request: AiCompletionRequest,
+            _cancel: &'a dyn CancellationCheck,
+        ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+            Box::pin(async move {
+                if let Ok(mut g) = self.0.lock() {
+                    g.push(request.max_output_tokens);
+                }
+                Err(PortError::not_supported("inspect max_output_tokens only"))
+            })
+        }
+    }
+    let capped_provider = CappedVisionProvider(Mutex::new(Vec::new()));
+    let _ = block_on_ready(run_semantic_healing(
+        &capped_provider,
+        &registry,
+        &empty_doc,
+        "page_main",
+        "Reconstruct",
+        AiSelection::default(),
+        "cap-check",
+        &vis_cfg,
+        &NeverCancelled,
+    ));
+    let seen = capped_provider
+        .0
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    assert_eq!(seen, vec![8192]);
+}
+
+#[test]
+fn wave_b3_4b_isolated_exemptions_vision_sanity_and_pass2_non_regression_work() {
+    use p2a_ai::{
+        canonicalize_patch_catalog_refs, find_isolated_vision_nodes,
+        find_suspicious_aws_edge_anomalies, AI_VISION_EDGE_SANITY_CODE,
+    };
+    use p2a_schema::layout::LayoutOverrides;
+    use p2a_schema::model::{ArchitecturePage, DocumentMeta, FlowDirection, Topology};
+    use p2a_schema::{
+        apply_topology_patch, ArchitectureDocument, PatchApplyOutcome, CURRENT_SCHEMA_VERSION,
+        CURRENT_SPEC_REVISION,
+    };
+
+    let registry = CatalogRegistry::from_embedded()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    let empty_doc = ArchitectureDocument {
+        schema_version: CURRENT_SCHEMA_VERSION,
+        spec_revision: CURRENT_SPEC_REVISION.to_string(),
+        document_revision: 0,
+        meta: DocumentMeta {
+            id: "b3_4b_sanity_doc".to_string(),
+            title: "B3-4B Sanity".to_string(),
+            description: None,
+            default_region: Some("us-east-1".to_string()),
+            aws_account_alias: None,
+            catalog_ref: None,
+            tags: Vec::new(),
+        },
+        pages: vec![ArchitecturePage {
+            id: "page_main".to_string(),
+            name: "Main".to_string(),
+            direction: FlowDirection::Lr,
+            profiles: vec!["aws".to_string()],
+            topology: Topology::default(),
+            layout_overrides: LayoutOverrides::default(),
+            projections: Default::default(),
+        }],
+        profiles: Default::default(),
+        extensions: Default::default(),
+    };
+    let base_fp = fingerprint_topology(&empty_doc).ok().unwrap_or_default();
+
+    // 1. Isolated node exemptions vs strict compute/data/storage/registry/API nodes + sanity checks.
+    let patch_json = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": base_fp,
+        "summary": "Test exemptions and sanity rules",
+        "source": { "actor": "ai", "request_id": "vis-sanity-1" },
+        "operations": [
+            { "op": "add_container", "container": { "id": "aws_cloud", "kind": "aws_cloud", "label": "AWS Cloud" } },
+            { "op": "add_container", "container": { "id": "vpc_main", "kind": "vpc", "label": "Main VPC", "parent": "aws_cloud" } },
+            { "op": "add_container", "container": { "id": "sec_bar", "kind": "component_group", "label": "Security & Governance", "parent": "aws_cloud" } },
+            { "op": "add_container", "container": { "id": "legend_box", "kind": "component_group", "label": "Legend", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "vpc_icon", "kind": "service", "label": "Amazon VPC", "parent": "vpc_main" } },
+            { "op": "add_node", "node": { "id": "iam_sec", "kind": "service", "label": "AWS IAM", "parent": "sec_bar" } },
+            { "op": "add_node", "node": { "id": "cw_mon", "kind": "service", "label": "Amazon CloudWatch", "parent": "sec_bar" } },
+            { "op": "add_node", "node": { "id": "lambda_legend", "kind": "service", "label": "AWS Lambda", "parent": "legend_box" } },
+            { "op": "add_node", "node": { "id": "lambda_strict", "kind": "service", "label": "AWS Lambda", "parent": "sec_bar" } },
+            { "op": "add_node", "node": { "id": "badge_1", "kind": "service", "label": "1" } },
+            { "op": "add_node", "node": { "id": "err_loop", "kind": "service", "label": "Er" } },
+            { "op": "add_node", "node": { "id": "async_legend", "kind": "service", "label": "Asynchronous trigger" } },
+            { "op": "add_node", "node": { "id": "ddb", "kind": "service", "label": "Amazon DynamoDB", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "worker_lambda", "kind": "service", "label": "AWS Lambda", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "cognito", "kind": "service", "label": "Amazon Cognito", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "apigw", "kind": "service", "label": "Amazon API Gateway", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "kms", "kind": "service", "label": "AWS KMS", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "s3_data", "kind": "service", "label": "Amazon S3", "parent": "aws_cloud" } },
+            { "op": "add_edge", "edge": { "id": "e_ddb_lambda", "from": "ddb", "to": "worker_lambda", "direction": "one_way" } },
+            { "op": "add_edge", "edge": { "id": "e_cog_apigw", "from": "cognito", "to": "apigw", "direction": "one_way" } },
+            { "op": "add_edge", "edge": { "id": "e_kms_s3", "from": "kms", "to": "s3_data", "direction": "one_way" } }
+        ]
+    })
+    .to_string();
+
+    let mut patch = extract_and_parse_wire_patch(&patch_json)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    canonicalize_patch_catalog_refs(&mut patch, &registry);
+    let doc = match apply_topology_patch(&empty_doc, &patch)
+        .ok()
+        .unwrap_or_else(|| unreachable!())
+    {
+        PatchApplyOutcome::Applied { document, .. } => *document,
+        PatchApplyOutcome::Conflict { .. } => unreachable!(),
+    };
+
+    // Exempted: vpc_icon, iam_sec, cw_mon, lambda_legend (inside legend_box).
+    // Strict: lambda_strict (compute outside legend box), plus unparented fake nodes without cross-cutting ancestor.
+    let isolated = find_isolated_vision_nodes(&doc, "page_main");
+    let isolated_ids: Vec<&str> = isolated.iter().map(|(id, _, _)| id.as_str()).collect();
+    assert!(!isolated_ids.contains(&"vpc_icon"));
+    assert!(!isolated_ids.contains(&"iam_sec"));
+    assert!(!isolated_ids.contains(&"cw_mon"));
+    assert!(!isolated_ids.contains(&"lambda_legend"));
+    assert!(isolated_ids.contains(&"lambda_strict"));
+
+    let anomalies = find_suspicious_aws_edge_anomalies(&doc, "page_main");
+    for expected_path in [
+        "topology.nodes.badge_1",
+        "topology.nodes.err_loop",
+        "topology.nodes.async_legend",
+        "topology.edges.e_ddb_lambda",
+        "topology.edges.e_cog_apigw",
+        "topology.edges.e_kms_s3",
+    ] {
+        assert!(
+            anomalies
+                .iter()
+                .any(|i| i.code == AI_VISION_EDGE_SANITY_CODE && i.path == expected_path),
+            "missing expected sanity anomaly at '{expected_path}': {anomalies:?}"
+        );
+    }
+
+    // 2. Pass-2 structural non-regression guard:
+    //    If Pass 2 deletes a node or increases heuristic issue count, fall back cleanly to Pass 1!
+    let pass1_valid = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": base_fp,
+        "summary": "Pass 1 valid 8-node diagram",
+        "source": { "actor": "ai", "request_id": "p2-guard-1" },
+        "operations": [
+            { "op": "add_container", "container": { "id": "aws_cloud", "kind": "aws_cloud", "label": "AWS Cloud" } },
+            { "op": "add_node", "node": { "id": "users", "kind": "actor", "label": "Users" } },
+            { "op": "add_node", "node": { "id": "cf", "kind": "service", "label": "Amazon CloudFront", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "apigw", "kind": "service", "label": "Amazon API Gateway", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "l1", "kind": "service", "label": "AWS Lambda", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "l2", "kind": "service", "label": "AWS Lambda", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "ddb", "kind": "service", "label": "Amazon DynamoDB", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "s3", "kind": "service", "label": "Amazon S3", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "sqs", "kind": "service", "label": "Amazon SQS", "parent": "aws_cloud" } },
+            { "op": "add_edge", "edge": { "id": "e1", "from": "users", "to": "cf", "direction": "one_way" } },
+            { "op": "add_edge", "edge": { "id": "e2", "from": "cf", "to": "apigw", "direction": "one_way" } },
+            { "op": "add_edge", "edge": { "id": "e3", "from": "apigw", "to": "l1", "direction": "one_way" } },
+            { "op": "add_edge", "edge": { "id": "e4", "from": "l1", "to": "sqs", "direction": "one_way" } },
+            { "op": "add_edge", "edge": { "id": "e5", "from": "sqs", "to": "l2", "direction": "one_way" } },
+            { "op": "add_edge", "edge": { "id": "e6", "from": "l2", "to": "ddb", "direction": "one_way" } },
+            { "op": "add_edge", "edge": { "id": "e7", "from": "l1", "to": "s3", "direction": "one_way" } }
+        ]
+    })
+    .to_string();
+
+    struct RegressingPass2Provider {
+        pass1_reply: String,
+        delete_node: bool,
+    }
+    impl AiProviderPort for RegressingPass2Provider {
+        fn provider_id(&self) -> &str {
+            "regress-p2-mock"
+        }
+        fn capabilities(&self) -> AiProviderCapabilities {
+            AiProviderCapabilities {
+                provider_id: "regress-p2-mock".to_string(),
+                model_id: "regress-1".to_string(),
+                supports_structured_json: true,
+                supports_vision: true,
+                supports_tool_calls: false,
+                max_context_bytes: 256 * 1024,
+                max_output_tokens: 16_384,
+                network_state: NetworkState::LocalOnly,
+                data_residency: "local-test".to_string(),
+            }
+        }
+        fn complete_structured<'a>(
+            &'a self,
+            request: AiCompletionRequest,
+            _cancel: &'a dyn CancellationCheck,
+        ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+            Box::pin(async move {
+                let is_pass2 = request.system_prompt.contains("Pass-2 Visual Edge Auditor");
+                let content = if !is_pass2 {
+                    self.pass1_reply.clone()
+                } else {
+                    let marker = "WIRE CONTEXT (JSON):\n";
+                    let wire_str = request.user_prompt.split(marker).nth(1).unwrap_or("{}");
+                    let wire_val: serde_json::Value =
+                        serde_json::from_str(wire_str).unwrap_or_default();
+                    let cand_fp = wire_val["base_topology_fingerprint"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
+                    let ops = if self.delete_node {
+                        serde_json::json!([
+                            { "op": "delete_edge", "id": "e7" },
+                            { "op": "delete_node", "id": "s3" }
+                        ])
+                    } else {
+                        serde_json::json!([
+                            { "op": "add_edge", "edge": { "id": "e_bad_rev", "from": "ddb", "to": "l2", "direction": "one_way" } }
+                        ])
+                    };
+                    serde_json::json!({
+                        "patch_kind": "topology",
+                        "patch_version": 1,
+                        "target_page_id": "page_main",
+                        "base_topology_fingerprint": cand_fp,
+                        "summary": "Regressing Pass-2 patch",
+                        "source": { "actor": "ai", "request_id": "p2-regress" },
+                        "operations": ops
+                    })
+                    .to_string()
+                };
+                Ok(AiCompletionResponse {
+                    provider_id: "regress-p2-mock".to_string(),
+                    model_id: "regress-1".to_string(),
+                    request_id: request.request_id,
+                    content,
+                    usage: TokenUsage {
+                        input_tokens: Some(100),
+                        output_tokens: Some(50),
+                        total_tokens: Some(150),
+                    },
+                })
+            })
+        }
+    }
+
+    let valid_img = AiImageAttachment {
+        mime_type: "image/png".to_string(),
+        base64_data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_string(),
+    };
+    let p2_cfg = SemanticHealConfig {
+        max_heal_rounds: 3,
+        image_attachments: vec![valid_img],
+        validator_options: ValidatorOptions {
+            strict_aws: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    // Subcase A: Pass 2 deletes a node -> falls back cleanly to Pass 1 (8 nodes preserved, pass1_document == None).
+    let out_del = block_on_ready(run_semantic_healing(
+        &RegressingPass2Provider {
+            pass1_reply: pass1_valid.clone(),
+            delete_node: true,
+        },
+        &registry,
+        &empty_doc,
+        "page_main",
+        "Reconstruct",
+        AiSelection::default(),
+        "p2-guard-del",
+        &p2_cfg,
+        &NeverCancelled,
+    ))
+    .and_then(Result::ok)
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(out_del.status, SemanticHealStatus::ReadyForApproval);
+    assert!(out_del.pass1_document.is_none());
+    assert_eq!(
+        out_del.traces[1].outcome,
+        HealRoundOutcome::ValidationFailed
+    );
+    assert_eq!(
+        out_del
+            .proposed_document
+            .as_ref()
+            .map(|d| d.pages[0].topology.nodes.len()),
+        Some(8)
+    );
+
+    // Subcase B: Pass 2 adds reversed DynamoDB -> Lambda edge (heuristic issue count 0 -> 1) -> falls back to Pass 1!
+    let out_heur = block_on_ready(run_semantic_healing(
+        &RegressingPass2Provider {
+            pass1_reply: pass1_valid,
+            delete_node: false,
+        },
+        &registry,
+        &empty_doc,
+        "page_main",
+        "Reconstruct",
+        AiSelection::default(),
+        "p2-guard-heur",
+        &p2_cfg,
+        &NeverCancelled,
+    ))
+    .and_then(Result::ok)
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(out_heur.status, SemanticHealStatus::ReadyForApproval);
+    assert!(out_heur.pass1_document.is_none());
+    assert_eq!(
+        out_heur.traces[1].outcome,
+        HealRoundOutcome::ValidationFailed
+    );
+    assert!(!out_heur
+        .proposed_document
+        .as_ref()
+        .is_some_and(|d| d.pages[0]
+            .topology
+            .edges
+            .iter()
+            .any(|e| e.id == "e_bad_rev")));
 }

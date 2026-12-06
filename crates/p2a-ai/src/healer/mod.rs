@@ -5,6 +5,7 @@ mod egress;
 mod loop_engine;
 mod vision_audit;
 mod vision_heuristics;
+mod vision_sanity;
 
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{AiImageAttachment, AiProviderPort, CancellationCheck, TokenUsage};

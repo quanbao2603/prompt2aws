@@ -51,6 +51,10 @@ impl VisionHeuristicsSnapshot {
         )
     }
 
+    fn total_issue_count(&self) -> usize {
+        self.disconnected.len() + self.isolated.len() + self.edge_anomalies.len()
+    }
+
     fn progress_message(&self) -> String {
         if !self.disconnected.is_empty() {
             let group_summary: Vec<String> = self
@@ -262,39 +266,59 @@ fn evaluate_pass2_response(
                 .validate(&audited_doc, ctx.config.validator_options);
             let (err_count, warn_count) = count_validation_severities(&audited_val);
 
+            let (pass1_node_count, pass1_container_count) =
+                page_element_counts(&pass1.candidate, ctx.page_id);
+            let (audited_node_count, audited_container_count) =
+                page_element_counts(&audited_doc, ctx.page_id);
+
             if err_count == 0 {
                 let rem = VisionHeuristicsSnapshot::analyze(&audited_doc, ctx.page_id);
-                audited_val
-                    .issues
-                    .extend(rem.collect_issues(Severity::Warning));
-                let final_warn_count = count_validation_severities(&audited_val).1;
+                let non_regression = audited_node_count >= pass1_node_count
+                    && audited_container_count >= pass1_container_count
+                    && rem.total_issue_count() <= snapshot.total_issue_count();
+
+                if non_regression {
+                    audited_val
+                        .issues
+                        .extend(rem.collect_issues(Severity::Warning));
+                    let final_warn_count = count_validation_severities(&audited_val).1;
+                    state.traces.push(HealRoundTrace {
+                        round: round_pass2,
+                        outcome: HealRoundOutcome::Passed,
+                        error_count: 0,
+                        warning_count: final_warn_count,
+                        usage: pass2_resp.usage,
+                    });
+                    let mut outcome = state.take_ready_outcome(
+                        pass2_resp.provider_id,
+                        ctx.request_id,
+                        round_pass2,
+                        audited_doc,
+                        combined_patch,
+                        audited_val,
+                    );
+                    outcome.pass1_document = Some(pass1.candidate);
+                    return outcome;
+                }
+
+                // Pass 2 regressed node/container counts or heuristic issues -> fall back to Pass 1!
                 state.traces.push(HealRoundTrace {
                     round: round_pass2,
-                    outcome: HealRoundOutcome::Passed,
-                    error_count: 0,
-                    warning_count: final_warn_count,
+                    outcome: HealRoundOutcome::ValidationFailed,
+                    error_count: 1,
+                    warning_count: warn_count,
                     usage: pass2_resp.usage,
                 });
-                let mut outcome = state.take_ready_outcome(
-                    pass2_resp.provider_id,
-                    ctx.request_id,
-                    round_pass2,
-                    audited_doc,
-                    combined_patch,
-                    audited_val,
-                );
-                outcome.pass1_document = Some(pass1.candidate);
-                return outcome;
+            } else {
+                // Pass 2 introduced validation errors -> graceful fallback to valid Pass 1!
+                state.traces.push(HealRoundTrace {
+                    round: round_pass2,
+                    outcome: HealRoundOutcome::ValidationFailed,
+                    error_count: err_count,
+                    warning_count: warn_count,
+                    usage: pass2_resp.usage,
+                });
             }
-
-            // Pass 2 introduced validation errors -> graceful fallback to valid Pass 1!
-            state.traces.push(HealRoundTrace {
-                round: round_pass2,
-                outcome: HealRoundOutcome::ValidationFailed,
-                error_count: err_count,
-                warning_count: warn_count,
-                usage: pass2_resp.usage,
-            });
         }
         Err(fail_outcome) => {
             // Pass 2 parse/apply/conflict failure -> graceful fallback to valid Pass 1!
@@ -389,6 +413,15 @@ fn build_pass1_fallback_outcome(
         last_raw_response_redacted: state.last_raw_redacted.take(),
         prompt_redactions: state.prompt_redactions,
     }
+}
+
+fn page_element_counts(doc: &ArchitectureDocument, page_id: &str) -> (usize, usize) {
+    doc.pages
+        .iter()
+        .find(|p| p.id == page_id)
+        .map_or((0, 0), |p| {
+            (p.topology.nodes.len(), p.topology.containers.len())
+        })
 }
 
 fn count_validation_severities(report: &ValidationReport) -> (usize, usize) {
