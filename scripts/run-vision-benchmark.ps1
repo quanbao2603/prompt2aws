@@ -180,7 +180,7 @@ if ([string]::IsNullOrWhiteSpace($providerRaw) -or
     throw "Missing required PROVIDER, BASE_URL, MODEL_ID, or API_KEY in $resolvedEnvFile"
 }
 
-$cliProvider = $providerRaw.Trim().ToLowerInvariant().Replace('_', '-')
+$cliProvider = ([regex]::Replace($providerRaw.Trim().ToLowerInvariant(), '[\s_]+', '-'))
 $childEnvVar = switch ($cliProvider) {
     "openai-compatible" { "P2A_OPENAI_COMPATIBLE_API_KEY" }
     "anthropic-compatible" { "P2A_ANTHROPIC_COMPATIBLE_API_KEY" }
@@ -353,14 +353,16 @@ try {
                     elseif ($iss.severity -eq "error") { $errCount++ }
                 }
             }
+            $totalTokensVal = if ($null -ne $parsedJson.cumulative_tokens) { [uint32]$parsedJson.cumulative_tokens } else { $null }
+            $roundsUsedVal = if ($null -ne $parsedJson.rounds_used) { [byte]$parsedJson.rounds_used } else { $null }
             $batchResults.Add([PSCustomObject]@{
                 case_id             = $caseEntry.case_id
                 status              = [string]$parsedJson.status
                 predicted           = $parsedJson.proposed_document
                 pass1_predicted     = $parsedJson.pass1_document
                 elapsed_ms          = $procRes.ElapsedMs
-                total_tokens        = [uint32]$parsedJson.cumulative_tokens
-                rounds_used         = [byte]$parsedJson.rounds_used
+                total_tokens        = $totalTokensVal
+                rounds_used         = $roundsUsedVal
                 validation_errors   = $errCount
                 validation_warnings = $warnCount
                 error               = $null
@@ -374,14 +376,16 @@ try {
                     elseif ($iss.severity -eq "error") { $errCount++ }
                 }
             }
+            $totalTokensVal = if ($null -ne $parsedJson.cumulative_tokens) { [uint32]$parsedJson.cumulative_tokens } else { $null }
+            $roundsUsedVal = if ($null -ne $parsedJson.rounds_used) { [byte]$parsedJson.rounds_used } else { $null }
             $batchResults.Add([PSCustomObject]@{
                 case_id             = $caseEntry.case_id
                 status              = "validation_failed"
                 predicted           = $parsedJson.proposed_document
                 pass1_predicted     = $parsedJson.pass1_document
                 elapsed_ms          = $procRes.ElapsedMs
-                total_tokens        = [uint32]$parsedJson.cumulative_tokens
-                rounds_used         = [byte]$parsedJson.rounds_used
+                total_tokens        = $totalTokensVal
+                rounds_used         = $roundsUsedVal
                 validation_errors   = $errCount
                 validation_warnings = $warnCount
                 error               = if (-not [string]::IsNullOrWhiteSpace($stderrRedacted)) { $stderrRedacted.Trim() } else { "Validation failed" }
