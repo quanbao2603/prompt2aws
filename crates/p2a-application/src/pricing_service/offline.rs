@@ -91,6 +91,18 @@ pub fn estimate_offline_for_page(
     doc: &ArchitectureDocument,
     options: &PricingEstimateOptions,
 ) -> Result<PricingReport, ApplicationError> {
+    for (node_id, ov) in &options.what_if_overrides {
+        if let Some(q) = ov.quantity {
+            if !q.is_finite() || !(0.0..=1_000_000.0).contains(&q) {
+                return Err(ApplicationError::InvalidInput {
+                    code: "PRICING_INVALID_QUANTITY",
+                    message: format!(
+                        "invalid pricing quantity '{q}' for node '{node_id}': must be finite within 0..=1000000"
+                    ),
+                });
+            }
+        }
+    }
     let canonical = canonicalize_document(doc);
     let topo_fp = fingerprint_topology(&canonical)?;
     let requested_page = options

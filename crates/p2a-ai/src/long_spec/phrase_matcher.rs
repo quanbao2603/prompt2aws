@@ -1,4 +1,4 @@
-//! Pure Rust Unicode tokenizer, Vietnamese accent-folding, 1..=4-gram bilingual VI/EN
+//! Pure Rust Unicode tokenizer, Vietnamese accent-folding, 1..=7-gram bilingual VI/EN
 //! AWS phrase dictionary, and round-robin section-spread catalog hint allocator (`B7-0`).
 
 use std::collections::{BTreeSet, VecDeque};
@@ -124,7 +124,8 @@ fn is_combining_mark(ch: char) -> bool {
 
 fn fold_char(ch: char) -> char {
     match ch {
-        'đ' | 'Đ' => 'd',
+        'đ' => 'd',
+        'Đ' => 'D',
         'á' | 'à' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ắ' | 'ằ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ấ' | 'ầ' | 'ẩ'
         | 'ẫ' | 'ậ' => 'a',
         'Á' | 'À' | 'Ả' | 'Ã' | 'Ạ' | 'Ă' | 'Ắ' | 'Ằ' | 'Ẳ' | 'Ẵ' | 'Ặ' | 'Â' | 'Ấ' | 'Ầ' | 'Ẩ'
@@ -145,9 +146,9 @@ fn fold_char(ch: char) -> char {
     }
 }
 
-/// Generates deduplicated `1..=max_n`-word n-grams (typically `max_n = 4`) bounded by `MAX_NGRAMS_PER_SECTION`.
+/// Generates deduplicated `1..=max_n`-word n-grams (typically `max_n = 7`) bounded by `MAX_NGRAMS_PER_SECTION`.
 pub fn extract_ngrams(tokens: &[String], max_n: usize) -> Vec<String> {
-    let n_cap = max_n.clamp(1, 4);
+    let n_cap = max_n.clamp(1, 7);
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for width in (1..=n_cap).rev() {
@@ -170,7 +171,7 @@ pub fn extract_ngrams(tokens: &[String], max_n: usize) -> Vec<String> {
 /// Matches bilingual VI/EN technical phrases against the AWS service dictionary.
 pub fn match_bilingual_aws_services(text: &str) -> Vec<String> {
     let tokens = tokenize_unicode_words(text);
-    let ngrams = extract_ngrams(&tokens, 4);
+    let ngrams = extract_ngrams(&tokens, 7);
     let mut seen = BTreeSet::new();
     let mut queries = Vec::new();
     for ng in &ngrams {
@@ -202,7 +203,7 @@ where
     for sec in sections {
         let slice = sec.slice(prompt);
         let tokens = tokenize_unicode_words(slice);
-        let ngrams = extract_ngrams(&tokens, 4);
+        let ngrams = extract_ngrams(&tokens, 7);
 
         let mut sec_queries: Vec<String> = Vec::new();
         let mut q_seen = BTreeSet::new();

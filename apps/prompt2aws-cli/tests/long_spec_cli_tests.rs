@@ -82,7 +82,30 @@ fn cli_prompt_file_validation_and_dry_run_json_report() {
         .unwrap_or_else(|| unreachable!());
     assert!(!too_big.status.success());
 
-    // 4. Symlink escape rejection when OS permits symlink creation.
+    // 4. Reject absolute paths, UNC '\\?\...' paths, and symlink/junction escapes outside cwd.
+    let abs_out = Command::new(bin)
+        .current_dir(&dir)
+        .args([
+            "generate",
+            "--prompt-file",
+            &prd_path.to_string_lossy(),
+            "--dry-run",
+        ])
+        .output()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(!abs_out.status.success());
+    assert!(String::from_utf8_lossy(&abs_out.stderr).contains("workspace-relative"));
+
+    let unc_path = format!("\\\\?\\{}", prd_path.display());
+    let unc_out = Command::new(bin)
+        .current_dir(&dir)
+        .args(["generate", "--prompt-file", &unc_path, "--dry-run"])
+        .output()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(!unc_out.status.success());
+
     let outside = temp_cli_dir("outside");
     let outside_md = outside.join("leak.md");
     assert!(fs::write(&outside_md, "leaked secret").is_ok());
@@ -98,6 +121,33 @@ fn cli_prompt_file_validation_and_dry_run_json_report() {
             .ok()
             .unwrap_or_else(|| unreachable!());
         assert!(!sym_out.status.success());
+    }
+
+    #[cfg(windows)]
+    {
+        let junc_dir = dir.join("junc");
+        let mk = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junc_dir.to_string_lossy(),
+                &outside.to_string_lossy(),
+            ])
+            .output();
+        if mk.as_ref().is_ok_and(|o| o.status.success()) {
+            let junc_out = Command::new(bin)
+                .current_dir(&dir)
+                .args(["generate", "--prompt-file", "junc\\leak.md", "--dry-run"])
+                .output()
+                .ok()
+                .unwrap_or_else(|| unreachable!());
+            assert!(
+                !junc_out.status.success(),
+                "Windows NTFS junction must be rejected"
+            );
+            let _ = fs::remove_dir(&junc_dir);
+        }
     }
 
     // 5. Valid --prompt-file + --spec-mode standard + --dry-run --json-report succeeds cleanly

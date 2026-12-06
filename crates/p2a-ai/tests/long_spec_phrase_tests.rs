@@ -435,3 +435,46 @@ fn parser_distinguishes_truncated_json_from_syntax_oversized_and_firewall_violat
         Some(ai_error_codes::WIRE_CONTRACT_VIOLATION)
     );
 }
+
+#[test]
+fn five_to_seven_word_vietnamese_phrases_and_uppercase_d_bar_match() {
+    assert_eq!(
+        fold_vietnamese_accents("Điện toán Đám mây và đường dẫn"),
+        "Dien toan Dam may va duong dan"
+    );
+
+    // 5-word: "dien toan phi may chu" -> lambda
+    let lam_toks = tokenize_unicode_words("điện toán phi máy chủ");
+    assert!(extract_ngrams(&lam_toks, 7).contains(&"dien toan phi may chu".to_string()));
+    assert!(match_bilingual_aws_services("điện toán phi máy chủ").contains(&"lambda".to_string()));
+
+    // 6-word: "co so du lieu quan he" -> rds & aurora (aurora ONLY matches 6-word entry!)
+    let rel_toks = tokenize_unicode_words("cơ sở dữ liệu quan hệ");
+    assert!(extract_ngrams(&rel_toks, 7).contains(&"co so du lieu quan he".to_string()));
+    let rel = match_bilingual_aws_services("cơ sở dữ liệu quan hệ");
+    assert!(rel.contains(&"rds".to_string()));
+    assert!(rel.contains(&"aurora".to_string()));
+
+    // 7-word: "co so du lieu phi quan he" -> dynamodb (and NOT aurora)
+    let norel_toks = tokenize_unicode_words("cơ sở dữ liệu phi quan hệ");
+    assert!(extract_ngrams(&norel_toks, 7).contains(&"co so du lieu phi quan he".to_string()));
+    for variant in ["cơ sở dữ liệu phi quan hệ", "cơ sở dữ liệu phi quan he"] {
+        let matches = match_bilingual_aws_services(variant);
+        assert!(matches.contains(&"dynamodb".to_string()));
+        assert!(!matches.contains(&"aurora".to_string()));
+    }
+
+    // 5-word: "mang phan phoi noi dung" -> cloudfront
+    let cf_toks = tokenize_unicode_words("mạng phân phối nội dung");
+    assert!(extract_ngrams(&cf_toks, 7).contains(&"mang phan phoi noi dung".to_string()));
+    assert!(
+        match_bilingual_aws_services("mạng phân phối nội dung").contains(&"cloudfront".to_string())
+    );
+
+    // 7-word: "luong du lieu thoi gian thuc" -> kinesis & firehose
+    let kin_toks = tokenize_unicode_words("luồng dữ liệu thời gian thực");
+    assert!(extract_ngrams(&kin_toks, 7).contains(&"luong du lieu thoi gian thuc".to_string()));
+    let stream = match_bilingual_aws_services("luồng dữ liệu thời gian thực");
+    assert!(stream.contains(&"kinesis".to_string()));
+    assert!(stream.contains(&"firehose".to_string()));
+}

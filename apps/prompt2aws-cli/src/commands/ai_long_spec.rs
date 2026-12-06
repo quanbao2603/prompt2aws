@@ -89,6 +89,21 @@ fn enforce_prompt_limits(text: &str) -> Result<(), CliFailure> {
     Ok(())
 }
 
+fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
 fn read_safe_prompt_file(path: &Path) -> Result<String, CliFailure> {
     let raw_str = path.to_string_lossy();
     if raw_str.trim().is_empty() || raw_str.chars().any(|c| c.is_control()) {
@@ -96,8 +111,18 @@ fn read_safe_prompt_file(path: &Path) -> Result<String, CliFailure> {
             "--prompt-file path must be non-empty and free of control characters",
         ));
     }
+    if path.is_absolute() || raw_str.starts_with('\\') || raw_str.starts_with('/') {
+        return Err(CliFailure::validation(
+            "--prompt-file must be a workspace-relative path",
+        ));
+    }
     for comp in path.components() {
         match comp {
+            Component::Prefix(_) | Component::RootDir => {
+                return Err(CliFailure::validation(
+                    "--prompt-file must be a workspace-relative path",
+                ));
+            }
             Component::ParentDir => {
                 return Err(CliFailure::validation(format!(
                     "path traversal ('..') rejected in --prompt-file '{}'",
@@ -113,7 +138,7 @@ fn read_safe_prompt_file(path: &Path) -> Result<String, CliFailure> {
                     }
                 }
             }
-            _ => {}
+            Component::CurDir => {}
         }
     }
 
@@ -128,43 +153,45 @@ fn read_safe_prompt_file(path: &Path) -> Result<String, CliFailure> {
         )));
     }
 
-    // Reject symlinks/junctions along any component and verify relative paths stay under cwd.
+    // Unconditionally walk every Normal segment from cwd and block symlinks / NTFS reparse points.
     let cwd = std::env::current_dir()
         .and_then(fs::canonicalize)
         .map_err(|e| CliFailure::runtime(format!("failed resolving working directory: {e}")))?;
-    if path.is_relative() {
-        let mut cursor = cwd.clone();
-        for comp in path.components() {
-            if let Component::Normal(seg) = comp {
-                cursor.push(seg);
-                if let Ok(meta) = fs::symlink_metadata(&cursor) {
-                    if meta.file_type().is_symlink() {
-                        return Err(CliFailure::validation(format!(
-                            "symlink/junction escape rejected at '{}'",
-                            cursor.display()
-                        )));
-                    }
-                }
+    let mut cursor = cwd.clone();
+    for comp in path.components() {
+        if let Component::Normal(seg) = comp {
+            cursor.push(seg);
+            let seg_meta = fs::symlink_metadata(&cursor).map_err(|err| {
+                CliFailure::validation(format!(
+                    "cannot access --prompt-file '{}': {err}",
+                    path.display()
+                ))
+            })?;
+            if is_reparse_or_symlink(&seg_meta) {
+                return Err(CliFailure::validation(format!(
+                    "symlink/junction escape rejected at '{}'",
+                    cursor.display()
+                )));
             }
         }
     }
 
-    let meta = fs::symlink_metadata(path).map_err(|err| {
+    let meta = fs::symlink_metadata(&cursor).map_err(|err| {
         CliFailure::validation(format!(
             "cannot access --prompt-file '{}': {err}",
             path.display()
         ))
     })?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    if is_reparse_or_symlink(&meta) || !meta.is_file() {
         return Err(CliFailure::validation(format!(
             "--prompt-file '{}' must be a regular non-symlink file",
             path.display()
         )));
     }
-    let canon = fs::canonicalize(path).map_err(|err| {
+    let canon = fs::canonicalize(&cursor).map_err(|err| {
         CliFailure::validation(format!("failed canonicalizing --prompt-file: {err}"))
     })?;
-    if path.is_relative() && !canon.starts_with(&cwd) {
+    if !canon.starts_with(&cwd) {
         return Err(CliFailure::validation(
             "--prompt-file escapes working directory",
         ));

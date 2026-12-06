@@ -468,27 +468,29 @@ fn pricing_page_aware_validates_quantity_unknown_sku_and_what_if_non_mutating() 
         ApplicationError::PageNotFound { .. }
     ));
 
-    // Negative / NaN / > 1_000_000 quantities -> PRICING_INVALID_QUANTITY.
-    for bad_qty in [-1.0, f64::NAN, f64::INFINITY, 1_000_001.0] {
-        let mut bad_ov = BTreeMap::new();
-        bad_ov.insert(
-            "p2_s3".to_string(),
-            PricingWhatIfNodeOverride {
-                sku: None,
-                quantity: Some(bad_qty),
-            },
-        );
-        let err = estimate_offline_for_page(
-            &doc,
-            &PricingEstimateOptions {
-                page_id: Some("page_2".to_string()),
-                what_if_overrides: bad_ov,
-                ..Default::default()
-            },
-        )
-        .err()
-        .ok_or("expected PRICING_INVALID_QUANTITY")?;
-        assert_eq!(err.error_code(), "PRICING_INVALID_QUANTITY");
+    // Negative / NaN / > 1_000_000 quantities -> PRICING_INVALID_QUANTITY (including unknown node overrides).
+    for target_node in ["p2_s3", "unknown_override_node"] {
+        for bad_qty in [-1.0, f64::NAN, f64::INFINITY, 1_000_001.0] {
+            let mut bad_ov = BTreeMap::new();
+            bad_ov.insert(
+                target_node.to_string(),
+                PricingWhatIfNodeOverride {
+                    sku: None,
+                    quantity: Some(bad_qty),
+                },
+            );
+            let err = estimate_offline_for_page(
+                &doc,
+                &PricingEstimateOptions {
+                    page_id: Some("page_2".to_string()),
+                    what_if_overrides: bad_ov,
+                    ..Default::default()
+                },
+            )
+            .err()
+            .ok_or("expected PRICING_INVALID_QUANTITY")?;
+            assert_eq!(err.error_code(), "PRICING_INVALID_QUANTITY");
+        }
     }
     Ok(())
 }
