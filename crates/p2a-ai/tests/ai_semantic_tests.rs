@@ -2266,6 +2266,12 @@ fn wave_b3_4b_seeds_96_non_aws_canonicalize_and_prompt_v4_work() {
     assert!(vis_req
         .system_prompt
         .contains("NEVER return `\"operations\": []` in Pass 1"));
+    assert!(vis_req
+        .system_prompt
+        .contains("INSPECT BOTH ENDS OF EVERY LINE"));
+    assert!(vis_req
+        .system_prompt
+        .contains("Direct border-crossing arrows"));
 }
 
 #[test]
@@ -2651,9 +2657,15 @@ fn wave_b3_4b_isolated_exemptions_vision_sanity_and_pass2_non_regression_work() 
     })
     .to_string();
 
+    #[derive(Clone, Copy)]
+    enum Pass2RegressMode {
+        DeleteNode,
+        AddBadReversedEdge,
+        DeleteValidEdgeWhenZeroIssues,
+    }
     struct RegressingPass2Provider {
         pass1_reply: String,
-        delete_node: bool,
+        mode: Pass2RegressMode,
     }
     impl AiProviderPort for RegressingPass2Provider {
         fn provider_id(&self) -> &str {
@@ -2690,15 +2702,17 @@ fn wave_b3_4b_isolated_exemptions_vision_sanity_and_pass2_non_regression_work() 
                         .as_str()
                         .unwrap_or_default()
                         .to_string();
-                    let ops = if self.delete_node {
-                        serde_json::json!([
+                    let ops = match self.mode {
+                        Pass2RegressMode::DeleteNode => serde_json::json!([
                             { "op": "delete_edge", "id": "e7" },
                             { "op": "delete_node", "id": "s3" }
-                        ])
-                    } else {
-                        serde_json::json!([
+                        ]),
+                        Pass2RegressMode::AddBadReversedEdge => serde_json::json!([
                             { "op": "add_edge", "edge": { "id": "e_bad_rev", "from": "ddb", "to": "l2", "direction": "one_way" } }
-                        ])
+                        ]),
+                        Pass2RegressMode::DeleteValidEdgeWhenZeroIssues => serde_json::json!([
+                            { "op": "delete_edge", "id": "e7" }
+                        ]),
                     };
                     serde_json::json!({
                         "patch_kind": "topology",
@@ -2744,7 +2758,7 @@ fn wave_b3_4b_isolated_exemptions_vision_sanity_and_pass2_non_regression_work() 
     let out_del = block_on_ready(run_semantic_healing(
         &RegressingPass2Provider {
             pass1_reply: pass1_valid.clone(),
-            delete_node: true,
+            mode: Pass2RegressMode::DeleteNode,
         },
         &registry,
         &empty_doc,
@@ -2774,8 +2788,8 @@ fn wave_b3_4b_isolated_exemptions_vision_sanity_and_pass2_non_regression_work() 
     // Subcase B: Pass 2 adds reversed DynamoDB -> Lambda edge (heuristic issue count 0 -> 1) -> falls back to Pass 1!
     let out_heur = block_on_ready(run_semantic_healing(
         &RegressingPass2Provider {
-            pass1_reply: pass1_valid,
-            delete_node: false,
+            pass1_reply: pass1_valid.clone(),
+            mode: Pass2RegressMode::AddBadReversedEdge,
         },
         &registry,
         &empty_doc,
@@ -2802,4 +2816,35 @@ fn wave_b3_4b_isolated_exemptions_vision_sanity_and_pass2_non_regression_work() 
             .edges
             .iter()
             .any(|e| e.id == "e_bad_rev")));
+
+    // Subcase C: When Pass 1 had 0 heuristic issues, Pass 2 deleting a valid edge (7 -> 6) falls back to Pass 1!
+    let out_shrink = block_on_ready(run_semantic_healing(
+        &RegressingPass2Provider {
+            pass1_reply: pass1_valid,
+            mode: Pass2RegressMode::DeleteValidEdgeWhenZeroIssues,
+        },
+        &registry,
+        &empty_doc,
+        "page_main",
+        "Reconstruct",
+        AiSelection::default(),
+        "p2-guard-shrink",
+        &p2_cfg,
+        &NeverCancelled,
+    ))
+    .and_then(Result::ok)
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(out_shrink.status, SemanticHealStatus::ReadyForApproval);
+    assert!(out_shrink.pass1_document.is_none());
+    assert_eq!(
+        out_shrink.traces[1].outcome,
+        HealRoundOutcome::ValidationFailed
+    );
+    assert_eq!(
+        out_shrink
+            .proposed_document
+            .as_ref()
+            .map(|d| d.pages[0].topology.edges.len()),
+        Some(7)
+    );
 }

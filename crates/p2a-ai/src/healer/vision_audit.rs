@@ -266,16 +266,19 @@ fn evaluate_pass2_response(
                 .validate(&audited_doc, ctx.config.validator_options);
             let (err_count, warn_count) = count_validation_severities(&audited_val);
 
-            let (pass1_node_count, pass1_container_count) =
+            let (pass1_node_count, pass1_container_count, pass1_edge_count) =
                 page_element_counts(&pass1.candidate, ctx.page_id);
-            let (audited_node_count, audited_container_count) =
+            let (audited_node_count, audited_container_count, audited_edge_count) =
                 page_element_counts(&audited_doc, ctx.page_id);
 
             if err_count == 0 {
                 let rem = VisionHeuristicsSnapshot::analyze(&audited_doc, ctx.page_id);
+                let edges_preserved =
+                    snapshot.total_issue_count() > 0 || audited_edge_count >= pass1_edge_count;
                 let non_regression = audited_node_count >= pass1_node_count
                     && audited_container_count >= pass1_container_count
-                    && rem.total_issue_count() <= snapshot.total_issue_count();
+                    && rem.total_issue_count() <= snapshot.total_issue_count()
+                    && edges_preserved;
 
                 if non_regression {
                     audited_val
@@ -415,12 +418,16 @@ fn build_pass1_fallback_outcome(
     }
 }
 
-fn page_element_counts(doc: &ArchitectureDocument, page_id: &str) -> (usize, usize) {
+fn page_element_counts(doc: &ArchitectureDocument, page_id: &str) -> (usize, usize, usize) {
     doc.pages
         .iter()
         .find(|p| p.id == page_id)
-        .map_or((0, 0), |p| {
-            (p.topology.nodes.len(), p.topology.containers.len())
+        .map_or((0, 0, 0), |p| {
+            (
+                p.topology.nodes.len(),
+                p.topology.containers.len(),
+                p.topology.edges.len(),
+            )
         })
 }
 

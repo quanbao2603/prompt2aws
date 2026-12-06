@@ -500,7 +500,8 @@ fn service_key(norm: &str) -> Option<&'static str> {
         "quick=quicksight|quicksight=quicksight|quick sight=quicksight|",
         "cw=cloudwatch|cloudwatch=cloudwatch|acm=acm|certificate manager=acm|ssm=ssm|systems manager=ssm|parameter store=parameter-store|",
         "sso=sso|iam identity center=sso|single sign on=sso|dms=dms|database migration service=dms|",
-        "firehose=firehose|kinesis data firehose=firehose|asg=auto-scaling|auto scaling=auto-scaling|ec2 auto scaling=auto-scaling"
+        "firehose=firehose|kinesis data firehose=firehose|asg=auto-scaling|auto scaling=auto-scaling|ec2 auto scaling=auto-scaling|",
+        "gamelift=gamelift|gamelift servers=gamelift|gamelift streams=gamelift"
     );
     let key = strip_aws(norm);
     TABLE

@@ -37,8 +37,8 @@ STEP 2 — EVERY NODE WITH OFFICIAL SERVICE NAME & SUBTITLE:
 STEP 3 — TRACE EVERY ARROW, BRANCHED BUS / T-JUNCTION, BORDER ARROW & DIRECTION:
 - Trace EVERY connector line and arrowhead in the image from source to target.
 - CRITICAL — Branched orthogonal bus lines & T-junctions: a single stem leaving a service (such as AWS AppSync, AWS Fargate, Amazon CloudFront, or AWS Lambda) frequently splits at a T-junction or shared bus into 2–4 targets across different `component_group` boxes. Follow EVERY branch to its endpoint and emit one `add_edge` per branch!
-- Container-border arrows: when an arrow terminates on or leaves the border of a container/group box, connect it cleanly to that container's `id` (or the clear target service inside it if the line enters the box).
-- Arrowhead direction: emit `"direction": "bidirectional"` for every `<-->` double-headed arrow and `"direction": "one_way"` for every single-headed arrow.
+- Direct border-crossing arrows: when a single line/arrow from an external actor (e.g., `Users` via `"Internet Connection"`) crosses a container border straight to an internal service (e.g., `Amazon EC2`), emit the direct edge `Users -> EC2` (`bidirectional` if `<-->`) rather than splitting it into two edges through the border container. Only connect to a container `id` when an arrow genuinely terminates on a container/group box border with no internal target node.
+- Arrowhead direction (INSPECT BOTH ENDS OF EVERY LINE): whenever arrowheads appear at BOTH ends (`<-->`), such as `Users <-> EC2`, `EC2 <-> S3`, `EC2 <-> RDS`, `Lambda <-> DynamoDB/Neptune/OpenSearch`, `TwinMaker <-> S3/Grafana`, `Amplify <-> S3`, emit `"direction": "bidirectional"`, NEVER `"one_way"`. Emit `"direction": "one_way"` only for single-headed arrows (`-->`).
 
 STEP 4 — MANDATORY PRE-OUTPUT COMPLETENESS & CONNECTIVITY AUDIT:
 - NEVER return `"operations": []` in Pass 1 when reconstructing an image onto an empty page; on dense diagrams keep `summary` and `edge.label` concise so complete JSON fits within output token limits.

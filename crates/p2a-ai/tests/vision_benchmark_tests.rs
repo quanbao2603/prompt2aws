@@ -1247,3 +1247,35 @@ fn pass1_document_captured_when_pass2_succeeds() -> Result<(), Box<dyn std::erro
     assert_eq!(p2.pages[0].topology.edges.len(), 3);
     Ok(())
 }
+
+#[test]
+fn scorer_v2_gamelift_servers_and_streams_equivalence() {
+    let doc = make_doc(
+        "gamelift-eq",
+        vec![],
+        vec![mk_node(
+            "gl",
+            "amazon-gamelift-servers",
+            "Amazon GameLift Servers",
+            None,
+            None,
+        )],
+        vec![],
+    );
+    let expected = VisionGroundTruth {
+        case_id: "gamelift-eq".to_string(),
+        containers: vec![],
+        nodes: vec![ExpectedNode {
+            id: Some("gl_exp".to_string()),
+            slug: "amazon-gamelift".to_string(),
+            label: "Amazon GameLift".to_string(),
+            subtitle: None,
+            kind: None,
+            aliases: vec![],
+        }],
+        edges: vec![],
+    };
+    let report = VisionBenchmarkScorer::score(&doc, &expected);
+    assert_eq!(report.nodes.matched, 1);
+    assert!((report.nodes.f1 - 1.0).abs() < 1e-9);
+}
