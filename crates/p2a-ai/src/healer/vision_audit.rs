@@ -275,7 +275,7 @@ fn evaluate_pass2_response(
                     warning_count: final_warn_count,
                     usage: pass2_resp.usage,
                 });
-                return state.take_ready_outcome(
+                let mut outcome = state.take_ready_outcome(
                     pass2_resp.provider_id,
                     ctx.request_id,
                     round_pass2,
@@ -283,6 +283,8 @@ fn evaluate_pass2_response(
                     combined_patch,
                     audited_val,
                 );
+                outcome.pass1_document = Some(pass1.candidate);
+                return outcome;
             }
 
             // Pass 2 introduced validation errors -> graceful fallback to valid Pass 1!
@@ -380,6 +382,7 @@ fn build_pass1_fallback_outcome(
         cumulative_tokens: state.cumulative_tokens,
         traces: std::mem::take(&mut state.traces),
         proposed_document: Some(pass1.candidate),
+        pass1_document: None,
         applied_patch: Some(pass1.patch),
         conflicts: Vec::new(),
         validation: pass1.val_report,

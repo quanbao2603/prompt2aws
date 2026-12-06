@@ -195,6 +195,7 @@ fn build_autofix_ai_proposal(
         rounds_used: 0,
         traces: Vec::new(),
         proposed_document: Some(af_preview.proposed_document.clone()),
+        pass1_document: None,
         patch: Some(af_preview.auto_fix.patch.clone()),
         diff,
         conflicts: Vec::new(),

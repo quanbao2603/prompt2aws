@@ -18,6 +18,7 @@ use p2a_schema::{fingerprint_topology, to_canonical_yaml, AiSelection, Architect
 use crate::commands::output::{
     build_ai_starter_document, load_document, print_proposal_diagnostics,
 };
+use crate::commands::vision_image::load_cli_image_attachment;
 use crate::commands::{unix_now_secs, CliFailure};
 use crate::composition::{self, AiProviderArg, CliRuntime, CliRuntimeOptions};
 
@@ -32,6 +33,12 @@ pub struct CommonAiArgs {
     /// Optional local Ollama endpoint override (loopback only).
     #[arg(long)]
     pub ollama_endpoint: Option<String>,
+    /// Optional custom base URL for openai-compatible or anthropic-compatible providers.
+    #[arg(long)]
+    pub base_url: Option<String>,
+    /// Optional architecture diagram image attachment (.png, .jpg, .jpeg, .webp, <= 4 MiB).
+    #[arg(long)]
+    pub image: Option<PathBuf>,
     /// Maximum bounded self-healing rounds (1..=5).
     #[arg(long, default_value_t = 3)]
     pub max_heal: u8,
@@ -100,7 +107,7 @@ fn resolve_cli_provider(
             provider: Some(common.provider.as_str().to_string()),
             model: common.model.clone(),
             ollama_endpoint: common.ollama_endpoint.clone(),
-            custom_base_url: None,
+            custom_base_url: common.base_url.clone(),
             aws_region: None,
         })
         .map_err(|err| CliFailure::runtime(err.to_string()))
@@ -110,6 +117,10 @@ pub fn run_generate(
     args: GenerateArgs,
     tokio_rt: &tokio::runtime::Runtime,
 ) -> Result<(), CliFailure> {
+    let image_attachments = match args.common.image.as_deref() {
+        Some(path) => vec![load_cli_image_attachment(path)?],
+        None => Vec::new(),
+    };
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::for_ai(
         args.common.catalog.as_deref(),
         args.common.dry_run,
@@ -130,6 +141,7 @@ pub fn run_generate(
         heal_config: SemanticHealConfig {
             max_heal_rounds: args.common.max_heal,
             model: resolved.effective_model,
+            image_attachments,
             ..Default::default()
         },
         layout_options: LayoutOptions::default(),
@@ -157,6 +169,10 @@ pub fn run_generate(
 }
 
 pub fn run_edit(args: EditArgs, tokio_rt: &tokio::runtime::Runtime) -> Result<(), CliFailure> {
+    let image_attachments = match args.common.image.as_deref() {
+        Some(path) => vec![load_cli_image_attachment(path)?],
+        None => Vec::new(),
+    };
     let current_doc = load_document(&args.file)?;
     let target_page = args.page.unwrap_or_else(|| {
         current_doc
@@ -192,6 +208,7 @@ pub fn run_edit(args: EditArgs, tokio_rt: &tokio::runtime::Runtime) -> Result<()
         heal_config: SemanticHealConfig {
             max_heal_rounds: args.common.max_heal,
             model: resolved.effective_model,
+            image_attachments,
             ..Default::default()
         },
         layout_options: LayoutOptions::default(),
@@ -348,9 +365,22 @@ fn record_cli_commit_audit(
         })
 }
 
+fn sum_trace_tokens(traces: &[p2a_ai::HealRoundTrace]) -> u32 {
+    traces.iter().fold(0u32, |acc, trace| {
+        let io_sum = trace
+            .usage
+            .input_tokens
+            .unwrap_or(0)
+            .saturating_add(trace.usage.output_tokens.unwrap_or(0));
+        let round_tokens = io_sum.max(trace.usage.total_tokens.unwrap_or(0));
+        acc.saturating_add(round_tokens)
+    })
+}
+
 fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Result<(), CliFailure> {
     let services = ctx.runtime.services.as_ref();
     print_proposal_diagnostics(ctx.preview);
+    let cumulative_tokens = sum_trace_tokens(&ctx.preview.traces);
 
     if ctx.preview.status != SemanticHealStatus::ReadyForApproval {
         if ctx.json_report {
@@ -359,6 +389,11 @@ fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Result<(), CliF
                 "provenance": ctx.preview.provenance,
                 "rounds_used": ctx.preview.rounds_used,
                 "validation_errors": ctx.preview.validation.errors().count(),
+                "proposed_document": ctx.preview.proposed_document,
+                "pass1_document": ctx.preview.pass1_document,
+                "traces": ctx.preview.traces,
+                "validation": ctx.preview.validation,
+                "cumulative_tokens": cumulative_tokens,
                 "committed": false,
             });
             if let Ok(pretty) = serde_json::to_string_pretty(&report) {
@@ -378,6 +413,11 @@ fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Result<(), CliF
                 "provenance": ctx.preview.provenance,
                 "rounds_used": ctx.preview.rounds_used,
                 "diff": ctx.preview.diff,
+                "proposed_document": ctx.preview.proposed_document,
+                "pass1_document": ctx.preview.pass1_document,
+                "traces": ctx.preview.traces,
+                "validation": ctx.preview.validation,
+                "cumulative_tokens": cumulative_tokens,
                 "requires_approval": ctx.preview.requires_approval,
                 "committed": false,
                 "dry_run": true,

@@ -11,6 +11,8 @@ pub mod import_export;
 pub mod output;
 pub mod render;
 pub mod validate;
+pub mod vision_image;
+pub mod vision_score;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

@@ -23,6 +23,10 @@ use p2a_schema::catalog::CatalogCounts;
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum AiProviderArg {
     Openai,
+    #[value(alias = "openai_compatible")]
+    OpenaiCompatible,
+    #[value(alias = "anthropic_compatible")]
+    AnthropicCompatible,
     Gemini,
     Ollama,
     Bedrock,
@@ -33,6 +37,8 @@ impl AiProviderArg {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Openai => "openai",
+            Self::OpenaiCompatible => "openai_compatible",
+            Self::AnthropicCompatible => "anthropic_compatible",
             Self::Gemini => "gemini",
             Self::Ollama => "ollama",
             Self::Bedrock => "bedrock",

@@ -17,8 +17,11 @@ pub mod progress;
 pub mod prompt;
 
 pub use benchmark::{
-    ExpectedContainer, ExpectedEdge, ExpectedNode, PrecisionRecallF1, VisionBenchmarkCase,
-    VisionBenchmarkReport, VisionBenchmarkScorer, VisionGroundTruth,
+    aggregate_suite_report, render_markdown_report, BenchmarkTier, ExpectedContainer, ExpectedEdge,
+    ExpectedNode, PrecisionRecallF1, VisionBenchmarkCase, VisionBenchmarkCaseInput,
+    VisionBenchmarkCaseRun, VisionBenchmarkManifest, VisionBenchmarkManifestEntry,
+    VisionBenchmarkReport, VisionBenchmarkScorer, VisionBenchmarkSuiteReport,
+    VisionBenchmarkTierSummary, VisionGroundTruth,
 };
 pub use context::{
     select_catalog_hints, select_catalog_hints_for_request, DEFAULT_MAX_CATALOG_HINTS,

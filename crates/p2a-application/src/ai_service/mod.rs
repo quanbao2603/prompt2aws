@@ -193,6 +193,7 @@ impl<'a> AiArchitectureService<'a> {
             rounds_used: heal.rounds_used,
             traces: heal.traces,
             proposed_document: heal.proposed_document,
+            pass1_document: heal.pass1_document,
             patch: heal.applied_patch,
             diff,
             conflicts: heal.conflicts,

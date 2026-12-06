@@ -36,6 +36,7 @@ pub struct AiProposalPreview {
     pub rounds_used: u8,
     pub traces: Vec<HealRoundTrace>,
     pub proposed_document: Option<ArchitectureDocument>,
+    pub pass1_document: Option<ArchitectureDocument>,
     pub patch: Option<TopologyPatch>,
     pub diff: Option<TopologyDiffSummary>,
     pub conflicts: Vec<PatchConflict>,

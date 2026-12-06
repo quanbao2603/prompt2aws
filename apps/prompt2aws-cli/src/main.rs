@@ -20,6 +20,7 @@ use crate::commands::icons::IconsCommands;
 use crate::commands::import_export::{ExportJsonSchemaArgs, ImportCommands};
 use crate::commands::render::{LayoutArgs, RenderArgs};
 use crate::commands::validate::{FingerprintArgs, FormatArgs, ValidateArgs};
+use crate::commands::vision_score::VisionScoreArgs;
 use crate::commands::CliFailure;
 use crate::composition::CliRuntimeOptions;
 
@@ -89,6 +90,9 @@ enum Commands {
         #[command(subcommand)]
         command: eca_cmd::SyncCommands,
     },
+    /// Internal benchmark scorer aggregating batch JSON outputs into suite JSON and Markdown reports.
+    #[command(hide = true)]
+    VisionScore(VisionScoreArgs),
 }
 
 fn run(cli: Cli, tokio_rt: &tokio::runtime::Runtime) -> Result<(), CliFailure> {
@@ -117,6 +121,7 @@ fn run(cli: Cli, tokio_rt: &tokio::runtime::Runtime) -> Result<(), CliFailure> {
         Commands::Guardrails(args) => commands::iac_sim::run_guardrails(args),
         Commands::Iac { command } => commands::iac_sim::run_iac(command),
         Commands::Sync { command } => commands::iac_sim::run_sync(command),
+        Commands::VisionScore(args) => commands::vision_score::run_vision_score(args),
     }
 }
 

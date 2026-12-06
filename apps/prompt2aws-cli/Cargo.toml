@@ -20,6 +20,7 @@ default = []
 aws-live = ["p2a-infrastructure/aws-live"]
 
 [dependencies]
+base64.workspace = true
 clap.workspace = true
 getrandom.workspace = true
 hex.workspace = true
