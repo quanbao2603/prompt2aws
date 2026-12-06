@@ -2,14 +2,31 @@
  * Workbench domain API port: Terraform HCL baseline, Pricing, Simulation, and Discovery.
  */
 
-import { DISCOVERY_TIMEOUT_MS, SIMULATION_TIMEOUT_MS, type TransportPort } from "./transport";
+import {
+  CRUD_TIMEOUT_MS,
+  DISCOVERY_TIMEOUT_MS,
+  SIMULATION_TIMEOUT_MS,
+  type TransportPort
+} from "./transport";
 import type {
   DiscoveryPreviewResponse,
+  DiscoveryTargetName,
+  DiscoveryTargetsResponse,
   IacTargetFormat,
   PricingReport,
   SimulationRun,
   TerraformBundle
 } from "./types";
+
+export interface RunDiscoveryPreviewOptions {
+  target?: DiscoveryTargetName;
+  region?: string;
+  profile?: string;
+  ministackEndpoint?: string;
+  requestedServices?: string[];
+  documentId?: string;
+  mergeIntoDocumentId?: string;
+}
 
 export interface WorkbenchApiPort {
   getTerraformBundle(docId: string): Promise<TerraformBundle>;
@@ -19,12 +36,8 @@ export interface WorkbenchApiPort {
     docId: string,
     config: { seed?: number; initial_requests?: number; max_events?: number }
   ): Promise<SimulationRun>;
-  runDiscoveryPreview(options: {
-    target?: "mock" | "ministack";
-    region?: string;
-    documentId?: string;
-    mergeIntoDocumentId?: string;
-  }): Promise<DiscoveryPreviewResponse>;
+  getDiscoveryTargets(): Promise<DiscoveryTargetsResponse>;
+  runDiscoveryPreview(options: RunDiscoveryPreviewOptions): Promise<DiscoveryPreviewResponse>;
 }
 
 export function createWorkbenchApi(transport: TransportPort): WorkbenchApiPort {
@@ -65,13 +78,25 @@ export function createWorkbenchApi(transport: TransportPort): WorkbenchApiPort {
       return body.simulation;
     },
 
+    getDiscoveryTargets() {
+      return transport.requestJson<DiscoveryTargetsResponse>("/api/v1/discovery/targets", {
+        timeoutMs: CRUD_TIMEOUT_MS
+      });
+    },
+
     runDiscoveryPreview(options) {
+      const requested = options.requestedServices?.map((s) => s.trim()).filter(Boolean);
       return transport.requestJson<DiscoveryPreviewResponse>("/api/v1/discovery/preview", {
         method: "POST",
         timeoutMs: DISCOVERY_TIMEOUT_MS,
         body: JSON.stringify({
           target: options.target ?? "mock",
           region: options.region ?? "us-east-1",
+          ...(options.profile ? { profile: options.profile } : {}),
+          ...(options.ministackEndpoint
+            ? { ministack_endpoint: options.ministackEndpoint }
+            : {}),
+          ...(requested && requested.length > 0 ? { requested_services: requested } : {}),
           document_id: options.documentId,
           merge_into_document_id: options.mergeIntoDocumentId
         })

@@ -87,9 +87,55 @@ export interface SimulationRun {
   errors: string[];
 }
 
+export type DiscoveryTargetName = "mock" | "ministack" | "ministack-live" | "aws-live";
+
+export interface DiscoveryCapabilityEntry {
+  can_discover?: boolean;
+  can_render?: boolean;
+  can_deploy?: boolean;
+  can_destroy?: boolean;
+  can_read_logs?: boolean;
+  can_price?: boolean;
+  supports_local?: boolean;
+  requires_approval?: boolean;
+  [key: string]: unknown;
+}
+
+export interface DiscoveryTargetInfo {
+  target: string;
+  kind: "aws_live" | "ministack" | "mock" | string;
+  available: boolean;
+  supports_local: boolean;
+  capabilities: Record<string, DiscoveryCapabilityEntry>;
+  unavailable_reason?: string | null;
+}
+
+export interface DiscoveryTargetsResponse {
+  api_version: string;
+  targets: DiscoveryTargetInfo[];
+  aws_profiles: string[];
+  credential_source: string;
+  redacted_status: string;
+}
+
+export interface DiscoveryProvenance {
+  scan_id?: string;
+  target_kind?: string;
+  region?: string;
+  account_alias?: string | null;
+  catalog_content_hash?: string;
+  scanned_at_epoch_secs?: number;
+  truncated_at_limit?: boolean;
+  capabilities_snapshot?: Record<string, DiscoveryCapabilityEntry>;
+  [key: string]: unknown;
+}
+
 export interface DiscoveryPreviewResponse {
   api_version: string;
-  provenance: Record<string, unknown>;
+  scan_id?: string;
+  truncated_at_limit?: boolean;
+  capabilities_snapshot?: Record<string, DiscoveryCapabilityEntry>;
+  provenance: DiscoveryProvenance;
   merge_summary: {
     added_nodes?: number;
     updated_nodes?: number;

@@ -12,6 +12,7 @@ import { App } from "./App";
 import { CatalogSidebar } from "./components/CatalogSidebar";
 import { FindingsWorkbenchView } from "./components/governance/FindingsView";
 import { PropertiesPanel } from "./components/PropertiesPanel";
+import { DiscoveryWorkbenchView } from "./components/workbench/DiscoveryView";
 
 // Minimal ResizeObserver mock for @xyflow/react inside jsdom.
 class MockResizeObserver {
@@ -1929,5 +1930,150 @@ describe("App Workbench UI (Sprint 1)", () => {
     );
     expect(screen.getByTestId("outline-page-not-found").textContent).toContain("PAGE_NOT_FOUND");
     expect(screen.queryByText("Application LB")).toBeNull();
+  });
+
+  it("loads discovery targets/profiles on mount, enforces zero-secret aws-live UI, displays scan details, and gates approval on requires_approval (B4-1B)", async () => {
+    const client = createStubClient(true);
+    const getTargetsSpy = vi.spyOn(client, "getDiscoveryTargets").mockResolvedValue({
+      api_version: "v1",
+      targets: [
+        {
+          target: "aws-live",
+          kind: "aws_live",
+          available: true,
+          supports_local: false,
+          capabilities: { ec2: { can_discover: true, can_deploy: false } }
+        },
+        { target: "mock", kind: "mock", available: true, supports_local: true, capabilities: {} },
+        {
+          target: "ministack",
+          kind: "ministack",
+          available: true,
+          supports_local: true,
+          capabilities: {}
+        },
+        {
+          target: "ministack-live",
+          kind: "ministack",
+          available: true,
+          supports_local: true,
+          capabilities: {}
+        }
+      ],
+      aws_profiles: ["p2a-readonly", "sandbox"],
+      credential_source: "shared_credentials_file",
+      redacted_status: "ok"
+    });
+    const runPreviewSpy = vi.spyOn(client, "runDiscoveryPreview").mockResolvedValue({
+      api_version: "v1",
+      scan_id: "scan-aws-001",
+      truncated_at_limit: true,
+      capabilities_snapshot: { ec2: { can_discover: true } },
+      provenance: {
+        scan_id: "scan-aws-001",
+        target_kind: "aws_live",
+        region: "us-east-1",
+        truncated_at_limit: true
+      },
+      merge_summary: { added_nodes: 2, updated_nodes: 0, preserved_pins: 0, added_containers: 1 },
+      unknown_resource_ids: ["arn:aws:unknown:us-east-1:123:res/1"],
+      partial_failures: [{ service: "ecs", message: "AccessDenied on ecs:ListClusters" }],
+      validation: { issues: [] },
+      proposed_document: MOCK_DOC,
+      requires_approval: true
+    });
+    const onApprove = vi.fn().mockResolvedValue(undefined);
+
+    const { container } = render(
+      <DiscoveryWorkbenchView api={client} activeDocId="aws_sample" onApproveDiscoveredDoc={onApprove} />
+    );
+    await waitFor(() => expect(getTargetsSpy).toHaveBeenCalledTimes(1));
+
+    const targetSelect = screen.getByTestId("discovery-target-select") as HTMLSelectElement;
+    fireEvent.change(targetSelect, { target: { value: "aws-live" } });
+
+    expect(screen.getByTestId("aws-readonly-badge").textContent).toContain("Read-Only ($0)");
+    expect(screen.getByTestId("discovery-credential-status").textContent).toContain(
+      "shared_credentials_file"
+    );
+    const profileSelect = screen.getByTestId("discovery-profile-select") as HTMLSelectElement;
+    expect(Array.from(profileSelect.options).map((o) => o.value)).toEqual([
+      "p2a-readonly",
+      "sandbox"
+    ]);
+    // Zero secret key / access key / session token inputs rendered.
+    expect(container.querySelectorAll('input[type="password"]').length).toBe(0);
+    expect(screen.queryByLabelText(/Access Key|Secret Key|Session Token/i)).toBeNull();
+
+    fireEvent.click(screen.getByTestId("discovery-run-btn"));
+    await waitFor(() => expect(runPreviewSpy).toHaveBeenCalledTimes(1));
+    expect(runPreviewSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ target: "aws-live", profile: "p2a-readonly", region: "us-east-1" })
+    );
+    expect(onApprove).not.toHaveBeenCalled();
+
+    expect(screen.getByTestId("discovery-scan-id").textContent).toBe("scan-aws-001");
+    expect(screen.getByTestId("discovery-truncated-badge")).toBeTruthy();
+    expect(screen.getByTestId("discovery-partial-failures").textContent).toContain(
+      "ecs: AccessDenied on ecs:ListClusters"
+    );
+    expect(screen.getByTestId("discovery-unknown-resources").textContent).toContain(
+      "arn:aws:unknown:us-east-1:123:res/1"
+    );
+
+    const approveBtn = screen.getByTestId("discovery-approve-btn") as HTMLButtonElement;
+    expect(approveBtn.disabled).toBe(false);
+    fireEvent.click(approveBtn);
+    await waitFor(() => expect(onApprove).toHaveBeenCalledWith(MOCK_DOC));
+  });
+
+  it("disables unavailable aws-live option with unavailable_reason and disables approve when requires_approval is false (B4-1B)", async () => {
+    const client = createStubClient(true);
+    vi.spyOn(client, "getDiscoveryTargets").mockResolvedValue({
+      api_version: "v1",
+      targets: [
+        {
+          target: "aws-live",
+          kind: "aws_live",
+          available: false,
+          supports_local: false,
+          capabilities: {},
+          unavailable_reason: "aws-live requires --features aws-live"
+        },
+        { target: "mock", kind: "mock", available: true, supports_local: true, capabilities: {} }
+      ],
+      aws_profiles: [],
+      credential_source: "unavailable",
+      redacted_status: "missing"
+    });
+    vi.spyOn(client, "runDiscoveryPreview").mockResolvedValue({
+      api_version: "v1",
+      scan_id: "scan-mock-1",
+      provenance: { scan_id: "scan-mock-1" },
+      merge_summary: {},
+      unknown_resource_ids: [],
+      partial_failures: [],
+      validation: { issues: [] },
+      proposed_document: MOCK_DOC,
+      requires_approval: false
+    });
+
+    render(
+      <DiscoveryWorkbenchView
+        api={client}
+        activeDocId=""
+        onApproveDiscoveredDoc={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    const reasonEl = await screen.findByTestId("discovery-unavailable-reason");
+    expect(reasonEl.textContent).toContain("aws-live requires --features aws-live");
+    const targetSelect = screen.getByTestId("discovery-target-select") as HTMLSelectElement;
+    const awsOpt = Array.from(targetSelect.options).find((o) => o.value === "aws-live");
+    expect(awsOpt?.disabled).toBe(true);
+
+    fireEvent.click(screen.getByTestId("discovery-run-btn"));
+    const approveBtn = (await screen.findByTestId("discovery-approve-btn")) as HTMLButtonElement;
+    expect(approveBtn.disabled).toBe(true);
   });
 });

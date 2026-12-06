@@ -32,7 +32,11 @@ import type {
   ThemePreset,
   TopologyPatchRequestPayload
 } from "./types";
-import { createWorkbenchApi, type WorkbenchApiPort } from "./workbenchApi";
+import {
+  createWorkbenchApi,
+  type RunDiscoveryPreviewOptions,
+  type WorkbenchApiPort
+} from "./workbenchApi";
 
 export { ApiClientError, downloadBlob, downloadTextFile, isTauriRuntime, triggerArtifactDownload };
 export type {
@@ -41,6 +45,7 @@ export type {
   DocumentApiPort,
   GovernanceApiPort,
   IconLoaderPort,
+  RunDiscoveryPreviewOptions,
   TransportPort,
   WorkbenchApiPort
 };
@@ -276,12 +281,11 @@ export class LocalCanvasApiClient implements LocalCanvasApiPort {
     return this.workbench.runSimulation(docId, config);
   }
 
-  runDiscoveryPreview(options: {
-    target?: "mock" | "ministack";
-    region?: string;
-    documentId?: string;
-    mergeIntoDocumentId?: string;
-  }) {
+  getDiscoveryTargets() {
+    return this.workbench.getDiscoveryTargets();
+  }
+
+  runDiscoveryPreview(options: RunDiscoveryPreviewOptions) {
     return this.workbench.runDiscoveryPreview(options);
   }
 

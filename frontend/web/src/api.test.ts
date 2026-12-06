@@ -168,6 +168,47 @@ describe("prompt2aws-web thin client & security invariants", () => {
     });
   });
 
+  it("calls getDiscoveryTargets with CRUD_TIMEOUT_MS and forwards aws-live profile/services in runDiscoveryPreview (B4-1B)", async () => {
+    const requestJson = vi.fn().mockResolvedValue({
+      api_version: "v1",
+      targets: [],
+      aws_profiles: ["p2a-readonly"],
+      credential_source: "shared_credentials_file",
+      redacted_status: "ok"
+    });
+    const workbenchApi = createWorkbenchApi({
+      requestJson,
+      fetchIconDataUrl: vi.fn().mockResolvedValue(null)
+    });
+
+    const targets = await workbenchApi.getDiscoveryTargets();
+    expect(targets.aws_profiles).toEqual(["p2a-readonly"]);
+    expect(requestJson).toHaveBeenNthCalledWith(1, "/api/v1/discovery/targets", {
+      timeoutMs: CRUD_TIMEOUT_MS
+    });
+
+    await workbenchApi.runDiscoveryPreview({
+      target: "aws-live",
+      region: "us-west-2",
+      profile: "p2a-readonly",
+      requestedServices: ["ec2", "s3"],
+      ministackEndpoint: "http://127.0.0.1:4566"
+    });
+    expect(requestJson).toHaveBeenNthCalledWith(2, "/api/v1/discovery/preview", {
+      method: "POST",
+      timeoutMs: DISCOVERY_TIMEOUT_MS,
+      body: JSON.stringify({
+        target: "aws-live",
+        region: "us-west-2",
+        profile: "p2a-readonly",
+        ministack_endpoint: "http://127.0.0.1:4566",
+        requested_services: ["ec2", "s3"],
+        document_id: undefined,
+        merge_into_document_id: undefined
+      })
+    });
+  });
+
   it("throws REQUEST_TIMEOUT (408) on timer expiry using fake timers", async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(
