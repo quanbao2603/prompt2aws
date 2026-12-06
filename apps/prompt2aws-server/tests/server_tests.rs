@@ -5190,3 +5190,301 @@ async fn server_u5_multipage_crud_page_scoped_queries_approval_and_last_page_gua
         1
     );
 }
+
+static DISCOVERY_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct ServerEnvGuard {
+    key: &'static str,
+    prev: Option<std::ffi::OsString>,
+}
+
+impl ServerEnvGuard {
+    fn set(key: &'static str, value: &std::ffi::OsStr) -> Self {
+        let prev = std::env::var_os(key);
+        std::env::set_var(key, value);
+        Self { key, prev }
+    }
+}
+
+impl Drop for ServerEnvGuard {
+    fn drop(&mut self) {
+        match self.prev.take() {
+            Some(v) => std::env::set_var(self.key, v),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
+
+#[tokio::test]
+async fn server_discovery_targets_redaction_and_feature_gate() {
+    let _lock = DISCOVERY_ENV_LOCK.lock().await;
+    let tmp_dir = std::env::temp_dir().join(format!("p2a_srv_disc_env_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    assert!(std::fs::create_dir_all(&tmp_dir).is_ok());
+    let cred_path = tmp_dir.join("dummy_creds.ini");
+    let dummy_ak = "AKIAIOSFODNN7EXAMPLE";
+    let dummy_sk = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+    let ini = format!(
+        "[p2a-readonly]\naws_access_key_id = {dummy_ak}\naws_secret_access_key = {dummy_sk}\n\n[sandbox]\naws_access_key_id = AKIA1111111111111111\naws_secret_access_key = dummy-secret-two\n"
+    );
+    assert!(std::fs::write(&cred_path, ini).is_ok());
+
+    let (app, token) = make_test_app();
+    let cred_path_str = cred_path.to_string_lossy().to_string();
+
+    let body_text = {
+        let _env = ServerEnvGuard::set("AWS_SHARED_CREDENTIALS_FILE", cred_path.as_os_str());
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/discovery/targets")
+                    .header("host", "127.0.0.1:47831")
+                    .header("x-p2a-token", &token)
+                    .body(Body::empty())
+                    .ok()
+                    .unwrap_or_else(|| unreachable!()),
+            )
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        String::from_utf8_lossy(&bytes).to_string()
+    };
+
+    assert!(!body_text.contains(dummy_ak));
+    assert!(!body_text.contains(dummy_sk));
+    assert!(!body_text.contains("dummy-secret-two"));
+    assert!(!body_text.contains(&cred_path_str));
+    let json: serde_json::Value = serde_json::from_str(&body_text)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(json["api_version"], "v1");
+    assert_eq!(json["credential_source"], "shared_credentials_file");
+    assert_eq!(json["redacted_status"], "ok");
+    assert_eq!(
+        json["aws_profiles"],
+        serde_json::json!(["p2a-readonly", "sandbox"])
+    );
+
+    let aws_target = json["targets"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|t| t["target"] == "aws-live"))
+        .cloned()
+        .unwrap_or_else(|| unreachable!());
+    if cfg!(feature = "aws-live") {
+        assert_eq!(aws_target["available"], true);
+    } else {
+        assert_eq!(aws_target["available"], false);
+        assert!(aws_target["unavailable_reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("aws-live"));
+
+        let live_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/discovery/preview")
+                    .header("host", "127.0.0.1:47831")
+                    .header("content-type", "application/json")
+                    .header("x-p2a-token", &token)
+                    .body(Body::from(
+                        serde_json::json!({ "target": "aws", "profile": "p2a-readonly" })
+                            .to_string(),
+                    ))
+                    .ok()
+                    .unwrap_or_else(|| unreachable!()),
+            )
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(live_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let err_bytes = axum::body::to_bytes(live_resp.into_body(), 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let err_json: serde_json::Value = serde_json::from_slice(&err_bytes)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(err_json["code"], "NOT_CONFIGURED");
+        assert!(err_json["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("aws-live"));
+    }
+
+    // Directory credentials path -> redacted_status == "is_directory" without leaking path
+    let dir_json = {
+        let _env = ServerEnvGuard::set("AWS_SHARED_CREDENTIALS_FILE", tmp_dir.as_os_str());
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/discovery/targets")
+                    .header("host", "127.0.0.1:47831")
+                    .header("x-p2a-token", &token)
+                    .body(Body::empty())
+                    .ok()
+                    .unwrap_or_else(|| unreachable!()),
+            )
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let txt = String::from_utf8_lossy(&bytes).to_string();
+        assert!(!txt.contains(&tmp_dir.to_string_lossy().to_string()));
+        serde_json::from_str::<serde_json::Value>(&txt)
+            .ok()
+            .unwrap_or_else(|| unreachable!())
+    };
+    assert_eq!(dir_json["redacted_status"], "is_directory");
+    assert_eq!(dir_json["aws_profiles"], serde_json::json!([]));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn server_discovery_preview_validates_profile_loopback_and_never_commits() {
+    let (app, token) = make_test_app();
+
+    // Invalid profiles -> 400 INVALID_PROFILE
+    for bad_profile in ["../etc/passwd", "bad profile", "", "a/b"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/discovery/preview")
+                    .header("host", "127.0.0.1:47831")
+                    .header("content-type", "application/json")
+                    .header("x-p2a-token", &token)
+                    .body(Body::from(
+                        serde_json::json!({ "target": "mock", "profile": bad_profile }).to_string(),
+                    ))
+                    .ok()
+                    .unwrap_or_else(|| unreachable!()),
+            )
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let err_json: serde_json::Value = serde_json::from_slice(&bytes)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(err_json["code"], "INVALID_PROFILE");
+    }
+
+    // Non-loopback ministack_endpoint -> 403 POLICY_DENIED; malformed URL -> 400 INVALID_URL
+    for (bad_url, expected_status, expected_code) in [
+        (
+            "http://169.254.169.254/latest/meta-data",
+            StatusCode::FORBIDDEN,
+            "POLICY_DENIED",
+        ),
+        (
+            "https://evil.example.com:4566",
+            StatusCode::FORBIDDEN,
+            "POLICY_DENIED",
+        ),
+        ("not-a-url", StatusCode::BAD_REQUEST, "INVALID_URL"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/discovery/preview")
+                    .header("host", "127.0.0.1:47831")
+                    .header("content-type", "application/json")
+                    .header("x-p2a-token", &token)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "target": "ministack",
+                            "ministack_endpoint": bad_url
+                        })
+                        .to_string(),
+                    ))
+                    .ok()
+                    .unwrap_or_else(|| unreachable!()),
+            )
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(resp.status(), expected_status);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let err_json: serde_json::Value = serde_json::from_slice(&bytes)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(err_json["code"], expected_code);
+    }
+
+    // Valid mock preview returns scan_id, truncated_at_limit, capabilities_snapshot, requires_approval=true and NEVER commits
+    let ok_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/discovery/preview")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "target": "mock",
+                        "region": "us-west-2",
+                        "profile": "p2a-readonly",
+                        "requested_services": ["ec2", "s3"],
+                        "document_id": "disc_preview_no_commit"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let ok_bytes = axum::body::to_bytes(ok_resp.into_body(), 2 * 1024 * 1024)
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let ok_json: serde_json::Value = serde_json::from_slice(&ok_bytes)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(ok_json["requires_approval"], true);
+    assert_eq!(ok_json["truncated_at_limit"], false);
+    assert!(!ok_json["scan_id"].as_str().unwrap_or_default().is_empty());
+    assert!(ok_json["capabilities_snapshot"].is_object());
+
+    let get_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/documents/disc_preview_no_commit")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(get_resp.status(), StatusCode::NOT_FOUND);
+}

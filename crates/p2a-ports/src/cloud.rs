@@ -163,6 +163,34 @@ pub trait CloudDiscoveryFactoryPort: Send + Sync {
     fn supported_targets(&self) -> Vec<CloudDiscoveryTargetInfo>;
 }
 
+/// Redacted non-secret AWS credential profile discovery result (`B4-1A`, `R12`).
+///
+/// Never contains access keys, secret keys, session tokens, or raw credential file paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvailableAwsProfiles {
+    pub names: Vec<String>,
+    /// `"shared_credentials_file"` | `"env_only"` | `"unavailable"`
+    pub source: String,
+    /// `"ok"` | `"missing"` | `"is_directory"` | `"permission_denied"` | `"invalid_profile"`
+    pub redacted_status: String,
+}
+
+/// Single-purpose pure ISP port for enumerating non-secret local AWS profile names (`B4-1A`, `R12`).
+pub trait AwsProfileDiscoveryPort: Send + Sync {
+    fn list_available_profiles(&self) -> AvailableAwsProfiles;
+}
+
+/// Returns `true` when `name` is a safe AWS CLI/INI profile identifier
+/// (`[A-Za-z0-9_.-]{1,64}`, rejecting `..`, path separators, whitespace, and control chars).
+pub fn is_valid_aws_profile_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogQueryRequest {
     pub region: String,

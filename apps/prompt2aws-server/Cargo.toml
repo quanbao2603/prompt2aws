@@ -20,6 +20,8 @@ path = "src/main.rs"
 default = []
 # Opt-in single-binary packaging embedding built `frontend/web/dist` assets (`v1.0-to-100-percent` T1.1).
 embed-web = []
+# Opt-in real AWS discovery & online pricing (`B4-1A`).
+aws-live = ["p2a-infrastructure/aws-live"]
 
 [lints]
 workspace = true

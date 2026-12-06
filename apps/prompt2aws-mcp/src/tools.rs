@@ -143,11 +143,20 @@ pub struct RunSimulationArgs {
 /// Sprint 3 (T3.1) Tool #14: Read-only cloud discovery preview (`requires_approval: true`).
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DiscoverPreviewArgs {
-    /// Target: `mock | ministack`.
+    /// Target: `mock | ministack | ministack-live | aws-live`.
     #[serde(default)]
     pub target: Option<String>,
     #[serde(default)]
     pub region: Option<String>,
+    /// Optional AWS CLI profile name (`[A-Za-z0-9_.-]{1,64}`) for `aws-live` discovery.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Optional AWS service slugs to discover (empty = all supported services).
+    #[serde(default)]
+    pub requested_services: Option<Vec<String>>,
+    /// Optional loopback MiniStack HTTP endpoint (`http://127.0.0.1:4566`, `localhost`, or `[::1]`).
+    #[serde(default)]
+    pub ministack_endpoint: Option<String>,
     #[serde(default)]
     pub document_id: Option<String>,
     #[serde(default)]

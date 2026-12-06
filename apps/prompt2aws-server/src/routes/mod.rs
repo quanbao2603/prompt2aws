@@ -31,7 +31,7 @@ use crate::eca_routes::{
 use crate::middleware::{host_guard, security_guard};
 use crate::state::ServerState;
 use crate::workbench::{
-    discovery::discovery_preview_handler,
+    discovery::{discovery_preview_handler, discovery_targets_handler},
     events::sse_events_handler,
     iac::{workbench_pricing_handler, workbench_terraform_handler},
     import::{import_drawio_handler, import_yaml_handler},
@@ -214,6 +214,7 @@ fn build_api_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
         )
         .route("/session/models/test", post(test_session_model_handler))
         .route("/session/models/{id}", delete(delete_session_model_handler))
+        .route("/discovery/targets", get(discovery_targets_handler))
         .route("/discovery/preview", post(discovery_preview_handler))
         .route("/import/drawio", post(import_drawio_handler))
         .route("/import/iac-preview", post(import_iac_preview_handler))

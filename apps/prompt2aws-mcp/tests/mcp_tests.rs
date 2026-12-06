@@ -713,3 +713,149 @@ fn mcp_preview_finding_autofix_never_commits_or_leaks_secrets() {
         .unwrap_or_else(|| unreachable!());
     assert_eq!(stored.document_revision, 0);
 }
+
+#[test]
+fn mcp_discover_preview_validates_profile_loopback_and_feature_gate_without_committing() {
+    let (mut session, services, _topo_fp, _ver0_id) = setup_session();
+    let _ = call(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "clientInfo": { "name": "b4-1a-discovery-test", "version": "1.0" } }
+        }),
+    );
+
+    // 1. tools/list schema exposes profile, requested_services, ministack_endpoint
+    let tools = call(
+        &mut session,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+    );
+    let disc_tool = tools["result"]["tools"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|t| t["name"] == "p2a_discover_preview"))
+        .cloned()
+        .unwrap_or_else(|| unreachable!());
+    let props = &disc_tool["inputSchema"]["properties"];
+    assert!(props.get("profile").is_some());
+    assert!(props.get("requested_services").is_some());
+    assert!(props.get("ministack_endpoint").is_some());
+
+    // 2. Invalid profile rejected with INVALID_PROFILE
+    let bad_profile = call(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_discover_preview",
+                "arguments": { "target": "mock", "profile": "../escape" }
+            }
+        }),
+    );
+    assert!(bad_profile["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("INVALID_PROFILE"));
+
+    // 3. Non-loopback ministack_endpoint rejected with POLICY_DENIED; malformed with INVALID_URL
+    let bad_ssrf = call(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_discover_preview",
+                "arguments": {
+                    "target": "ministack",
+                    "ministack_endpoint": "http://169.254.169.254/latest/meta-data"
+                }
+            }
+        }),
+    );
+    assert!(bad_ssrf["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("POLICY_DENIED"));
+
+    let bad_url = call(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_discover_preview",
+                "arguments": {
+                    "target": "ministack",
+                    "ministack_endpoint": "not-a-url"
+                }
+            }
+        }),
+    );
+    assert!(bad_url["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("INVALID_URL"));
+
+    // 4. Valid mock preview returns scan_id, provenance, partial_failures, truncated_at_limit,
+    //    unknown_resource_ids, merge_summary, requires_approval=true, zero secrets, and never commits
+    let ok = call(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_discover_preview",
+                "arguments": {
+                    "target": "mock",
+                    "region": "us-east-1",
+                    "profile": "p2a-readonly",
+                    "requested_services": ["ec2", "s3"],
+                    "document_id": "mcp_preview_no_commit"
+                }
+            }
+        }),
+    );
+    let sc = &ok["result"]["structuredContent"];
+    assert_eq!(sc["requires_approval"], true);
+    assert_eq!(sc["truncated_at_limit"], false);
+    assert!(!sc["scan_id"].as_str().unwrap_or_default().is_empty());
+    assert!(sc["provenance"].is_object());
+    assert!(sc["partial_failures"].is_array());
+    assert!(sc["unknown_resource_ids"].is_array());
+    assert!(sc["merge_summary"].is_object());
+    let ok_text = ok.to_string();
+    assert!(!ok_text.contains("AKIA"));
+    assert!(!ok_text.contains("aws_secret_access_key"));
+    assert!(services
+        .workspace()
+        .open_document("mcp_preview_no_commit")
+        .ok()
+        .flatten()
+        .is_none());
+
+    // 5. Feature-disabled aws-live returns honest error
+    if cfg!(not(feature = "aws-live")) {
+        let aws_disabled = call(
+            &mut session,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "p2a_discover_preview",
+                    "arguments": { "target": "aws", "profile": "p2a-readonly" }
+                }
+            }),
+        );
+        assert!(aws_disabled["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("aws-live"));
+    }
+}

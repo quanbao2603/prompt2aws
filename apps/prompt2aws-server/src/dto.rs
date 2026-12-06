@@ -284,11 +284,50 @@ pub struct SimulateRequestDto {
 
 #[derive(Debug, Deserialize)]
 pub struct DiscoveryPreviewRequestDto {
-    /// `"mock"` | `"ministack"` | `"ministack-live"`
     pub target: Option<String>,
     pub region: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub ministack_endpoint: Option<String>,
+    #[serde(default)]
+    pub requested_services: Option<Vec<String>>,
     pub document_id: Option<String>,
     pub merge_into_document_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryTargetDto {
+    pub target: String,
+    pub kind: p2a_ports::CloudTargetKind,
+    pub available: bool,
+    pub supports_local: bool,
+    #[serde(default)]
+    pub capabilities: std::collections::BTreeMap<String, p2a_schema::catalog::CapabilityMatrix>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
+}
+
+impl From<p2a_ports::CloudDiscoveryTargetInfo> for DiscoveryTargetDto {
+    fn from(i: p2a_ports::CloudDiscoveryTargetInfo) -> Self {
+        Self {
+            target: i.target,
+            kind: i.kind,
+            available: i.available,
+            supports_local: i.supports_local,
+            capabilities: i.capabilities,
+            unavailable_reason: i.unavailable_reason,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryTargetsResponseDto {
+    pub api_version: String,
+    pub targets: Vec<DiscoveryTargetDto>,
+    pub aws_profiles: Vec<String>,
+    pub credential_source: String,
+    pub redacted_status: String,
 }
 
 /// Custom serde deserializer distinguishing omitted field (`None`) from explicit JSON `null` (`Some(None)`).

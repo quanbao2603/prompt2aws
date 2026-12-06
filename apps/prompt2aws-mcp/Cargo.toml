@@ -16,6 +16,10 @@ path = "src/lib.rs"
 name = "prompt2aws-mcp"
 path = "src/main.rs"
 
+[features]
+default = []
+aws-live = ["p2a-infrastructure/aws-live"]
+
 [lints]
 workspace = true
 

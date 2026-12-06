@@ -16,6 +16,7 @@ use p2a_application::{
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_persistence::{SqliteRepository, WorkspaceProjectStore, WorkspaceWriteLock};
+use p2a_ports::cloud::AwsProfileDiscoveryPort;
 use p2a_ports::{
     AiProviderFactoryPort, AiProviderProbePort, ApprovalTokenVerifierPort, AuditLogPort,
     CatalogSyncPort, ChatHistoryRepository, CloudDiscoveryFactoryPort, CloudPricingPort,
@@ -26,6 +27,7 @@ use p2a_security::{
     load_or_create_workspace_approval_guard, ApprovalTokenGuard, EnvSecretStore, OutboundNetPolicy,
 };
 
+use crate::cloud_adapters::OsAwsProfileDiscovery;
 use crate::config::P2aConfig;
 use crate::icon_sync::{default_icon_cache_dir, load_catalog_from_dir, GENERATED_CATALOG_FILENAME};
 use crate::logging::log_redacted_stderr;
@@ -208,6 +210,7 @@ impl AppContainer {
 
         let cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort> =
             Arc::new(DefaultCloudDiscoveryFactory::new());
+        let aws_profiles: Arc<dyn AwsProfileDiscoveryPort> = Arc::new(OsAwsProfileDiscovery::new());
 
         let cloud_pricing: Option<Arc<dyn CloudPricingPort>> = {
             #[cfg(feature = "aws-live")]
@@ -239,6 +242,7 @@ impl AppContainer {
             policy,
             approval_verifier,
             cloud_discovery_factory,
+            aws_profiles,
             cloud_pricing,
             secret_store,
         });

@@ -84,7 +84,7 @@ jobs:
       - name: Build CLI, Server (embed-web), and MCP binaries
         run: |
           cargo build --release --target ${{ matrix.target }} -p prompt2aws-cli --features aws-live
-          cargo build --release --target ${{ matrix.target }} -p prompt2aws-server --features embed-web
+          cargo build --release --target ${{ matrix.target }} -p prompt2aws-server --features embed-web,aws-live
           cargo build --release --target ${{ matrix.target }} -p prompt2aws-mcp
       - name: Post-build native binary smoke test (Core + ECA + MCP 24 tools)
         shell: pwsh

@@ -74,6 +74,9 @@ pub fn run_discover(
     }
     if args.json_report || args.out.is_none() {
         let report = serde_json::json!({
+            "scan_id": preview.provenance.scan_id,
+            "truncated_at_limit": preview.provenance.truncated_at_limit,
+            "partial_failures": preview.partial_failures,
             "provenance": preview.provenance,
             "merge_summary": preview.merge_summary,
             "unknown_resource_ids": preview.unknown_resource_ids,

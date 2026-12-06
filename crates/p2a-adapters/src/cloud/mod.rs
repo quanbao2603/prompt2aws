@@ -14,4 +14,7 @@ pub use capabilities::{aws_live_capabilities, ministack_capabilities};
 pub use ministack::MiniStackDiscoveryAdapter;
 pub use mock_cloud::{MockCloudDiscoveryAdapter, MockCloudLogsAdapter};
 #[cfg(any(feature = "aws-live", feature = "bedrock"))]
-pub use sigv4::{resolve_aws_credentials, AwsCredentials};
+pub use sigv4::{
+    is_valid_aws_profile_name, list_aws_credential_profile_names_from_ini, resolve_aws_credentials,
+    AwsCredentials,
+};
