@@ -1,9 +1,10 @@
 //! Data-egress and multi-dimensional resource budget policy for AI calls (`refactor.md` §4 R7).
 
-use p2a_ports::{AiProviderPort, NetworkState};
+use p2a_ports::{AiProviderCapabilities, AiProviderPort, NetworkState};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ai_error_codes, AiError};
+use crate::long_spec::{SpecTier, LONG_SPEC_DEFAULT_OUTPUT_TOKENS};
 
 /// Data-egress and multi-dimensional resource budget policy for AI calls (`refactor.md` §4 R7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +45,16 @@ impl AiEgressPolicy {
         Self {
             online_allowed: false,
             data_residency: Some("local-only".to_string()),
+            ..Default::default()
+        }
+    }
+
+    /// Candidate egress budget policy for Long/UltraLong specifications (still clamped by provider
+    /// capabilities, `LongSpecAdmissionPolicy`, and global deadline — never an unconditional 131K default).
+    pub fn for_long_spec() -> Self {
+        Self {
+            max_context_bytes: 256 * 1024,
+            max_total_tokens: 65_536,
             ..Default::default()
         }
     }
@@ -101,5 +112,165 @@ impl AiEgressPolicy {
             });
         }
         Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LongSpecAdmissionPolicy {
+    pub max_output_tokens_ceiling: u32,
+    pub max_total_tokens_ceiling: u32,
+    pub max_context_bytes_ceiling: usize,
+    pub max_response_bytes: usize,
+    pub deadline_ms: u64,
+}
+
+impl Default for LongSpecAdmissionPolicy {
+    fn default() -> Self {
+        Self {
+            max_output_tokens_ceiling: LONG_SPEC_DEFAULT_OUTPUT_TOKENS,
+            max_total_tokens_ceiling: 65_536,
+            max_context_bytes_ceiling: 256 * 1024,
+            max_response_bytes: crate::parser::MAX_AI_RESPONSE_BYTES,
+            deadline_ms: 345_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectiveLongSpecBudget {
+    pub tier: SpecTier,
+    pub requested_output_tokens: u32,
+    pub effective_output_tokens: u32,
+    pub provider_max_output_tokens: u32,
+    pub provider_max_context_bytes: usize,
+    pub effective_max_context_bytes: usize,
+    pub stage_budget_tokens: u32,
+    pub cumulative_used_tokens: u32,
+    pub max_total_tokens: u32,
+    pub max_response_bytes: usize,
+    pub deadline_ms: u64,
+}
+
+/// Computes an honest, capability-clamped budget without hardcoding unverified 131K defaults.
+pub fn compute_effective_long_spec_budget(
+    tier: SpecTier,
+    requested_output_tokens: u32,
+    has_images: bool,
+    caps: &AiProviderCapabilities,
+    egress: &AiEgressPolicy,
+    admission: &LongSpecAdmissionPolicy,
+    deadline_override_ms: Option<u64>,
+) -> EffectiveLongSpecBudget {
+    let desired_output = if has_images {
+        requested_output_tokens.max(LONG_SPEC_DEFAULT_OUTPUT_TOKENS)
+    } else if matches!(tier, SpecTier::Long | SpecTier::UltraLong)
+        && requested_output_tokens == 4096
+    {
+        LONG_SPEC_DEFAULT_OUTPUT_TOKENS
+    } else {
+        requested_output_tokens
+    };
+
+    let cap_out = if caps.max_output_tokens > 0 {
+        caps.max_output_tokens
+    } else {
+        u32::MAX
+    };
+    let max_total_tokens = if egress.max_total_tokens == 0 {
+        0
+    } else {
+        egress
+            .max_total_tokens
+            .min(admission.max_total_tokens_ceiling)
+    };
+    let mut effective_output_tokens = desired_output
+        .min(cap_out)
+        .min(admission.max_output_tokens_ceiling);
+    if max_total_tokens > 0 {
+        effective_output_tokens = effective_output_tokens.min(max_total_tokens);
+    }
+
+    let prov_ctx = if caps.max_context_bytes > 0 {
+        caps.max_context_bytes
+    } else {
+        usize::MAX
+    };
+    let effective_max_context_bytes = egress
+        .max_context_bytes
+        .min(admission.max_context_bytes_ceiling)
+        .min(prov_ctx);
+
+    EffectiveLongSpecBudget {
+        tier,
+        requested_output_tokens,
+        effective_output_tokens,
+        provider_max_output_tokens: caps.max_output_tokens,
+        provider_max_context_bytes: caps.max_context_bytes,
+        effective_max_context_bytes,
+        stage_budget_tokens: effective_output_tokens,
+        cumulative_used_tokens: 0,
+        max_total_tokens,
+        max_response_bytes: admission.max_response_bytes,
+        deadline_ms: deadline_override_ms.unwrap_or(admission.deadline_ms),
+    }
+}
+
+/// Enforces monotonic deadline and cumulative token budget across retries/healing stages.
+#[derive(Debug, Clone)]
+pub struct MonotonicBudgetTracker {
+    pub budget: EffectiveLongSpecBudget,
+    pub max_elapsed_ms: u64,
+}
+
+impl MonotonicBudgetTracker {
+    pub fn new(budget: EffectiveLongSpecBudget) -> Self {
+        Self {
+            budget,
+            max_elapsed_ms: 0,
+        }
+    }
+
+    pub fn record_elapsed_and_check(
+        &mut self,
+        stage: &str,
+        elapsed_ms: u64,
+    ) -> Result<(), AiError> {
+        self.max_elapsed_ms = self.max_elapsed_ms.max(elapsed_ms);
+        if self.budget.deadline_ms > 0 && self.max_elapsed_ms >= self.budget.deadline_ms {
+            return Err(AiError::InvalidInput {
+                code: ai_error_codes::DEADLINE_EXCEEDED,
+                message: format!(
+                    "AI deadline exceeded at stage '{stage}' ({}ms >= {}ms, cumulative_tokens={})",
+                    self.max_elapsed_ms,
+                    self.budget.deadline_ms,
+                    self.budget.cumulative_used_tokens
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn check_pre_round(&mut self, stage: &str, elapsed_ms: u64) -> Result<(), AiError> {
+        self.record_elapsed_and_check(stage, elapsed_ms)?;
+        if self.budget.max_total_tokens > 0
+            && self.budget.cumulative_used_tokens >= self.budget.max_total_tokens
+        {
+            return Err(AiError::InvalidInput {
+                code: ai_error_codes::BUDGET_EXCEEDED,
+                message: format!(
+                    "cumulative AI token budget exhausted at stage '{stage}' ({} >= {})",
+                    self.budget.cumulative_used_tokens, self.budget.max_total_tokens
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn record_tokens(&mut self, added_tokens: u32) -> u32 {
+        self.budget.cumulative_used_tokens = self
+            .budget
+            .cumulative_used_tokens
+            .saturating_add(added_tokens);
+        self.budget.cumulative_used_tokens
     }
 }

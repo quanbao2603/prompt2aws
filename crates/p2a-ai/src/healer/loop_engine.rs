@@ -13,15 +13,16 @@ use crate::error::{ai_error_codes, AiError};
 use crate::healer::catalog_canonicalize::canonicalize_patch_catalog_refs;
 use crate::healer::vision_audit::{run_vision_audit_if_needed, VisionAuditResult};
 use crate::healer::{
-    usage_token_count, HealLoopState, HealRoundOutcome, HealRoundTrace, HealRunCtx, Pass1Candidate,
+    compute_effective_long_spec_budget, usage_token_count, HealLoopState, HealRoundOutcome,
+    HealRoundTrace, HealRunCtx, MonotonicBudgetTracker, MonotonicClock, Pass1Candidate,
     SemanticHealOutcome, SemanticHealRequest, SemanticHealStatus, MAX_ALLOWED_HEAL_ROUNDS,
 };
+use crate::long_spec::{analyze_spec, validate_mode_admission};
 use crate::parser::extract_and_parse_wire_patch;
 use crate::progress::{complete_structured_with_progress, AiProgressEvent, AiProgressStage};
 use crate::prompt::{build_completion_request, PromptBuildInput};
 
 const VISION_MIN_CATALOG_HINTS: usize = 96;
-const VISION_MIN_OUTPUT_TOKENS: u32 = 16384;
 const AI_VISION_EMPTY_EXTRACTION_CODE: &str = "AI_VISION_EMPTY_EXTRACTION";
 
 enum RoundOutcome {
@@ -34,7 +35,7 @@ enum RoundOutcome {
 pub async fn run_semantic_healing_request(
     req: SemanticHealRequest<'_>,
 ) -> Result<SemanticHealOutcome, AiError> {
-    let ctx = prepare_run_context(req)?;
+    let (ctx, initial_budget) = prepare_run_context(req)?;
     let mut state = HealLoopState {
         feedback_errors: Vec::new(),
         traces: Vec::new(),
@@ -47,6 +48,7 @@ pub async fn run_semantic_healing_request(
             .unwrap_or_else(|| ctx.provider.capabilities().model_id),
         prompt_redactions: 0,
         cumulative_tokens: 0,
+        budget_tracker: MonotonicBudgetTracker::new(initial_budget),
     };
 
     for round in 1..=ctx.config.max_heal_rounds {
@@ -81,7 +83,9 @@ pub async fn run_semantic_healing_request(
     })
 }
 
-fn prepare_run_context(req: SemanticHealRequest<'_>) -> Result<HealRunCtx<'_>, AiError> {
+fn prepare_run_context(
+    req: SemanticHealRequest<'_>,
+) -> Result<(HealRunCtx<'_>, crate::healer::EffectiveLongSpecBudget), AiError> {
     let provider_id = req.provider.provider_id().to_string();
     if req.config.max_heal_rounds == 0 || req.config.max_heal_rounds > MAX_ALLOWED_HEAL_ROUNDS {
         return Err(AiError::InvalidInput {
@@ -108,27 +112,32 @@ fn prepare_run_context(req: SemanticHealRequest<'_>) -> Result<HealRunCtx<'_>, A
             });
         }
     }
+    let analysis = analyze_spec(req.user_prompt)?;
+    validate_mode_admission(&analysis, req.config.spec_mode)?;
     req.config
         .egress_policy
         .check_provider(req.provider, req.config.model.as_deref())?;
 
     let has_images = !req.config.image_attachments.is_empty();
+    let tier_hints = analysis.recommended_max_hints();
     let effective_max_hints = if has_images {
-        req.config.max_catalog_hints.max(VISION_MIN_CATALOG_HINTS)
+        req.config
+            .max_catalog_hints
+            .max(VISION_MIN_CATALOG_HINTS)
+            .max(tier_hints)
     } else {
-        req.config.max_catalog_hints
+        req.config.max_catalog_hints.max(tier_hints)
     };
-    let provider_max_output_tokens = req.provider.capabilities().max_output_tokens;
-    let effective_max_output_tokens = if has_images {
-        let desired = req.config.max_output_tokens.max(VISION_MIN_OUTPUT_TOKENS);
-        if provider_max_output_tokens > 0 {
-            desired.min(provider_max_output_tokens)
-        } else {
-            desired
-        }
-    } else {
-        req.config.max_output_tokens
-    };
+    let caps = req.provider.capabilities();
+    let budget = compute_effective_long_spec_budget(
+        analysis.tier,
+        req.config.max_output_tokens,
+        has_images,
+        &caps,
+        &req.config.egress_policy,
+        &req.config.admission_policy,
+        req.config.deadline_ms,
+    );
     let hints = select_catalog_hints_for_request(
         req.registry,
         req.user_prompt,
@@ -138,25 +147,35 @@ fn prepare_run_context(req: SemanticHealRequest<'_>) -> Result<HealRunCtx<'_>, A
         effective_max_hints,
         has_images,
     );
+    let clock = req
+        .config
+        .clock
+        .clone()
+        .unwrap_or_else(MonotonicClock::platform_start);
 
-    Ok(HealRunCtx {
-        provider: req.provider,
-        registry: req.registry,
-        base_doc: req.base_doc,
-        page_id: req.page_id,
-        user_prompt: req.user_prompt,
-        selection: req.selection,
-        request_id: req.request_id,
-        config: req.config,
-        cancel: req.cancel,
-        progress: req.progress,
-        provider_id,
-        has_images,
-        effective_max_output_tokens,
-        hints,
-        validator: ArchitectureValidator::new(req.registry),
-        redactor: Redactor::new(),
-    })
+    Ok((
+        HealRunCtx {
+            provider: req.provider,
+            registry: req.registry,
+            base_doc: req.base_doc,
+            page_id: req.page_id,
+            user_prompt: req.user_prompt,
+            selection: req.selection,
+            request_id: req.request_id,
+            config: req.config,
+            cancel: req.cancel,
+            progress: req.progress,
+            provider_id,
+            has_images,
+            effective_max_output_tokens: budget.effective_output_tokens,
+            effective_max_context_bytes: budget.effective_max_context_bytes,
+            clock,
+            hints,
+            validator: ArchitectureValidator::new(req.registry),
+            redactor: Redactor::new(),
+        },
+        budget,
+    ))
 }
 
 async fn execute_round(
@@ -167,9 +186,11 @@ async fn execute_round(
     check_round_preconditions(ctx, state, round)?;
     let response = call_provider_round(ctx, state, round).await?;
 
-    state.cumulative_tokens = state
-        .cumulative_tokens
-        .saturating_add(usage_token_count(&response.usage));
+    let added = usage_token_count(&response.usage);
+    state.cumulative_tokens = state.budget_tracker.record_tokens(added);
+    state
+        .budget_tracker
+        .record_elapsed_and_check("post_provider", ctx.elapsed_ms())?;
     state.last_model_id = response.model_id.clone();
     let (redacted_raw, _) = ctx.redactor.redact_text(&response.content);
     state.last_raw_redacted = Some(redacted_raw);
@@ -232,7 +253,7 @@ async fn execute_round(
 
 fn check_round_preconditions(
     ctx: &HealRunCtx<'_>,
-    state: &HealLoopState,
+    state: &mut HealLoopState,
     round: u8,
 ) -> Result<(), AiError> {
     if ctx.cancel.is_cancelled() {
@@ -243,18 +264,12 @@ fn check_round_preconditions(
         );
         return Err(AiError::Cancelled);
     }
-    if ctx.config.egress_policy.max_total_tokens > 0
-        && state.cumulative_tokens >= ctx.config.egress_policy.max_total_tokens
+    if let Err(err) = state
+        .budget_tracker
+        .check_pre_round(&format!("round_{round}"), ctx.elapsed_ms())
     {
-        let msg = format!(
-            "cumulative AI token budget exhausted ({} >= {})",
-            state.cumulative_tokens, ctx.config.egress_policy.max_total_tokens
-        );
-        ctx.emit(AiProgressStage::Failed, round, msg.clone());
-        return Err(AiError::InvalidInput {
-            code: ai_error_codes::BUDGET_EXCEEDED,
-            message: msg,
-        });
+        ctx.emit(AiProgressStage::Failed, round, err.to_string());
+        return Err(err);
     }
     Ok(())
 }
@@ -276,7 +291,7 @@ async fn call_provider_round(
         validation_errors: state.feedback_errors.clone(),
         heal_round: round,
         max_output_tokens: ctx.effective_max_output_tokens,
-        max_context_bytes: ctx.config.egress_policy.max_context_bytes,
+        max_context_bytes: ctx.effective_max_context_bytes,
         image_attachments: ctx.config.image_attachments.clone(),
         visual_edge_audit: false,
     })?;

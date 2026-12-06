@@ -5,11 +5,15 @@ use thiserror::Error;
 
 pub mod ai_error_codes {
     pub const RESPONSE_TOO_LARGE: &str = "AI_RESPONSE_TOO_LARGE";
+    pub const RESPONSE_TRUNCATED: &str = "AI_RESPONSE_TRUNCATED";
     pub const WIRE_CONTRACT_VIOLATION: &str = "AI_WIRE_CONTRACT_VIOLATION";
     pub const EMPTY_PROMPT: &str = "AI_EMPTY_PROMPT";
+    pub const INPUT_TOO_LARGE: &str = "AI_INPUT_TOO_LARGE";
+    pub const MODE_BUDGET_EXCEEDED: &str = "AI_MODE_BUDGET_EXCEEDED";
     pub const INVALID_CONFIG: &str = "AI_INVALID_CONFIG";
     pub const EGRESS_BLOCKED: &str = "AI_EGRESS_BLOCKED";
     pub const BUDGET_EXCEEDED: &str = "AI_BUDGET_EXCEEDED";
+    pub const DEADLINE_EXCEEDED: &str = "AI_DEADLINE_EXCEEDED";
     pub const PAGE_NOT_FOUND: &str = "AI_PAGE_NOT_FOUND";
     pub const PROVIDER_ERROR: &str = "AI_PROVIDER_ERROR";
     pub const CANCELLED: &str = "AI_CANCELLED";

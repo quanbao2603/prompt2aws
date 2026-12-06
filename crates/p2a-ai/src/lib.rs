@@ -12,6 +12,7 @@ pub mod context;
 pub mod diff;
 pub mod error;
 pub mod healer;
+pub mod long_spec;
 pub mod parser;
 pub mod progress;
 pub mod prompt;
@@ -29,15 +30,26 @@ pub use context::{
 pub use diff::{summarize_topology_patch, TopologyDiffSummary};
 pub use error::{ai_error_codes, AiError};
 pub use healer::{
-    canonicalize_patch_catalog_refs, find_disconnected_component_groups,
-    find_isolated_vision_nodes, find_suspicious_aws_edge_anomalies, run_semantic_healing,
-    run_semantic_healing_request, run_semantic_healing_with_progress, AiEgressPolicy,
-    DisconnectedComponentGroup, HealRoundOutcome, HealRoundTrace, SemanticHealConfig,
-    SemanticHealOutcome, SemanticHealRequest, SemanticHealStatus,
-    AI_VISION_DISCONNECTED_GROUP_CODE, AI_VISION_EDGE_AUDIT_CODE, AI_VISION_EDGE_SANITY_CODE,
-    AI_VISION_ISOLATED_NODE_CODE, MAX_ALLOWED_HEAL_ROUNDS,
+    canonicalize_patch_catalog_refs, compute_effective_long_spec_budget,
+    find_disconnected_component_groups, find_isolated_vision_nodes,
+    find_suspicious_aws_edge_anomalies, run_semantic_healing, run_semantic_healing_request,
+    run_semantic_healing_with_progress, AiEgressPolicy, DisconnectedComponentGroup,
+    EffectiveLongSpecBudget, HealRoundOutcome, HealRoundTrace, LongSpecAdmissionPolicy,
+    MonotonicBudgetTracker, SemanticHealConfig, SemanticHealOutcome, SemanticHealRequest,
+    SemanticHealStatus, AI_VISION_DISCONNECTED_GROUP_CODE, AI_VISION_EDGE_AUDIT_CODE,
+    AI_VISION_EDGE_SANITY_CODE, AI_VISION_ISOLATED_NODE_CODE, MAX_ALLOWED_HEAL_ROUNDS,
 };
-pub use parser::{extract_and_parse_wire_patch, MAX_AI_RESPONSE_BYTES};
+pub use long_spec::{
+    analyze_spec, extract_ngrams, fold_vietnamese_accents, match_bilingual_aws_services,
+    normalize_for_matching, select_section_spread_hints, tokenize_unicode_words,
+    validate_mode_admission, LongSpecMode, SpecAnalysis, SpecSection, SpecTier, LONG_HINT_LIMIT,
+    LONG_SPEC_DEFAULT_OUTPUT_TOKENS, MAX_INPUT_BYTES, MAX_INPUT_CHARS, MAX_SECTIONS,
+    MAX_SECTION_BYTES, STANDARD_HINT_LIMIT, ULTRA_LONG_HINT_LIMIT, ULTRA_LONG_MAX_HINT_LIMIT,
+};
+pub use parser::{
+    extract_and_parse_wire_patch, inspect_wire_truncation, TruncatedResponseDiagnostic,
+    MAX_AI_RESPONSE_BYTES,
+};
 pub use progress::{
     complete_structured_with_progress, AiProgressEvent, AiProgressSink, AiProgressStage,
     AiRetryProgress, FnProgressSink, NoopProgressSink, AI_PROGRESS_SCHEMA_VERSION,

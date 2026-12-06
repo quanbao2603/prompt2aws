@@ -5,12 +5,15 @@ use std::collections::BTreeSet;
 use p2a_catalog::{CatalogRegistry, ResolvedRule};
 use p2a_schema::{AiSelection, ArchitectureDocument, CatalogHint};
 
+use crate::long_spec::{analyze_spec, select_section_spread_hints};
+
 #[path = "context_seeds.rs"]
 mod context_seeds;
 
 use context_seeds::VISION_CORE_CATALOG_SEEDS;
 
 pub const DEFAULT_MAX_CATALOG_HINTS: usize = 24;
+pub const LONG_PROMPT_MATCHER_THRESHOLD_CHARS: usize = 400;
 
 /// Selects a compact, deterministic set of `CatalogHint`s relevant to the user prompt,
 /// active selection, and current page topology (never dumps the full catalog or raw SVG).
@@ -39,7 +42,7 @@ pub fn select_catalog_hints_for_request(
     max_hints: usize,
     has_images: bool,
 ) -> Vec<CatalogHint> {
-    let limit = max_hints.clamp(1, 96);
+    let limit = max_hints.clamp(1, 128);
     let mut picked_ids: BTreeSet<String> = BTreeSet::new();
     let mut hints: Vec<CatalogHint> = Vec::new();
 
@@ -86,13 +89,38 @@ pub fn select_catalog_hints_for_request(
     }
 
     // 2. Tokenize prompt into keywords and match catalog search (deterministic).
-    let tokens = extract_keywords(prompt);
-    for token in &tokens {
-        for hit in registry.search(token, 4) {
-            if push_entry(&hit.id) {
-                return hints;
+    // Prompts > 400 chars use bilingual VI/EN 1..4-gram matching & round-robin section spread.
+    let mut full = false;
+    if prompt.chars().count() > LONG_PROMPT_MATCHER_THRESHOLD_CHARS {
+        if let Ok(analysis) = analyze_spec(prompt) {
+            full = select_section_spread_hints(
+                registry,
+                prompt,
+                &analysis.sections,
+                limit,
+                &mut push_entry,
+            );
+        } else {
+            for q in crate::long_spec::match_bilingual_aws_services(prompt) {
+                for hit in registry.search(&q, 2) {
+                    if push_entry(&hit.id) {
+                        return hints;
+                    }
+                }
             }
         }
+    } else {
+        let tokens = extract_keywords(prompt);
+        for token in &tokens {
+            for hit in registry.search(token, 4) {
+                if push_entry(&hit.id) {
+                    return hints;
+                }
+            }
+        }
+    }
+    if full {
+        return hints;
     }
 
     // 3. Seed core AWS building blocks (richer 40+ set when Vision images are attached).

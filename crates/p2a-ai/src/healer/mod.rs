@@ -7,6 +7,8 @@ mod vision_audit;
 mod vision_heuristics;
 mod vision_sanity;
 
+use std::sync::Arc;
+
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{AiImageAttachment, AiProviderPort, CancellationCheck, TokenUsage};
 use p2a_schema::patch::PatchConflict;
@@ -20,10 +22,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::context::DEFAULT_MAX_CATALOG_HINTS;
 use crate::error::AiError;
+use crate::long_spec::LongSpecMode;
 use crate::progress::{AiProgressEvent, AiProgressSink, AiProgressStage, NoopProgressSink};
 
 pub use catalog_canonicalize::canonicalize_patch_catalog_refs;
-pub use egress::AiEgressPolicy;
+pub use egress::{
+    compute_effective_long_spec_budget, AiEgressPolicy, EffectiveLongSpecBudget,
+    LongSpecAdmissionPolicy, MonotonicBudgetTracker,
+};
 pub use loop_engine::run_semantic_healing_request;
 pub use vision_heuristics::{
     find_disconnected_component_groups, find_isolated_vision_nodes,
@@ -82,12 +88,18 @@ pub(crate) struct HealRunCtx<'a> {
     pub(crate) provider_id: String,
     pub(crate) has_images: bool,
     pub(crate) effective_max_output_tokens: u32,
+    pub(crate) effective_max_context_bytes: usize,
+    pub(crate) clock: MonotonicClock,
     pub(crate) hints: Vec<CatalogHint>,
     pub(crate) validator: ArchitectureValidator<'a>,
     pub(crate) redactor: Redactor,
 }
 
 impl HealRunCtx<'_> {
+    pub(crate) fn elapsed_ms(&self) -> u64 {
+        self.clock.elapsed_ms()
+    }
+
     pub(crate) fn emit(&self, stage: AiProgressStage, round: u8, message: String) {
         self.progress.on_progress(AiProgressEvent::new(
             self.request_id,
@@ -108,6 +120,7 @@ pub(crate) struct HealLoopState {
     pub(crate) last_model_id: String,
     pub(crate) prompt_redactions: usize,
     pub(crate) cumulative_tokens: u32,
+    pub(crate) budget_tracker: MonotonicBudgetTracker,
 }
 
 impl HealLoopState {
@@ -149,6 +162,39 @@ pub(crate) struct Pass1Candidate {
     pub(crate) val_report: ValidationReport,
 }
 
+#[derive(Clone)]
+pub struct MonotonicClock(Arc<dyn Fn() -> u64 + Send + Sync>);
+
+impl std::fmt::Debug for MonotonicClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MonotonicClock").finish()
+    }
+}
+
+impl MonotonicClock {
+    pub fn from_fn(f: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+
+    pub fn platform_start() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let start = std::time::Instant::now();
+            Self(Arc::new(move || {
+                u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+            }))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self(Arc::new(|| 0))
+        }
+    }
+
+    pub fn elapsed_ms(&self) -> u64 {
+        (self.0)()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SemanticHealConfig {
     pub max_heal_rounds: u8,
@@ -158,6 +204,10 @@ pub struct SemanticHealConfig {
     pub validator_options: ValidatorOptions,
     pub egress_policy: AiEgressPolicy,
     pub image_attachments: Vec<AiImageAttachment>,
+    pub spec_mode: LongSpecMode,
+    pub admission_policy: LongSpecAdmissionPolicy,
+    pub deadline_ms: Option<u64>,
+    pub clock: Option<MonotonicClock>,
 }
 
 impl Default for SemanticHealConfig {
@@ -170,6 +220,10 @@ impl Default for SemanticHealConfig {
             validator_options: ValidatorOptions::default(),
             egress_policy: AiEgressPolicy::default(),
             image_attachments: Vec::new(),
+            spec_mode: LongSpecMode::Auto,
+            admission_policy: LongSpecAdmissionPolicy::default(),
+            deadline_ms: None,
+            clock: None,
         }
     }
 }
