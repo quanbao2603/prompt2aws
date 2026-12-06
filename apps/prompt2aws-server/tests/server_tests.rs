@@ -5488,3 +5488,202 @@ async fn server_discovery_preview_validates_profile_loopback_and_never_commits()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(get_resp.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn server_persistent_models_storage_mode_clear_api_key_and_restart_persistence() {
+    let dir = std::env::temp_dir().join(format!("p2a_srv_wl2_models_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let db_path = dir.join("models_persist.sqlite");
+    let secret_val = "sk-wl2-server-secret-never-serialized-98765";
+
+    let cfg = p2a_infrastructure::P2aConfig {
+        workspace_dir: dir.clone(),
+        db_path: db_path.clone(),
+        ..Default::default()
+    };
+    let make_container_cfg = || AppContainerConfig {
+        config: cfg.clone(),
+        iac_cli_binary: None,
+        outbound_net_policy_override: None,
+        use_in_memory_db: false,
+        use_embedded_catalog_only: true,
+        disable_os_keyring: true,
+    };
+
+    // Session 1: save custom profile -> storage_mode == "memory", has_api_key == true, update preserves key, clear_api_key clears it
+    {
+        let container = AppContainer::build(make_container_cfg())
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let token = fresh_token();
+        let state = ServerState::new(container.services(), token.clone(), None);
+        let app = build_router(state);
+
+        let save_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/session/models")
+                    .header("host", "127.0.0.1:47831")
+                    .header("content-type", "application/json")
+                    .header("x-p2a-token", &token)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "id": "persist_openai",
+                            "provider_preset": "OpenAI",
+                            "protocol": "openai",
+                            "model_id": "gpt-4o-mini",
+                            "api_key": secret_val
+                        })
+                        .to_string(),
+                    ))
+                    .ok()
+                    .unwrap_or_else(|| unreachable!()),
+            )
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(save_resp.status(), StatusCode::OK);
+        let save_bytes = axum::body::to_bytes(save_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let save_text = String::from_utf8_lossy(&save_bytes).to_string();
+        assert!(!save_text.contains(secret_val));
+        let save_json: serde_json::Value = serde_json::from_str(&save_text)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(save_json["model"]["has_api_key"], true);
+        assert_eq!(save_json["model"]["storage_mode"], "memory");
+
+        // Update model_id without sending api_key -> preserves existing key
+        let upd_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/session/models")
+                    .header("host", "127.0.0.1:47831")
+                    .header("content-type", "application/json")
+                    .header("x-p2a-token", &token)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "id": "persist_openai",
+                            "provider_preset": "OpenAI",
+                            "protocol": "openai",
+                            "model_id": "gpt-4.1"
+                        })
+                        .to_string(),
+                    ))
+                    .ok()
+                    .unwrap_or_else(|| unreachable!()),
+            )
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(upd_resp.status(), StatusCode::OK);
+        let upd_bytes = axum::body::to_bytes(upd_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let upd_json: serde_json::Value = serde_json::from_slice(&upd_bytes)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(upd_json["model"]["has_api_key"], true);
+        assert_eq!(upd_json["model"]["model_id"], "gpt-4.1");
+
+        // Clear API key -> has_api_key == false, metadata preserved
+        let clr_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/session/models")
+                    .header("host", "127.0.0.1:47831")
+                    .header("content-type", "application/json")
+                    .header("x-p2a-token", &token)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "id": "persist_openai",
+                            "provider_preset": "OpenAI",
+                            "protocol": "openai",
+                            "model_id": "gpt-4.1",
+                            "clear_api_key": true
+                        })
+                        .to_string(),
+                    ))
+                    .ok()
+                    .unwrap_or_else(|| unreachable!()),
+            )
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(clr_resp.status(), StatusCode::OK);
+        let clr_bytes = axum::body::to_bytes(clr_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let clr_json: serde_json::Value = serde_json::from_slice(&clr_bytes)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(clr_json["model"]["has_api_key"], false);
+    }
+
+    // Session 2: rebuild AppContainer against same SQLite DB -> metadata persists cleanly with zero secrets
+    {
+        let container2 = AppContainer::build(make_container_cfg())
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let token2 = fresh_token();
+        let state2 = ServerState::new(container2.services(), token2.clone(), None);
+        let app2 = build_router(state2);
+
+        let list_resp = app2
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/session/models")
+                    .header("host", "127.0.0.1:47831")
+                    .header("x-p2a-token", &token2)
+                    .body(Body::empty())
+                    .ok()
+                    .unwrap_or_else(|| unreachable!()),
+            )
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let list_bytes = axum::body::to_bytes(list_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let list_text = String::from_utf8_lossy(&list_bytes).to_string();
+        assert!(!list_text.contains(secret_val));
+        let list_json: serde_json::Value = serde_json::from_str(&list_text)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(list_json["models"][0]["id"], "persist_openai");
+        assert_eq!(list_json["models"][0]["model_id"], "gpt-4.1");
+        assert_eq!(list_json["models"][0]["storage_mode"], "memory");
+        assert_eq!(list_json["models"][0]["has_api_key"], false);
+
+        let del_resp = app2
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/session/models/persist_openai")
+                    .header("host", "127.0.0.1:47831")
+                    .header("x-p2a-token", &token2)
+                    .body(Body::empty())
+                    .ok()
+                    .unwrap_or_else(|| unreachable!()),
+            )
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(del_resp.status(), StatusCode::OK);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

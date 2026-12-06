@@ -14,6 +14,8 @@ export type ModelProtocol =
   | "openai_compatible"
   | "anthropic_compatible";
 
+export type ModelStorageMode = "keyring" | "memory";
+
 export interface SessionModelProfile {
   id: string;
   provider_preset: string;
@@ -21,6 +23,7 @@ export interface SessionModelProfile {
   model_id: string;
   base_url?: string | null;
   has_api_key: boolean;
+  storage_mode?: ModelStorageMode;
 }
 
 export interface SaveSessionModelInput {
@@ -29,6 +32,7 @@ export interface SaveSessionModelInput {
   protocol: ModelProtocol;
   model_id: string;
   api_key?: string | null;
+  clear_api_key?: boolean;
   base_url?: string | null;
 }
 

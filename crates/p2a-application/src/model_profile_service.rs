@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use p2a_ports::{
     AiProbeRequest, AiProbeResponse, AiProviderBuildRequest, AiProviderFactoryPort,
-    AiProviderProbePort, CancellationCheck, ModelProfileStore, PortErrorCategory, SecretKey,
-    SecretStore, SecretString, SessionModelProfile,
+    AiProviderProbePort, CancellationCheck, ModelProfileStore, ModelStorageMode, PortErrorCategory,
+    SecretKey, SecretStore, SecretString, SessionModelProfile,
 };
 
 pub use crate::model_profile_types::{
@@ -113,14 +113,10 @@ impl ModelProfileService {
 
         let profile_id = match trim_opt(req.id.as_deref()) {
             Some(explicit) => {
-                if explicit.len() > 128
-                    || !explicit
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-                {
+                if !is_valid_model_profile_id(explicit) {
                     return Err(ApplicationError::InvalidInput {
                         code: "MODEL_INVALID_PROFILE_ID",
-                        message: "profile id must be 1..=128 ASCII alphanumeric, '_', '-', or '.' characters".to_string(),
+                        message: "profile id must be 1..=128 ASCII alphanumeric, '_', '-', or '.' characters without '..'".to_string(),
                     });
                 }
                 explicit.to_string()
@@ -131,7 +127,11 @@ impl ModelProfileService {
             ),
         };
 
-        let secret = trim_opt(req.api_key.as_deref()).map(SecretString::new);
+        let secret = if req.clear_api_key {
+            None
+        } else {
+            trim_opt(req.api_key.as_deref()).map(SecretString::new)
+        };
 
         let profile = SessionModelProfile {
             id: profile_id,
@@ -140,21 +140,28 @@ impl ModelProfileService {
             model_id: clean_model.to_string(),
             base_url: normalized_url,
             has_api_key: secret.is_some(),
+            storage_mode: ModelStorageMode::default(),
         };
         let saved = self
             .store
-            .save_profile(profile, secret.as_ref())
+            .save_profile_with_clear(profile, secret.as_ref(), req.clear_api_key)
             .map_err(ApplicationError::Port)?;
         let all = self.store.list_profiles().map_err(ApplicationError::Port)?;
         Ok((saved, all))
     }
 
-    /// Removes a custom model profile and wipes its RAM secret; returns remaining profiles.
+    /// Removes a custom model profile and wipes its secret; returns remaining profiles.
     pub fn delete_profile(
         &self,
         profile_id: &str,
     ) -> Result<Vec<SessionModelProfile>, ApplicationError> {
         let trimmed = profile_id.trim();
+        if !is_valid_model_profile_id(trimmed) {
+            return Err(ApplicationError::InvalidInput {
+                code: "MODEL_INVALID_PROFILE_ID",
+                message: "profile id must be 1..=128 ASCII alphanumeric, '_', '-', or '.' characters without '..'".to_string(),
+            });
+        }
         self.store.delete_profile(trimmed).map_err(|err| {
             if err.category == PortErrorCategory::NotFound {
                 ApplicationError::NotFound {
@@ -391,4 +398,13 @@ impl ModelProfileService {
 
 fn trim_opt(val: Option<&str>) -> Option<&str> {
     val.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn is_valid_model_profile_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }

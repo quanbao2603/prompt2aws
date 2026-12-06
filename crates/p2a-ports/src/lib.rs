@@ -40,7 +40,10 @@ pub use iac::{
     IacCliValidationOutcome, IacCliValidationRequest, IacCliValidatorPort,
     DEFAULT_IAC_CLI_TIMEOUT_SECS, MAX_IAC_CLI_OUTPUT_BYTES,
 };
-pub use model_profile::{ModelProfileStore, SessionModelProfile};
+pub use model_profile::{
+    ModelProfileMetadataRecord, ModelProfileMetadataRepository, ModelProfileStore,
+    ModelStorageMode, SessionModelProfile,
+};
 pub use network::NetworkState;
 pub use persistence::{
     AuditEventRecord, AuditLogPort, ChatHistoryRepository, ChatMessageRecord, DocumentRepository,

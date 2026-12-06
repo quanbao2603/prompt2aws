@@ -7,6 +7,7 @@ pub mod config;
 pub mod container;
 pub mod icon_sync;
 pub mod logging;
+pub mod persistent_model_store;
 pub mod port_adapters;
 mod wiring;
 
@@ -22,5 +23,6 @@ pub use p2a_persistence::{WorkspaceProjectStore, WorkspaceWriteLock, WriteLockLe
 pub use port_adapters::{
     DefaultAiProviderFactory, DefaultAiProviderProbe, DefaultCloudDiscoveryFactory,
     FsIconAssetResolver, InMemoryModelProfileStore, OfficialCatalogSyncAdapter,
+    PersistentModelProfileStore,
 };
 pub use wiring::InfraError;

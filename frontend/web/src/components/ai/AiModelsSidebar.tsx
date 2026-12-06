@@ -43,6 +43,8 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
   const [testingCardId, setTestingCardId] = useState<string | null>(null);
   const [deletingCardId, setDeletingCardId] = useState<string | null>(null);
   const [clearingCustom, setClearingCustom] = useState(false);
+  const [editingProfile, setEditingProfile] = useState<SessionModelProfile | null>(null);
+  const [replaceKeyInitially, setReplaceKeyInitially] = useState(false);
   const [cardTestResults, setCardTestResults] = useState<Record<string, ByokTestResult>>({});
 
   const handleTestCard = async (profile: SessionModelProfile) => {
@@ -71,10 +73,30 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
     }
   };
 
+  const handleDeleteKeyCard = async (profile: SessionModelProfile) => {
+    setDeletingCardId(profile.id);
+    try {
+      await onSaveModel({
+        id: profile.id,
+        provider_preset: profile.provider_preset,
+        protocol: profile.protocol,
+        model_id: profile.model_id,
+        base_url: profile.base_url ?? null,
+        clear_api_key: true
+      });
+      setFormMessage({ kind: "ok", text: `Deleted stored key for "${profile.model_id}".` });
+    } catch (err) {
+      setFormMessage({ kind: "err", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setDeletingCardId(null);
+    }
+  };
+
   const handleDeleteCard = async (profile: SessionModelProfile) => {
     setDeletingCardId(profile.id);
     try {
       await onDeleteModel(profile.id);
+      if (editingProfile?.id === profile.id) setEditingProfile(null);
       setCardTestResults((prev) => {
         const next = { ...prev };
         delete next[profile.id];
@@ -82,7 +104,7 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
       });
       setFormMessage({
         kind: "ok",
-        text: `Removed "${profile.model_id}" and wiped its RAM key.`
+        text: `Removed "${profile.model_id}" and wiped its stored key.`
       });
     } catch (err) {
       setFormMessage({ kind: "err", text: err instanceof Error ? err.message : String(err) });
@@ -128,6 +150,7 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
 
   const showMock = !hiddenBuiltins.includes("builtin:mock");
   const showOllama = !hiddenBuiltins.includes("builtin:ollama");
+  const hasKeyring = sessionModels.some((m) => m.storage_mode === "keyring");
   const totalVisibleModels = (showMock ? 1 : 0) + (showOllama ? 1 : 0) + sessionModels.length;
 
   return (
@@ -155,11 +178,11 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
             AI Models
           </span>
           <span
-            title="API keys exist strictly in server RAM; never stored in browser or disk."
+            title="Secrets stay in OS Keyring or server RAM; never stored in browser."
             className="p2a-badge-success inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold"
           >
             <ShieldCheck className="h-2.5 w-2.5" />
-            RAM-Only
+            {hasKeyring ? "OS Keyring" : "RAM-Only"}
           </span>
         </div>
         {onClose ? (
@@ -284,6 +307,17 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
                 testResult={cardTestResults[profile.id]}
                 onSelect={() => onSelectModelKey(`profile:${profile.id}`)}
                 onTest={() => void handleTestCard(profile)}
+                onEdit={() => {
+                  setEditingProfile(profile);
+                  setReplaceKeyInitially(false);
+                  setFormMessage(null);
+                }}
+                onReplaceKey={() => {
+                  setEditingProfile(profile);
+                  setReplaceKeyInitially(true);
+                  setFormMessage(null);
+                }}
+                onDeleteKey={() => void handleDeleteKeyCard(profile)}
                 onDelete={() => void handleDeleteCard(profile)}
               />
             ))}
@@ -292,8 +326,14 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
 
         <AddModelForm
           busy={busy}
+          editingProfile={editingProfile}
+          replaceKeyInitially={replaceKeyInitially}
           externalMessage={formMessage}
           onStatusMessage={setFormMessage}
+          onCancelEdit={() => {
+            setEditingProfile(null);
+            setReplaceKeyInitially(false);
+          }}
           onSaveModel={onSaveModel}
           onTestModel={onTestModel}
         />

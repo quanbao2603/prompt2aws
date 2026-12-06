@@ -319,7 +319,7 @@ jobs:
             dependency_risk_register = "docs/DEPENDENCY_RISK_REGISTER.md"
             schema_version = 1
             spec_revision = "1.2"
-            db_migration_version = 3
+            db_migration_version = 4
             api_contract_version = "1"
             mcp_schema_version = 1
             mcp_tools_count = 25

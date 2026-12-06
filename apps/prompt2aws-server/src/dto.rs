@@ -360,7 +360,7 @@ pub struct SessionByokTestRequestDto {
     pub model: Option<String>,
 }
 
-/// Non-secret DTO for a RAM-only session custom AI model profile (NEVER exposes `api_key`).
+/// Non-secret DTO for a persistent custom AI model profile (NEVER exposes `api_key`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionModelProfileDto {
     pub id: String,
@@ -369,6 +369,7 @@ pub struct SessionModelProfileDto {
     pub model_id: String,
     pub base_url: Option<String>,
     pub has_api_key: bool,
+    pub storage_mode: String,
 }
 
 impl From<SessionModelProfile> for SessionModelProfileDto {
@@ -380,6 +381,7 @@ impl From<SessionModelProfile> for SessionModelProfileDto {
             model_id: profile.model_id,
             base_url: profile.base_url,
             has_api_key: profile.has_api_key,
+            storage_mode: profile.storage_mode.as_str().to_string(),
         }
     }
 }
@@ -394,6 +396,8 @@ pub struct SaveSessionModelRequestDto {
     pub model_id: String,
     #[serde(default)]
     pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: Option<bool>,
     #[serde(default)]
     pub base_url: Option<String>,
 }

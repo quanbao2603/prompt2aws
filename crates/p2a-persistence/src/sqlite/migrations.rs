@@ -8,10 +8,11 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{persistence_error_codes, PersistenceError};
 
-pub const CURRENT_DB_MIGRATION_VERSION: i64 = 3;
+pub const CURRENT_DB_MIGRATION_VERSION: i64 = 4;
 const MIGRATION_0001_SQL: &str = include_str!("../../migrations/0001_init.sql");
 const MIGRATION_0002_SQL: &str = include_str!("../../migrations/0002_runtime_runs_updated_at.sql");
 const MIGRATION_0003_SQL: &str = include_str!("../../migrations/0003_ai_chat_history.sql");
+const MIGRATION_0004_SQL: &str = include_str!("../../migrations/0004_model_profiles.sql");
 
 pub(super) fn configure_pragmas(conn: &Connection) -> Result<(), PersistenceError> {
     conn.execute_batch(
@@ -82,6 +83,7 @@ fn apply_pending_migrations(conn: &Connection, current_ver: i64) -> Result<(), P
     let checksum_v1 = hex::encode(Sha256::digest(MIGRATION_0001_SQL.as_bytes()));
     let checksum_v2 = hex::encode(Sha256::digest(MIGRATION_0002_SQL.as_bytes()));
     let checksum_v3 = hex::encode(Sha256::digest(MIGRATION_0003_SQL.as_bytes()));
+    let checksum_v4 = hex::encode(Sha256::digest(MIGRATION_0004_SQL.as_bytes()));
     conn.execute_batch("BEGIN IMMEDIATE;")?;
     let apply_res = (|| -> Result<(), PersistenceError> {
         if current_ver < 1 {
@@ -106,6 +108,13 @@ fn apply_pending_migrations(conn: &Connection, current_ver: i64) -> Result<(), P
             conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version, checksum, applied_at) VALUES (?1, ?2, ?3)",
                 params![3i64, checksum_v3, 0i64],
+            )?;
+        }
+        if current_ver < 4 {
+            conn.execute_batch(MIGRATION_0004_SQL)?;
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, checksum, applied_at) VALUES (?1, ?2, ?3)",
+                params![4i64, checksum_v4, 0i64],
             )?;
         }
         Ok(())

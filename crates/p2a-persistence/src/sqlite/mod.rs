@@ -7,6 +7,7 @@ mod backup;
 mod chat;
 mod documents;
 mod migrations;
+mod model_profiles;
 mod runs;
 mod versions;
 

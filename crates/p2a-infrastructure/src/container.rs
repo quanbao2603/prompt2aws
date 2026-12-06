@@ -20,11 +20,13 @@ use p2a_ports::cloud::AwsProfileDiscoveryPort;
 use p2a_ports::{
     AiProviderFactoryPort, AiProviderProbePort, ApprovalTokenVerifierPort, AuditLogPort,
     CatalogSyncPort, ChatHistoryRepository, CloudDiscoveryFactoryPort, CloudPricingPort,
-    DocumentRepository, IacCliValidatorPort, IconAssetResolverPort, ModelProfileStore, PolicyPort,
-    RuntimeRunRepository, SecretStore, VersionRepository,
+    DocumentRepository, IacCliValidatorPort, IconAssetResolverPort, ModelProfileMetadataRepository,
+    ModelProfileStore, ModelStorageMode, PolicyPort, RuntimeRunRepository, SecretStore,
+    VersionRepository,
 };
 use p2a_security::{
-    load_or_create_workspace_approval_guard, ApprovalTokenGuard, EnvSecretStore, OutboundNetPolicy,
+    load_or_create_workspace_approval_guard, ApprovalTokenGuard, EnvSecretStore,
+    InMemorySecretStore, LayeredSecretStore, OutboundNetPolicy,
 };
 
 use crate::cloud_adapters::OsAwsProfileDiscovery;
@@ -33,7 +35,7 @@ use crate::icon_sync::{default_icon_cache_dir, load_catalog_from_dir, GENERATED_
 use crate::logging::log_redacted_stderr;
 use crate::port_adapters::{
     DefaultAiProviderFactory, DefaultAiProviderProbe, DefaultCloudDiscoveryFactory,
-    FsIconAssetResolver, InMemoryModelProfileStore, OfficialCatalogSyncAdapter,
+    FsIconAssetResolver, OfficialCatalogSyncAdapter, PersistentModelProfileStore,
 };
 use crate::wiring::{build_default_secret_store, build_iac_cli_validator, InfraError};
 
@@ -137,11 +139,18 @@ impl AppContainer {
             icon_resolver,
         ));
 
-        let secret_store: Arc<dyn SecretStore> = if container_cfg.disable_os_keyring {
-            Arc::new(EnvSecretStore::default())
-        } else {
-            build_default_secret_store()
-        };
+        let (secret_store, model_storage_mode): (Arc<dyn SecretStore>, ModelStorageMode) =
+            if container_cfg.disable_os_keyring {
+                (
+                    Arc::new(LayeredSecretStore::new(vec![
+                        Box::new(InMemorySecretStore::new()),
+                        Box::new(EnvSecretStore::default()),
+                    ])),
+                    ModelStorageMode::Memory,
+                )
+            } else {
+                (build_default_secret_store(), ModelStorageMode::Keyring)
+            };
 
         let token_guard: Arc<ApprovalTokenGuard> = if container_cfg.use_in_memory_db {
             Arc::new(ApprovalTokenGuard::new_random()?)
@@ -158,7 +167,13 @@ impl AppContainer {
         };
 
         let policy_override = Arc::new(RwLock::new(container_cfg.outbound_net_policy_override));
-        let model_store: Arc<dyn ModelProfileStore> = Arc::new(InMemoryModelProfileStore::new());
+        let model_metadata_repo: Arc<dyn ModelProfileMetadataRepository> =
+            Arc::clone(&repo) as Arc<dyn ModelProfileMetadataRepository>;
+        let model_store: Arc<dyn ModelProfileStore> = Arc::new(PersistentModelProfileStore::new(
+            model_metadata_repo,
+            Arc::clone(&secret_store),
+            model_storage_mode,
+        ));
         let ai_factory: Arc<dyn AiProviderFactoryPort> = Arc::new(DefaultAiProviderFactory::new(
             Arc::clone(&secret_store),
             Arc::clone(&policy_override),

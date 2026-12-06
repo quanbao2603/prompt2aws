@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, Eye, EyeOff, Loader2, Plus, XCircle, Zap } from "lucide-react";
 
 import type {
@@ -12,16 +12,22 @@ import { ProviderPresetPicker } from "./ProviderPresetPicker";
 
 interface AddModelFormProps {
   busy: boolean;
+  editingProfile?: SessionModelProfile | null;
+  replaceKeyInitially?: boolean;
   externalMessage: { kind: "ok" | "err"; text: string } | null;
   onStatusMessage: (msg: { kind: "ok" | "err"; text: string } | null) => void;
+  onCancelEdit?: () => void;
   onSaveModel: (input: SaveSessionModelInput) => Promise<SessionModelProfile>;
   onTestModel: (input: TestSessionModelInput) => Promise<ByokTestResult>;
 }
 
 export const AddModelForm: React.FC<AddModelFormProps> = ({
   busy,
+  editingProfile = null,
+  replaceKeyInitially = false,
   externalMessage,
   onStatusMessage,
+  onCancelEdit,
   onSaveModel,
   onTestModel
 }) => {
@@ -29,11 +35,32 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
   const [selectedPresetLabel, setSelectedPresetLabel] = useState(defaultPreset.label);
   const [modelId, setModelId] = useState(defaultPreset.defaultModel);
   const [apiKey, setApiKey] = useState("");
+  const [replaceKeyMode, setReplaceKeyMode] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [baseUrl, setBaseUrl] = useState(defaultPreset.defaultBaseUrl);
   const [saving, setSaving] = useState(false);
   const [testingForm, setTestingForm] = useState(false);
   const [formTestResult, setFormTestResult] = useState<ByokTestResult | null>(null);
+
+  useEffect(() => {
+    if (editingProfile) {
+      const matched =
+        PROVIDER_PRESETS.find((p) => p.label === editingProfile.provider_preset) ??
+        PROVIDER_PRESETS.find((p) => p.protocol === editingProfile.protocol) ??
+        defaultPreset;
+      setSelectedPresetLabel(matched.label);
+      setModelId(editingProfile.model_id);
+      setBaseUrl(editingProfile.base_url ?? "");
+      setApiKey("");
+      setShowApiKey(false);
+      setReplaceKeyMode(replaceKeyInitially || !editingProfile.has_api_key);
+      setFormTestResult(null);
+    } else {
+      setReplaceKeyMode(false);
+      setApiKey("");
+      setShowApiKey(false);
+    }
+  }, [editingProfile, replaceKeyInitially, defaultPreset]);
 
   const activePreset = useMemo(
     () => PROVIDER_PRESETS.find((p) => p.label === selectedPresetLabel) ?? defaultPreset,
@@ -59,6 +86,7 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
     onStatusMessage(null);
     try {
       const res = await onTestModel({
+        ...(editingProfile && !replaceKeyMode ? { profile_id: editingProfile.id } : {}),
         protocol: activePreset.protocol,
         model_id: modelId.trim() || undefined,
         api_key: apiKey.trim() || undefined,
@@ -88,19 +116,32 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
     setSaving(true);
     onStatusMessage(null);
     try {
-      const saved = await onSaveModel({
-        provider_preset: activePreset.label,
-        protocol: activePreset.protocol,
-        model_id: trimmedModel,
-        api_key: isOllama ? null : apiKey.trim() || null,
-        base_url: baseUrl.trim() || null
-      });
+      const payload: SaveSessionModelInput = editingProfile
+        ? {
+            id: editingProfile.id,
+            provider_preset: activePreset.label,
+            protocol: activePreset.protocol,
+            model_id: trimmedModel,
+            ...(!isOllama && replaceKeyMode && apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+            base_url: baseUrl.trim() || null
+          }
+        : {
+            provider_preset: activePreset.label,
+            protocol: activePreset.protocol,
+            model_id: trimmedModel,
+            api_key: isOllama ? null : apiKey.trim() || null,
+            base_url: baseUrl.trim() || null
+          };
+      const saved = await onSaveModel(payload);
       setApiKey("");
       setShowApiKey(false);
+      setReplaceKeyMode(false);
       setFormTestResult(null);
+      if (editingProfile) onCancelEdit?.();
+      const storageLabel = saved.storage_mode === "keyring" ? "OS Keyring" : "server RAM";
       onStatusMessage({
         kind: "ok",
-        text: `Added "${saved.model_id}" (${saved.provider_preset}) in server RAM.`
+        text: `${editingProfile ? "Updated" : "Added"} "${saved.model_id}" (${saved.provider_preset}) in ${storageLabel}.`
       });
     } catch (err) {
       onStatusMessage({
@@ -112,16 +153,51 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
     }
   };
 
+  const handleDeleteKeyInForm = async () => {
+    if (!editingProfile) return;
+    setSaving(true);
+    onStatusMessage(null);
+    try {
+      await onSaveModel({
+        id: editingProfile.id,
+        provider_preset: editingProfile.provider_preset,
+        protocol: editingProfile.protocol,
+        model_id: modelId.trim() || editingProfile.model_id,
+        base_url: baseUrl.trim() || null,
+        clear_api_key: true
+      });
+      setApiKey("");
+      setReplaceKeyMode(true);
+      onStatusMessage({ kind: "ok", text: `Deleted stored key for "${editingProfile.model_id}".` });
+    } catch (err) {
+      onStatusMessage({ kind: "err", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
-    <section aria-label="Add Model" className="p2a-card rounded-xl border p-3 shadow-xs">
+    <section aria-label={editingProfile ? "Edit Model" : "Add Model"} className="p2a-card rounded-xl border p-3 shadow-xs">
       <div className="mb-2.5 flex items-center justify-between">
         <h2 className="flex items-center gap-1.5 text-xs font-semibold text-[var(--p2a-text)]">
           <Plus className="h-3.5 w-3.5 text-[#FF9900]" />
-          Add Model
+          {editingProfile ? `Edit Model (${editingProfile.model_id})` : "Add Model"}
         </h2>
-        <span className="rounded-md bg-[var(--p2a-surface-chip)] px-1.5 py-0.5 font-mono text-[9px] font-medium text-[var(--p2a-text-secondary)]">
-          {formatProtocolBadge(activePreset.protocol)}
-        </span>
+        <div className="flex items-center gap-1">
+          <span className="rounded-md bg-[var(--p2a-surface-chip)] px-1.5 py-0.5 font-mono text-[9px] font-medium text-[var(--p2a-text-secondary)]">
+            {formatProtocolBadge(activePreset.protocol)}
+          </span>
+          {editingProfile && onCancelEdit ? (
+            <button
+              type="button"
+              data-testid="model-form-cancel-edit"
+              onClick={onCancelEdit}
+              className="p2a-card rounded border px-1.5 py-0.5 text-[10px] hover:border-[#FF9900]"
+            >
+              Cancel
+            </button>
+          ) : null}
+        </div>
       </div>
 
       <form onSubmit={(e) => void handleFormSubmit(e)} className="space-y-2.5">
@@ -153,36 +229,68 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
           >
             <span>API Key</span>
             <span className="text-[10px] font-normal text-[var(--p2a-text-muted)]">
-              {isOllama ? "Optional (local)" : "RAM-only · never saved to disk"}
+              {isOllama ? "Optional (local)" : "Never stored in browser"}
             </span>
           </label>
-          <div className="relative">
-            <input
-              id="p2a-model-api-key"
-              aria-label="API Key"
-              data-testid="model-apikey-input"
-              type={showApiKey && !isOllama ? "text" : "password"}
-              autoComplete="off"
-              disabled={isOllama}
-              value={isOllama ? "" : apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder={
-                isOllama ? "Not required for local Ollama" : "Paste API key (RAM-only)"
-              }
-              className="p2a-input w-full rounded-lg border py-1.5 pr-8 pl-2.5 text-xs disabled:opacity-50"
-            />
-            {!isOllama ? (
-              <button
-                type="button"
-                aria-label={showApiKey ? "Hide secret" : "Reveal secret"}
-                title={showApiKey ? "Hide secret" : "Reveal secret"}
-                onClick={() => setShowApiKey((v) => !v)}
-                className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-[var(--p2a-text-muted)] transition hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)]"
-              >
-                {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              </button>
-            ) : null}
-          </div>
+          {editingProfile?.has_api_key && !replaceKeyMode && !isOllama ? (
+            <div
+              data-testid="model-form-stored-key-row"
+              className="flex items-center justify-between gap-1.5 rounded-lg border border-[var(--p2a-border)] bg-[var(--p2a-surface-subtle)] px-2.5 py-1.5 text-[11px]"
+            >
+              <span className="text-[var(--p2a-success-text)] font-medium">Stored key preserved</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="model-form-replace-key-btn"
+                  onClick={() => setReplaceKeyMode(true)}
+                  className="p2a-card rounded border px-1.5 py-0.5 text-[10px] font-medium"
+                >
+                  Replace Key
+                </button>
+                <button
+                  type="button"
+                  data-testid="model-form-delete-key-btn"
+                  disabled={saving || busy}
+                  onClick={() => void handleDeleteKeyInForm()}
+                  className="p2a-btn-danger rounded border px-1.5 py-0.5 text-[10px] font-medium"
+                >
+                  Delete Key
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="relative">
+              <input
+                id="p2a-model-api-key"
+                aria-label="API Key"
+                data-testid="model-apikey-input"
+                type={showApiKey && !isOllama ? "text" : "password"}
+                autoComplete="off"
+                disabled={isOllama}
+                value={isOllama ? "" : apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder={
+                  isOllama
+                    ? "Not required for local Ollama"
+                    : editingProfile?.has_api_key
+                      ? "Enter new API key (or leave blank to keep)"
+                      : "Paste API key"
+                }
+                className="p2a-input w-full rounded-lg border py-1.5 pr-8 pl-2.5 text-xs disabled:opacity-50"
+              />
+              {!isOllama ? (
+                <button
+                  type="button"
+                  aria-label={showApiKey ? "Hide secret" : "Reveal secret"}
+                  title={showApiKey ? "Hide secret" : "Reveal secret"}
+                  onClick={() => setShowApiKey((v) => !v)}
+                  className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-[var(--p2a-text-muted)] transition hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)]"
+                >
+                  {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              ) : null}
+            </div>
+          )}
         </div>
 
         <div>
@@ -231,7 +339,7 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
             ) : (
               <Plus className="h-3.5 w-3.5" />
             )}
-            Add Model
+            {editingProfile ? "Save Changes" : "Add Model"}
           </button>
         </div>
 

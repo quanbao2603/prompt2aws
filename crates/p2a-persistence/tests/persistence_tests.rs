@@ -998,12 +998,12 @@ fn ai_chat_history_v3_redacts_secrets_prunes_100_fifo_clears_and_cascades() {
     let repo = SqliteRepository::open(&db_path)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(repo.migration_version().ok(), Some(3));
-    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 3);
-    let expected_backup = db_path.with_extension("sqlite.bak-pre-v3");
+    assert_eq!(repo.migration_version().ok(), Some(4));
+    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 4);
+    let expected_backup = db_path.with_extension("sqlite.bak-pre-v4");
     assert!(
         expected_backup.exists(),
-        "pre-migration v3 backup must be created before applying 0003"
+        "pre-migration v4 backup must be created before applying pending migrations"
     );
 
     // 2. Seed two documents to satisfy FK constraint (`documents(id) ON DELETE CASCADE`).

@@ -2076,4 +2076,141 @@ describe("App Workbench UI (Sprint 1)", () => {
     const approveBtn = (await screen.findByTestId("discovery-approve-btn")) as HTMLButtonElement;
     expect(approveBtn.disabled).toBe(true);
   });
+
+  it("auto-selects persisted profile on load ONLY when has_api_key is true (WL-2)", async () => {
+    const clientNoKey = createStubClient(true);
+    vi.spyOn(clientNoKey, "listSessionModels").mockResolvedValue([
+      {
+        id: "m_unkeyed",
+        provider_preset: "OpenAI",
+        protocol: "openai",
+        model_id: "gpt-4o-mini",
+        has_api_key: false,
+        storage_mode: "memory"
+      }
+    ]);
+
+    const { unmount } = render(<App client={clientNoKey} />);
+    await screen.findByTestId("architecture-canvas");
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    const selectNoKey = (await screen.findByTestId("ai-model-select")) as HTMLSelectElement;
+    expect(selectNoKey.value).toBe("builtin:mock");
+    unmount();
+
+    const clientKeyed = createStubClient(true);
+    vi.spyOn(clientKeyed, "listSessionModels").mockResolvedValue([
+      {
+        id: "m_unkeyed",
+        provider_preset: "OpenAI",
+        protocol: "openai",
+        model_id: "gpt-4o-mini",
+        has_api_key: false,
+        storage_mode: "memory"
+      },
+      {
+        id: "m_keyring",
+        provider_preset: "OpenAI",
+        protocol: "openai",
+        model_id: "gpt-4o",
+        has_api_key: true,
+        storage_mode: "keyring"
+      }
+    ]);
+
+    render(<App client={clientKeyed} />);
+    await screen.findByTestId("architecture-canvas");
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    const selectKeyed = (await screen.findByTestId("ai-model-select")) as HTMLSelectElement;
+    await waitFor(() => expect(selectKeyed.value).toBe("profile:m_keyring"));
+  });
+
+  it("renders storage_mode badges and supports Edit without re-entering key, Replace Key, and Delete Key (WL-2)", async () => {
+    const storageSpy = { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() };
+    vi.stubGlobal("localStorage", storageSpy);
+
+    const client = createStubClient(true);
+    const keyringProfile = {
+      id: "m_kr",
+      provider_preset: "OpenAI",
+      protocol: "openai" as const,
+      model_id: "gpt-4o",
+      base_url: "https://api.openai.com/v1/chat/completions",
+      has_api_key: true,
+      storage_mode: "keyring" as const
+    };
+    const memoryProfile = {
+      id: "m_mem",
+      provider_preset: "OpenAI Compatible",
+      protocol: "openai_compatible" as const,
+      model_id: "local-vllm",
+      base_url: "http://127.0.0.1:8000/v1/chat/completions",
+      has_api_key: false,
+      storage_mode: "memory" as const
+    };
+    vi.spyOn(client, "listSessionModels").mockResolvedValue([keyringProfile, memoryProfile]);
+    const saveSpy = vi
+      .spyOn(client, "saveSessionModel")
+      .mockImplementation(async (input) => {
+        const updated = {
+          ...keyringProfile,
+          model_id: input.model_id,
+          has_api_key: input.clear_api_key ? false : true
+        };
+        return { model: updated, models: [updated, memoryProfile] };
+      });
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    const aiDrawer = await screen.findByTestId("ai-assistant-drawer");
+    fireEvent.click(within(aiDrawer).getByTestId("ai-open-models-btn"));
+
+    const sidebar = await within(aiDrawer).findByTestId("ai-models-sidebar");
+    expect((await within(sidebar).findByTestId("model-storage-badge-m_kr")).textContent).toBe(
+      "Saved (OS Keyring)"
+    );
+    expect(within(sidebar).getByTestId("model-storage-badge-m_mem").textContent).toBe(
+      "Session RAM-only"
+    );
+
+    // Edit metadata without re-entering API key -> api_key omitted.
+    fireEvent.click(within(sidebar).getByTestId("edit-model-m_kr"));
+    expect(within(sidebar).getByTestId("model-form-stored-key-row").textContent).toContain(
+      "Stored key preserved"
+    );
+    fireEvent.change(within(sidebar).getByTestId("model-id-input"), {
+      target: { value: "gpt-4.1" }
+    });
+    fireEvent.click(within(sidebar).getByTestId("model-form-submit"));
+    await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(1));
+    expect(saveSpy.mock.calls[0]?.[0]).toEqual({
+      id: "m_kr",
+      provider_preset: "OpenAI",
+      protocol: "openai",
+      model_id: "gpt-4.1",
+      base_url: "https://api.openai.com/v1/chat/completions"
+    });
+    expect("api_key" in (saveSpy.mock.calls[0]?.[0] ?? {})).toBe(false);
+
+    // Replace Key -> sends new api_key.
+    fireEvent.click(within(sidebar).getByTestId("replace-key-m_kr"));
+    fireEvent.change(within(sidebar).getByTestId("model-apikey-input"), {
+      target: { value: "sk-rotated-999" }
+    });
+    fireEvent.click(within(sidebar).getByTestId("model-form-submit"));
+    await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(2));
+    expect(saveSpy.mock.calls[1]?.[0]).toMatchObject({
+      id: "m_kr",
+      api_key: "sk-rotated-999"
+    });
+
+    // Delete Key -> sends clear_api_key: true and updates card state.
+    fireEvent.click(within(sidebar).getByTestId("delete-key-m_kr"));
+    await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(3));
+    expect(saveSpy.mock.calls[2]?.[0]).toMatchObject({
+      id: "m_kr",
+      clear_api_key: true
+    });
+    expect(storageSpy.setItem).not.toHaveBeenCalled();
+  });
 });

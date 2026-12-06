@@ -2,7 +2,7 @@
  * RAM-only AI session model profile state & CRUD/test handlers (`AGENTS.md` §7.3).
  */
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 import type { AiApiPort } from "../api/client";
 import type {
@@ -57,25 +57,56 @@ export function resolveModelSelection(
   if (selectedModelKey === "builtin:ollama" && showOllama) return ollamaTarget;
   if (selectedModelKey === "builtin:mock" && showMock) return mockTarget;
 
-  if (sessionModels.length > 0) return toProfileTarget(sessionModels[0]);
+  const readyProfile = sessionModels.find((m) => m.has_api_key === true);
+  if (readyProfile) return toProfileTarget(readyProfile);
   if (showMock) return mockTarget;
   if (showOllama) return ollamaTarget;
   return null;
 }
 
 export function useSessionModels(api: AiApiPort, showInfo: (msg: string) => void) {
-  const [sessionModels, setSessionModels] = useState<SessionModelProfile[]>([]);
+  const [sessionModels, setSessionModelsState] = useState<SessionModelProfile[]>([]);
+  const sessionModelsRef = useRef<SessionModelProfile[]>([]);
   const [selectedModelKey, setSelectedModelKey] = useState<string>("builtin:mock");
   const [hiddenBuiltins, setHiddenBuiltins] = useState<string[]>([]);
+
+  const setSessionModels = useCallback((next: React.SetStateAction<SessionModelProfile[]>) => {
+    const resolved = typeof next === "function" ? next(sessionModelsRef.current) : next;
+    sessionModelsRef.current = resolved;
+    setSessionModelsState(resolved);
+    setSelectedModelKey((curKey) => {
+      if (curKey.startsWith("profile:")) {
+        const curId = curKey.slice("profile:".length);
+        if (resolved.some((m) => m.id === curId)) return curKey;
+      }
+      if (curKey === "builtin:mock" || !curKey || curKey.startsWith("profile:")) {
+        const autoReady = resolved.find((m) => m.has_api_key === true);
+        if (autoReady) return `profile:${autoReady.id}`;
+        return "builtin:mock";
+      }
+      return curKey;
+    });
+  }, []);
 
   const handleSaveSessionModel = useCallback(
     async (input: SaveSessionModelInput): Promise<SessionModelProfile> => {
       const res = await api.saveSessionModel(input);
-      setSessionModels(res.models);
-      setSelectedModelKey(`profile:${res.model.id}`);
-      showInfo(
-        `Configured AI model "${res.model.model_id}" (${res.model.provider_preset}) in server RAM.`
-      );
+      sessionModelsRef.current = res.models;
+      setSessionModelsState(res.models);
+      if (input.clear_api_key) {
+        setSelectedModelKey((prev) =>
+          prev === `profile:${res.model.id}` && !res.model.has_api_key ? "builtin:mock" : prev
+        );
+        showInfo(`Deleted API key for "${res.model.model_id}".`);
+      } else {
+        if (res.model.has_api_key === true || res.model.protocol === "ollama") {
+          setSelectedModelKey(`profile:${res.model.id}`);
+        }
+        const storageLabel = res.model.storage_mode === "keyring" ? "OS Keyring" : "server RAM";
+        showInfo(
+          `Configured AI model "${res.model.model_id}" (${res.model.provider_preset}) in ${storageLabel}.`
+        );
+      }
       return res.model;
     },
     [api, showInfo]
@@ -84,9 +115,10 @@ export function useSessionModels(api: AiApiPort, showInfo: (msg: string) => void
   const handleDeleteSessionModel = useCallback(
     async (id: string): Promise<void> => {
       const res = await api.deleteSessionModel(id);
-      setSessionModels(res.models);
+      sessionModelsRef.current = res.models;
+      setSessionModelsState(res.models);
       setSelectedModelKey((prev) => (prev === `profile:${id}` ? "builtin:mock" : prev));
-      showInfo("Removed custom AI model and wiped its RAM key.");
+      showInfo("Removed custom AI model and wiped its stored key.");
     },
     [api, showInfo]
   );

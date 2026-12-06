@@ -5,3 +5,4 @@ pub use crate::ai_adapters::{
 };
 pub use crate::catalog_adapters::{FsIconAssetResolver, OfficialCatalogSyncAdapter};
 pub use crate::cloud_adapters::DefaultCloudDiscoveryFactory;
+pub use crate::persistent_model_store::PersistentModelProfileStore;

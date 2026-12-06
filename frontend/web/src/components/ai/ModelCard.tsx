@@ -82,6 +82,9 @@ interface SessionModelCardProps {
   testResult?: ByokTestResult;
   onSelect: () => void;
   onTest: () => void;
+  onEdit?: () => void;
+  onReplaceKey?: () => void;
+  onDeleteKey?: () => void;
   onDelete: () => void;
 }
 
@@ -94,6 +97,9 @@ export const SessionModelCard: React.FC<SessionModelCardProps> = ({
   testResult,
   onSelect,
   onTest,
+  onEdit,
+  onReplaceKey,
+  onDeleteKey,
   onDelete
 }) => (
   <div
@@ -122,6 +128,16 @@ export const SessionModelCard: React.FC<SessionModelCardProps> = ({
           </span>
           <span className="rounded bg-[var(--p2a-indigo-bg)] px-1.5 py-0.5 font-medium text-[var(--p2a-indigo-text)]">
             {formatProtocolBadge(profile.protocol)}
+          </span>
+          <span
+            data-testid={`model-storage-badge-${profile.id}`}
+            className={
+              profile.storage_mode === "keyring"
+                ? "p2a-badge-success rounded border px-1.5 py-0.5 font-semibold"
+                : "rounded bg-[var(--p2a-surface-chip)] px-1.5 py-0.5 font-medium text-[var(--p2a-text-muted)]"
+            }
+          >
+            {profile.storage_mode === "keyring" ? "Saved (OS Keyring)" : "Session RAM-only"}
           </span>
           {profile.has_api_key ? (
             <span className="inline-flex items-center gap-0.5 font-medium text-[var(--p2a-success-text)]">
@@ -161,6 +177,45 @@ export const SessionModelCard: React.FC<SessionModelCardProps> = ({
         </button>
       </div>
     </div>
+
+    {onEdit || onReplaceKey || (profile.has_api_key && onDeleteKey) ? (
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+        {onEdit ? (
+          <button
+            type="button"
+            data-testid={`edit-model-${profile.id}`}
+            disabled={isDeleting || busy}
+            onClick={onEdit}
+            className="p2a-card rounded border px-1.5 py-0.5 font-medium text-[var(--p2a-text-secondary)] hover:border-[#FF9900] disabled:opacity-40"
+          >
+            Edit
+          </button>
+        ) : null}
+        {onReplaceKey && profile.protocol !== "ollama" ? (
+          <button
+            type="button"
+            data-testid={`replace-key-${profile.id}`}
+            disabled={isDeleting || busy}
+            onClick={onReplaceKey}
+            className="p2a-card rounded border px-1.5 py-0.5 font-medium text-[var(--p2a-text-secondary)] hover:border-[#FF9900] disabled:opacity-40"
+          >
+            Replace Key
+          </button>
+        ) : null}
+        {profile.has_api_key && onDeleteKey ? (
+          <button
+            type="button"
+            data-testid={`delete-key-${profile.id}`}
+            aria-label={`Delete key for ${profile.id}`}
+            disabled={isDeleting || busy}
+            onClick={onDeleteKey}
+            className="p2a-btn-danger rounded border px-1.5 py-0.5 font-medium hover:opacity-85 disabled:opacity-40"
+          >
+            Delete Key
+          </button>
+        ) : null}
+      </div>
+    ) : null}
 
     {testResult ? (
       <div

@@ -209,6 +209,53 @@ describe("prompt2aws-web thin client & security invariants", () => {
     });
   });
 
+  it("forwards clear_api_key and omits api_key on metadata-only saveSessionModel updates (WL-2)", async () => {
+    const requestJson = vi.fn().mockResolvedValue({
+      model: {
+        id: "m_kr_1",
+        provider_preset: "OpenAI",
+        protocol: "openai",
+        model_id: "gpt-4o",
+        has_api_key: true,
+        storage_mode: "keyring"
+      },
+      models: []
+    });
+    const aiApi = createAiApi({
+      requestJson,
+      fetchIconDataUrl: vi.fn().mockResolvedValue(null)
+    });
+
+    const saved = await aiApi.saveSessionModel({
+      id: "m_kr_1",
+      provider_preset: "OpenAI",
+      protocol: "openai",
+      model_id: "gpt-4o"
+    });
+    expect(saved.model.storage_mode).toBe("keyring");
+    expect(JSON.parse(String(requestJson.mock.calls[0]?.[1]?.body))).toEqual({
+      id: "m_kr_1",
+      provider_preset: "OpenAI",
+      protocol: "openai",
+      model_id: "gpt-4o"
+    });
+
+    await aiApi.saveSessionModel({
+      id: "m_kr_1",
+      provider_preset: "OpenAI",
+      protocol: "openai",
+      model_id: "gpt-4o",
+      clear_api_key: true
+    });
+    expect(JSON.parse(String(requestJson.mock.calls[1]?.[1]?.body))).toEqual({
+      id: "m_kr_1",
+      provider_preset: "OpenAI",
+      protocol: "openai",
+      model_id: "gpt-4o",
+      clear_api_key: true
+    });
+  });
+
   it("throws REQUEST_TIMEOUT (408) on timer expiry using fake timers", async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(

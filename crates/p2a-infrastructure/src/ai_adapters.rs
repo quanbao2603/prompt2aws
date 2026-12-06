@@ -65,15 +65,24 @@ impl ModelProfileStore for InMemoryModelProfileStore {
         profile: SessionModelProfile,
         api_key: Option<&SecretString>,
     ) -> Result<SessionModelProfile, PortError> {
+        self.save_profile_with_clear(profile, api_key, false)
+    }
+
+    fn save_profile_with_clear(
+        &self,
+        profile: SessionModelProfile,
+        api_key: Option<&SecretString>,
+        clear_api_key: bool,
+    ) -> Result<SessionModelProfile, PortError> {
         let mut guard = self
             .profiles
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(secret) = api_key {
-            self.secrets.set_secret(
-                &SecretKey::session_model_profile_api_key(&profile.id),
-                secret,
-            )?;
+        let key = SecretKey::session_model_profile_api_key(&profile.id);
+        if clear_api_key {
+            self.secrets.delete_secret(&key)?;
+        } else if let Some(secret) = api_key {
+            self.secrets.set_secret(&key, secret)?;
         }
         let refreshed = self.refresh_profile_flag(profile);
         if let Some(existing) = guard.iter_mut().find(|p| p.id == refreshed.id) {
@@ -167,7 +176,7 @@ impl ModelProfileStore for InMemoryModelProfileStore {
     }
 }
 
-fn protocol_secret_key(protocol: &str) -> Option<SecretKey> {
+pub(crate) fn protocol_secret_key(protocol: &str) -> Option<SecretKey> {
     match protocol.trim().to_ascii_lowercase().as_str() {
         "openai" => Some(SecretKey::openai_api_key()),
         "gemini" => Some(SecretKey::gemini_api_key()),

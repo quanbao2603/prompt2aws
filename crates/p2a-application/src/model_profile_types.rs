@@ -25,7 +25,7 @@ pub fn byok_provider_secret_key(provider: &str) -> Option<SecretKey> {
     }
 }
 
-/// Request DTO for creating or updating a RAM-only custom model profile.
+/// Request DTO for creating or updating a persistent custom model profile.
 #[derive(Debug, Clone, Default)]
 pub struct SaveModelProfileRequest {
     pub id: Option<String>,
@@ -33,6 +33,7 @@ pub struct SaveModelProfileRequest {
     pub protocol: String,
     pub model_id: String,
     pub api_key: Option<String>,
+    pub clear_api_key: bool,
     pub base_url: Option<String>,
 }
 

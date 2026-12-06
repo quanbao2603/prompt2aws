@@ -167,6 +167,7 @@ export function createAiApi(transport: TransportPort): AiApiPort {
             protocol: input.protocol as ModelProtocol,
             model_id: input.model_id,
             ...(input.api_key !== undefined ? { api_key: input.api_key } : {}),
+            ...(input.clear_api_key !== undefined ? { clear_api_key: input.clear_api_key } : {}),
             ...(input.base_url !== undefined ? { base_url: input.base_url } : {})
           })
         }

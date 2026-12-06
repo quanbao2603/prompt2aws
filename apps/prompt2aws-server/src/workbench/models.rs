@@ -86,44 +86,52 @@ pub async fn test_byok_session_handler(
     })))
 }
 
-/// `GET /api/v1/session/models` — Lists RAM-only session custom AI model profiles (NEVER returns API keys).
+/// `GET /api/v1/session/models` — Lists persistent custom AI model profiles (NEVER returns API keys).
 pub async fn list_session_models_handler(
     State(state): State<Arc<ServerState>>,
-) -> Json<serde_json::Value> {
-    let models: Vec<SessionModelProfileDto> = state
-        .services
-        .models
-        .list_profiles()
-        .unwrap_or_default()
-        .into_iter()
-        .map(Into::into)
-        .collect();
-    Json(serde_json::json!({
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let services = Arc::clone(&state.services);
+    let models: Vec<SessionModelProfileDto> = tokio::task::spawn_blocking(move || {
+        services
+            .models
+            .list_profiles()
+            .unwrap_or_default()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    })
+    .await
+    .map_err(server_join_error)?;
+    Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
         "models": models
-    }))
+    })))
 }
 
-/// `POST /api/v1/session/models` — Validates, normalizes, and upserts a RAM-only custom AI model profile.
+/// `POST /api/v1/session/models` — Validates, normalizes, and upserts a persistent custom AI model profile.
 pub async fn save_session_model_handler(
     State(state): State<Arc<ServerState>>,
     Json(req): Json<SaveSessionModelRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let (model, models) = state
-        .services
-        .models
-        .save_profile(
+    let services = Arc::clone(&state.services);
+    let now_ms = unix_now_millis();
+    let (model, models) = tokio::task::spawn_blocking(move || {
+        services.models.save_profile(
             SaveModelProfileRequest {
                 id: req.id,
                 provider_preset: req.provider_preset,
                 protocol: req.protocol,
                 model_id: req.model_id,
                 api_key: req.api_key,
+                clear_api_key: req.clear_api_key.unwrap_or(false),
                 base_url: req.base_url,
             },
-            unix_now_millis(),
+            now_ms,
         )
-        .map_err(ApiError::from_app)?;
+    })
+    .await
+    .map_err(server_join_error)?
+    .map_err(ApiError::from_app)?;
 
     let model_dto: SessionModelProfileDto = model.into();
     let models_dto: Vec<SessionModelProfileDto> = models.into_iter().map(Into::into).collect();
@@ -134,19 +142,22 @@ pub async fn save_session_model_handler(
     })))
 }
 
-/// `DELETE /api/v1/session/models/{id}` — Deletes a RAM-only custom model profile AND wipes its RAM secret.
+/// `DELETE /api/v1/session/models/{id}` — Deletes a custom model profile AND wipes its stored secret.
 pub async fn delete_session_model_handler(
     State(state): State<Arc<ServerState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let models: Vec<SessionModelProfileDto> = state
-        .services
-        .models
-        .delete_profile(&id)
-        .map_err(ApiError::from_app)?
-        .into_iter()
-        .map(Into::into)
-        .collect();
+    let services = Arc::clone(&state.services);
+    let delete_id = id.clone();
+    let models: Vec<SessionModelProfileDto> = tokio::task::spawn_blocking(move || {
+        services
+            .models
+            .delete_profile(&delete_id)
+            .map(|items| items.into_iter().map(Into::into).collect())
+    })
+    .await
+    .map_err(server_join_error)?
+    .map_err(ApiError::from_app)?;
 
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,

@@ -354,6 +354,7 @@ impl DesktopIpcBridge {
                     protocol: req.protocol,
                     model_id: req.model_id,
                     api_key: req.api_key,
+                    clear_api_key: false,
                     base_url: req.base_url,
                 },
                 unix_now_millis(),
