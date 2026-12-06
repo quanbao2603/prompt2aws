@@ -32,6 +32,7 @@ interface PromptComposerProps {
   onAttachedImageChange: (img: AttachedImageState | null) => void;
   onSelectModelKey: (key: string) => void;
   onOpenModels: () => void;
+  onOpenSpecEditor?: () => void;
   onSubmit: () => void;
   onCancel?: () => void;
 }
@@ -53,6 +54,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onAttachedImageChange,
   onSelectModelKey,
   onOpenModels,
+  onOpenSpecEditor,
   onSubmit,
   onCancel
 }) => {
@@ -227,45 +229,24 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           <div className="flex min-w-0 flex-1 items-center gap-1">
             <div className="relative min-w-0 flex-1">
               <Cpu className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--p2a-text-muted)]" />
-              <select
-                aria-label="AI Model"
-                data-testid="ai-model-select"
-                value={resolvedModel?.key ?? ""}
-                onChange={(e) => e.target.value && onSelectModelKey(e.target.value)}
-                className="p2a-input w-full truncate rounded-lg border py-1 pr-1.5 pl-6 text-[11px] font-medium"
-              >
+              <select aria-label="AI Model" data-testid="ai-model-select" value={resolvedModel?.key ?? ""} onChange={(e) => e.target.value && onSelectModelKey(e.target.value)} className="p2a-input w-full truncate rounded-lg border py-1 pr-1.5 pl-6 text-[11px] font-medium">
                 {showBuiltinMock ? <option value="builtin:mock" className="p2a-option">Mock (Offline)</option> : null}
                 {showBuiltinOllama ? <option value="builtin:ollama" className="p2a-option">Ollama — llama3.1:8b (Local)</option> : null}
-                {sessionModels.map((m) => (
-                  <option key={m.id} value={`profile:${m.id}`} className="p2a-option">{m.model_id} · {m.provider_preset}</option>
-                ))}
+                {sessionModels.map((m) => <option key={m.id} value={`profile:${m.id}`} className="p2a-option">{m.model_id} · {m.provider_preset}</option>)}
                 {!resolvedModel ? <option value="" disabled className="p2a-option">No models — click + Models</option> : null}
               </select>
             </div>
-
-            <button
-              type="button"
-              data-testid="ai-open-models-btn"
-              aria-label="Configure AI Models"
-              onClick={onOpenModels}
-              className="p2a-input inline-flex shrink-0 items-center gap-0.5 rounded-lg border px-1.5 py-1 text-[10px] font-semibold text-[var(--p2a-text-secondary)]"
-            >
-              <Plus className="h-3 w-3 text-[#FF9900]" />
-              <span>Models</span>
+            <button type="button" data-testid="ai-open-models-btn" aria-label="Configure AI Models" onClick={onOpenModels} className="p2a-input inline-flex shrink-0 items-center gap-0.5 rounded-lg border px-1.5 py-1 text-[10px] font-semibold text-[var(--p2a-text-secondary)]">
+              <Plus className="h-3 w-3 text-[#FF9900]" /><span>Models</span>
             </button>
-
-            <button
-              type="button"
-              aria-label="Upload Diagram Image"
-              onClick={() => imageInputRef.current?.click()}
-              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
-                attachedImage
-                  ? "border-[#FF9900] bg-[var(--p2a-accent-bg)] text-[#FF9900]"
-                  : "p2a-input text-[var(--p2a-text-muted)]"
-              }`}
-            >
+            <button type="button" aria-label="Upload Diagram Image" onClick={() => imageInputRef.current?.click()} className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${attachedImage ? "border-[#FF9900] bg-[var(--p2a-accent-bg)] text-[#FF9900]" : "p2a-input text-[var(--p2a-text-muted)]"}`}>
               <ImagePlus className="h-3.5 w-3.5" />
             </button>
+            {mode === "generate" && onOpenSpecEditor ? (
+              <button type="button" data-testid="open-spec-editor-btn" aria-label="Open Long-Spec Editor" onClick={onOpenSpecEditor} className="p2a-input rounded-lg border px-1.5 py-1 text-[10px] font-semibold text-[var(--p2a-text-secondary)]">
+                Spec
+              </button>
+            ) : null}
           </div>
 
           <div className="flex shrink-0 items-center gap-1">

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ArrowLeft, Cpu, Loader2, RotateCcw, ShieldCheck, Trash2, X } from "lucide-react";
+import { ArrowLeft, Cpu, Loader2, ShieldCheck, Trash2, X } from "lucide-react";
 
 import type {
   ByokTestResult,
@@ -137,16 +137,14 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
               onClick={onBack}
               aria-label="Back to AI Architect"
               title="Back to AI Architect"
-              className="p2a-card inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition hover:border-[#FF9900]"
+              className="p2a-card inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold"
             >
               <ArrowLeft className="h-3 w-3" />
               <span>Back</span>
             </button>
           ) : null}
           <Cpu className="h-3.5 w-3.5 shrink-0 text-[#FF9900]" />
-          <span className="truncate text-[13px] font-semibold tracking-tight text-[var(--p2a-text)]">
-            AI Models
-          </span>
+          <span className="truncate text-[13px] font-semibold text-[var(--p2a-text)]">AI Models</span>
           <span className="p2a-badge-success inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold">
             <ShieldCheck className="h-2.5 w-2.5" />
             {hasKeyring ? "OS Keyring" : "RAM-Only"}
@@ -167,13 +165,13 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
       <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-3.5">
         <section aria-label="Configured Models" className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <h2 className="text-[10px] font-semibold tracking-wider text-[var(--p2a-text-muted)] uppercase">
+            <h2 className="text-[10px] font-semibold text-[var(--p2a-text-muted)] uppercase">
               Configured Models ({totalVisibleModels})
             </h2>
             <div className="flex items-center gap-1.5">
               {hiddenBuiltins.length > 0 && onRestoreBuiltins ? (
                 <button type="button" data-testid="restore-builtin-models-btn" disabled={busy} onClick={handleRestoreBuiltinsClick} className={headerBtnCls}>
-                  <RotateCcw className="h-2.5 w-2.5" /> Restore built-ins
+                  Restore built-ins
                 </button>
               ) : null}
               {sessionModels.length > 1 ? (
@@ -182,13 +180,9 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
                   data-testid="clear-custom-models-btn"
                   disabled={clearingCustom || busy}
                   onClick={() => void handleClearCustomModels()}
-                  className="p2a-btn-danger inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition hover:opacity-85 disabled:opacity-40"
+                  className="p2a-btn-danger inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold disabled:opacity-40"
                 >
-                  {clearingCustom ? (
-                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                  ) : (
-                    <Trash2 className="h-2.5 w-2.5" />
-                  )}
+                  {clearingCustom ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <Trash2 className="h-2.5 w-2.5" />}
                   Clear custom
                 </button>
               ) : null}
@@ -207,7 +201,7 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
                 <p className="mb-2 text-[11px]">No active models.</p>
                 {onRestoreBuiltins ? (
                   <button type="button" data-testid="empty-restore-builtin-models-btn" disabled={busy} onClick={handleRestoreBuiltinsClick} className={headerBtnCls}>
-                    <RotateCcw className="h-3 w-3" /> Restore built-ins
+                    Restore built-ins
                   </button>
                 ) : null}
               </div>

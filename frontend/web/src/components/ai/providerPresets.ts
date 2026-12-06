@@ -108,6 +108,10 @@ export const ASK_TEMPLATES = [
 ] as const;
 
 const STAGE_MESSAGES: Record<string, string> = {
+  analyzing_spec: "Analyzing specification sections...",
+  decomposing_blueprint: "Decomposing multi-page blueprint...",
+  synthesizing_page: "Synthesizing page topology...",
+  auditing_coverage: "Auditing requirement coverage...",
   parsing: "Parsing semantic patch...",
   validating: "Validating AWS scopes...",
   rendering_preview: "Rendering preview...",
@@ -142,51 +146,15 @@ export function pickNextVisibleModelKey(
 }
 
 export const GENERATE_TEMPLATES = [
-  {
-    label: "3-Tier HA Web",
-    subtitle: "CloudFront · ALB · ECS · RDS",
-    title: "3-Tier HA Web App",
-    prompt: "3-tier HA web app in AWS Cloud + VPC: CloudFront, WAF, Public ALB, Private ECS Fargate, Multi-AZ RDS PostgreSQL, ElastiCache Redis, S3."
-  },
-  {
-    label: "Serverless API",
-    subtitle: "API GW · Lambda · DynamoDB",
-    title: "Serverless AWS API",
-    prompt: "Serverless AWS API: CloudFront, API Gateway, Lambda, DynamoDB, Cognito, and S3."
-  },
-  {
-    label: "Event-Driven",
-    subtitle: "EventBridge · SQS · SNS",
-    title: "Event-Driven Microservices",
-    prompt: "Event-driven AWS app: API Gateway, EventBridge, SQS, SNS, Lambda workers, DynamoDB, S3."
-  },
-  {
-    label: "Data Lake",
-    subtitle: "Kinesis · S3 · Glue · Athena",
-    title: "AWS Serverless Data Lake",
-    prompt: "Serverless AWS data lake: Kinesis, S3 raw/curated, Glue ETL, Athena, QuickSight."
-  }
+  { label: "3-Tier HA Web", subtitle: "CloudFront · ALB · ECS · RDS", title: "3-Tier HA Web App", prompt: "3-tier HA web app in VPC: CloudFront, WAF, ALB, ECS Fargate, Multi-AZ RDS PostgreSQL, Redis, S3." },
+  { label: "Serverless API", subtitle: "API GW · Lambda · DynamoDB", title: "Serverless AWS API", prompt: "Serverless API: CloudFront, API Gateway, Lambda, DynamoDB, Cognito, S3." },
+  { label: "Event-Driven", subtitle: "EventBridge · SQS · SNS", title: "Event-Driven Microservices", prompt: "Event-driven app: API Gateway, EventBridge, SQS, SNS, Lambda, DynamoDB, S3." },
+  { label: "Data Lake", subtitle: "Kinesis · S3 · Glue · Athena", title: "AWS Serverless Data Lake", prompt: "Serverless data lake: Kinesis, S3, Glue ETL, Athena, QuickSight." }
 ] as const;
 
 export const PATCH_TEMPLATES = [
-  {
-    label: "Add CloudFront + WAF",
-    subtitle: "Edge CDN & firewall",
-    prompt: "Add CloudFront CDN and WAF in front of ingress."
-  },
-  {
-    label: "Add Multi-AZ RDS",
-    subtitle: "Private PostgreSQL DB",
-    prompt: "Add Multi-AZ RDS PostgreSQL in private data subnet and connect compute."
-  },
-  {
-    label: "Add SQS + Worker",
-    subtitle: "Async queue & Lambda",
-    prompt: "Add SQS queue and Lambda worker for async processing."
-  },
-  {
-    label: "Add Redis Cache",
-    subtitle: "ElastiCache for app tier",
-    prompt: "Add ElastiCache Redis in private subnet connected to app tier."
-  }
+  { label: "Add CloudFront + WAF", subtitle: "Edge CDN & firewall", prompt: "Add CloudFront and WAF in front of ingress." },
+  { label: "Add Multi-AZ RDS", subtitle: "Private PostgreSQL DB", prompt: "Add Multi-AZ RDS PostgreSQL in private subnet and connect compute." },
+  { label: "Add SQS + Worker", subtitle: "Async queue & Lambda", prompt: "Add SQS and Lambda worker for async processing." },
+  { label: "Add Redis Cache", subtitle: "ElastiCache for app tier", prompt: "Add ElastiCache Redis in private subnet connected to app tier." }
 ] as const;

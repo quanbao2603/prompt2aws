@@ -460,4 +460,48 @@ describe("prompt2aws-web thin client & security invariants", () => {
       })
     });
   });
+
+  it("forwards spec_mode/max_pages in generateAiArchitecture and formats B7-3 progress stages", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        proposal_id: "prop_spec_1",
+        document_id: "doc_spec",
+        status: "ready_for_approval",
+        rounds_used: 1,
+        requires_approval: true,
+        committed: false,
+        page_layouts: [{ page_id: "page_1", bounds: { x: 0, y: 0, w: 400, h: 300 }, topology_fingerprint: "fp", full_fingerprint: "ffp", containers: {}, nodes: {}, edges: {} }],
+        provenance: { document_id: "doc_spec", base_document_revision: 0, base_topology_fingerprint: "", provider_id: "mock", model_id: "mock-v1" }
+      })
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new LocalCanvasApiClient("http://127.0.0.1:47831", "tok");
+    const res = await client.generateAiArchitecture("# PRD\nBuild ingress and RDS", {
+      provider: "mock",
+      documentTitle: "PRD Arch",
+      specMode: "multi_page",
+      maxPages: 3
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(fetchMock.mock.calls[0][0]).toBe("http://127.0.0.1:47831/api/v1/documents/generate");
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      prompt: "# PRD\nBuild ingress and RDS",
+      provider: "mock",
+      document_title: "PRD Arch",
+      spec_mode: "multi_page",
+      max_pages: 3
+    });
+    expect(res.page_layouts).toHaveLength(1);
+
+    const { formatProgressText } = await import("./components/ai/providerPresets");
+    const base = { request_id: "r1", provider: "mock", round: 1, max_rounds: 3, message: "" };
+    expect(formatProgressText({ ...base, stage: "analyzing_spec" })).toContain("Analyzing");
+    expect(formatProgressText({ ...base, stage: "decomposing_blueprint" })).toContain("blueprint");
+    expect(formatProgressText({ ...base, stage: "synthesizing_page" })).toContain("page topology");
+    expect(formatProgressText({ ...base, stage: "auditing_coverage" })).toContain("coverage");
+    expect(formatProgressText({ ...base, stage: "synthesizing_page", message: "Synthesizing page 2/3" })).toBe("Synthesizing page 2/3");
+  });
 });

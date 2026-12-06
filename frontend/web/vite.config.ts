@@ -26,6 +26,7 @@ export default defineConfig({
             norm.includes("PageTabsBar") ||
             norm.includes("SelectionAlignBar") ||
             norm.includes("QuickConnectPicker") ||
+            norm.includes("QuickSearchModal") ||
             norm.includes("PropertiesPanel") ||
             norm.includes("EdgePropertiesForm") ||
             norm.includes("VersionHistoryModal") ||
@@ -41,6 +42,8 @@ export default defineConfig({
           ) {
             return "workbench-views";
           }
+          if (norm.includes("SpecEditorModal")) return "spec-editor";
+          if (norm.includes("SpecCoverageSummary")) return "spec-coverage";
           if (norm.includes("/src/components/ai/")) return "ai-drawer";
           return undefined;
         }

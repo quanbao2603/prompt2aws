@@ -174,12 +174,12 @@ export const PricingWorkbenchView: React.FC<PricingViewProps> = ({
 
       <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
         {([
-          [`Monthly Min (${report.currency})`, report.total_monthly_usd_min, false],
-          [`Estimated Monthly (${report.currency})`, report.total_monthly_usd_est, true],
-          [`Monthly Max (${report.currency})`, report.total_monthly_usd_max, false]
+          ["Monthly Min", report.total_monthly_usd_min, false],
+          ["Estimated Monthly", report.total_monthly_usd_est, true],
+          ["Monthly Max", report.total_monthly_usd_max, false]
         ] as const).map(([lbl, val, accent]) => (
           <div key={lbl} className={`p2a-card rounded-xl p-4 ${accent ? "border-2 border-[#FF9900]" : "border"}`}>
-            <div className={`text-xs ${accent ? "font-semibold text-[var(--p2a-accent-text)]" : "text-[var(--p2a-text-muted)]"}`}>{lbl}</div>
+            <div className={`text-xs ${accent ? "font-semibold text-[var(--p2a-accent-text)]" : "text-[var(--p2a-text-muted)]"}`}>{lbl} ({report.currency})</div>
             <div className="mt-1 text-2xl font-bold">${val.toFixed(2)}</div>
           </div>
         ))}

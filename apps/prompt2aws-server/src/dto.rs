@@ -256,6 +256,10 @@ pub struct AiGenerateRequestDto {
     pub request_id: Option<String>,
     #[serde(default)]
     pub image: Option<AiImageAttachmentDto>,
+    #[serde(default)]
+    pub spec_mode: Option<String>,
+    #[serde(default)]
+    pub max_pages: Option<u8>,
 }
 
 #[derive(Debug, Deserialize)]

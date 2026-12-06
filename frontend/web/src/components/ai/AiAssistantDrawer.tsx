@@ -19,6 +19,7 @@ import { ProposalDiffCard } from "./ProposalDiffCard";
 import { pickNextVisibleModelKey } from "./providerPresets";
 
 const AiModelsSidebar = lazy(() => import("./AiModelsSidebar"));
+const SpecEditorModal = lazy(() => import("./SpecEditorModal"));
 
 export type { AiMode };
 
@@ -30,6 +31,7 @@ export interface AiAssistantDrawerProps {
   hiddenBuiltins?: string[];
   proposal: AiProposalDto | null;
   visualPreviewActive?: boolean;
+  activePreviewPageId?: string;
   selected?: SelectedElement | null;
   progressEvents?: AiProgressEvent[];
   chatHistory?: ChatEntry[];
@@ -40,6 +42,7 @@ export interface AiAssistantDrawerProps {
   onSaveModel: (input: SaveSessionModelInput) => Promise<SessionModelProfile>;
   onDeleteModel: (id: string) => Promise<void>;
   onTestModel: (input: TestSessionModelInput) => Promise<ByokTestResult>;
+  onSelectPreviewPage?: (pageId: string) => void;
   onToggleVisualPreview?: (show: boolean) => void;
   onRunProposal: (opts: RunAiProposalInput) => void;
   onCancelRequest?: () => void;
@@ -58,6 +61,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   hiddenBuiltins = [],
   proposal,
   visualPreviewActive = false,
+  activePreviewPageId,
   selected = null,
   progressEvents = [],
   chatHistory: controlledChatHistory,
@@ -68,6 +72,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   onSaveModel,
   onDeleteModel,
   onTestModel,
+  onSelectPreviewPage,
   onToggleVisualPreview,
   onRunProposal,
   onCancelRequest,
@@ -78,6 +83,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   onClose
 }) => {
   const [activeView, setActiveView] = useState<"architect" | "models">("architect");
+  const [specEditorOpen, setSpecEditorOpen] = useState(false);
   const [title, setTitle] = useState("Production AWS Architecture");
   const [prompt, setPrompt] = useState(
     "Add CloudFront CDN in front of ALB and enable Multi-AZ RDS"
@@ -122,23 +128,19 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
     const d = proposal.diff;
     const summary = d?.patch_summary ?? d?.summary ?? `Proposal ${proposal.status}`;
     const counts = [
-      d?.added_nodes?.length ? `+${d.added_nodes.length} nodes` : "",
-      d?.added_containers?.length ? `+${d.added_containers.length} containers` : "",
-      d?.added_edges?.length ? `+${d.added_edges.length} edges` : ""
+      d?.added_nodes?.length ? `+${d.added_nodes.length}n` : "",
+      d?.added_containers?.length ? `+${d.added_containers.length}c` : "",
+      d?.added_edges?.length ? `+${d.added_edges.length}e` : ""
     ].filter(Boolean);
-    const detail = counts.length ? ` (${counts.join(", ")})` : "";
     const entryId = `a-${proposal.proposal_id}`;
     if (chatHistory.some((c) => c.id === entryId)) return;
-    const ok =
-      proposal.status === "ready_for_approval" || proposal.status === "ReadyForApproval";
-    const entry: ChatEntry = {
+    appendEntry({
       id: entryId,
       role: "assistant",
       provider: proposal.provenance.provider_id,
-      text: `${summary}${detail} · ${proposal.rounds_used}r`,
-      ok
-    };
-    appendEntry(entry);
+      text: `${summary}${counts.length ? ` (${counts.join(", ")})` : ""} · ${proposal.rounds_used}r`,
+      ok: proposal.status === "ready_for_approval" || proposal.status === "ReadyForApproval"
+    });
   }, [proposal, chatHistory, onAppendChatEntry]);
 
   useEffect(() => {
@@ -170,31 +172,35 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
     }
   };
 
-  const submitProposal = () => {
-    if (busy || !resolvedModel || (mode === "ask" && !hasActiveDoc)) return;
-    const isAsk = mode === "ask";
-    const effectivePrompt =
-      prompt.trim() || (attachedImage && !isAsk ? "Reconstruct this AWS architecture diagram." : "");
-    if (!effectivePrompt) return;
+  const dispatchAi = (modeArg: AiMode, titleArg: string | undefined, promptArg: string, extra?: { specMode?: import("../../api/types").LongSpecMode; maxPages?: number; image?: import("../../api/types").AiImageAttachment | null; imageName?: string }) => {
+    if (busy || !resolvedModel || (modeArg === "ask" && !hasActiveDoc) || !promptArg) return;
     const requestId = `web-ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     appendEntry({
       id: `u-${requestId}`,
       role: "user",
-      mode,
+      mode: modeArg,
       provider: resolvedModel.provider,
-      text: effectivePrompt,
-      imageName: isAsk ? undefined : attachedImage?.fileName
+      text: promptArg.length > 240 ? `${promptArg.slice(0, 220)}... (${promptArg.length} chars)` : promptArg,
+      imageName: extra?.imageName
     });
     onRunProposal({
-      mode,
-      prompt: effectivePrompt,
+      mode: modeArg,
+      prompt: promptArg,
       provider: resolvedModel.provider,
       model: resolvedModel.model,
       modelProfileId: resolvedModel.modelProfileId,
-      title: mode === "generate" ? title.trim() || undefined : undefined,
+      title: modeArg === "generate" ? titleArg : undefined,
+      specMode: extra?.specMode,
+      maxPages: extra?.maxPages,
       requestId,
-      image: isAsk ? null : (attachedImage?.attachment ?? null)
+      image: extra?.image ?? null
     });
+  };
+
+  const submitProposal = () => {
+    const isAsk = mode === "ask";
+    const p = prompt.trim() || (attachedImage && !isAsk ? "Reconstruct this AWS architecture diagram." : "");
+    dispatchAi(mode, title.trim() || undefined, p, isAsk ? undefined : { image: attachedImage?.attachment ?? null, imageName: attachedImage?.fileName });
   };
 
   const appendEntry = (entry: ChatEntry) =>
@@ -253,42 +259,29 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                 </div>
               </div>
               {onClose ? (
-                <button
-                  type="button"
-                  onClick={onClose}
-                  aria-label="Close AI Architect panel"
-                  className="shrink-0 rounded-lg p-1 text-[var(--p2a-text-muted)] hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)]"
-                >
+                <button type="button" onClick={onClose} aria-label="Close AI Architect panel" className="shrink-0 rounded-lg p-1 text-[var(--p2a-text-muted)]">
                   <X className="h-3.5 w-3.5" />
                 </button>
               ) : null}
             </div>
 
             <div className="mt-2.5 grid grid-cols-3 gap-1 rounded-xl border border-[var(--p2a-border)] bg-[var(--p2a-surface-subtle)] p-0.5">
-              <button
-                type="button"
-                disabled={!hasActiveDoc}
-                onClick={() => onModeChange("ask")}
-                className={`${toggleClass(mode === "ask")} disabled:cursor-not-allowed disabled:opacity-40`}
-              >
-                Ask
-              </button>
-              <button
-                type="button"
-                disabled={!hasActiveDoc}
-                onClick={() => onModeChange("patch")}
-                className={`${toggleClass(mode === "patch")} disabled:cursor-not-allowed disabled:opacity-40`}
-              >
-                Patch
-              </button>
-              <button
-                type="button"
-                aria-label="Generate New"
-                onClick={() => onModeChange("generate")}
-                className={toggleClass(mode === "generate")}
-              >
-                Generate
-              </button>
+              {([
+                ["ask", "Ask", !hasActiveDoc, undefined],
+                ["patch", "Patch", !hasActiveDoc, undefined],
+                ["generate", "Generate", false, "Generate New"]
+              ] as const).map(([m, lbl, dis, aria]) => (
+                <button
+                  key={m}
+                  type="button"
+                  disabled={dis}
+                  aria-label={aria}
+                  onClick={() => onModeChange(m)}
+                  className={`${toggleClass(mode === m)} disabled:cursor-not-allowed disabled:opacity-40`}
+                >
+                  {lbl}
+                </button>
+              ))}
             </div>
 
             {(mode === "patch" || mode === "ask") && selected && selected.type !== "edge" ? (
@@ -325,7 +318,9 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                 <ProposalDiffCard
                   proposal={proposal}
                   visualPreviewActive={visualPreviewActive}
+                  activePreviewPageId={activePreviewPageId}
                   busy={busy}
+                  onSelectPreviewPage={onSelectPreviewPage}
                   onToggleVisualPreview={onToggleVisualPreview}
                   onApproveCommit={onApproveCommit}
                   onDiscardProposal={onDiscardProposal}
@@ -352,9 +347,27 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
             onAttachedImageChange={setAttachedImage}
             onSelectModelKey={onSelectModelKey}
             onOpenModels={() => setActiveView("models")}
+            onOpenSpecEditor={() => setSpecEditorOpen(true)}
             onSubmit={submitProposal}
             onCancel={onCancelRequest}
           />
+          {specEditorOpen ? (
+            <Suspense fallback={null}>
+              <SpecEditorModal
+                open={specEditorOpen}
+                initialTitle={title}
+                initialPrompt={prompt}
+                busy={busy}
+                hasModel={Boolean(resolvedModel)}
+                onClose={() => setSpecEditorOpen(false)}
+                onCancel={onCancelRequest}
+                onSubmit={({ title: specTitle, prompt: specPrompt, specMode, maxPages }) => {
+                  setTitle(specTitle);
+                  dispatchAi("generate", specTitle, specPrompt, { specMode, maxPages });
+                }}
+              />
+            </Suspense>
+          ) : null}
         </div>
       )}
     </div>

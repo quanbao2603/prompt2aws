@@ -164,7 +164,7 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
   const inpCls = "p2a-input w-full rounded-lg border px-2.5 py-1.5";
 
   return (
-    <section aria-label={editingProfile ? "Edit Model" : "Add Model"} className="p2a-card rounded-xl border p-3 shadow-xs">
+    <section aria-label={editingProfile ? "Edit Model" : "Add Model"} className="p2a-card rounded-xl border p-3">
       <div className="mb-2.5 flex items-center justify-between">
         <h2 className="flex items-center gap-1.5 text-xs font-semibold text-[var(--p2a-text)]">
           <Plus className="h-3.5 w-3.5 text-[#FF9900]" />
@@ -195,21 +195,15 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
             <div data-testid="model-form-stored-key-row" className="flex items-center justify-between gap-1.5 rounded-lg border border-[var(--p2a-border)] bg-[var(--p2a-surface-subtle)] px-2.5 py-1.5 text-[11px]">
               <span className="font-medium text-[var(--p2a-success-text)]">Stored key preserved</span>
               <div className="flex items-center gap-1">
-                <button type="button" data-testid="model-form-replace-key-btn" onClick={() => setReplaceKeyMode(true)} className="p2a-card rounded border px-1.5 py-0.5 text-[10px] font-medium">Replace Key</button>
-                <button type="button" data-testid="model-form-delete-key-btn" disabled={saving || busy} onClick={() => void handleDeleteKeyInForm()} className="p2a-btn-danger rounded border px-1.5 py-0.5 text-[10px] font-medium">Delete Key</button>
+                <button type="button" data-testid="model-form-replace-key-btn" onClick={() => setReplaceKeyMode(true)} className="p2a-card rounded border px-1.5 py-0.5 text-[10px]">Replace Key</button>
+                <button type="button" data-testid="model-form-delete-key-btn" disabled={saving || busy} onClick={() => void handleDeleteKeyInForm()} className="p2a-btn-danger rounded border px-1.5 py-0.5 text-[10px]">Delete Key</button>
               </div>
             </div>
           ) : (
             <div className="relative">
-              <input
-                id="p2a-model-api-key" aria-label="API Key" data-testid="model-apikey-input"
-                type={showApiKey && !isOllama ? "text" : "password"} autoComplete="off" disabled={isOllama}
-                value={isOllama ? "" : apiKey} onChange={(e) => setApiKey(e.target.value)}
-                placeholder={isOllama ? "Not required" : "Paste API key"}
-                className="p2a-input w-full rounded-lg border py-1.5 pr-8 pl-2.5 text-xs disabled:opacity-50"
-              />
+              <input id="p2a-model-api-key" aria-label="API Key" data-testid="model-apikey-input" type={showApiKey && !isOllama ? "text" : "password"} autoComplete="off" disabled={isOllama} value={isOllama ? "" : apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={isOllama ? "Not required" : "Paste API key"} className={`${inpCls} pr-8 text-xs disabled:opacity-50`} />
               {!isOllama ? (
-                <button type="button" aria-label={showApiKey ? "Hide secret" : "Reveal secret"} onClick={() => setShowApiKey((v) => !v)} className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-[var(--p2a-text-muted)]">
+                <button type="button" aria-label={showApiKey ? "Hide secret" : "Reveal secret"} onClick={() => setShowApiKey((v) => !v)} className="absolute top-1/2 right-1.5 -translate-y-1/2 p-1 text-[var(--p2a-text-muted)]">
                   {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 </button>
               ) : null}
@@ -225,7 +219,7 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
           <button type="button" data-testid="model-form-test" disabled={testingForm || saving || busy} onClick={() => void handleFormTest()} className="p2a-btn-accent inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold disabled:opacity-40">
             {testingForm ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5" />} Test
           </button>
-          <button type="submit" data-testid="model-form-submit" disabled={saving || busy || !modelId.trim()} className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-gradient-to-r from-[#FF9900] to-amber-500 px-3 py-1.5 text-[11px] font-semibold text-slate-950 disabled:opacity-40">
+          <button type="submit" data-testid="model-form-submit" disabled={saving || busy || !modelId.trim()} className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#FF9900] px-3 py-1.5 text-[11px] font-semibold text-slate-950 disabled:opacity-40">
             {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />} {editingProfile ? "Save Changes" : "Add Model"}
           </button>
         </div>

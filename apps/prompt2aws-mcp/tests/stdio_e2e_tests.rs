@@ -156,10 +156,10 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
     assert_eq!(resps1.len(), proc1_reqs.len());
     assert!(stderr1.contains("stdio transport ready"));
 
-    // Verify 25 tools registered (15 core/workbench + 10 ECA/AutoFix tools)
+    // Verify 26 tools registered (16 core/workbench + 10 ECA/AutoFix tools)
     assert_eq!(
         resps1[1]["result"]["tools"].as_array().map(Vec::len),
-        Some(25)
+        Some(26)
     );
     assert_eq!(
         resps1[2]["result"]["structuredContent"]["status"],
@@ -421,7 +421,7 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
     assert_eq!(resps[0]["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(
         resps[1]["result"]["tools"].as_array().map(Vec::len),
-        Some(25)
+        Some(26)
     );
     assert_eq!(resps[2]["result"]["structuredContent"]["status"], "created");
     assert!(resps[3]["result"]["resources"].is_array());

@@ -1,6 +1,6 @@
 //! MCP tool definitions with JSON Schemas auto-generated from Rust types via `schemars`.
 //!
-//! Exposes 25 versioned tools (`x-p2a-schema-version = 1`): 9 core document/patch/export tools,
+//! Exposes 26 versioned tools (`x-p2a-schema-version = 1`): 10 core document/patch/preview/export tools,
 //! 6 Sprint 3 Workbench & Creation tools (`T3.1`), and 10 Executable Cloud Architecture (`ECA-7` + AutoFix)
 //! Well-Architected, IaC Verification/Import, and Drift/Bi-directional Sync tools.
 
@@ -54,6 +54,31 @@ pub struct ProposeTopologyPatchArgs {
     pub document_id: String,
     /// Raw JSON string representing a `TopologyPatch` (strictly screened by `parse_ai_wire_response`).
     pub patch_json: String,
+}
+
+/// Tool #26 (`Wave B7-3`): Generate a validated single- or multi-page architecture preview
+/// (persists pending proposal in `runtime_runs` with 15m TTL; never auto-commits or returns approval secrets).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GenerateArchitecturePreviewArgs {
+    pub prompt: String,
+    #[serde(default)]
+    pub document_id: Option<String>,
+    #[serde(default)]
+    pub document_title: Option<String>,
+    #[serde(default)]
+    pub page_id: Option<String>,
+    #[serde(default)]
+    pub spec_mode: Option<String>,
+    #[serde(default)]
+    pub max_pages: Option<u8>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub model_profile_id: Option<String>,
+    #[serde(default)]
+    pub page_index: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -311,6 +336,10 @@ fn core_tools() -> Vec<McpToolDescriptor> {
             "p2a_propose_topology_patch",
             "Validate and preview a semantic TopologyPatch via wire firewall + Edit Gate (persists pending_approval proposal in SQLite for human approval via Local Web UI or CLI; never returns approval secret or auto-commits).",
         ),
+        tool_desc::<GenerateArchitecturePreviewArgs>(
+            "p2a_generate_architecture_preview",
+            "Generate a validated single- or multi-page AWS architecture preview from a prompt/PRD (persists pending_approval proposal in runtime_runs with 15m TTL; bounded <= 256 KiB response; never auto-commits or returns approval secrets).",
+        ),
         tool_desc::<CommitProposalArgs>(
             "p2a_commit_proposal",
             "Commit a human-approved proposal (status=approved_by_human) after verifying its cryptographic HMAC approval token and Edit Gate (survives MCP restarts; rejects pending_approval self-approval and replays).",
@@ -404,7 +433,7 @@ fn eca_tools() -> Vec<McpToolDescriptor> {
     ]
 }
 
-/// Returns the complete versioned catalog of 25 MCP tools exposed by `prompt2aws-mcp`.
+/// Returns the complete versioned catalog of 26 MCP tools exposed by `prompt2aws-mcp`.
 pub fn registered_tools() -> Vec<McpToolDescriptor> {
     let mut tools = core_tools();
     tools.extend(workbench_tools());

@@ -108,88 +108,17 @@ export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
 
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-[var(--p2a-surface-subtle)] p-5 text-[var(--p2a-text)]">
-      <div className="p2a-card mb-4 space-y-3 rounded-xl border p-4 text-xs shadow-xs">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div className="flex flex-wrap items-end gap-3">
-            <div>
-              <label className={lbl}>Discovery Target</label>
-              <select
-                aria-label="Discovery Target"
-                data-testid="discovery-target-select"
-                value={target}
-                onChange={(e) => setTarget(e.target.value as DiscoveryTargetName)}
-                className="p2a-input rounded border px-2.5 py-1.5"
-              >
-                {targets.map((t) => (
-                  <option key={t.target} value={t.target} disabled={!t.available} className="p2a-option">
-                    {formatTargetLabel(t)}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {target === "aws-live" ? (
-              <div>
-                <label className={lbl}>AWS Profile</label>
-                <select
-                  aria-label="AWS Profile"
-                  data-testid="discovery-profile-select"
-                  value={profile}
-                  onChange={(e) => setProfile(e.target.value)}
-                  className={`${inp} w-32`}
-                >
-                  {awsProfiles.length > 0 ? (
-                    awsProfiles.map((p) => (
-                      <option key={p} value={p} className="p2a-option">{p}</option>
-                    ))
-                  ) : (
-                    <option value="" className="p2a-option">(No profiles — env/default)</option>
-                  )}
-                </select>
-              </div>
-            ) : null}
-            {target === "ministack" || target === "ministack-live" ? (
-              <div>
-                <label className={lbl}>MiniStack Endpoint</label>
-                <input
-                  type="text"
-                  aria-label="MiniStack Endpoint"
-                  data-testid="discovery-ministack-endpoint"
-                  value={ministackEndpoint}
-                  onChange={(e) => setMinistackEndpoint(e.target.value)}
-                  placeholder="http://127.0.0.1:4566"
-                  className={`${inp} w-32`}
-                />
-              </div>
-            ) : null}
-            <div>
-              <label className={lbl}>AWS Region</label>
-              <input type="text" aria-label="AWS Region" value={region} onChange={(e) => setRegion(e.target.value)} className={`${inp} w-32`} />
-            </div>
-            <div>
-              <label className={lbl}>Services Filter</label>
-              <input
-                type="text"
-                aria-label="Services Filter"
-                value={requestedServices}
-                onChange={(e) => setRequestedServices(e.target.value)}
-                placeholder="ec2,s3,rds"
-                className={`${inp} w-36`}
-              />
-            </div>
-            {activeDocId ? (
-              <label className="flex items-center gap-1.5 pb-1.5 text-[var(--p2a-text-secondary)]">
-                <input type="checkbox" checked={mergeActive} onChange={(e) => setMergeActive(e.target.checked)} />
-                Merge into active doc
-              </label>
-            ) : null}
+      <div className="p2a-card mb-4 space-y-2.5 rounded-xl border p-4 text-xs shadow-xs">
+        <div className="flex flex-wrap items-end justify-between gap-2.5">
+          <div className="flex flex-wrap items-end gap-2.5">
+            <div><label className={lbl}>Discovery Target</label><select aria-label="Discovery Target" data-testid="discovery-target-select" value={target} onChange={(e) => setTarget(e.target.value as DiscoveryTargetName)} className="p2a-input rounded border px-2 py-1.5">{targets.map((t) => <option key={t.target} value={t.target} disabled={!t.available} className="p2a-option">{formatTargetLabel(t)}</option>)}</select></div>
+            {target === "aws-live" ? <div><label className={lbl}>AWS Profile</label><select aria-label="AWS Profile" data-testid="discovery-profile-select" value={profile} onChange={(e) => setProfile(e.target.value)} className={`${inp} w-32`}>{awsProfiles.length > 0 ? awsProfiles.map((p) => <option key={p} value={p} className="p2a-option">{p}</option>) : <option value="" className="p2a-option">(No profiles — env/default)</option>}</select></div> : null}
+            {target === "ministack" || target === "ministack-live" ? <div><label className={lbl}>MiniStack Endpoint</label><input type="text" aria-label="MiniStack Endpoint" data-testid="discovery-ministack-endpoint" value={ministackEndpoint} onChange={(e) => setMinistackEndpoint(e.target.value)} placeholder="http://127.0.0.1:4566" className={`${inp} w-32`} /></div> : null}
+            <div><label className={lbl}>AWS Region</label><input type="text" aria-label="AWS Region" value={region} onChange={(e) => setRegion(e.target.value)} className={`${inp} w-28`} /></div>
+            <div><label className={lbl}>Services Filter</label><input type="text" aria-label="Services Filter" value={requestedServices} onChange={(e) => setRequestedServices(e.target.value)} placeholder="ec2,s3,rds" className={`${inp} w-32`} /></div>
+            {activeDocId ? <label className="flex items-center gap-1.5 pb-1.5 text-[var(--p2a-text-secondary)]"><input type="checkbox" checked={mergeActive} onChange={(e) => setMergeActive(e.target.checked)} /> Merge into active doc</label> : null}
           </div>
-          <button
-            type="button"
-            data-testid="discovery-run-btn"
-            disabled={busy || Boolean(selectedTargetInfo && !selectedTargetInfo.available)}
-            onClick={() => void handleRun()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#232F3E] px-4 py-2 font-semibold text-white disabled:opacity-40"
-          >
+          <button type="button" data-testid="discovery-run-btn" disabled={busy || Boolean(selectedTargetInfo && !selectedTargetInfo.available)} onClick={() => void handleRun()} className="inline-flex items-center gap-1.5 rounded-lg bg-[#232F3E] px-4 py-2 font-semibold text-white disabled:opacity-40">
             <Radar className="h-3.5 w-3.5 text-[#FF9900]" />
             {busy ? "Scanning..." : "Run Read-Only Discovery Preview"}
           </button>

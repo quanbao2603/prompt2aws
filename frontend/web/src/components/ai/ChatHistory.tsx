@@ -144,7 +144,7 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
       {chatHistory.length > 0 ? (
         <div data-testid="ai-chat-history" className="space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-semibold tracking-wider text-[var(--p2a-text-muted)] uppercase">
+            <span className="text-[10px] font-semibold text-[var(--p2a-text-muted)] uppercase">
               Conversation ({chatHistory.length})
             </span>
             <button

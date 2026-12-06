@@ -35,10 +35,11 @@ const DIFF_KEY_MAP: Record<string, keyof PreviewDiffSets> = {
 };
 
 function buildAutofixDiff(preview: FindingAutoFixPreview): PreviewDiffSets {
+  const s = () => new Set<string>();
   const diff: Record<keyof PreviewDiffSets, Set<string>> = {
-    addedNodes: new Set(), updatedNodes: new Set(), deletedNodes: new Set(),
-    addedContainers: new Set(), updatedContainers: new Set(), deletedContainers: new Set(),
-    addedEdges: new Set(), updatedEdges: new Set(), deletedEdges: new Set()
+    addedNodes: s(), updatedNodes: s(), deletedNodes: s(),
+    addedContainers: s(), updatedContainers: s(), deletedContainers: s(),
+    addedEdges: s(), updatedEdges: s(), deletedEdges: s()
   };
   for (const op of preview.auto_fix.patch.operations ?? []) {
     const k = DIFF_KEY_MAP[String(op.op ?? "")];
@@ -156,37 +157,18 @@ export const App: React.FC<AppProps> = ({ client }) => {
     if (!autofixPreview) return;
     wsSetBusy(true);
     try {
-      const proposalDto = toAutofixCommitProposal(
-        autofixPreview,
-        wsDocId,
-        wsRevision,
-        wsTopoFp
-      );
-      const targetId = proposalDto.document_id ?? proposalDto.provenance.document_id ?? wsDocId;
-      const res = await api.commitAiProposal(targetId, proposalDto);
+      const dto = toAutofixCommitProposal(autofixPreview, wsDocId, wsRevision, wsTopoFp);
+      const res = await api.commitAiProposal(dto.document_id ?? dto.provenance.document_id ?? wsDocId, dto);
       setAutofixPreview(null);
       wsSetRedoStack([]);
       await wsRefreshAll(res.document.meta.id);
-      wsShowInfo(
-        `Committed Well-Architected fix to "${res.document.meta.title}" (rev ${res.document.document_revision}).`
-      );
+      wsShowInfo(`Committed fix to "${res.document.meta.title}" (rev ${res.document.document_revision}).`);
     } catch (err) {
       wsShowError(err);
     } finally {
       wsSetBusy(false);
     }
-  }, [
-    api,
-    autofixPreview,
-    wsDocId,
-    wsRevision,
-    wsTopoFp,
-    wsSetBusy,
-    wsSetRedoStack,
-    wsRefreshAll,
-    wsShowInfo,
-    wsShowError
-  ]);
+  }, [api, autofixPreview, wsDocId, wsRevision, wsTopoFp, wsSetBusy, wsSetRedoStack, wsRefreshAll, wsShowInfo, wsShowError]);
 
   const autofixLayout = autofixPreview?.after_layout?.layouts?.[0] ?? ws.layout;
   const autofixActive = Boolean(
@@ -390,7 +372,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
         {activeTab === "canvas" && selected ? (
           <aside
             aria-label="Properties Inspector Drawer"
-            className="p2a-drawer pointer-events-auto absolute top-3 right-3 z-30 flex max-h-[calc(100%-24px)] w-80 flex-col overflow-hidden rounded-2xl border shadow-2xl backdrop-blur-md"
+            className="p2a-drawer pointer-events-auto absolute top-3 right-3 z-30 flex max-h-[calc(100%-24px)] w-80 flex-col overflow-hidden rounded-2xl border shadow-lg"
           >
             <Suspense fallback={null}>
               <PropertiesPanel

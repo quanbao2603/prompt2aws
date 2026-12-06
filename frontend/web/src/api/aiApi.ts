@@ -11,6 +11,7 @@ import type {
   AskAiResponse,
   ByokTestResult,
   ChatMessageDto,
+  LongSpecMode,
   ModelProtocol,
   SaveSessionModelInput,
   SessionModelProfile,
@@ -32,6 +33,8 @@ export interface GenerateAiArchitectureOptions {
   model_profile_id?: string;
   documentId?: string;
   documentTitle?: string;
+  specMode?: LongSpecMode;
+  maxPages?: number;
   requestId?: string;
   image?: AiImageAttachment | null;
   signal?: AbortSignal;
@@ -111,6 +114,12 @@ export function createAiApi(transport: TransportPort): AiApiPort {
     signal?: AbortSignal
   ): Promise<AiProposalDto> => normalizeProposal(await postAiJson<AiProposalDto>(path, payload, signal));
 
+  const optMeta = (o?: { model_profile_id?: string; requestId?: string; image?: AiImageAttachment | null }) => ({
+    ...(o?.model_profile_id?.trim() ? { model_profile_id: o.model_profile_id.trim() } : {}),
+    ...(o?.requestId?.trim() ? { request_id: o.requestId.trim() } : {}),
+    ...(o?.image ? { image: o.image } : {})
+  });
+
   return {
     proposeAiEdit(docId, prompt, provider = "mock", model, opts) {
       return runAiRequest(
@@ -119,8 +128,7 @@ export function createAiApi(transport: TransportPort): AiApiPort {
           prompt,
           provider,
           model: model?.trim() || undefined,
-          ...(opts?.model_profile_id?.trim() ? { model_profile_id: opts.model_profile_id.trim() } : {}),
-          ...(opts?.requestId?.trim() ? { request_id: opts.requestId.trim() } : {}),
+          ...optMeta(opts),
           ...(opts?.selection
             ? {
                 selection: {
@@ -128,8 +136,7 @@ export function createAiApi(transport: TransportPort): AiApiPort {
                   selected_containers: opts.selection.selected_containers ?? []
                 }
               }
-            : {}),
-          ...(opts?.image ? { image: opts.image } : {})
+            : {})
         },
         opts?.signal
       );
@@ -142,11 +149,11 @@ export function createAiApi(transport: TransportPort): AiApiPort {
           prompt,
           provider: options?.provider ?? "mock",
           model: options?.model?.trim() || undefined,
-          ...(options?.model_profile_id?.trim() ? { model_profile_id: options.model_profile_id.trim() } : {}),
           document_id: options?.documentId,
           document_title: options?.documentTitle,
-          ...(options?.requestId?.trim() ? { request_id: options.requestId.trim() } : {}),
-          ...(options?.image ? { image: options.image } : {})
+          ...(options?.specMode ? { spec_mode: options.specMode } : {}),
+          ...(options?.maxPages !== undefined ? { max_pages: options.maxPages } : {}),
+          ...optMeta(options)
         },
         options?.signal
       );

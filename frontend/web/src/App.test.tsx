@@ -2650,4 +2650,170 @@ describe("App Workbench UI (Sprint 1)", () => {
       approval_token: { proposal_id: "p_drift_top", hmac: "hmac_tok_1" }
     });
   });
+
+  it("validates long-spec uploads/limits, forwards specMode/maxPages with bounded chat excerpt, and supports Stop in SpecEditorModal (B7-3)", async () => {
+    const client = createStubClient(true);
+    let capturedSignal: AbortSignal | undefined;
+    let resolvePending: ((v: never) => void) | undefined;
+    const genSpy = vi.spyOn(client, "generateAiArchitecture").mockImplementation((_prompt, opts) => {
+      capturedSignal = opts?.signal;
+      return new Promise((resolve) => {
+        resolvePending = resolve as (v: never) => void;
+      });
+    });
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    fireEvent.click(await screen.findByRole("button", { name: /^Generate New$/i }));
+    fireEvent.click(screen.getByTestId("open-spec-editor-btn"));
+
+    const modal = await screen.findByTestId("spec-editor-modal");
+    expect(within(modal).getByTestId("spec-counters").textContent).toContain("/200000 chars");
+
+    // Reject unsupported extension
+    const fileInput = within(modal).getByTestId("spec-file-input") as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [new File(["bin"], "bad.exe")] } });
+    expect(within(modal).getByTestId("spec-admission-error").textContent).toContain("Use .md or .txt.");
+
+    // Reject oversized text > 200,000 Unicode chars
+    fireEvent.change(within(modal).getByTestId("spec-textarea"), { target: { value: "x".repeat(200_001) } });
+    expect(within(modal).getByTestId("spec-admission-error").textContent).toContain("Exceeds 200K chars");
+    expect((within(modal).getByTestId("spec-submit-btn") as HTMLButtonElement).disabled).toBe(true);
+
+    // Valid long-spec input
+    const longSpec = `# Edge\n## Compute\n${"Service requirement details. ".repeat(100)}`;
+    fireEvent.change(within(modal).getByTestId("spec-textarea"), { target: { value: longSpec } });
+    expect(within(modal).getByTestId("spec-long-badge")).toBeTruthy();
+    fireEvent.change(within(modal).getByTestId("spec-mode-select"), { target: { value: "multi_page" } });
+    fireEvent.change(within(modal).getByTestId("spec-max-pages-select"), { target: { value: "3" } });
+    fireEvent.click(within(modal).getByTestId("spec-submit-btn"));
+
+    await waitFor(() =>
+      expect(genSpy).toHaveBeenCalledWith(
+        longSpec,
+        expect.objectContaining({ specMode: "multi_page", maxPages: 3, signal: expect.any(AbortSignal) })
+      )
+    );
+
+    const historyText = screen.getByTestId("ai-chat-history").textContent ?? "";
+    expect(historyText.length).toBeLessThan(400);
+    expect(historyText).toContain(`(${longSpec.length} chars)`);
+
+    // Re-open SpecEditorModal while in-flight and click Stop to abort
+    fireEvent.click(screen.getByTestId("open-spec-editor-btn"));
+    const modalWhileBusy = await screen.findByTestId("spec-editor-modal");
+    fireEvent.click(within(modalWhileBusy).getByTestId("spec-cancel-btn"));
+    expect(capturedSignal?.aborted).toBe(true);
+    resolvePending?.(undefined as never);
+  });
+
+  it("renders SpecCoverageSummary, warning banners, unknown services, and switches multi-page preview layouts (B7-3)", async () => {
+    const client = createStubClient(true);
+    const page1Layout: LayoutResult = {
+      page_id: "page_1",
+      bounds: { x: 0, y: 0, w: 500, h: 350 },
+      topology_fingerprint: "fp-p1",
+      full_fingerprint: "ffp-p1",
+      containers: {},
+      nodes: {
+        cf_edge: { body_rect: { x: 80, y: 80, w: 120, h: 76 }, label_rect: { x: 80, y: 160, w: 120, h: 20 }, label_lines: ["CloudFront Edge"] }
+      },
+      edges: {}
+    };
+    const page2Layout: LayoutResult = {
+      page_id: "page_2",
+      bounds: { x: 0, y: 0, w: 500, h: 350 },
+      topology_fingerprint: "fp-p2",
+      full_fingerprint: "ffp-p2",
+      containers: {},
+      nodes: {
+        rds_main: { body_rect: { x: 100, y: 100, w: 120, h: 76 }, label_rect: { x: 100, y: 180, w: 120, h: 20 }, label_lines: ["Orders Aurora"] }
+      },
+      edges: {}
+    };
+
+    vi.spyOn(client, "generateAiArchitecture").mockResolvedValue({
+      proposal_id: "prop_b7_multi",
+      document_id: "aws_sample",
+      status: "ready_for_approval",
+      rounds_used: 1,
+      requires_approval: true,
+      committed: false,
+      proposed_document: {
+        schema_version: 2,
+        document_revision: 1,
+        meta: { id: "aws_sample", title: "Multi-Page PRD" },
+        pages: [
+          {
+            id: "page_1",
+            name: "Edge & Ingress",
+            topology: { containers: [], nodes: [{ id: "cf_edge", kind: "aws_service", label: "CloudFront Edge", catalog_ref: { slug: "cloudfront" } }], edges: [] }
+          },
+          {
+            id: "page_2",
+            name: "Data & Storage",
+            topology: { containers: [], nodes: [{ id: "rds_main", kind: "aws_service", label: "Orders Aurora", catalog_ref: { slug: "rds" } }], edges: [] }
+          }
+        ]
+      },
+      preview_layout: page1Layout,
+      page_layouts: [page1Layout, page2Layout],
+      blueprint: {
+        project_summary: "Multi-Page PRD",
+        requirements: [
+          { id: "REQ-1", title: "Edge CDN", priority: "hard", section_hint: 1, expected_services: ["cloudfront"], target_page_id: "page_1" },
+          { id: "REQ-2", title: "Ledger", priority: "hard", section_hint: 2, expected_services: ["quantum_ledger"], target_page_id: "page_2" }
+        ],
+        pages: [
+          { page_id: "page_1", page_name: "Edge & Ingress", tier_focus: "Ingress" },
+          { page_id: "page_2", page_name: "Data & Storage", tier_focus: "Storage" }
+        ],
+        unknown_services: ["quantum_ledger"],
+        assumptions: []
+      },
+      coverage_report: {
+        policy_version: "1",
+        total_requirements: 2,
+        exact_count: 1,
+        partial_count: 0,
+        missing_count: 0,
+        ambiguous_count: 0,
+        unsupported_count: 1,
+        coverage_pct: 50,
+        threshold_pct: 85,
+        passes_threshold: false,
+        hard_requirements_satisfied: false,
+        items: [
+          { requirement_id: "REQ-1", title: "Edge CDN", priority: "hard", status: "exact", covered_by_node_ids: ["cf_edge"], covered_by_edge_ids: [], missing_services: [], source_section_indices: [1], confidence: 1, evidence_summary: "CloudFront present", requires_human_review: false },
+          { requirement_id: "REQ-2", title: "Ledger", priority: "hard", status: "unsupported", covered_by_node_ids: [], covered_by_edge_ids: [], missing_services: ["quantum_ledger"], source_section_indices: [2], confidence: 0, evidence_summary: "No native service", requires_human_review: true }
+        ],
+        source_digest: "sha256:src",
+        catalog_content_hash: "sha256:cat",
+        ruleset_hash: "sha256:rules"
+      },
+      provenance: { document_id: "aws_sample", base_document_revision: 1, base_topology_fingerprint: "sha256:topo-1", provider_id: "mock", model_id: "mock-v1" }
+    });
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    fireEvent.click(await screen.findByRole("button", { name: /^Generate New$/i }));
+    fireEvent.change(screen.getByLabelText("AI Prompt"), { target: { value: "Build multi-page edge + data" } });
+    fireEvent.click(screen.getByRole("button", { name: /Generate Preview/i }));
+
+    const summary = await screen.findByTestId("spec-coverage-summary");
+    expect(summary.textContent).toContain("Spec Coverage: 50% (1/2)");
+    expect(within(summary).getByTestId("coverage-review-warning")).toBeTruthy();
+    expect(within(summary).getByTestId("coverage-unknown-services").textContent).toContain("quantum_ledger");
+
+    // Canvas initially shows Page 1 node
+    expect(await screen.findByText("CloudFront Edge")).toBeTruthy();
+
+    // Switch preview page to Page 2
+    fireEvent.click(within(summary).getByTestId("preview-page-btn-page_2"));
+    expect(await screen.findByText("Orders Aurora")).toBeTruthy();
+  });
 });

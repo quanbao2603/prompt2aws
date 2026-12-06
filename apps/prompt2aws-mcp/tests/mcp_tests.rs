@@ -83,7 +83,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
     );
     assert_eq!(unknown["error"]["code"], -32601);
 
-    // 3. tools/list returns all 25 versioned tools with valid JSON schemas.
+    // 3. tools/list returns all 26 versioned tools with valid JSON schemas.
     let tools = call(
         &mut session,
         json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
@@ -92,7 +92,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
         tools["result"]["x-p2a-schema-version"],
         MCP_TOOL_SCHEMA_VERSION
     );
-    assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(25));
+    assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(26));
 
     // 4. p2a_get_topology strictly omits layout_overrides & raw XML.
     let topo = call(

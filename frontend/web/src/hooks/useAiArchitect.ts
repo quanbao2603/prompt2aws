@@ -12,6 +12,7 @@ import type {
   AiProposalDto,
   ChatEntry,
   ChatMessageDto,
+  LongSpecMode,
   SessionModelProfile,
   WorkbenchTab
 } from "../api/types";
@@ -28,6 +29,8 @@ export interface RunAiProposalInput {
   modelProfileId?: string;
   pageId?: string | null;
   title?: string;
+  specMode?: LongSpecMode;
+  maxPages?: number;
   requestId?: string;
   image?: AiImageAttachment | null;
 }
@@ -63,6 +66,7 @@ export function useAiArchitect({
 }: UseAiArchitectOptions) {
   const [aiMode, setAiMode] = useState<AiMode>("patch");
   const [proposal, setProposal] = useState<AiProposalDto | null>(null);
+  const [activePreviewPageId, setActivePreviewPageId] = useState("");
   const [visualPreviewActive, setVisualPreviewActive] = useState(false);
   const [aiProgressEvents, setAiProgressEvents] = useState<AiProgressEvent[]>([]);
   const [chatHistory, setChatHistory] = useState<ChatEntry[]>([]);
@@ -117,6 +121,7 @@ export function useAiArchitect({
 
   const clearProposal = useCallback(() => {
     setProposal(null);
+    setActivePreviewPageId("");
     setVisualPreviewActive(false);
     setAiProgressEvents([]);
     aiRequestIdRef.current = null;
@@ -172,6 +177,11 @@ export function useAiArchitect({
               ? { selected_nodes: [selected.id] }
               : { selected_containers: [selected.id] }
             : undefined;
+        const assertActive = () => {
+          if (controller.signal.aborted || abortRef.current !== controller) {
+            throw new ApiClientError(499, "REQUEST_CANCELLED", "Request cancelled by user");
+          }
+        };
         if (opts.mode === "ask") {
           const askRes = await api.askAiQuestion(activeDocId, opts.prompt, {
             pageId: opts.pageId,
@@ -182,9 +192,7 @@ export function useAiArchitect({
             requestId: reqId,
             signal: controller.signal
           });
-          if (controller.signal.aborted || abortRef.current !== controller) {
-            throw new ApiClientError(499, "REQUEST_CANCELLED", "Request cancelled by user");
-          }
+          assertActive();
           appendChatEntry({
             id: `a-${reqId}`,
             role: "assistant",
@@ -202,6 +210,8 @@ export function useAiArchitect({
                 model: resolvedModel,
                 model_profile_id: resolvedProfileId,
                 documentTitle: opts.title,
+                specMode: opts.specMode,
+                maxPages: opts.maxPages,
                 requestId: reqId,
                 image: opts.image ?? null,
                 signal: controller.signal
@@ -213,13 +223,13 @@ export function useAiArchitect({
                 model_profile_id: resolvedProfileId,
                 signal: controller.signal
               });
-        if (controller.signal.aborted || abortRef.current !== controller) {
-          throw new ApiClientError(499, "REQUEST_CANCELLED", "Request cancelled by user");
-        }
-        const hasPreview = Boolean(
-          (res.preview_layout ?? res.layout_preview) && res.proposed_document
-        );
+        assertActive();
+        const firstPreviewLayout = res.page_layouts?.[0] ?? res.preview_layout ?? res.layout_preview;
+        const hasPreview = Boolean(firstPreviewLayout && res.proposed_document);
         setProposal(res);
+        setActivePreviewPageId(
+          firstPreviewLayout?.page_id ?? res.proposed_document?.pages?.[0]?.id ?? ""
+        );
         setVisualPreviewActive(hasPreview);
         if (hasPreview) triggerFit();
         showInfo(`Proposal "${res.proposal_id}" ready (${res.status}).`);
@@ -292,7 +302,13 @@ export function useAiArchitect({
     showError
   ]);
 
-  const previewLayout = proposal?.preview_layout ?? proposal?.layout_preview ?? null;
+  const pageLayouts = proposal?.page_layouts ?? [];
+  const previewLayout =
+    (activePreviewPageId ? pageLayouts.find((l) => l.page_id === activePreviewPageId) : undefined) ??
+    pageLayouts[0] ??
+    proposal?.preview_layout ??
+    proposal?.layout_preview ??
+    null;
   const isVisualPreview = Boolean(
     proposal && visualPreviewActive && previewLayout && proposal.proposed_document
   );
@@ -303,16 +319,17 @@ export function useAiArchitect({
   const previewDiff = useMemo<PreviewDiffSets | undefined>(() => {
     if (!isVisualPreview || !proposal?.diff) return undefined;
     const d = proposal.diff;
+    const s = (arr?: string[]) => new Set(arr ?? []);
     return {
-      addedNodes: new Set(d.added_nodes ?? []),
+      addedNodes: s(d.added_nodes),
       updatedNodes: new Set([...(d.updated_nodes ?? []), ...(d.moved_nodes ?? [])]),
-      deletedNodes: new Set(d.deleted_nodes ?? []),
-      addedContainers: new Set(d.added_containers ?? []),
-      updatedContainers: new Set(d.updated_containers ?? []),
-      deletedContainers: new Set(d.deleted_containers ?? []),
-      addedEdges: new Set(d.added_edges ?? []),
-      updatedEdges: new Set(d.updated_edges ?? []),
-      deletedEdges: new Set(d.deleted_edges ?? [])
+      deletedNodes: s(d.deleted_nodes),
+      addedContainers: s(d.added_containers),
+      updatedContainers: s(d.updated_containers),
+      deletedContainers: s(d.deleted_containers),
+      addedEdges: s(d.added_edges),
+      updatedEdges: s(d.updated_edges),
+      deletedEdges: s(d.deleted_edges)
     };
   }, [isVisualPreview, proposal]);
 
@@ -320,6 +337,8 @@ export function useAiArchitect({
     aiMode,
     setAiMode,
     proposal,
+    activePreviewPageId,
+    setActivePreviewPageId,
     visualPreviewActive,
     setVisualPreviewActive,
     aiProgressEvents,

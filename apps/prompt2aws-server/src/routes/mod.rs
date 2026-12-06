@@ -6,6 +6,7 @@
 
 pub mod ai;
 pub mod ai_ask;
+pub mod ai_long_spec;
 pub mod bootstrap;
 pub mod canvas_commands;
 pub mod catalog;

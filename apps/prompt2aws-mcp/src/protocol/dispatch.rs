@@ -239,6 +239,9 @@ impl McpSession {
             "p2a_search_catalog" => Ok(self.tool_search_catalog(parse_args(args)?)),
             "p2a_validate_architecture" => self.tool_validate_architecture(parse_args(args)?),
             "p2a_propose_topology_patch" => self.tool_propose_topology_patch(parse_args(args)?),
+            "p2a_generate_architecture_preview" => {
+                self.tool_generate_architecture_preview(parse_args(args)?, cancel)
+            }
             "p2a_commit_proposal" => self.tool_commit_proposal(parse_args(args)?),
             "p2a_export_architecture" => self.tool_export_architecture(parse_args(args)?, cancel),
             "p2a_list_versions" => self.tool_list_versions(parse_args(args)?),

@@ -58,9 +58,15 @@ export interface AiImageAttachment {
   base64_data: string;
 }
 
+export type LongSpecMode = "auto" | "standard" | "single_page" | "multi_page";
+
 export type AiProgressStage =
   | "calling_provider"
   | "retrying_provider"
+  | "analyzing_spec"
+  | "decomposing_blueprint"
+  | "synthesizing_page"
+  | "auditing_coverage"
   | "parsing"
   | "validating"
   | "self_healing"
@@ -127,6 +133,81 @@ export interface AiProposalDiff {
   deleted_edges?: string[];
 }
 
+export interface SpecRequirementDto {
+  id: string;
+  title: string;
+  priority: "hard" | "soft" | string;
+  section_hint?: number | null;
+  expected_services: string[];
+  target_page_id: string;
+}
+
+export interface PlannedPageDto {
+  page_id: string;
+  page_name: string;
+  tier_focus?: string;
+  section_indices?: number[];
+  estimated_services?: string[];
+  shared_boundary_refs?: string[];
+}
+
+export interface ArchitectureBlueprintDto {
+  project_summary: string;
+  requirements: SpecRequirementDto[];
+  pages: PlannedPageDto[];
+  cross_page_links?: unknown[];
+  source_sections?: unknown[];
+  assumptions?: string[];
+  ambiguities?: string[];
+  unknown_services?: string[];
+  blueprint_hash?: string;
+}
+
+export type CoverageItemStatus = "exact" | "partial" | "missing" | "ambiguous" | "unsupported" | string;
+
+export interface SpecCoverageItemDto {
+  requirement_id: string;
+  title: string;
+  priority: string;
+  status: CoverageItemStatus;
+  covered_by_node_ids: string[];
+  covered_by_edge_ids: string[];
+  missing_services: string[];
+  source_section_indices: number[];
+  confidence: number;
+  evidence_summary: string;
+  requires_human_review: boolean;
+}
+
+export interface SpecCoverageReportDto {
+  policy_version: string;
+  total_requirements: number;
+  exact_count: number;
+  partial_count: number;
+  missing_count: number;
+  ambiguous_count: number;
+  unsupported_count: number;
+  coverage_pct: number;
+  threshold_pct: number;
+  passes_threshold: boolean;
+  hard_requirements_satisfied: boolean;
+  items: SpecCoverageItemDto[];
+  source_digest: string;
+  catalog_content_hash: string;
+  ruleset_hash: string;
+}
+
+export interface LongSpecProvenanceDto {
+  source_digest: string;
+  section_manifest_digest: string;
+  prompt_contract_version: string;
+  budget?: unknown;
+  catalog_content_hash: string;
+  ruleset_hash: string;
+  used_fallback_single_page: boolean;
+  cumulative_tokens: number;
+}
+
 export interface AiProposalDto {
   api_version?: string;
   proposal_id: string;
@@ -140,6 +221,10 @@ export interface AiProposalDto {
   proposed_document?: ArchitectureDocument | null;
   preview_layout?: LayoutResult | null;
   layout_preview?: LayoutResult | null;
+  page_layouts?: LayoutResult[];
+  blueprint?: ArchitectureBlueprintDto | null;
+  coverage_report?: SpecCoverageReportDto | null;
+  long_spec_provenance?: LongSpecProvenanceDto | null;
   provenance: {
     document_id?: string;
     base_document_revision: number;

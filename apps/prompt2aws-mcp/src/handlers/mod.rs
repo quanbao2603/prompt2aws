@@ -3,6 +3,7 @@
 //! All handlers operate on `McpSession` and delegate strictly through `Arc<AppServices>` —
 //! ZERO `p2a-infrastructure` or concrete outbound adapter imports live here.
 
+pub mod ai_generate;
 pub mod ai_proposals;
 pub mod analysis;
 pub mod discovery;

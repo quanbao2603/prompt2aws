@@ -59,6 +59,7 @@ export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
           hiddenBuiltins={models.hiddenBuiltins}
           proposal={ai.proposal}
           visualPreviewActive={ai.visualPreviewActive}
+          activePreviewPageId={ai.activePreviewPageId}
           selected={selected}
           progressEvents={ai.aiProgressEvents}
           chatHistory={ai.chatHistory}
@@ -69,6 +70,7 @@ export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
           onSaveModel={models.handleSaveSessionModel}
           onDeleteModel={models.handleDeleteSessionModel}
           onTestModel={models.handleTestSessionModel}
+          onSelectPreviewPage={ai.setActivePreviewPageId}
           onToggleVisualPreview={ai.setVisualPreviewActive}
           onRunProposal={(opts) => void ai.handleRunAiProposal(opts)}
           onCancelRequest={ai.cancelActiveRequest}

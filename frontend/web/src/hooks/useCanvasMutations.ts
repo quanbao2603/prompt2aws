@@ -79,6 +79,26 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
     [enqueueWrite, setBusy, showError]
   );
 
+  const applyCommit = useCallback(
+    async (
+      cur: LatestDocSnapshot,
+      res: { document: NonNullable<LatestDocSnapshot["doc"]>; summary: DocumentSummary; topology_fingerprint: string; full_fingerprint: string; layouts: LayoutResult[] },
+      msg: string,
+      opts?: { fit?: boolean; select?: SelectedElement; refresh?: boolean }
+    ) => {
+      commitDocState(cur.docId, res.document, res.summary.document_revision, res.topology_fingerprint, res.full_fingerprint, pickLayout(res.layouts, cur.pageId), { pageId: cur.pageId, ...(opts?.fit ? { fit: true } : {}) });
+      if (opts?.select) setSelected(opts.select);
+      if (opts?.refresh === false) {
+        setDocuments((prev) => prev.map((d) => (d.id === res.summary.id ? res.summary : d)));
+        setVersions(await api.listVersions(cur.docId));
+      } else {
+        await refreshDocLists(cur.docId);
+      }
+      showInfo(msg);
+    },
+    [api, commitDocState, setSelected, setDocuments, setVersions, refreshDocLists, showInfo]
+  );
+
   const enqueueLayoutMutation = useCallback<EnqueueLayoutMutation>(
     (buildPayload) =>
       withBusy(async () => {
@@ -86,17 +106,13 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
         const built = cur.docId ? buildPayload(cur) : null;
         if (!built) return;
         try {
-          const res = await api.applyLayoutPatch(cur.docId, built.payload);
-          commitDocState(cur.docId, res.document, res.summary.document_revision, res.topology_fingerprint, res.full_fingerprint, pickLayout(res.layouts, cur.pageId), { pageId: cur.pageId });
-          setDocuments((prev) => prev.map((d) => (d.id === res.summary.id ? res.summary : d)));
-          setVersions(await api.listVersions(cur.docId));
-          showInfo(built.successMsg);
+          await applyCommit(cur, await api.applyLayoutPatch(cur.docId, built.payload), built.successMsg, { refresh: false });
         } catch (err) {
           void loadDocument(cur.docId);
           throw err;
         }
       }),
-    [withBusy, api, latestDocRef, commitDocState, setDocuments, setVersions, loadDocument, showInfo]
+    [withBusy, api, latestDocRef, applyCommit, loadDocument]
   );
 
   const enqueueTopologyMutation = useCallback<EnqueueTopologyMutation>(
@@ -106,12 +122,9 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
         const built = cur.docId && cur.doc ? buildPayload(cur) : null;
         if (!built) return;
         built.onBeforeApply?.();
-        const res = await api.applyTopologyPatch(cur.docId, built.payload);
-        commitDocState(cur.docId, res.document, res.summary.document_revision, res.topology_fingerprint, res.full_fingerprint, pickLayout(res.layouts, cur.pageId), { pageId: cur.pageId });
-        await refreshDocLists(cur.docId);
-        showInfo(built.successMsg);
+        await applyCommit(cur, await api.applyTopologyPatch(cur.docId, built.payload), built.successMsg);
       }),
-    [withBusy, api, latestDocRef, commitDocState, refreshDocLists, showInfo]
+    [withBusy, api, latestDocRef, applyCommit]
   );
 
   const edgeMutations = useCanvasEdgeMutations({
@@ -138,12 +151,9 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
         const built = cur.docId && cur.doc ? buildReq(cur) : null;
         if (!built) return;
         const res = await api.addElementAtomic(cur.docId, built.req);
-        commitDocState(cur.docId, res.document, res.summary.document_revision, res.topology_fingerprint, res.full_fingerprint, pickLayout(res.layouts, cur.pageId), { pageId: cur.pageId });
-        setSelected({ type: res.added_type, id: res.added_id });
-        await refreshDocLists(cur.docId);
-        showInfo(built.message(res.document, res.added_id, res.added_type));
+        await applyCommit(cur, res, built.message(res.document, res.added_id, res.added_type), { select: { type: res.added_type, id: res.added_id } });
       }),
-    [withBusy, api, latestDocRef, commitDocState, setSelected, refreshDocLists, showInfo]
+    [withBusy, api, latestDocRef, applyCommit]
   );
 
   const handleAddCatalogService = useCallback(
@@ -193,32 +203,27 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
   );
 
   const runDocAtomic = useCallback(
-    (exec: (cur: LatestDocSnapshot) => Promise<{ doc: NonNullable<LatestDocSnapshot["doc"]>; summary: DocumentSummary; topology_fingerprint: string; full_fingerprint: string; layouts: LayoutResult[] }>, msg: string, fit = false) =>
+    (exec: (cur: LatestDocSnapshot) => Promise<{ document: NonNullable<LatestDocSnapshot["doc"]>; summary: DocumentSummary; topology_fingerprint: string; full_fingerprint: string; layouts: LayoutResult[] }>, msg: string, fit = false) =>
       void withBusy(async () => {
         const cur = latestDocRef.current;
         if (!cur.docId || !cur.doc) return;
         try {
-          const res = await exec(cur);
-          commitDocState(cur.docId, res.doc, res.summary.document_revision, res.topology_fingerprint, res.full_fingerprint, pickLayout(res.layouts, cur.pageId), { pageId: cur.pageId, ...(fit ? { fit: true } : {}) });
-          await refreshDocLists(cur.docId);
-          showInfo(msg);
+          await applyCommit(cur, await exec(cur), msg, { fit });
         } catch (err) {
           void loadDocument(cur.docId);
           throw err;
         }
       }),
-    [withBusy, latestDocRef, commitDocState, refreshDocLists, loadDocument, showInfo]
+    [withBusy, latestDocRef, applyCommit, loadDocument]
   );
 
   const handleAutoLayout = useCallback(
     () =>
       runDocAtomic(
-        async (cur) => {
-          const r = await api.autoLayoutAtomic(cur.docId, {
+        (cur) =>
+          api.autoLayoutAtomic(cur.docId, {
             expected_document_revision: cur.revision, page_id: cur.pageId, adopt_visual_containment: true, request_id: `web-auto-${Date.now()}`
-          });
-          return { ...r, doc: r.document };
-        },
+          }),
         "Auto-layout applied.",
         true
       ),
@@ -246,17 +251,15 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
   const handleMoveNodeParent = useCallback(
     (nodeId: string, newParentId: string | null, pinPosition?: { x: number; y: number }) =>
       runDocAtomic(
-        async (cur) => {
-          const r = await api.moveNodeParentAtomic(cur.docId, {
+        (cur) =>
+          api.moveNodeParentAtomic(cur.docId, {
             expected_document_revision: cur.revision,
             page_id: cur.pageId,
             node_id: nodeId,
             new_parent_id: newParentId,
             ...(pinPosition ? { pin_position: { x: Math.round(pinPosition.x), y: Math.round(pinPosition.y) } } : {}),
             request_id: `web-move-${Date.now()}`
-          });
-          return { ...r, doc: r.document };
-        },
+          }),
         newParentId ? `Moved "${nodeId}" into "${newParentId}".` : `Moved "${nodeId}" to root.`
       ),
     [runDocAtomic, api]

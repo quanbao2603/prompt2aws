@@ -190,42 +190,29 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   }, [fitSignal, rfNodes.length, fitView]);
 
   const handlePointerDownCapture = (ev: React.PointerEvent<HTMLDivElement>) => {
-    if (ev.button === 0 && ev.ctrlKey) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      const vp = getViewport();
-      panDragRef.current = {
-        pointerId: ev.pointerId,
-        startClientX: ev.clientX,
-        startClientY: ev.clientY,
-        startVpX: vp.x,
-        startVpY: vp.y,
-        zoom: vp.zoom
-      };
-      try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
-      setCtrlPanning(true);
-    }
+    if (ev.button !== 0 || !ev.ctrlKey) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const vp = getViewport();
+    panDragRef.current = { pointerId: ev.pointerId, startClientX: ev.clientX, startClientY: ev.clientY, startVpX: vp.x, startVpY: vp.y, zoom: vp.zoom };
+    try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+    setCtrlPanning(true);
   };
 
   const handlePointerMoveCapture = (ev: React.PointerEvent<HTMLDivElement>) => {
-    const drag = panDragRef.current;
-    if (!drag) return;
+    const d = panDragRef.current;
+    if (!d) return;
     ev.preventDefault();
     ev.stopPropagation();
-    void setViewport(
-      { x: drag.startVpX + (ev.clientX - drag.startClientX), y: drag.startVpY + (ev.clientY - drag.startClientY), zoom: drag.zoom },
-      { duration: 0 }
-    );
+    void setViewport({ x: d.startVpX + (ev.clientX - d.startClientX), y: d.startVpY + (ev.clientY - d.startClientY), zoom: d.zoom }, { duration: 0 });
   };
 
   const endCtrlPan = (ev: React.PointerEvent<HTMLDivElement>) => {
-    const drag = panDragRef.current;
-    if (!drag) return;
+    const d = panDragRef.current;
+    if (!d) return;
     ev.stopPropagation();
     panDragRef.current = null;
-    try {
-      if (ev.currentTarget.hasPointerCapture(drag.pointerId)) ev.currentTarget.releasePointerCapture(drag.pointerId);
-    } catch { /* ignore */ }
+    try { if (ev.currentTarget.hasPointerCapture(d.pointerId)) ev.currentTarget.releasePointerCapture(d.pointerId); } catch { /* ignore */ }
     setCtrlPanning(false);
   };
 

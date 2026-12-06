@@ -4,6 +4,8 @@
 //! `crate::composition::CliRuntime` — ZERO `p2a_infrastructure` imports exist under `commands/`.
 
 pub mod ai;
+pub mod ai_commit;
+pub mod ai_long_spec;
 pub mod discover;
 pub mod iac_sim;
 pub mod icons;

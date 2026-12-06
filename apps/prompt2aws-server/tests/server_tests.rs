@@ -6866,3 +6866,310 @@ pages:
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn b73_server_long_spec_admission_bounded_chat_and_restart_commit() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let dir = std::env::temp_dir().join(format!(
+        "p2a_b73_srv_test_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    // 1. Spin up local loopback Anthropic mock server returning a 3-page blueprint + 3 page patches.
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr = listener.local_addr().ok().unwrap_or_else(|| unreachable!());
+    container.set_outbound_net_policy_override(Some(
+        OutboundNetPolicy::for_openai_compatible().with_allowed_loopback_ports(vec![addr.port()]),
+    ));
+
+    let mock_server = tokio::spawn(async move {
+        let bp = serde_json::json!({
+            "project_summary": "3-tier commerce platform",
+            "pages": [
+                { "page_id": "page_edge", "page_name": "Edge", "tier_focus": "CDN", "section_indices": [0], "estimated_services": ["cloudfront"], "shared_boundary_refs": [] },
+                { "page_id": "page_app", "page_name": "App", "tier_focus": "Compute", "section_indices": [1], "estimated_services": ["ecs"], "shared_boundary_refs": [] },
+                { "page_id": "page_data", "page_name": "Data", "tier_focus": "Storage", "section_indices": [2], "estimated_services": ["s3"], "shared_boundary_refs": [] }
+            ],
+            "requirements": [
+                { "id": "REQ-01", "title": "CDN", "priority": "hard", "section_hint": 0, "expected_services": ["cloudfront"], "target_page_id": "page_edge" },
+                { "id": "REQ-02", "title": "ECS", "priority": "hard", "section_hint": 1, "expected_services": ["ecs"], "target_page_id": "page_app" },
+                { "id": "REQ-03", "title": "S3", "priority": "hard", "section_hint": 2, "expected_services": ["s3"], "target_page_id": "page_data" }
+            ],
+            "cross_page_links": []
+        })
+        .to_string();
+
+        for idx in 1..=4usize {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 65536];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let body_json: serde_json::Value = req_text
+                    .split_once("\r\n\r\n")
+                    .and_then(|(_, rhs)| serde_json::from_str(rhs).ok())
+                    .unwrap_or_default();
+                let user_prompt = body_json["messages"][0]["content"]
+                    .as_str()
+                    .unwrap_or_default();
+                let fp = user_prompt
+                    .split("\"base_topology_fingerprint\":\"")
+                    .nth(1)
+                    .and_then(|s| s.split('"').next())
+                    .unwrap_or("sha256:0");
+
+                let mk_patch = |pid: &str, nid: &str, lbl: &str| {
+                    serde_json::json!({
+                        "patch_kind": "topology",
+                        "patch_version": 1,
+                        "target_page_id": pid,
+                        "base_topology_fingerprint": fp,
+                        "summary": format!("Add {pid}"),
+                        "source": { "actor": "ai", "request_id": "req-b73" },
+                        "operations": [
+                            { "op": "add_container", "container": { "id": format!("aws_{pid}"), "kind": "aws_cloud", "label": "AWS Cloud" } },
+                            { "op": "add_node", "node": { "id": nid, "kind": "service", "label": lbl, "parent": format!("aws_{pid}") } }
+                        ]
+                    })
+                    .to_string()
+                };
+                let reply = match idx {
+                    1 => bp.clone(),
+                    2 => mk_patch("page_edge", "cf_1", "Amazon CloudFront"),
+                    3 => mk_patch("page_app", "ecs_1", "Amazon ECS"),
+                    _ => mk_patch("page_data", "s3_1", "Amazon S3"),
+                };
+                let ok_body = serde_json::json!({
+                    "id": format!("msg_{idx}"),
+                    "model": "claude-3-7-sonnet-20250219",
+                    "content": [{ "type": "text", "text": reply }],
+                    "usage": { "input_tokens": 30, "output_tokens": 20 }
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    ok_body.len(),
+                    ok_body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let token = fresh_token();
+    let app = build_router(ServerState::new(container.services(), token.clone(), None));
+
+    // 2. Save model profile.
+    let save_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/models")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "provider_preset": "Anthropic Compatible",
+                        "protocol": "anthropic_compatible",
+                        "model_id": "claude-3-7-sonnet-20250219",
+                        "api_key": "sk-ant-b73-test-secret-112233",
+                        "base_url": format!("http://{addr}/v1")
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(save_resp.status(), StatusCode::OK);
+    let save_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(save_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let profile_id = save_json["model"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // 3. Reject > 200_000 chars with 400 INPUT_TOO_LARGE and invalid spec_mode with 400 INVALID_SPEC_MODE.
+    let too_many_chars = "a".repeat(p2a_ai::MAX_INPUT_CHARS + 1);
+    let big_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/generate")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "prompt": too_many_chars,
+                        "model_profile_id": profile_id
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(big_resp.status(), StatusCode::BAD_REQUEST);
+
+    let bad_mode = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/generate")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "prompt": "Build an S3 bucket",
+                        "spec_mode": "invalid_mode",
+                        "model_profile_id": profile_id
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(bad_mode.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Generate 3-page PRD preview -> returns page_layouts (3), blueprint, coverage_report, long_spec_provenance.
+    let long_prd = format!(
+        "# 1. Edge\n{}\n\n# 2. App\n{}\n\n# 3. Data\n{}",
+        "Use CloudFront CDN. ".repeat(60),
+        "Use Amazon ECS Fargate. ".repeat(60),
+        "Use Amazon S3. ".repeat(60),
+    );
+    let gen_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/generate")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "document_id": "b73_srv_multi",
+                        "prompt": long_prd,
+                        "spec_mode": "multi_page",
+                        "max_pages": 3,
+                        "model_profile_id": profile_id
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(gen_resp.status(), StatusCode::OK);
+    let gen_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(gen_resp.into_body(), 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let _ = mock_server.await;
+
+    assert_eq!(gen_json["committed"], false);
+    assert_eq!(gen_json["page_layouts"].as_array().map(Vec::len), Some(3));
+    assert!(gen_json["blueprint"].is_object());
+    assert!(gen_json["coverage_report"].is_object());
+    assert!(gen_json["long_spec_provenance"].is_object());
+
+    let proposal_id = gen_json["proposal_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let base_fp = gen_json["provenance"]["base_topology_fingerprint"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // 5. Simulate ServerState restart (empty RAM cache) and commit via persisted runtime_runs!
+    let preview_from_run = container
+        .services()
+        .runtime_runs
+        .load_long_spec_preview(&proposal_id, "b73_srv_multi", 1_700_000_000)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let signed_tok = container
+        .services()
+        .issue_signed_ai_token(&preview_from_run, ApprovalActor::WebUser)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    let restarted_app = build_router(ServerState::new(container.services(), token.clone(), None));
+    let commit_resp = restarted_app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/b73_srv_multi/ai/commit")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "proposal_id": proposal_id,
+                        "expected_document_revision": 0,
+                        "expected_topology_fingerprint": base_fp,
+                        "approved": true,
+                        "approval_token": signed_tok
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(commit_resp.status(), StatusCode::OK);
+    let commit_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(commit_resp.into_body(), 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        commit_json["document"]["pages"].as_array().map(Vec::len),
+        Some(3)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

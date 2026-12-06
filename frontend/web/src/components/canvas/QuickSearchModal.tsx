@@ -121,7 +121,7 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="p2a-drawer w-full max-w-md overflow-hidden rounded-2xl border shadow-2xl"
+        className="p2a-drawer w-full max-w-md overflow-hidden rounded-2xl border shadow-lg"
       >
         <div className="flex items-center gap-2 border-b border-[var(--p2a-border)] px-3 py-2.5">
           <Search className="h-4 w-4 shrink-0 text-[#FF9900]" />
