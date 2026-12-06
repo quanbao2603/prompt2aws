@@ -2,16 +2,9 @@
 
 **Local-first, AWS-first semantic architecture workbench written in Rust.**
 
-`prompt2aws` separates **semantic architecture topology** (which AI and humans edit) from **deterministic geometry & manual layout overrides** (computed strictly by Rust). One pure-Rust Hexagonal core powers five entrypoints: **CLI**, **Local Web Canvas (React Flow + Tailwind)**, **MCP Server**, **WASM Web Demo**, and **Desktop**.
+`prompt2aws` separates **semantic architecture topology** (which AI and humans edit) from **deterministic geometry & manual layout overrides** (computed strictly by Rust). One pure-Rust Hexagonal core powers three primary entrypoints: **Local Web Canvas (React Flow + Tailwind)**, **CLI**, and **MCP Server**.
 
 ![AWS Workload Architecture rendered by prompt2aws](docs/assets/aws-workload-demo.svg)
-
----
-
-## Live WASM Playground (Zero-Backend Browser Demo)
-
-The browser playground (`frontend/wasm-demo/` + `p2a-wasm`) executes **11/11 pure-Rust WASM capabilities** client-side with zero backend, zero network calls, and zero browser storage:
-`SVG Preview` · `Layout JSON` · `Validation` · `Draw.io XML` · `Mermaid` · `Terraform HCL` · `Validate IaC/HCL` · `Well-Architected` · `Drift Compare` · `Pricing` · `Simulation`.
 
 ---
 
@@ -31,7 +24,6 @@ The browser playground (`frontend/wasm-demo/` + `p2a-wasm`) executes **11/11 pur
 - **Bi-Directional Drift & IaC Verification (`p2a-drift`, `p2a-iac`):** Pure-Rust HCL static security validation and canonical `SourceGraph` normalization across **Terraform HCL**, **`terraform show -json`**, **CloudFormation**, and **CDK** templates — surfacing `stale_candidate` conflicts and approval-gated sync proposals (`prompt2aws iac`, `prompt2aws sync`).
 - **Vision 2-Pass Architecture Extraction (`p2a-ai`):** Two-pass architecture diagram image extraction (Pass 1 structural container/service inventory -> Pass 2 typed connections & AWS scope validation), enforced by the same bounded self-healing loop and human Edit Gate preview before commit.
 - **24+ Versioned MCP Tools (`prompt2aws-mcp`):** `stdio` JSON-RPC server (`x-p2a-schema-version = 1`) exposing document, catalog, export, Well-Architected review, guardrail, IaC verification, and drift comparison/sync tools with one-time HMAC approval tokens and `mcp-agent:<client>` audit tagging.
-- **11/11 Zero-Backend WASM Playground (`p2a-wasm`):** All **14 Pure WASM Crates** compile cleanly to `wasm32-unknown-unknown` with zero Tokio, HTTP, SQLite, or OS dependencies.
 
 ---
 
@@ -43,8 +35,6 @@ flowchart TB
         CLI["prompt2aws CLI"]
         WEB["Local Web Canvas<br/>(Axum + React Flow + Tailwind)"]
         MCP["prompt2aws-mcp<br/>(stdio JSON-RPC · 24+ Tools)"]
-        WASM["p2a-wasm<br/>(11/11 Browser Playground)"]
-        DESK["prompt2aws-desktop<br/>(Tauri v2 IPC Shell)"]
     end
 
     APP["p2a-application<br/>(Use Cases, CAS Concurrency, Policy & Approval Gates)"]
@@ -71,7 +61,7 @@ flowchart TB
         SEC["p2a-security<br/>(OS Keyring + DNS-Aware SSRF Policy)"]
     end
 
-    CLI & WEB & MCP & WASM & DESK --> APP
+    CLI & WEB & MCP --> APP
     APP --> Core
     APP --> PORTS
     INFRA --> ADAPT & SQLITE & SEC
