@@ -156,7 +156,7 @@ export function useAiArchitect({
           }
         }
         const selection =
-          opts.mode === "patch" && selected
+          opts.mode === "patch" && selected && selected.type !== "edge"
             ? selected.type === "node"
               ? { selected_nodes: [selected.id] }
               : { selected_containers: [selected.id] }
@@ -188,17 +188,12 @@ export function useAiArchitect({
         setProposal(res);
         setVisualPreviewActive(hasPreview);
         if (hasPreview) triggerFit();
-        showInfo(
-          `AI proposal "${res.proposal_id}" ready (${res.status}). Review diff before committing.`
-        );
+        showInfo(`Proposal "${res.proposal_id}" ready (${res.status}).`);
       } catch (err) {
         if (abortRef.current !== controller) return;
         const isCancelled =
           (err instanceof ApiClientError && err.code === "REQUEST_CANCELLED") ||
-          (typeof err === "object" &&
-            err !== null &&
-            "code" in err &&
-            (err as { code?: unknown }).code === "REQUEST_CANCELLED") ||
+          (typeof err === "object" && err !== null && "code" in err && (err as { code?: unknown }).code === "REQUEST_CANCELLED") ||
           (controller.signal.aborted && err instanceof Error && err.name === "AbortError");
         if (isCancelled) {
           aiRequestIdRef.current = null;

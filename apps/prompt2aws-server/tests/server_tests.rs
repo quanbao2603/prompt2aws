@@ -5687,3 +5687,417 @@ async fn server_persistent_models_storage_mode_clear_api_key_and_restart_persist
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn server_edge_update_cas_reverse_duplicate_guard_waypoint_clear_and_exports() {
+    use p2a_schema::layout::{EdgeLayoutOverride, NodeLayoutOverride, Point2D};
+    use p2a_schema::{Edge, EdgeDirection, EdgeRelation};
+
+    let (app, token) = make_test_app();
+    let mut doc = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    doc.meta.id = "wl3_edge_doc".to_string();
+    doc.pages[0].topology.edges.push(Edge {
+        id: "e01_rev".to_string(),
+        from: "cloudfront".to_string(),
+        to: "users".to_string(),
+        label: None,
+        direction: EdgeDirection::OneWay,
+        relation: Some(EdgeRelation::Traffic),
+        style: None,
+        iac_dependency: None,
+        simulation_action: None,
+    });
+    doc.pages[0].layout_overrides.nodes.insert(
+        "cloudfront".to_string(),
+        NodeLayoutOverride {
+            x: Some(320.0),
+            y: Some(180.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    doc.pages[0].layout_overrides.edges.insert(
+        "e01".to_string(),
+        EdgeLayoutOverride {
+            waypoints: vec![Point2D { x: 200.0, y: 220.0 }],
+            ..Default::default()
+        },
+    );
+    doc.pages[0].layout_overrides.edges.insert(
+        "e02".to_string(),
+        EdgeLayoutOverride {
+            waypoints: vec![Point2D { x: 250.0, y: 260.0 }],
+            ..Default::default()
+        },
+    );
+
+    let save_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": null,
+                        "summary": "Seed WL-3 edge test doc",
+                        "document": doc
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(save_resp.status(), StatusCode::OK);
+    let save_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(save_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let topo_fp = save_json["document"]["topology_fingerprint"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // 1. Stale revision CAS -> 409 Conflict
+    let stale_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl3_edge_doc/topology-patch")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 99,
+                        "patch": {
+                            "patch_kind": "topology",
+                            "patch_version": 1,
+                            "target_page_id": "page_main",
+                            "base_topology_fingerprint": topo_fp,
+                            "summary": "Stale edge reverse",
+                            "source": { "actor": "canvas", "request_id": "wl3-stale-1" },
+                            "operations": [{
+                                "op": "update_edge",
+                                "id": "e02",
+                                "changes": { "from": "s3_web_ui", "to": "cloudfront" }
+                            }]
+                        }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(stale_resp.status(), StatusCode::CONFLICT);
+
+    // 2. Duplicate edge reverse (`e01_rev` -> `users -> cloudfront` collides with `e01`) -> 409 APP_DUPLICATE_EDGE
+    let dup_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl3_edge_doc/topology-patch")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 0,
+                        "patch": {
+                            "patch_kind": "topology",
+                            "patch_version": 1,
+                            "target_page_id": "page_main",
+                            "base_topology_fingerprint": topo_fp,
+                            "summary": "Duplicate edge reverse",
+                            "source": { "actor": "canvas", "request_id": "wl3-dup-1" },
+                            "operations": [{
+                                "op": "update_edge",
+                                "id": "e01_rev",
+                                "changes": { "from": "users", "to": "cloudfront" }
+                            }]
+                        }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(dup_resp.status(), StatusCode::CONFLICT);
+    let dup_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(dup_resp.into_body(), 128 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(dup_json["code"], "APP_DUPLICATE_EDGE");
+
+    // 3. Valid reverse of `e02` clears `e02` stale waypoints while keeping `cloudfront` & `e01` pins
+    let rev_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl3_edge_doc/topology-patch")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 0,
+                        "patch": {
+                            "patch_kind": "topology",
+                            "patch_version": 1,
+                            "target_page_id": "page_main",
+                            "base_topology_fingerprint": topo_fp,
+                            "summary": "Reverse edge e02",
+                            "source": { "actor": "canvas", "request_id": "wl3-rev-1" },
+                            "operations": [{
+                                "op": "update_edge",
+                                "id": "e02",
+                                "changes": { "from": "s3_web_ui", "to": "cloudfront" }
+                            }]
+                        }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(rev_resp.status(), StatusCode::OK);
+    let rev_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(rev_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(rev_json["summary"]["document_revision"], 1);
+    let rev_doc = &rev_json["document"];
+    let rev_edges_ovr = &rev_doc["pages"][0]["layout_overrides"]["edges"];
+    assert!(rev_edges_ovr.get("e02").is_none());
+    assert!(rev_edges_ovr.get("e01").is_some());
+    assert_eq!(
+        rev_doc["pages"][0]["layout_overrides"]["nodes"]["cloudfront"]["pinned"],
+        true
+    );
+    let topo_fp_1 = rev_json["summary"]["topology_fingerprint"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // 4. Update `e01` label, direction=bidirectional, style.dashed=true -> preserves `e01` pin & reflects in SVG + Draw.io
+    let upd_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl3_edge_doc/topology-patch")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 1,
+                        "patch": {
+                            "patch_kind": "topology",
+                            "patch_version": 1,
+                            "target_page_id": "page_main",
+                            "base_topology_fingerprint": topo_fp_1,
+                            "summary": "Update edge e01 label and style",
+                            "source": { "actor": "canvas", "request_id": "wl3-upd-1" },
+                            "operations": [{
+                                "op": "update_edge",
+                                "id": "e01",
+                                "changes": {
+                                    "label": "TLS-5432",
+                                    "direction": "bidirectional",
+                                    "style": { "dashed": true, "animated": false }
+                                }
+                            }]
+                        }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(upd_resp.status(), StatusCode::OK);
+    let upd_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(upd_resp.into_body(), 2 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(
+        upd_json["document"]["pages"][0]["layout_overrides"]["edges"]
+            .get("e01")
+            .is_some()
+    );
+    let topo_fp_2 = upd_json["summary"]["topology_fingerprint"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    let svg_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl3_edge_doc/export")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "format": "svg" }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(svg_resp.status(), StatusCode::OK);
+    let svg_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(svg_resp.into_body(), 4 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let svg_text = svg_json["content"]["data"].as_str().unwrap_or_default();
+    assert!(svg_text.contains("TLS-5432"));
+    assert!(svg_text.contains("marker-start=\"url(#p2a-arrow-start)\""));
+    assert!(svg_text.contains("marker-end=\"url(#p2a-arrow)\""));
+    assert!(svg_text.contains("stroke-dasharray=\"6 4\""));
+
+    let drawio_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl3_edge_doc/export")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "format": "drawio" }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(drawio_resp.status(), StatusCode::OK);
+    let drawio_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(drawio_resp.into_body(), 4 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let drawio_xml = drawio_json["content"]["data"].as_str().unwrap_or_default();
+    assert!(drawio_xml.contains("TLS-5432"));
+    assert!(drawio_xml.contains("startArrow=classic;"));
+    assert!(drawio_xml.contains("endArrow=classic;"));
+    assert!(drawio_xml.contains("dashed=1;"));
+
+    // 5. Update `e01` direction=none -> Draw.io export reflects `endArrow=none;`
+    let none_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl3_edge_doc/topology-patch")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": 2,
+                        "patch": {
+                            "patch_kind": "topology",
+                            "patch_version": 1,
+                            "target_page_id": "page_main",
+                            "base_topology_fingerprint": topo_fp_2,
+                            "summary": "Set edge e01 direction none",
+                            "source": { "actor": "canvas", "request_id": "wl3-none-1" },
+                            "operations": [{
+                                "op": "update_edge",
+                                "id": "e01",
+                                "changes": { "direction": "none" }
+                            }]
+                        }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(none_resp.status(), StatusCode::OK);
+
+    let drawio2_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl3_edge_doc/export")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "format": "drawio" }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(drawio2_resp.status(), StatusCode::OK);
+    let drawio2_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(drawio2_resp.into_body(), 4 * 1024 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let drawio2_xml = drawio2_json["content"]["data"].as_str().unwrap_or_default();
+    assert!(drawio2_xml.contains("endArrow=none;"));
+}

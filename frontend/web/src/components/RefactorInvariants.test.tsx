@@ -113,6 +113,46 @@ describe("Wave R15b Invariants: Rust Edge Geometry, Perf Fixes & Reactive System
     );
   });
 
+  it("OrthogonalRustEdge renders object EdgeSemanticStyle dashed/animated and direction='none' without arrowheads while staying on Rust points (WL-3)", () => {
+    mockInternalNodes = {
+      n1: { dragging: false, type: "awsService", width: 64, height: 64 },
+      n2: { dragging: false, type: "awsService", width: 64, height: 64 }
+    };
+    const { container } = render(
+      <ReactFlowProvider>
+        <CanvasThemeContext.Provider value={{ theme: "light", resolvedTheme: "light" }}>
+          <svg>
+            <OrthogonalRustEdge
+              id="e_styled"
+              source="n1"
+              target="n2"
+              sourceX={100}
+              sourceY={100}
+              targetX={300}
+              targetY={100}
+              sourcePosition={Position.Right}
+              targetPosition={Position.Left}
+              data={{
+                points: [{ x: 100, y: 100 }, { x: 300, y: 100 }],
+                direction: "none",
+                style: { dashed: true, animated: true, emphasis: "primary" }
+              }}
+            />
+          </svg>
+        </CanvasThemeContext.Provider>
+      </ReactFlowProvider>
+    );
+    const group = container.querySelector("[data-route-source]");
+    expect(group?.getAttribute("data-route-source")).toBe("rust");
+    expect(group?.getAttribute("data-edge-direction")).toBe("none");
+    expect(group?.getAttribute("data-edge-dashed")).toBe("true");
+    expect(group?.getAttribute("data-edge-animated")).toBe("true");
+    expect(container.querySelector("polygon[data-arrow='start']")).toBeNull();
+    expect(container.querySelector("polygon[data-arrow='end']")).toBeNull();
+    const pathEl = container.querySelector("path.react-flow__edge-path") as SVGPathElement | null;
+    expect(pathEl?.style.strokeDasharray).toBe("6 4");
+  });
+
   it("TerraformWorkbenchView fetches getTerraformBundle ONCE per docId even across file tab switches (P2-3)", async () => {
     const getTerraformBundle = vi.fn().mockResolvedValue({
       provenance: {

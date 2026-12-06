@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { AlertTriangle, Radar, ShieldCheck } from "lucide-react";
 
 import type { WorkbenchApiPort } from "../../api/client";
@@ -17,24 +17,27 @@ export interface DiscoveryViewProps {
   onApproveDiscoveredDoc: (doc: ArchitectureDocument) => Promise<void>;
 }
 
+const mkTarget = (target: string, kind: string, available = true, unavailable_reason?: string): DiscoveryTargetInfo =>
+  ({ target, kind, available, supports_local: kind !== "aws_live", capabilities: {}, unavailable_reason });
+
 const DEFAULT_TARGETS: DiscoveryTargetInfo[] = [
-  { target: "mock", kind: "mock", available: true, supports_local: true, capabilities: {} },
-  { target: "ministack", kind: "ministack", available: true, supports_local: true, capabilities: {} },
-  { target: "ministack-live", kind: "ministack", available: true, supports_local: true, capabilities: {} },
-  { target: "aws-live", kind: "aws_live", available: false, supports_local: false, capabilities: {}, unavailable_reason: "Live AWS discovery metadata unavailable" }
+  ...["mock", "ministack", "ministack-live"].map((t) =>
+    mkTarget(t, t === "mock" ? "mock" : "ministack")
+  ),
+  mkTarget("aws-live", "aws_live", false, "Metadata unavailable")
 ];
 
-function formatTargetLabel(t: DiscoveryTargetInfo): string {
-  if (!t.available) return `${t.target} (Unavailable: ${t.unavailable_reason ?? "not configured"})`;
-  if (t.target === "aws-live") return "aws-live (Read-Only AWS Account)";
-  if (t.target === "mock") return "mock (Offline deterministic)";
-  return `${t.target} (Local endpoint)`;
-}
+const formatTargetLabel = (t: DiscoveryTargetInfo) =>
+  !t.available
+    ? `${t.target} (Unavailable: ${t.unavailable_reason ?? "not configured"})`
+    : t.target === "aws-live"
+      ? "aws-live (Read-Only AWS)"
+      : t.target === "mock"
+        ? "mock (Offline)"
+        : `${t.target} (Local)`;
 
-function formatFailure(item: { service?: string; message?: string } | string): string {
-  if (typeof item === "string") return item;
-  return item.service && item.message ? `${item.service}: ${item.message}` : item.service ?? item.message ?? "Unknown failure";
-}
+const formatFailure = (item: { service?: string; message?: string } | string) =>
+  typeof item === "string" ? item : item.service && item.message ? `${item.service}: ${item.message}` : item.service ?? item.message ?? "Failure";
 
 export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
   api,
@@ -62,24 +65,15 @@ export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
         if (!active) return;
         setTargetsInfo(res);
         setTargetsError(null);
-        if (res.aws_profiles?.length) {
-          setProfile((prev) => (prev && res.aws_profiles.includes(prev) ? prev : res.aws_profiles[0]));
-        }
+        if (res.aws_profiles?.length) setProfile((p) => (p && res.aws_profiles.includes(p) ? p : res.aws_profiles[0]));
       })
-      .catch((err: unknown) => {
-        if (active) setTargetsError(err instanceof Error ? err.message : String(err));
-      });
-    return () => {
-      active = false;
-    };
+      .catch((err: unknown) => active && setTargetsError(err instanceof Error ? err.message : String(err)));
+    return () => { active = false; };
   }, [api]);
 
-  const targets = useMemo(
-    () => (targetsInfo?.targets?.length ? targetsInfo.targets : DEFAULT_TARGETS),
-    [targetsInfo]
-  );
-  const selectedTargetInfo = targets.find((t) => t.target === target) ?? null;
-  const awsTargetInfo = targets.find((t) => t.target === "aws-live") ?? null;
+  const targets = targetsInfo?.targets?.length ? targetsInfo.targets : DEFAULT_TARGETS;
+  const selectedTargetInfo = targets.find((t) => t.target === target);
+  const awsTargetInfo = targets.find((t) => t.target === "aws-live");
   const awsProfiles = targetsInfo?.aws_profiles ?? [];
 
   const handleRun = async () => {
@@ -87,18 +81,16 @@ export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
     setError(null);
     try {
       const services = requestedServices.split(",").map((s) => s.trim()).filter(Boolean);
-      const res = await api.runDiscoveryPreview({
-        target,
-        region: region.trim() || "us-east-1",
-        profile: target === "aws-live" && profile ? profile : undefined,
-        ministackEndpoint:
-          (target === "ministack" || target === "ministack-live") && ministackEndpoint.trim()
-            ? ministackEndpoint.trim()
-            : undefined,
-        requestedServices: services.length > 0 ? services : undefined,
-        mergeIntoDocumentId: mergeActive && activeDocId ? activeDocId : undefined
-      });
-      setPreview(res);
+      setPreview(
+        await api.runDiscoveryPreview({
+          target,
+          region: region.trim() || "us-east-1",
+          profile: target === "aws-live" && profile ? profile : undefined,
+          ministackEndpoint: (target === "ministack" || target === "ministack-live") && ministackEndpoint.trim() ? ministackEndpoint.trim() : undefined,
+          requestedServices: services.length ? services : undefined,
+          mergeIntoDocumentId: mergeActive && activeDocId ? activeDocId : undefined
+        })
+      );
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -111,13 +103,16 @@ export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
   const capCount = Object.keys(preview?.capabilities_snapshot ?? preview?.provenance?.capabilities_snapshot ?? {}).length;
   const previewPage = preview?.proposed_document.pages[0];
 
+  const lbl = "mb-1 block font-semibold text-[var(--p2a-text-secondary)]";
+  const inp = "p2a-input rounded border px-2.5 py-1.5 font-mono";
+
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-[var(--p2a-surface-subtle)] p-5 text-[var(--p2a-text)]">
       <div className="p2a-card mb-4 space-y-3 rounded-xl border p-4 text-xs shadow-xs">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="flex flex-wrap items-end gap-3">
             <div>
-              <label className="mb-1 block font-semibold text-[var(--p2a-text-secondary)]">Discovery Target</label>
+              <label className={lbl}>Discovery Target</label>
               <select
                 aria-label="Discovery Target"
                 data-testid="discovery-target-select"
@@ -134,13 +129,13 @@ export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
             </div>
             {target === "aws-live" ? (
               <div>
-                <label className="mb-1 block font-semibold text-[var(--p2a-text-secondary)]">AWS Profile</label>
+                <label className={lbl}>AWS Profile</label>
                 <select
                   aria-label="AWS Profile"
                   data-testid="discovery-profile-select"
                   value={profile}
                   onChange={(e) => setProfile(e.target.value)}
-                  className="p2a-input min-w-40 rounded border px-2.5 py-1.5 font-mono"
+                  className={`${inp} w-32`}
                 >
                   {awsProfiles.length > 0 ? (
                     awsProfiles.map((p) => (
@@ -154,7 +149,7 @@ export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
             ) : null}
             {target === "ministack" || target === "ministack-live" ? (
               <div>
-                <label className="mb-1 block font-semibold text-[var(--p2a-text-secondary)]">MiniStack Endpoint (optional)</label>
+                <label className={lbl}>MiniStack Endpoint</label>
                 <input
                   type="text"
                   aria-label="MiniStack Endpoint"
@@ -162,35 +157,29 @@ export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
                   value={ministackEndpoint}
                   onChange={(e) => setMinistackEndpoint(e.target.value)}
                   placeholder="http://127.0.0.1:4566"
-                  className="p2a-input w-48 rounded border px-2.5 py-1.5 font-mono"
+                  className={`${inp} w-32`}
                 />
               </div>
             ) : null}
             <div>
-              <label className="mb-1 block font-semibold text-[var(--p2a-text-secondary)]">AWS Region</label>
-              <input
-                type="text"
-                aria-label="AWS Region"
-                value={region}
-                onChange={(e) => setRegion(e.target.value)}
-                className="p2a-input w-32 rounded border px-2.5 py-1.5 font-mono"
-              />
+              <label className={lbl}>AWS Region</label>
+              <input type="text" aria-label="AWS Region" value={region} onChange={(e) => setRegion(e.target.value)} className={`${inp} w-32`} />
             </div>
             <div>
-              <label className="mb-1 block font-semibold text-[var(--p2a-text-secondary)]">Services Filter (optional)</label>
+              <label className={lbl}>Services Filter</label>
               <input
                 type="text"
                 aria-label="Services Filter"
                 value={requestedServices}
                 onChange={(e) => setRequestedServices(e.target.value)}
-                placeholder="ec2,s3,rds,lambda"
-                className="p2a-input w-40 rounded border px-2.5 py-1.5 font-mono"
+                placeholder="ec2,s3,rds"
+                className={`${inp} w-36`}
               />
             </div>
             {activeDocId ? (
               <label className="flex items-center gap-1.5 pb-1.5 text-[var(--p2a-text-secondary)]">
                 <input type="checkbox" checked={mergeActive} onChange={(e) => setMergeActive(e.target.checked)} />
-                Merge into active doc (preserves pinned overrides)
+                Merge into active doc
               </label>
             ) : null}
           </div>
@@ -199,7 +188,7 @@ export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
             data-testid="discovery-run-btn"
             disabled={busy || Boolean(selectedTargetInfo && !selectedTargetInfo.available)}
             onClick={() => void handleRun()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#232F3E] px-4 py-2 font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#232F3E] px-4 py-2 font-semibold text-white disabled:opacity-40"
           >
             <Radar className="h-3.5 w-3.5 text-[#FF9900]" />
             {busy ? "Scanning..." : "Run Read-Only Discovery Preview"}
@@ -209,21 +198,20 @@ export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
         <div className="flex flex-wrap items-center gap-2 text-[11px]">
           {target === "aws-live" ? (
             <>
-              <span data-testid="aws-readonly-badge" className="p2a-badge-success inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-semibold">
-                <ShieldCheck className="h-3.5 w-3.5" />
-                Read-Only ($0)
+              <span data-testid="aws-readonly-badge" className="p2a-badge-success inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-semibold">
+                <ShieldCheck className="h-3 w-3" /> Read-Only ($0)
               </span>
               <span data-testid="discovery-credential-status" className="text-[var(--p2a-text-muted)]">
-                Source: {targetsInfo?.credential_source ?? "unknown"} · Status: {targetsInfo?.redacted_status ?? "unknown"}
+                {targetsInfo?.credential_source ?? "unknown"} · {targetsInfo?.redacted_status ?? "unknown"}
               </span>
             </>
           ) : null}
           {awsTargetInfo && !awsTargetInfo.available && awsTargetInfo.unavailable_reason ? (
-            <span data-testid="discovery-unavailable-reason" className="text-amber-600">
-              aws-live unavailable: {awsTargetInfo.unavailable_reason}
+            <span data-testid="discovery-unavailable-reason" className="text-amber-500">
+              aws-live: {awsTargetInfo.unavailable_reason}
             </span>
           ) : null}
-          {targetsError ? <span className="text-amber-600">Target discovery status: {targetsError}</span> : null}
+          {targetsError ? <span className="text-amber-500">{targetsError}</span> : null}
         </div>
       </div>
 
@@ -235,7 +223,7 @@ export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
             <div>
               <h3 className="text-sm font-bold">Discovery Preview: {preview.proposed_document.meta.title}</h3>
               <p data-testid="discovery-provenance" className="text-[var(--p2a-text-muted)]">
-                scan_id: <strong data-testid="discovery-scan-id">{scanId}</strong> · target: {preview.provenance.target_kind ?? target} · region: {preview.provenance.region ?? region} · requires_approval: <strong>{String(preview.requires_approval)}</strong> · capabilities: {capCount} · truncated_at_limit: <strong>{String(truncatedAtLimit)}</strong>
+                scan_id: <strong data-testid="discovery-scan-id">{scanId}</strong> · {preview.provenance.target_kind ?? target} · {preview.provenance.region ?? region} · requires_approval: <strong>{String(preview.requires_approval)}</strong> · caps: {capCount} · truncated: <strong>{String(truncatedAtLimit)}</strong>
               </p>
             </div>
             <button
@@ -243,44 +231,38 @@ export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
               data-testid="discovery-approve-btn"
               disabled={busy || preview.requires_approval !== true}
               onClick={() => void onApproveDiscoveredDoc(preview.proposed_document)}
-              className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+              className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white disabled:opacity-40"
             >
               Approve &amp; Save to Workspace
             </button>
           </div>
           {truncatedAtLimit ? (
-            <div data-testid="discovery-truncated-badge" className="p2a-btn-accent flex items-center gap-1.5 rounded border px-3 py-1.5 text-[11px]">
+            <div data-testid="discovery-truncated-badge" className="p2a-btn-accent flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px]">
               <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
-              Scan reached bounded resource limit (`truncated_at_limit: true`). Filter services to narrow scope.
+              Scan truncated (`truncated_at_limit: true`).
             </div>
           ) : null}
           {preview.partial_failures.length > 0 ? (
-            <div data-testid="discovery-partial-failures" className="p2a-badge-danger rounded border p-2.5 text-[11px]">
-              <div className="font-semibold">Partial failures ({preview.partial_failures.length})</div>
+            <div data-testid="discovery-partial-failures" className="p2a-badge-danger rounded border p-2 text-[11px]">
+              <strong>Partial failures ({preview.partial_failures.length})</strong>
               <ul className="mt-1 list-disc pl-4">
-                {preview.partial_failures.map((item, idx) => (
-                  <li key={idx}>{formatFailure(item)}</li>
-                ))}
+                {preview.partial_failures.map((item, idx) => <li key={idx}>{formatFailure(item)}</li>)}
               </ul>
             </div>
           ) : null}
           {preview.unknown_resource_ids.length > 0 ? (
-            <div data-testid="discovery-unknown-resources" className="p2a-btn-accent rounded border p-2.5 text-[11px]">
-              <strong>Unknown resources ({preview.unknown_resource_ids.length}):</strong>{" "}
+            <div data-testid="discovery-unknown-resources" className="p2a-btn-accent rounded border p-2 text-[11px]">
+              <strong>Unknown ({preview.unknown_resource_ids.length}):</strong>{" "}
               <span className="font-mono">{preview.unknown_resource_ids.join(", ")}</span>
             </div>
           ) : null}
           <pre className="max-h-60 overflow-auto rounded-lg bg-[var(--p2a-code-bg)] p-3 font-mono text-[11px] text-emerald-300">
             {JSON.stringify(
               {
-                scan_id: scanId,
-                truncated_at_limit: truncatedAtLimit,
-                provenance: preview.provenance,
                 merge_summary: preview.merge_summary,
                 containers: previewPage?.topology?.containers?.length ?? 0,
                 nodes: previewPage?.topology?.nodes?.length ?? 0,
-                edges: previewPage?.topology?.edges?.length ?? 0,
-                unknown_resource_ids: preview.unknown_resource_ids
+                edges: previewPage?.topology?.edges?.length ?? 0
               },
               null,
               2
@@ -289,7 +271,7 @@ export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
         </div>
       ) : (
         <div className="p2a-card rounded-xl border border-dashed p-8 text-center text-xs text-[var(--p2a-text-muted)]">
-          Discovery is strictly read-only and never overwrites your active document without explicit approval.
+          Discovery is strictly read-only and requires approval before saving.
         </div>
       )}
     </div>

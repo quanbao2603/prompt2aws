@@ -284,6 +284,7 @@ pub(crate) fn apply_update_edge(
     id: &str,
     changes: &EdgeChanges,
 ) -> Result<(), SchemaError> {
+    let mut endpoints_changed = false;
     let target = page
         .topology
         .edges
@@ -294,9 +295,15 @@ pub(crate) fn apply_update_edge(
             message: format!("edge '{id}' not found"),
         })?;
     if let Some(v) = &changes.from {
+        if *v != target.from {
+            endpoints_changed = true;
+        }
         target.from = v.clone();
     }
     if let Some(v) = &changes.to {
+        if *v != target.to {
+            endpoints_changed = true;
+        }
         target.to = v.clone();
     }
     if let Some(v) = &changes.label {
@@ -316,6 +323,9 @@ pub(crate) fn apply_update_edge(
     }
     if let Some(v) = &changes.simulation_action {
         target.simulation_action = v.clone();
+    }
+    if endpoints_changed {
+        page.layout_overrides.edges.remove(id);
     }
     Ok(())
 }
@@ -420,4 +430,66 @@ fn collect_container_descendants(topology: &Topology, root_container_id: &str) -
     }
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::{EdgeLayoutOverride, Point2D};
+    use crate::model::{EdgeDirection, EdgeRelation, EdgeSemanticStyle};
+
+    fn sample_page() -> ArchitecturePage {
+        let mut page: ArchitecturePage = serde_json::from_str(
+            r#"{
+                "id": "p1",
+                "name": "Main",
+                "topology": {
+                    "nodes": [
+                        { "id": "n1", "kind": "service", "label": "A" },
+                        { "id": "n2", "kind": "service", "label": "B" }
+                    ],
+                    "edges": [
+                        { "id": "e1", "from": "n1", "to": "n2", "direction": "one_way" }
+                    ]
+                }
+            }"#,
+        )
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+        page.layout_overrides.edges.insert(
+            "e1".to_string(),
+            EdgeLayoutOverride {
+                waypoints: vec![Point2D { x: 100.0, y: 120.0 }],
+                ..Default::default()
+            },
+        );
+        page
+    }
+
+    #[test]
+    fn apply_update_edge_clears_waypoints_only_when_endpoints_change() {
+        let mut page = sample_page();
+        let meta_changes = EdgeChanges {
+            label: Some(Some("HTTPS".to_string())),
+            direction: Some(EdgeDirection::Bidirectional),
+            relation: Some(Some(EdgeRelation::Traffic)),
+            style: Some(Some(EdgeSemanticStyle {
+                dashed: true,
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        assert!(apply_update_edge(&mut page, "e1", &meta_changes).is_ok());
+        assert!(page.layout_overrides.edges.contains_key("e1"));
+
+        let swap_changes = EdgeChanges {
+            from: Some("n2".to_string()),
+            to: Some("n1".to_string()),
+            ..Default::default()
+        };
+        assert!(apply_update_edge(&mut page, "e1", &swap_changes).is_ok());
+        assert_eq!(page.topology.edges[0].from, "n2");
+        assert_eq!(page.topology.edges[0].to, "n1");
+        assert!(!page.layout_overrides.edges.contains_key("e1"));
+    }
 }

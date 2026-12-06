@@ -51,40 +51,23 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
     setTestingCardId(profile.id);
     try {
       const res = await onTestModel({
-        profile_id: profile.id,
-        protocol: profile.protocol,
-        model_id: profile.model_id,
-        base_url: profile.base_url ?? undefined
+        profile_id: profile.id, protocol: profile.protocol, model_id: profile.model_id, base_url: profile.base_url ?? undefined
       });
       setCardTestResults((prev) => ({ ...prev, [profile.id]: res }));
     } catch (err) {
       setCardTestResults((prev) => ({
         ...prev,
-        [profile.id]: {
-          provider: profile.protocol,
-          ok: false,
-          status: "error",
-          message: err instanceof Error ? err.message : String(err),
-          latency_ms: 0
-        }
+        [profile.id]: { provider: profile.protocol, ok: false, status: "error", message: err instanceof Error ? err.message : String(err), latency_ms: 0 }
       }));
     } finally {
       setTestingCardId(null);
     }
   };
 
-  const handleDeleteKeyCard = async (profile: SessionModelProfile) => {
-    setDeletingCardId(profile.id);
+  const runCardAction = async (id: string, fn: () => Promise<string>) => {
+    setDeletingCardId(id);
     try {
-      await onSaveModel({
-        id: profile.id,
-        provider_preset: profile.provider_preset,
-        protocol: profile.protocol,
-        model_id: profile.model_id,
-        base_url: profile.base_url ?? null,
-        clear_api_key: true
-      });
-      setFormMessage({ kind: "ok", text: `Deleted stored key for "${profile.model_id}".` });
+      setFormMessage({ kind: "ok", text: await fn() });
     } catch (err) {
       setFormMessage({ kind: "err", text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -92,24 +75,34 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
     }
   };
 
-  const handleDeleteCard = async (profile: SessionModelProfile) => {
-    setDeletingCardId(profile.id);
+  const handleDeleteKeyCard = (p: SessionModelProfile) =>
+    runCardAction(p.id, async () => {
+      await onSaveModel({
+        id: p.id, provider_preset: p.provider_preset, protocol: p.protocol,
+        model_id: p.model_id, base_url: p.base_url ?? null, clear_api_key: true
+      });
+      return `Deleted stored key for "${p.model_id}".`;
+    });
+
+  const handleDeleteCard = (p: SessionModelProfile) =>
+    runCardAction(p.id, async () => {
+      await onDeleteModel(p.id);
+      if (editingProfile?.id === p.id) setEditingProfile(null);
+      setCardTestResults((prev) => { const n = { ...prev }; delete n[p.id]; return n; });
+      return `Removed "${p.model_id}".`;
+    });
+
+  const handleClearCustomModels = async () => {
+    if (sessionModels.length === 0) return;
+    setClearingCustom(true);
     try {
-      await onDeleteModel(profile.id);
-      if (editingProfile?.id === profile.id) setEditingProfile(null);
-      setCardTestResults((prev) => {
-        const next = { ...prev };
-        delete next[profile.id];
-        return next;
-      });
-      setFormMessage({
-        kind: "ok",
-        text: `Removed "${profile.model_id}" and wiped its stored key.`
-      });
+      for (const p of [...sessionModels]) await onDeleteModel(p.id);
+      setCardTestResults({});
+      setFormMessage({ kind: "ok", text: `Removed ${sessionModels.length} custom models.` });
     } catch (err) {
       setFormMessage({ kind: "err", text: err instanceof Error ? err.message : String(err) });
     } finally {
-      setDeletingCardId(null);
+      setClearingCustom(false);
     }
   };
 
@@ -123,35 +116,12 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
     setFormMessage({ kind: "ok", text: "Restored built-in models." });
   };
 
-  const handleClearCustomModels = async () => {
-    if (sessionModels.length === 0) return;
-    setClearingCustom(true);
-    let removedCount = 0;
-    try {
-      for (const profile of [...sessionModels]) {
-        await onDeleteModel(profile.id);
-        removedCount += 1;
-        setCardTestResults((prev) => {
-          const next = { ...prev };
-          delete next[profile.id];
-          return next;
-        });
-      }
-      setFormMessage({
-        kind: "ok",
-        text: `Removed ${removedCount} custom models and wiped their RAM keys.`
-      });
-    } catch (err) {
-      setFormMessage({ kind: "err", text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setClearingCustom(false);
-    }
-  };
-
   const showMock = !hiddenBuiltins.includes("builtin:mock");
   const showOllama = !hiddenBuiltins.includes("builtin:ollama");
   const hasKeyring = sessionModels.some((m) => m.storage_mode === "keyring");
   const totalVisibleModels = (showMock ? 1 : 0) + (showOllama ? 1 : 0) + sessionModels.length;
+
+  const headerBtnCls = "p2a-btn-accent inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold disabled:opacity-40";
 
   return (
     <div
@@ -177,10 +147,7 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
           <span className="truncate text-[13px] font-semibold tracking-tight text-[var(--p2a-text)]">
             AI Models
           </span>
-          <span
-            title="Secrets stay in OS Keyring or server RAM; never stored in browser."
-            className="p2a-badge-success inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold"
-          >
+          <span className="p2a-badge-success inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold">
             <ShieldCheck className="h-2.5 w-2.5" />
             {hasKeyring ? "OS Keyring" : "RAM-Only"}
           </span>
@@ -190,8 +157,7 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close AI Architect panel"
-            title="Close AI panel"
-            className="shrink-0 rounded-lg p-1 text-[var(--p2a-text-muted)] transition hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)]"
+            className="shrink-0 rounded-lg p-1 text-[var(--p2a-text-muted)] hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)]"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -206,15 +172,8 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
             </h2>
             <div className="flex items-center gap-1.5">
               {hiddenBuiltins.length > 0 && onRestoreBuiltins ? (
-                <button
-                  type="button"
-                  data-testid="restore-builtin-models-btn"
-                  disabled={busy}
-                  onClick={handleRestoreBuiltinsClick}
-                  className="p2a-btn-accent inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition hover:opacity-85 disabled:opacity-40"
-                >
-                  <RotateCcw className="h-2.5 w-2.5" />
-                  Restore built-ins
+                <button type="button" data-testid="restore-builtin-models-btn" disabled={busy} onClick={handleRestoreBuiltinsClick} className={headerBtnCls}>
+                  <RotateCcw className="h-2.5 w-2.5" /> Restore built-ins
                 </button>
               ) : null}
               {sessionModels.length > 1 ? (
@@ -240,61 +199,42 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
           </div>
 
           <div className="space-y-1.5">
-            {totalVisibleModels === 0 ? (
+              {totalVisibleModels === 0 ? (
               <div
                 data-testid="configured-models-empty"
                 className="rounded-xl border border-dashed border-[var(--p2a-border-strong)] bg-[var(--p2a-surface-subtle)] p-3 text-center text-[var(--p2a-text-secondary)]"
               >
-                <p className="text-[11px] leading-relaxed">
-                  No active models. Add a custom model below or restore built-ins.
-                </p>
+                <p className="mb-2 text-[11px]">No active models.</p>
                 {onRestoreBuiltins ? (
-                  <button
-                    type="button"
-                    data-testid="empty-restore-builtin-models-btn"
-                    disabled={busy}
-                    onClick={handleRestoreBuiltinsClick}
-                    className="p2a-btn-accent mt-2 inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition hover:opacity-85 disabled:opacity-40"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    Restore built-ins
+                  <button type="button" data-testid="empty-restore-builtin-models-btn" disabled={busy} onClick={handleRestoreBuiltinsClick} className={headerBtnCls}>
+                    <RotateCcw className="h-3 w-3" /> Restore built-ins
                   </button>
                 ) : null}
               </div>
             ) : null}
 
-            {showMock ? (
-              <BuiltinModelCard
-                testId="model-card-builtin-mock"
-                deleteTestId="delete-model-builtin-mock"
-                title="Mock (Offline)"
-                subtitle="Deterministic offline engine · zero network"
-                deleteAriaLabel="Delete Mock (Offline)"
-                deleteTitle="Remove Mock (Offline) from list"
-                isSelected={selectedModelKey === "builtin:mock"}
-                busy={busy}
-                onSelect={() => onSelectModelKey("builtin:mock")}
-                onDelete={() => handleHideBuiltinCard("builtin:mock", "Mock (Offline)")}
-              />
-            ) : null}
-
-            {showOllama ? (
-              <BuiltinModelCard
-                testId="model-card-builtin-ollama"
-                deleteTestId="delete-model-builtin-ollama"
-                title="Ollama (Local — llama3.1:8b)"
-                subtitle="http://127.0.0.1:11434"
-                subtitleMono
-                deleteAriaLabel="Delete Ollama (Local — llama3.1:8b)"
-                deleteTitle="Remove Ollama from list"
-                isSelected={selectedModelKey === "builtin:ollama"}
-                busy={busy}
-                onSelect={() => onSelectModelKey("builtin:ollama")}
-                onDelete={() =>
-                  handleHideBuiltinCard("builtin:ollama", "Ollama (Local — llama3.1:8b)")
-                }
-              />
-            ) : null}
+            {(["mock", "ollama"] as const)
+              .filter((k) => !hiddenBuiltins.includes(`builtin:${k}`))
+              .map((k) => {
+                const isMock = k === "mock";
+                const title = isMock ? "Mock (Offline)" : "Ollama (Local — llama3.1:8b)";
+                return (
+                  <BuiltinModelCard
+                    key={k}
+                    testId={`model-card-builtin-${k}`}
+                    deleteTestId={`delete-model-builtin-${k}`}
+                    title={title}
+                    subtitle={isMock ? "Deterministic offline engine · zero network" : "http://127.0.0.1:11434"}
+                    subtitleMono={!isMock}
+                    deleteAriaLabel={`Delete ${title}`}
+                    deleteTitle={`Remove ${title}`}
+                    isSelected={selectedModelKey === `builtin:${k}`}
+                    busy={busy}
+                    onSelect={() => onSelectModelKey(`builtin:${k}`)}
+                    onDelete={() => handleHideBuiltinCard(`builtin:${k}`, title)}
+                  />
+                );
+              })}
 
             {sessionModels.map((profile) => (
               <SessionModelCard
@@ -334,6 +274,7 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
             setEditingProfile(null);
             setReplaceKeyInitially(false);
           }}
+          onDeleteKey={editingProfile ? () => handleDeleteKeyCard(editingProfile) : undefined}
           onSaveModel={onSaveModel}
           onTestModel={onTestModel}
         />

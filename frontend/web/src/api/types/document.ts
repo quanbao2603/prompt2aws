@@ -3,7 +3,7 @@
  * Matches Rust `p2a-schema`, `p2a-application`, and `/api/v1` contracts.
  */
 
-import type { LayoutOverrides, LayoutResult } from "./layout";
+import type { EdgeSemanticStylePayload, LayoutOverrides, LayoutResult } from "./layout";
 
 export type NetworkState =
   | "local-only"
@@ -75,7 +75,7 @@ export interface TopologyEdge {
   label?: string | null;
   direction?: string;
   relation?: string | null;
-  style?: string | null;
+  style?: EdgeSemanticStylePayload | string | null;
 }
 
 export interface ArchitecturePage {

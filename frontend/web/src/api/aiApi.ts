@@ -77,60 +77,59 @@ function normalizeProposal(raw: AiProposalDto): AiProposalDto {
 }
 
 export function createAiApi(transport: TransportPort): AiApiPort {
+  const runAiRequest = async (
+    path: string,
+    payload: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<AiProposalDto> => {
+    const raw = await transport.requestJson<AiProposalDto>(path, {
+      method: "POST",
+      timeoutMs: AI_REQUEST_TIMEOUT_MS,
+      ...(signal ? { signal } : {}),
+      body: JSON.stringify(payload)
+    });
+    return normalizeProposal(raw);
+  };
+
   return {
-    async proposeAiEdit(docId, prompt, provider = "mock", model, opts) {
-      const raw = await transport.requestJson<AiProposalDto>(
+    proposeAiEdit(docId, prompt, provider = "mock", model, opts) {
+      return runAiRequest(
         `/api/v1/documents/${encodeURIComponent(docId)}/ai/propose`,
         {
-          method: "POST",
-          timeoutMs: AI_REQUEST_TIMEOUT_MS,
-          ...(opts?.signal ? { signal: opts.signal } : {}),
-          body: JSON.stringify({
-            prompt,
-            provider,
-            model: model && model.trim() ? model.trim() : undefined,
-            ...(opts?.model_profile_id && opts.model_profile_id.trim()
-              ? { model_profile_id: opts.model_profile_id.trim() }
-              : {}),
-            ...(opts?.requestId && opts.requestId.trim()
-              ? { request_id: opts.requestId.trim() }
-              : {}),
-            ...(opts?.selection
-              ? {
-                  selection: {
-                    selected_nodes: opts.selection.selected_nodes ?? [],
-                    selected_containers: opts.selection.selected_containers ?? []
-                  }
+          prompt,
+          provider,
+          model: model?.trim() || undefined,
+          ...(opts?.model_profile_id?.trim() ? { model_profile_id: opts.model_profile_id.trim() } : {}),
+          ...(opts?.requestId?.trim() ? { request_id: opts.requestId.trim() } : {}),
+          ...(opts?.selection
+            ? {
+                selection: {
+                  selected_nodes: opts.selection.selected_nodes ?? [],
+                  selected_containers: opts.selection.selected_containers ?? []
                 }
-              : {}),
-            ...(opts?.image ? { image: opts.image } : {})
-          })
-        }
+              }
+            : {}),
+          ...(opts?.image ? { image: opts.image } : {})
+        },
+        opts?.signal
       );
-      return normalizeProposal(raw);
     },
 
-    async generateAiArchitecture(prompt, options) {
-      const raw = await transport.requestJson<AiProposalDto>("/api/v1/documents/generate", {
-        method: "POST",
-        timeoutMs: AI_REQUEST_TIMEOUT_MS,
-        ...(options?.signal ? { signal: options.signal } : {}),
-        body: JSON.stringify({
+    generateAiArchitecture(prompt, options) {
+      return runAiRequest(
+        "/api/v1/documents/generate",
+        {
           prompt,
           provider: options?.provider ?? "mock",
-          model: options?.model && options.model.trim() ? options.model.trim() : undefined,
-          ...(options?.model_profile_id && options.model_profile_id.trim()
-            ? { model_profile_id: options.model_profile_id.trim() }
-            : {}),
+          model: options?.model?.trim() || undefined,
+          ...(options?.model_profile_id?.trim() ? { model_profile_id: options.model_profile_id.trim() } : {}),
           document_id: options?.documentId,
           document_title: options?.documentTitle,
-          ...(options?.requestId && options.requestId.trim()
-            ? { request_id: options.requestId.trim() }
-            : {}),
+          ...(options?.requestId?.trim() ? { request_id: options.requestId.trim() } : {}),
           ...(options?.image ? { image: options.image } : {})
-        })
-      });
-      return normalizeProposal(raw);
+        },
+        options?.signal
+      );
     },
 
     commitAiProposal(docId, proposal) {

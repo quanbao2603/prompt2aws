@@ -4,6 +4,37 @@ import { CheckCircle2, KeyRound, Loader2, Trash2, XCircle, Zap } from "lucide-re
 import type { ByokTestResult, SessionModelProfile } from "../../api/types";
 import { formatProtocolBadge } from "./providerPresets";
 
+const cardClass = (isSelected: boolean, extra = "") =>
+  `${extra} rounded-xl border transition ${
+    isSelected
+      ? "border-[#FF9900] bg-[var(--p2a-accent-bg)] ring-1 ring-[#FF9900]/40"
+      : "p2a-card hover:border-[var(--p2a-border-strong)]"
+  }`;
+
+const ActivePill = () => (
+  <span className="p2a-btn-accent shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-bold">
+    Active
+  </span>
+);
+
+export const TestResultBanner: React.FC<{ result: ByokTestResult; testId: string }> = ({
+  result,
+  testId
+}) => (
+  <div
+    data-testid={testId}
+    className={`mt-2 flex items-center justify-between gap-1 rounded-lg border px-2 py-1 text-[10px] font-medium ${
+      result.ok ? "p2a-badge-success" : "p2a-badge-danger"
+    }`}
+  >
+    <span className="inline-flex min-w-0 items-center gap-1 truncate">
+      {result.ok ? <CheckCircle2 className="h-3 w-3 shrink-0" /> : <XCircle className="h-3 w-3 shrink-0" />}
+      <span className="truncate">{result.status}: {result.message}</span>
+    </span>
+    <span className="shrink-0 font-mono">{result.latency_ms}ms</span>
+  </div>
+);
+
 interface BuiltinModelCardProps {
   testId: string;
   deleteTestId: string;
@@ -31,33 +62,16 @@ export const BuiltinModelCard: React.FC<BuiltinModelCardProps> = ({
   onSelect,
   onDelete
 }) => (
-  <div
-    data-testid={testId}
-    className={`flex w-full items-center justify-between gap-1.5 rounded-xl border px-3 py-2.5 transition ${
-      isSelected
-        ? "border-[#FF9900] bg-[var(--p2a-accent-bg)] ring-1 ring-[#FF9900]/40"
-        : "p2a-card hover:border-[var(--p2a-border-strong)]"
-    }`}
-  >
+  <div data-testid={testId} className={cardClass(isSelected, "flex w-full items-center justify-between gap-1.5 px-3 py-2.5")}>
     <button type="button" onClick={onSelect} className="min-w-0 flex-1 text-left">
       <div className="flex items-center gap-1.5">
         <span className="truncate font-semibold text-[var(--p2a-text)]">{title}</span>
-        <span className="rounded bg-[var(--p2a-surface-chip)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--p2a-text-secondary)]">
-          Built-in
-        </span>
+        <span className="rounded bg-[var(--p2a-surface-chip)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--p2a-text-secondary)]">Built-in</span>
       </div>
-      <div
-        className={`mt-0.5 truncate text-[10px] text-[var(--p2a-text-muted)] ${subtitleMono ? "font-mono" : ""}`}
-      >
-        {subtitle}
-      </div>
+      <div className={`mt-0.5 truncate text-[10px] text-[var(--p2a-text-muted)] ${subtitleMono ? "font-mono" : ""}`}>{subtitle}</div>
     </button>
     <div className="flex shrink-0 items-center gap-1.5">
-      {isSelected ? (
-        <span className="p2a-btn-accent shrink-0 rounded-full border px-2 py-0.5 text-[9px] font-bold">
-          Active
-        </span>
-      ) : null}
+      {isSelected ? <ActivePill /> : null}
       <button
         type="button"
         data-testid={deleteTestId}
@@ -102,25 +116,12 @@ export const SessionModelCard: React.FC<SessionModelCardProps> = ({
   onDeleteKey,
   onDelete
 }) => (
-  <div
-    data-testid={`session-model-${profile.id}`}
-    className={`rounded-xl border p-2.5 transition ${
-      isSelected
-        ? "border-[#FF9900] bg-[var(--p2a-accent-bg)] ring-1 ring-[#FF9900]/40"
-        : "p2a-card hover:border-[var(--p2a-border-strong)]"
-    }`}
-  >
+  <div data-testid={`session-model-${profile.id}`} className={cardClass(isSelected, "p-2.5")}>
     <div className="flex items-start justify-between gap-1.5">
       <button type="button" onClick={onSelect} className="min-w-0 flex-1 text-left">
         <div className="flex items-center gap-1.5">
-          <span className="truncate font-mono text-[11px] font-semibold text-[var(--p2a-text)]">
-            {profile.model_id}
-          </span>
-          {isSelected ? (
-            <span className="p2a-btn-accent shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-bold">
-              Active
-            </span>
-          ) : null}
+          <span className="truncate font-mono text-[11px] font-semibold text-[var(--p2a-text)]">{profile.model_id}</span>
+          {isSelected ? <ActivePill /> : null}
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
           <span className="rounded bg-[var(--p2a-surface-chip)] px-1.5 py-0.5 font-medium text-[var(--p2a-text-secondary)]">
@@ -217,25 +218,6 @@ export const SessionModelCard: React.FC<SessionModelCardProps> = ({
       </div>
     ) : null}
 
-    {testResult ? (
-      <div
-        data-testid={`model-card-test-result-${profile.id}`}
-        className={`mt-2 flex items-center justify-between gap-1 rounded-lg border px-2 py-1 text-[10px] font-medium ${
-          testResult.ok ? "p2a-badge-success" : "p2a-badge-danger"
-        }`}
-      >
-        <span className="inline-flex min-w-0 items-center gap-1 truncate">
-          {testResult.ok ? (
-            <CheckCircle2 className="h-3 w-3 shrink-0" />
-          ) : (
-            <XCircle className="h-3 w-3 shrink-0" />
-          )}
-          <span className="truncate">
-            {testResult.status}: {testResult.message}
-          </span>
-        </span>
-        <span className="shrink-0 font-mono">{testResult.latency_ms}ms</span>
-      </div>
-    ) : null}
+    {testResult ? <TestResultBanner result={testResult} testId={`model-card-test-result-${profile.id}`} /> : null}
   </div>
 );

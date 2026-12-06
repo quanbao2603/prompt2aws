@@ -2213,4 +2213,115 @@ describe("App Workbench UI (Sprint 1)", () => {
     });
     expect(storageSpy.setItem).not.toHaveBeenCalled();
   });
+
+  it("edits edge properties, reverses endpoints, blocks APP_DUPLICATE_EDGE, resets waypoints, and deletes edge via Outline + EdgePropertiesForm (WL-3)", async () => {
+    const client = createStubClient(true);
+    const edgeDoc: ArchitectureDocument = {
+      ...MOCK_DOC,
+      document_revision: 5,
+      pages: [
+        {
+          ...MOCK_DOC.pages[0],
+          topology: {
+            ...MOCK_DOC.pages[0].topology,
+            nodes: [
+              ...MOCK_DOC.pages[0].topology.nodes,
+              { id: "ecs", kind: "aws_service", label: "ECS Service", parent: "vpc_1" }
+            ],
+            edges: [
+              { id: "e_alb_ecs", from: "alb", to: "ecs", label: "HTTP", direction: "one_way", relation: "traffic" },
+              { id: "e_ecs_alb", from: "ecs", to: "alb", label: "Return", direction: "one_way", relation: "traffic" },
+              { id: "e_alb_ecs_auth", from: "alb", to: "ecs", label: "Auth", direction: "one_way", relation: "auth" }
+            ]
+          }
+        }
+      ]
+    };
+    const edgeLayout: LayoutResult = {
+      ...MOCK_LAYOUT,
+      nodes: {
+        ...MOCK_LAYOUT.nodes,
+        ecs: { body_rect: { x: 260, y: 90, w: 64, h: 64 }, label_rect: { x: 250, y: 160, w: 84, h: 18 }, label_lines: ["ECS Service"] }
+      },
+      edges: {
+        e_alb_ecs: { points: [{ x: 164, y: 122 }, { x: 260, y: 122 }] },
+        e_ecs_alb: { points: [{ x: 260, y: 132 }, { x: 164, y: 132 }] },
+        e_alb_ecs_auth: { points: [{ x: 164, y: 142 }, { x: 260, y: 142 }] }
+      }
+    };
+    vi.spyOn(client, "getLayout").mockResolvedValue({
+      api_version: "1",
+      document_revision: 5,
+      topology_fingerprint: "sha256:topo-5",
+      full_fingerprint: "sha256:full-5",
+      document: edgeDoc,
+      validation: { issues: [] },
+      layouts: [edgeLayout]
+    });
+    const topoSpy = vi.spyOn(client, "applyTopologyPatch").mockResolvedValue({
+      document: edgeDoc,
+      topology_fingerprint: "sha256:topo-6",
+      full_fingerprint: "sha256:full-6",
+      summary: { id: "aws_sample", title: "AWS Sample Architecture", document_revision: 6, topology_fingerprint: "sha256:topo-6", full_fingerprint: "sha256:full-6" },
+      version: { version_id: "v6", document_revision: 6, actor: "web-user", summary: "Edge edit", created_at_epoch_secs: 1700000500 },
+      validation: { issues: [] },
+      layouts: [edgeLayout]
+    });
+    const layoutSpy = vi.spyOn(client, "applyLayoutPatch").mockResolvedValue({
+      document: edgeDoc,
+      topology_fingerprint: "sha256:topo-6",
+      full_fingerprint: "sha256:full-7",
+      summary: { id: "aws_sample", title: "AWS Sample Architecture", document_revision: 7, topology_fingerprint: "sha256:topo-6", full_fingerprint: "sha256:full-7" },
+      version: { version_id: "v7", document_revision: 7, actor: "web-user", summary: "Reset waypoints", created_at_epoch_secs: 1700000501 },
+      layouts: [edgeLayout]
+    });
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    // Select edge from OutlinePanel -> lazy EdgePropertiesForm opens.
+    fireEvent.click(screen.getByTestId("dock-outline"));
+    fireEvent.click(await screen.findByTestId("outline-edge-e_alb_ecs"));
+
+    const inspector = await screen.findByLabelText("Properties Inspector Drawer");
+    expect(await within(inspector).findByTestId("edge-reverse-conflict-warning")).toBeTruthy();
+
+    // Reverse button triggers frontend APP_DUPLICATE_EDGE preflight without calling applyTopologyPatch.
+    fireEvent.click(within(inspector).getByTestId("edge-reverse-btn"));
+    await waitFor(() => expect(screen.getByText(/APP_DUPLICATE_EDGE/)).toBeTruthy());
+    expect(topoSpy).not.toHaveBeenCalled();
+
+    // Edit label, direction, relation, dashed, animated.
+    fireEvent.change(within(inspector).getByTestId("edge-direction-select"), { target: { value: "bidirectional" } });
+    fireEvent.change(within(inspector).getByTestId("edge-relation-select"), { target: { value: "event_trigger" } });
+    fireEvent.click(within(inspector).getByTestId("edge-dashed-checkbox"));
+    fireEvent.click(within(inspector).getByTestId("edge-animated-checkbox"));
+    fireEvent.change(within(inspector).getByTestId("edge-label-input"), { target: { value: "SQS Event" } });
+    fireEvent.submit(within(inspector).getByTestId("edge-label-input").closest("form")!);
+
+    await waitFor(() => expect(topoSpy).toHaveBeenCalledTimes(5));
+    expect(topoSpy.mock.calls[0]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs", changes: { direction: "bidirectional" } });
+    expect(topoSpy.mock.calls[1]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs", changes: { relation: "event_trigger" } });
+    expect(topoSpy.mock.calls[2]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs", changes: { style: { dashed: true, animated: false } } });
+    expect(topoSpy.mock.calls[3]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs", changes: { style: { dashed: true, animated: true } } });
+    expect(topoSpy.mock.calls[4]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs", changes: { label: "SQS Event" } });
+
+    // Reset Waypoints -> pure LayoutPatch set_edge_route with waypoints: [].
+    fireEvent.click(within(inspector).getByTestId("edge-reset-waypoints-btn"));
+    await waitFor(() => expect(layoutSpy).toHaveBeenCalledTimes(1));
+    expect(layoutSpy.mock.calls[0]?.[1].patch.operations[0]).toMatchObject({ op: "set_edge_route", id: "e_alb_ecs", waypoints: [] });
+
+    // Reverse non-conflicting parallel edge (distinct relation "auth") -> swaps from/to atomically.
+    fireEvent.click(screen.getByTestId("outline-edge-e_alb_ecs_auth"));
+    const authInspector = await screen.findByLabelText("Properties Inspector Drawer");
+    expect(within(authInspector).queryByTestId("edge-reverse-conflict-warning")).toBeNull();
+    fireEvent.click(within(authInspector).getByTestId("edge-reverse-btn"));
+    await waitFor(() => expect(topoSpy).toHaveBeenCalledTimes(6));
+    expect(topoSpy.mock.calls[5]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs_auth", changes: { from: "ecs", to: "alb" } });
+
+    // Delete Edge -> delete_edge TopologyPatch.
+    fireEvent.click(within(authInspector).getByTestId("edge-delete-btn"));
+    await waitFor(() => expect(topoSpy).toHaveBeenCalledTimes(7));
+    expect(topoSpy.mock.calls[6]?.[1].patch.operations[0]).toEqual({ op: "delete_edge", id: "e_alb_ecs_auth" });
+  });
 });

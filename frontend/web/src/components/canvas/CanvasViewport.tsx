@@ -154,11 +154,12 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   }, [viewportCenterRef, screenToFlowPosition, getViewport]);
 
   useEffect(() => {
-    setNodes((prev) => {
-      const prevSelected = new Set(prev.filter((n) => n.selected).map((n) => n.id));
-      return rfNodes.map((n) => ({ ...n, selected: prevSelected.has(n.id) }));
-    });
-    setEdges(rfEdges);
+    const mergeSel = <T extends { id: string; selected?: boolean }>(prev: T[], next: T[]) => {
+      const sel = new Set(prev.filter((x) => x.selected).map((x) => x.id));
+      return next.map((x) => ({ ...x, selected: sel.has(x.id) }));
+    };
+    setNodes((prev) => mergeSel(prev, rfNodes));
+    setEdges((prev) => mergeSel(prev, rfEdges));
   }, [rfNodes, rfEdges, setNodes, setEdges]);
 
   const lastExternalSelectedRef = useRef<string | null>(null);
@@ -166,13 +167,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     if (selectedId === lastExternalSelectedRef.current) return;
     lastExternalSelectedRef.current = selectedId;
     if (!selectedId) return;
-    setNodes((prev) => {
-      const alreadyOnlySelected =
-        prev.some((n) => n.id === selectedId && n.selected) &&
-        prev.filter((n) => n.selected).length === 1;
-      return alreadyOnlySelected ? prev : prev.map((n) => ({ ...n, selected: n.id === selectedId }));
-    });
-  }, [selectedId, setNodes]);
+    const applySel = <T extends { id: string; selected?: boolean }>(prev: T[]) =>
+      prev.some((x) => x.id === selectedId && x.selected) && prev.filter((x) => x.selected).length === 1
+        ? prev
+        : prev.map((x) => ({ ...x, selected: x.id === selectedId }));
+    setNodes(applySel);
+    setEdges(applySel);
+  }, [selectedId, setNodes, setEdges]);
 
   const lastAppliedFitSignalRef = useRef(0);
   useEffect(() => {
@@ -266,8 +267,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   );
 
   const isLight = resolvedTheme === "light";
-  const bgHex =
-    theme === "light" ? "#f8fafc" : theme === "dark" ? "#061124" : isLight ? "#f8fafc" : "#0b1a30";
+  const bgHex = isLight ? "#f8fafc" : theme === "dark" ? "#061124" : "#0b1a30";
   const dotColor = isLight ? "#1e293b" : "rgba(255, 255, 255, 0.36)";
 
   return (
@@ -343,9 +343,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             lastExternalSelectedRef.current = node.id;
             onSelect({ type: node.type === "awsContainer" ? "container" : "node", id: node.id });
           }}
-          onEdgeClick={() => {
-            lastExternalSelectedRef.current = null;
-            onSelect(null);
+          onEdgeClick={(_ev, edge) => {
+            lastExternalSelectedRef.current = edge.id;
+            onSelect({ type: "edge", id: edge.id });
           }}
           onPaneClick={() => {
             setQuickConnectAnchor(null);
@@ -380,17 +380,17 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         </ReactFlow>
 
         {previewActive ? (
-          <div role="status" data-testid="canvas-preview-banner" className="p2a-drawer pointer-events-auto absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-emerald-500/60 px-3.5 py-1.5 text-xs shadow-xl backdrop-blur-md">
+          <div role="status" data-testid="canvas-preview-banner" className="p2a-drawer pointer-events-auto absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-emerald-500/60 px-3 py-1.5 text-xs shadow-xl backdrop-blur-md">
             <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
             <span className="whitespace-nowrap font-semibold">AI Preview Mode — Not committed yet</span>
             {previewOverlay?.summary ? <span className="hidden max-w-[180px] truncate text-[11px] opacity-75 md:inline">{previewOverlay.summary}</span> : null}
             {previewOverlay?.onApprove ? (
-              <button type="button" disabled={previewOverlay.busy} onClick={previewOverlay.onApprove} className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-40">
+              <button type="button" disabled={previewOverlay.busy} onClick={previewOverlay.onApprove} className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold text-white disabled:opacity-40">
                 Approve &amp; Commit
               </button>
             ) : null}
             {previewOverlay?.onDiscard ? (
-              <button type="button" disabled={previewOverlay.busy} onClick={previewOverlay.onDiscard} className="p2a-card rounded-full border px-2.5 py-0.5 text-[11px] font-medium hover:bg-[var(--p2a-surface-hover)] disabled:opacity-40">
+              <button type="button" disabled={previewOverlay.busy} onClick={previewOverlay.onDiscard} className="p2a-card rounded-full border px-2.5 py-0.5 text-[11px] font-medium disabled:opacity-40">
                 Discard
               </button>
             ) : null}

@@ -9,13 +9,16 @@ import {
   buildDeleteElementTopologyPatch,
   buildPinContainerLayoutPatch,
   buildPinNodeLayoutPatch,
+  buildReverseEdgeTopologyPatch,
   buildRoundedOrthogonalSvgPath,
   buildServiceMetadataIndex,
   buildUnpinLayoutPatch,
+  buildUpdateEdgeTopologyPatch,
   buildUpdateNodeTopologyPatch,
   computeArrowTransform,
   computeDirectionalPosition,
   computeRustEdgeLabelCenter,
+  findReverseDuplicateEdge,
   layoutResultToReactFlow,
   lookupServiceDescription,
   normalizeOrthogonalPoints,
@@ -509,5 +512,76 @@ describe("layoutAdapter pure Rust-to-ReactFlow invariants", () => {
 
     expect(none?.markerStart).toBeUndefined();
     expect(none?.markerEnd).toBeUndefined();
+  });
+
+  it("builds update_edge and reverse_edge TopologyPatches matching EdgeChanges schema and detects APP_DUPLICATE_EDGE conflicts (WL-3)", () => {
+    const upd = buildUpdateEdgeTopologyPatch("page_2", 7, "sha256:fp7", "e_1", {
+      label: "gRPC",
+      direction: "bidirectional",
+      relation: "event_trigger",
+      style: { dashed: true, animated: true, emphasis: "primary" }
+    });
+    expect(upd.expected_document_revision).toBe(7);
+    expect(upd.patch.target_page_id).toBe("page_2");
+    expect(upd.patch.base_topology_fingerprint).toBe("sha256:fp7");
+    expect(upd.patch.operations).toEqual([
+      {
+        op: "update_edge",
+        id: "e_1",
+        changes: {
+          label: "gRPC",
+          direction: "bidirectional",
+          relation: "event_trigger",
+          style: { dashed: true, animated: true, emphasis: "primary" }
+        }
+      }
+    ]);
+
+    const rev = buildReverseEdgeTopologyPatch("page_2", 8, "sha256:fp8", {
+      id: "e_1",
+      from: "alb",
+      to: "ecs"
+    });
+    expect(rev.patch.operations).toEqual([
+      { op: "update_edge", id: "e_1", changes: { from: "ecs", to: "alb" } }
+    ]);
+
+    // Duplicate detection respects normalized relation (allows parallel edges with distinct relations).
+    const edges = [
+      { id: "e_1", from: "alb", to: "ecs", relation: "traffic" },
+      { id: "e_2", from: "ecs", to: "alb", relation: "traffic" },
+      { id: "e_3", from: "ecs", to: "alb", relation: "monitoring" }
+    ];
+    expect(findReverseDuplicateEdge(edges, { id: "e_1", from: "alb", to: "ecs", relation: "traffic" })?.id).toBe("e_2");
+    expect(findReverseDuplicateEdge(edges, { id: "e_1", from: "alb", to: "ecs", relation: "auth" })).toBeNull();
+  });
+
+  it("projects EdgeSemanticStyle { dashed, animated } onto OrthogonalRustEdgeData and RfEdge.animated (WL-3)", () => {
+    const doc: ArchitectureDocument = {
+      ...SAMPLE_DOC,
+      pages: [
+        {
+          ...SAMPLE_DOC.pages[0],
+          topology: {
+            ...SAMPLE_DOC.pages[0].topology,
+            edges: [
+              {
+                id: "e_1",
+                from: "alb",
+                to: "ecs",
+                direction: "one_way",
+                relation: "traffic",
+                style: { dashed: true, animated: true, emphasis: "primary" }
+              }
+            ]
+          }
+        }
+      ]
+    };
+    const { edges } = layoutResultToReactFlow(doc, SAMPLE_LAYOUT);
+    expect(edges[0]?.animated).toBe(true);
+    expect(edges[0]?.data).toMatchObject({
+      style: { dashed: true, animated: true, emphasis: "primary" }
+    });
   });
 });

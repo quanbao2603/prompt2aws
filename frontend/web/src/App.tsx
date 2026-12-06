@@ -25,81 +25,55 @@ interface AppProps {
 }
 
 function formatAutofixDelta(delta: number): string {
-  if (!Number.isFinite(delta) || Math.abs(delta) < 0.005) return "$0.00/mo";
-  return `${delta > 0 ? "+" : "-"}$${Math.abs(delta).toFixed(2)}/mo`;
+  return !Number.isFinite(delta) || Math.abs(delta) < 0.005
+    ? "$0.00/mo"
+    : `${delta > 0 ? "+" : "-"}$${Math.abs(delta).toFixed(2)}/mo`;
 }
 
 function buildAutofixDiff(preview: FindingAutoFixPreview): PreviewDiffSets {
-  const addedNodes = new Set<string>();
-  const updatedNodes = new Set<string>();
-  const deletedNodes = new Set<string>();
-  const addedContainers = new Set<string>();
-  const updatedContainers = new Set<string>();
-  const deletedContainers = new Set<string>();
-  const addedEdges = new Set<string>();
-  const updatedEdges = new Set<string>();
-  const deletedEdges = new Set<string>();
+  const diff: Record<keyof PreviewDiffSets, Set<string>> = {
+    addedNodes: new Set(), updatedNodes: new Set(), deletedNodes: new Set(),
+    addedContainers: new Set(), updatedContainers: new Set(), deletedContainers: new Set(),
+    addedEdges: new Set(), updatedEdges: new Set(), deletedEdges: new Set()
+  };
+  const keyMap: Record<string, keyof PreviewDiffSets> = {
+    add_node: "addedNodes", update_node: "updatedNodes", move_node_parent: "updatedNodes", delete_node: "deletedNodes",
+    add_container: "addedContainers", update_container: "updatedContainers", delete_container: "deletedContainers",
+    add_edge: "addedEdges", update_edge: "updatedEdges", delete_edge: "deletedEdges"
+  };
   for (const op of preview.auto_fix.patch.operations ?? []) {
     const kind = typeof op.op === "string" ? op.op : "";
-    const id = typeof op.id === "string" ? op.id : "";
-    const node = op.node as { id?: string } | undefined;
-    const container = op.container as { id?: string } | undefined;
-    const edge = op.edge as { id?: string } | undefined;
-    if (kind === "add_node" && node?.id) addedNodes.add(node.id);
-    else if ((kind === "update_node" || kind === "move_node_parent") && id) updatedNodes.add(id);
-    else if (kind === "delete_node" && id) deletedNodes.add(id);
-    else if (kind === "add_container" && container?.id) addedContainers.add(container.id);
-    else if (kind === "update_container" && id) updatedContainers.add(id);
-    else if (kind === "delete_container" && id) deletedContainers.add(id);
-    else if (kind === "add_edge" && edge?.id) addedEdges.add(edge.id);
-    else if (kind === "update_edge" && id) updatedEdges.add(id);
-    else if (kind === "delete_edge" && id) deletedEdges.add(id);
+    const targetId = (typeof op.id === "string" ? op.id : "") || (op.node as { id?: string } | undefined)?.id || (op.container as { id?: string } | undefined)?.id || (op.edge as { id?: string } | undefined)?.id;
+    const setKey = keyMap[kind];
+    if (setKey && targetId) diff[setKey].add(targetId);
   }
-  return {
-    addedNodes,
-    updatedNodes,
-    deletedNodes,
-    addedContainers,
-    updatedContainers,
-    deletedContainers,
-    addedEdges,
-    updatedEdges,
-    deletedEdges
-  };
+  return diff;
 }
 
-function toAutofixCommitProposal(
-  preview: FindingAutoFixPreview,
-  activeDocId: string,
-  revision: number,
-  topoFp: string
-): AiProposalDto {
-  if (preview.proposal) {
-    const p = preview.proposal;
+function toAutofixCommitProposal(p: FindingAutoFixPreview, activeDocId: string, revision: number, topoFp: string): AiProposalDto {
+  if (p.proposal) {
     return {
-      ...p,
-      proposal_id: p.proposal_id || preview.proposal_id || "",
-      document_id: p.document_id ?? preview.document_id ?? p.provenance?.document_id ?? activeDocId
+      ...p.proposal,
+      proposal_id: p.proposal.proposal_id || p.proposal_id || "",
+      document_id: p.proposal.document_id ?? p.document_id ?? p.proposal.provenance?.document_id ?? activeDocId
     };
   }
-  const docId = preview.document_id ?? preview.proposed_document.meta.id ?? activeDocId;
+  const docId = p.document_id ?? p.proposed_document.meta.id ?? activeDocId;
   return {
-    proposal_id: preview.proposal_id ?? `autofix_${preview.auto_fix.finding_id}`,
+    proposal_id: p.proposal_id ?? `autofix_${p.auto_fix.finding_id}`,
     document_id: docId,
     status: "ready_for_approval",
     rounds_used: 1,
     requires_approval: true,
     committed: false,
-    proposed_document: preview.proposed_document,
-    preview_layout: preview.after_layout?.layouts?.[0] ?? null,
+    proposed_document: p.proposed_document,
+    preview_layout: p.after_layout?.layouts?.[0] ?? null,
     provenance: {
       document_id: docId,
-      base_document_revision:
-        preview.document_revision ?? preview.auto_fix.patch.document_revision ?? revision,
-      base_topology_fingerprint:
-        preview.auto_fix.patch.base_topology_fingerprint || preview.edit_gate_fingerprint || topoFp,
+      base_document_revision: p.document_revision ?? p.auto_fix.patch.document_revision ?? revision,
+      base_topology_fingerprint: p.auto_fix.patch.base_topology_fingerprint || p.edit_gate_fingerprint || topoFp,
       provider_id: "p2a-well-architected",
-      model_id: preview.auto_fix.rule_id
+      model_id: p.auto_fix.rule_id
     }
   };
 }
@@ -410,6 +384,9 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 onClose={clearSelection}
                 onUpdateNode={mutations.handleUpdateNode}
                 onUpdateContainer={mutations.handleUpdateContainer}
+                onUpdateEdge={mutations.handleUpdateEdge}
+                onReverseEdge={mutations.handleReverseEdge}
+                onResetEdgeWaypoints={(eid) => void mutations.handleSetEdgeWaypoints(eid, [])}
                 onDelete={mutations.handleDeleteElement}
               />
             </Suspense>

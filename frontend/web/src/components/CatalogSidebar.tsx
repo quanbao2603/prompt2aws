@@ -82,7 +82,7 @@ const CatalogRow: React.FC<{
         type="button"
         disabled={disabled}
         onClick={() => onAdd(entry)}
-        title={!disabled ? `Add ${entry.name} to canvas` : "Load or create a document first"}
+        title={`Add ${entry.name}`}
         className="p2a-input inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border text-[var(--p2a-text-secondary)] hover:border-[#FF9900] hover:bg-[#FF9900] hover:text-white disabled:opacity-35"
       >
         <Plus className="h-3.5 w-3.5" />
@@ -147,18 +147,10 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
   const assetMode = fallbackAssetMode ?? catalogMode;
   const isDark = resolvedTheme === "dark";
 
-  const builtinGroupEntries = useMemo<CatalogIconEntry[]>(() => {
-    const builtins = catalogMetadata?.builtin_containers ?? [];
-    return builtins.map((b) => ({
-      id: b.id,
-      kind: "group",
-      name: b.name,
-      slug: b.slug,
-      aka: b.aka ?? null,
-      asset: isDark && b.asset_dark ? b.asset_dark : b.asset,
-      asset_dark: b.asset_dark ?? null
-    }));
-  }, [catalogMetadata, isDark]);
+  const builtinGroupEntries: CatalogIconEntry[] = (catalogMetadata?.builtin_containers ?? []).map((b) => ({
+    id: b.id, kind: "group", name: b.name, slug: b.slug, aka: b.aka ?? null,
+    asset: isDark && b.asset_dark ? b.asset_dark : b.asset, asset_dark: b.asset_dark ?? null
+  }));
 
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -192,10 +184,7 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
     });
   }, [allItems, builtinGroupEntries, kindFilter, query]);
 
-  const visibleItems = useMemo(
-    () => filteredItems.slice(0, visibleCount),
-    [filteredItems, visibleCount]
-  );
+  const visibleItems = filteredItems.slice(0, visibleCount);
 
   const handleScroll = (ev: React.UIEvent<HTMLDivElement>) => {
     const el = ev.currentTarget;
@@ -221,38 +210,35 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
     (!activePageId ? document?.pages?.[0] ?? null : null);
   const pageNotFound = Boolean(document && activePageId && !page);
 
+  const pageNotFoundNotice = pageNotFound ? (
+    <div data-testid="catalog-page-not-found" className="p2a-badge-danger mb-2 rounded border px-2 py-1.5 text-[11px]">
+      <span className="font-mono font-semibold">PAGE_NOT_FOUND</span>: Active page "{activePageId}" not found.
+    </div>
+  ) : null;
+
   return (
     <div className="p2a-panel flex h-full w-full flex-col">
       <div className="flex items-center gap-1 border-b border-[var(--p2a-border)] bg-[var(--p2a-surface-subtle)] p-1">
-        <button
-          type="button"
-          onClick={() => setTab("catalog")}
-          className={`flex-1 rounded py-1.5 text-xs font-semibold transition ${
-            tab === "catalog"
-              ? "bg-[var(--p2a-surface)] text-[var(--p2a-text)] shadow-xs"
-              : "text-[var(--p2a-text-muted)] hover:text-[var(--p2a-text)]"
-          }`}
-        >
-          AWS Catalog
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab("outline")}
-          className={`flex-1 rounded py-1.5 text-xs font-semibold transition ${
-            tab === "outline"
-              ? "bg-[var(--p2a-surface)] text-[var(--p2a-text)] shadow-xs"
-              : "text-[var(--p2a-text-muted)] hover:text-[var(--p2a-text)]"
-          }`}
-        >
-          Outline ({(page?.topology?.containers?.length ?? 0) + (page?.topology?.nodes?.length ?? 0)})
-        </button>
+        {(["catalog", "outline"] as const).map((t) => (
+          <button
+            key={t}
+            type="button"
+            onClick={() => setTab(t)}
+            className={`flex-1 rounded py-1.5 text-xs font-semibold transition ${
+              tab === t ? "bg-[var(--p2a-surface)] text-[var(--p2a-text)] shadow-xs" : "text-[var(--p2a-text-muted)] hover:text-[var(--p2a-text)]"
+            }`}
+          >
+            {t === "catalog"
+              ? "AWS Catalog"
+              : `Outline (${(page?.topology?.containers?.length ?? 0) + (page?.topology?.nodes?.length ?? 0)})`}
+          </button>
+        ))}
         {onClose ? (
           <button
             type="button"
             onClick={onClose}
             aria-label="Close left panel"
-            title="Close panel"
-            className="rounded p-1 text-[var(--p2a-text-muted)] hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)]"
+            className="rounded p-1 text-[var(--p2a-text-muted)] hover:text-[var(--p2a-text)]"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -276,28 +262,16 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
               />
             </div>
             <div className="mt-1.5 flex flex-wrap gap-1">
-              {(
-                [
-                  ["all", "All"],
-                  ["service", "Services"],
-                  ["resource", "Resources"],
-                  ["group", "Groups"]
-                ] as const
-              ).map(([k, label]) => (
+              {(["all", "service", "resource", "group"] as const).map((k) => (
                 <button
                   key={k}
                   type="button"
-                  onClick={() => {
-                    setKindFilter(k);
-                    setVisibleCount(PAGE_SIZE);
-                  }}
-                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
-                    kindFilter === k
-                      ? "bg-[#232F3E] text-white"
-                      : "bg-[var(--p2a-surface-chip)] text-[var(--p2a-text-secondary)] hover:bg-[var(--p2a-surface-hover)]"
+                  onClick={() => { setKindFilter(k); setVisibleCount(PAGE_SIZE); }}
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                    kindFilter === k ? "bg-[#232F3E] text-white" : "bg-[var(--p2a-surface-chip)] text-[var(--p2a-text-secondary)]"
                   }`}
                 >
-                  {label}
+                  {k === "all" ? "All" : `${k[0].toUpperCase()}${k.slice(1)}s`}
                 </button>
               ))}
             </div>
@@ -319,8 +293,7 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
                     type="button"
                     disabled={syncing || busy}
                     onClick={() => void handleSyncClick()}
-                    title="Sync latest official AWS Architecture Icons from aws.amazon.com"
-                    className="p2a-card inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-medium hover:border-[#FF9900] disabled:opacity-50"
+                    className="p2a-card inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-medium disabled:opacity-50"
                   >
                     <RefreshCw className={`h-2.5 w-2.5 ${syncing ? "animate-spin" : ""}`} />
                     {syncing ? "Syncing" : "Sync"}
@@ -331,15 +304,7 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
           </div>
 
           <div onScroll={handleScroll} className="flex-1 space-y-1 overflow-y-auto p-2">
-            {pageNotFound ? (
-              <div
-                data-testid="catalog-page-not-found"
-                className="p2a-badge-danger mb-2 rounded border px-2 py-1.5 text-[11px]"
-              >
-                <span className="font-mono font-semibold">PAGE_NOT_FOUND</span>: Active page "
-                {activePageId}" was not found.
-              </div>
-            ) : null}
+            {pageNotFoundNotice}
             {kindFilter === "group" ? (
               <form
                 onSubmit={(e) => {
@@ -356,22 +321,22 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
                 }}
                 className="mb-2 rounded-lg border border-dashed border-[var(--p2a-border-strong)] bg-[var(--p2a-surface-subtle)] p-2"
               >
-                <div className="mb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--p2a-text-secondary)]">
-                  Custom Group (Dashed Box)
+                <div className="mb-1 text-[10px] font-bold uppercase text-[var(--p2a-text-secondary)]">
+                  Custom Group
                 </div>
                 <div className="flex items-center gap-1">
                   <input
                     type="text"
                     value={customGroupName}
                     onChange={(e) => setCustomGroupName(e.target.value)}
-                    placeholder="e.g. Web UI component..."
+                    placeholder="Group name..."
                     aria-label="Custom group name"
-                    className="p2a-input h-7 min-w-0 flex-1 rounded border px-2 text-xs placeholder:text-[var(--p2a-text-muted)]"
+                    className="p2a-input h-7 min-w-0 flex-1 rounded border px-2 text-xs"
                   />
                   <button
                     type="submit"
                     disabled={busy || !document || pageNotFound}
-                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded bg-[#232F3E] px-2 text-[11px] font-semibold text-white hover:bg-slate-700 disabled:opacity-40"
+                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded bg-[#232F3E] px-2 text-[11px] font-semibold text-white disabled:opacity-40"
                   >
                     <Plus className="h-3 w-3" />
                     <span>Add</span>
@@ -395,10 +360,8 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
             {visibleCount < filteredItems.length ? (
               <button
                 type="button"
-                onClick={() =>
-                  setVisibleCount((prev) => Math.min(prev + PAGE_SIZE, filteredItems.length))
-                }
-                className="p2a-card w-full rounded border py-1.5 text-[11px] font-medium text-[var(--p2a-text-secondary)] hover:bg-[var(--p2a-surface-hover)]"
+                onClick={() => setVisibleCount((prev) => Math.min(prev + PAGE_SIZE, filteredItems.length))}
+                className="p2a-card w-full rounded border py-1.5 text-[11px] font-medium text-[var(--p2a-text-secondary)]"
               >
                 Load more ({filteredItems.length - visibleCount} remaining)
               </button>
@@ -406,12 +369,8 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
           </div>
         </div>
       ) : pageNotFound ? (
-        <div
-          data-testid="outline-page-not-found"
-          className="flex-1 overflow-y-auto p-3 text-center text-xs text-[var(--p2a-text-muted)]"
-        >
-          <p className="font-mono font-semibold text-amber-600">PAGE_NOT_FOUND</p>
-          <p className="mt-1">Active page "{activePageId}" was not found in this document.</p>
+        <div data-testid="outline-page-not-found" className="flex-1 overflow-y-auto p-3 text-xs">
+          {pageNotFoundNotice}
         </div>
       ) : (
         <OutlinePanel page={page} selected={selected} onSelect={onSelect} />

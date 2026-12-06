@@ -11,6 +11,7 @@ import type {
   TestSessionModelInput
 } from "../../api/types";
 import type { AiMode, RunAiProposalInput } from "../../hooks/useAiArchitect";
+import type { SelectedElement } from "../../hooks/useCanvasMutations";
 import { resolveModelSelection } from "../../hooks/useSessionModels";
 import { ChatHistory } from "./ChatHistory";
 import { PromptComposer, type AttachedImageState } from "./PromptComposer";
@@ -29,7 +30,7 @@ export interface AiAssistantDrawerProps {
   hiddenBuiltins?: string[];
   proposal: AiProposalDto | null;
   visualPreviewActive?: boolean;
-  selected?: { type: "node" | "container"; id: string } | null;
+  selected?: SelectedElement | null;
   progressEvents?: AiProgressEvent[];
   chatHistory?: ChatEntry[];
   busy: boolean;
@@ -118,15 +119,14 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   useEffect(() => {
     if (!proposal || proposal.proposal_id === lastProposalIdRef.current) return;
     lastProposalIdRef.current = proposal.proposal_id;
-    const summary =
-      proposal.diff?.patch_summary ?? proposal.diff?.summary ?? `Proposal ${proposal.status}`;
-    const counts: string[] = [];
-    if (proposal.diff?.added_nodes?.length) counts.push(`+${proposal.diff.added_nodes.length} nodes`);
-    if (proposal.diff?.added_containers?.length) {
-      counts.push(`+${proposal.diff.added_containers.length} containers`);
-    }
-    if (proposal.diff?.added_edges?.length) counts.push(`+${proposal.diff.added_edges.length} edges`);
-    const detail = counts.length > 0 ? ` (${counts.join(", ")})` : "";
+    const d = proposal.diff;
+    const summary = d?.patch_summary ?? d?.summary ?? `Proposal ${proposal.status}`;
+    const counts = [
+      d?.added_nodes?.length ? `+${d.added_nodes.length} nodes` : "",
+      d?.added_containers?.length ? `+${d.added_containers.length} containers` : "",
+      d?.added_edges?.length ? `+${d.added_edges.length} edges` : ""
+    ].filter(Boolean);
+    const detail = counts.length ? ` (${counts.join(", ")})` : "";
     const entryId = `a-${proposal.proposal_id}`;
     if (chatHistory.some((c) => c.id === entryId)) return;
     const ok =
@@ -138,11 +138,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
       text: `${summary}${detail} · ${proposal.rounds_used}r`,
       ok
     };
-    if (onAppendChatEntry) {
-      onAppendChatEntry(entry);
-    } else {
-      setLocalChatHistory((prev) => (prev.some((c) => c.id === entryId) ? prev : [...prev, entry]));
-    }
+    appendEntry(entry);
   }, [proposal, chatHistory, onAppendChatEntry]);
 
   useEffect(() => {
@@ -191,11 +187,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
       text: effectivePrompt,
       imageName: attachedImage?.fileName
     };
-    if (onAppendChatEntry) {
-      onAppendChatEntry(userEntry);
-    } else {
-      setLocalChatHistory((prev) => [...prev, userEntry]);
-    }
+    appendEntry(userEntry);
     onRunProposal({
       mode,
       prompt: effectivePrompt,
@@ -208,7 +200,19 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
     });
   };
 
+  const appendEntry = (entry: ChatEntry) =>
+    onAppendChatEntry
+      ? onAppendChatEntry(entry)
+      : setLocalChatHistory((prev) => (prev.some((c) => c.id === entry.id) ? prev : [...prev, entry]));
+
   const isIdle = chatHistory.length === 0 && !proposal && !busy && progressEvents.length === 0;
+
+  const toggleClass = (active: boolean) =>
+    `rounded-lg py-1.5 text-[11px] font-semibold transition ${
+      active
+        ? "bg-[var(--p2a-surface-active)] text-[var(--p2a-text)] shadow-xs ring-1 ring-[var(--p2a-border-strong)]"
+        : "text-[var(--p2a-text-muted)] hover:text-[var(--p2a-text)]"
+    }`;
 
   return (
     <div
@@ -260,8 +264,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                   type="button"
                   onClick={onClose}
                   aria-label="Close AI Architect panel"
-                  title="Close AI panel"
-                  className="shrink-0 rounded-lg p-1 text-[var(--p2a-text-muted)] transition hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)]"
+                  className="shrink-0 rounded-lg p-1 text-[var(--p2a-text-muted)] hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)]"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -273,28 +276,20 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                 type="button"
                 disabled={!hasActiveDoc}
                 onClick={() => onModeChange("patch")}
-                className={`rounded-lg py-1.5 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
-                  mode === "patch"
-                    ? "bg-[var(--p2a-surface-active)] text-[var(--p2a-text)] shadow-xs ring-1 ring-[var(--p2a-border-strong)]"
-                    : "text-[var(--p2a-text-muted)] hover:text-[var(--p2a-text)]"
-                }`}
+                className={`${toggleClass(mode === "patch")} disabled:cursor-not-allowed disabled:opacity-40`}
               >
                 Patch Active Doc
               </button>
               <button
                 type="button"
                 onClick={() => onModeChange("generate")}
-                className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
-                  mode === "generate"
-                    ? "bg-[var(--p2a-surface-active)] text-[var(--p2a-text)] shadow-xs ring-1 ring-[var(--p2a-border-strong)]"
-                    : "text-[var(--p2a-text-muted)] hover:text-[var(--p2a-text)]"
-                }`}
+                className={toggleClass(mode === "generate")}
               >
                 Generate New
               </button>
             </div>
 
-            {mode === "patch" && selected ? (
+            {mode === "patch" && selected && selected.type !== "edge" ? (
               <div
                 data-testid="ai-selection-pill"
                 className="p2a-btn-accent mt-2 inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10px] font-medium"

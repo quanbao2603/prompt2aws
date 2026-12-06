@@ -5,6 +5,7 @@
  */
 
 import type {
+  EdgeChangesPayload,
   TopologyContainer,
   TopologyEdge,
   TopologyNode,
@@ -168,7 +169,7 @@ export function buildDeleteElementTopologyPatch(
   pageId: string,
   expectedRevision: number,
   baseTopologyFingerprint: string,
-  elementType: "node" | "container",
+  elementType: "node" | "container" | "edge",
   id: string,
   cascade = true,
   requestId = `web-del-${Date.now()}`
@@ -182,7 +183,9 @@ export function buildDeleteElementTopologyPatch(
     [
       elementType === "node"
         ? { op: "delete_node", id, cascade }
-        : { op: "delete_container", id, cascade }
+        : elementType === "container"
+          ? { op: "delete_container", id, cascade }
+          : { op: "delete_edge", id }
     ]
   );
 }
@@ -220,4 +223,57 @@ export function buildConnectNodesTopologyPatch(
       ]
     )
   };
+}
+
+export function findReverseDuplicateEdge(
+  pageEdges: readonly TopologyEdge[],
+  edge: Pick<TopologyEdge, "id" | "from" | "to" | "relation">
+): TopologyEdge | null {
+  const normRel = (edge.relation ?? "").trim().toLowerCase();
+  return (
+    pageEdges.find(
+      (other) =>
+        other.id !== edge.id &&
+        other.from === edge.to &&
+        other.to === edge.from &&
+        (other.relation ?? "").trim().toLowerCase() === normRel
+    ) ?? null
+  );
+}
+
+/** Builds a semantic `TopologyPatch` updating edge label, direction, relation, style, or endpoints. */
+export function buildUpdateEdgeTopologyPatch(
+  pageId: string,
+  expectedRevision: number,
+  baseTopologyFingerprint: string,
+  edgeId: string,
+  changes: EdgeChangesPayload,
+  requestId = `web-upd-e-${Date.now()}`
+): TopologyPatchRequestPayload {
+  return makeTopologyPatch(
+    pageId,
+    expectedRevision,
+    baseTopologyFingerprint,
+    `Update edge ${edgeId}`,
+    requestId,
+    [{ op: "update_edge", id: edgeId, changes }]
+  );
+}
+
+/** Builds a semantic `TopologyPatch` atomically swapping an edge's `from` and `to` endpoints. */
+export function buildReverseEdgeTopologyPatch(
+  pageId: string,
+  expectedRevision: number,
+  baseTopologyFingerprint: string,
+  edge: Pick<TopologyEdge, "id" | "from" | "to">,
+  requestId = `web-rev-e-${Date.now()}`
+): TopologyPatchRequestPayload {
+  return makeTopologyPatch(
+    pageId,
+    expectedRevision,
+    baseTopologyFingerprint,
+    `Reverse edge ${edge.id}`,
+    requestId,
+    [{ op: "update_edge", id: edge.id, changes: { from: edge.to, to: edge.from } }]
+  );
 }

@@ -8,6 +8,7 @@ import { MarkerType, type Edge as RfEdge, type Node as RfNode } from "@xyflow/re
 import type {
   ArchitectureDocument,
   BuiltinContainerMeta,
+  EdgeSemanticStylePayload,
   IntPoint,
   IntRect,
   LayoutResult,
@@ -65,7 +66,7 @@ export interface OrthogonalRustEdgeData extends Record<string, unknown> {
   label?: string | null;
   labelRect?: IntRect | null;
   relation?: string | null;
-  style?: string | null;
+  style?: EdgeSemanticStylePayload | string | null;
   direction?: string;
   previewStatus?: PreviewDiffStatus;
 }
@@ -259,12 +260,15 @@ export function layoutResultToReactFlow(
       direction,
       previewStatus
     };
+    const isAnimated =
+      previewStatus === "added" ||
+      (typeof meta.style === "object" && meta.style !== null && meta.style.animated === true);
     rfEdges.push({
       id,
       source: meta.from,
       target: meta.to,
       type: "orthogonalRust",
-      animated: previewStatus === "added",
+      animated: isAnimated,
       zIndex: 50,
       ...(showEndArrow ? { markerEnd: { type: MarkerType.ArrowClosed } } : {}),
       ...(isBidirectional ? { markerStart: { type: MarkerType.ArrowClosed } } : {}),

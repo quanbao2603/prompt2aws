@@ -224,8 +224,11 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
   const handles = showHandles ? computeEdgeHandles(normalizedRustPoints) : [];
 
   const isPreviewAdded = d.previewStatus === "added";
+  const styleObj = typeof d.style === "object" && d.style !== null ? d.style : null;
+  const isAnimated = isPreviewAdded || Boolean(styleObj?.animated);
   const isDashed =
     isPreviewAdded ||
+    Boolean(styleObj?.dashed) ||
     d.style === "dashed" ||
     d.relation === "async" ||
     d.relation === "event" ||
@@ -243,16 +246,22 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
         : "#475569";
 
   return (
-    <g data-route-source={useRustRoute ? "rust" : "drag-fallback"}>
+    <g
+      data-route-source={useRustRoute ? "rust" : "drag-fallback"}
+      data-edge-direction={direction}
+      data-edge-dashed={isDashed ? "true" : "false"}
+      data-edge-animated={isAnimated ? "true" : "false"}
+    >
       <BaseEdge
         id={id}
         path={edgePath}
         style={{
           stroke: strokeColor,
-          strokeWidth: isPreviewAdded || selected ? 2.4 : 1.85,
+          strokeWidth: isPreviewAdded || selected || styleObj?.emphasis === "primary" ? 2.4 : 1.85,
           strokeLinecap: "round",
           strokeLinejoin: "round",
-          strokeDasharray: isDashed ? "6 4" : undefined
+          strokeDasharray: isDashed || isAnimated ? "6 4" : undefined,
+          opacity: styleObj?.emphasis === "muted" ? 0.65 : undefined
         }}
       />
       {showEndArrow ? (

@@ -102,10 +102,7 @@ export function useSessionModels(api: AiApiPort, showInfo: (msg: string) => void
         if (res.model.has_api_key === true || res.model.protocol === "ollama") {
           setSelectedModelKey(`profile:${res.model.id}`);
         }
-        const storageLabel = res.model.storage_mode === "keyring" ? "OS Keyring" : "server RAM";
-        showInfo(
-          `Configured AI model "${res.model.model_id}" (${res.model.provider_preset}) in ${storageLabel}.`
-        );
+        showInfo(`Saved model "${res.model.model_id}" (${res.model.storage_mode === "keyring" ? "OS Keyring" : "RAM"}).`);
       }
       return res.model;
     },

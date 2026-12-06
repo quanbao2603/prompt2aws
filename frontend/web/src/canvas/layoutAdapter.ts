@@ -10,3 +10,4 @@ export * from "./topologyPatchBuilder";
 export * from "./containerPresentation";
 export * from "./edgeWaypointBuilder";
 export * from "./clipboardAlign";
+export type { EdgeChangesPayload, EdgeSemanticStylePayload } from "../api/types";

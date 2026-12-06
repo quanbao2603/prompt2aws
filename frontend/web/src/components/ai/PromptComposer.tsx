@@ -150,7 +150,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               value={title}
               onChange={(e) => onTitleChange(e.target.value)}
               placeholder="Architecture Title"
-              className="w-full bg-transparent text-[11px] font-medium text-[var(--p2a-text)] placeholder:text-[var(--p2a-text-muted)] focus:outline-none"
+              className="w-full bg-transparent text-[11px] font-medium text-[var(--p2a-text)] focus:outline-none"
             />
           </div>
         ) : null}
@@ -180,12 +180,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             <button
               type="button"
               aria-label="Clear attached image"
-              title="Remove image"
-              onClick={() => {
-                onAttachedImageChange(null);
-                setImageError(null);
-              }}
-              className="rounded-md p-1 text-[var(--p2a-text-muted)] transition hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)]"
+              onClick={() => { onAttachedImageChange(null); setImageError(null); }}
+              className="rounded-md p-1 text-[var(--p2a-text-muted)] hover:text-[var(--p2a-text)]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -202,8 +198,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           >
             <AlertTriangle className="h-3 w-3 shrink-0 text-amber-500" />
             <span>
-              Low-resolution image ({attachedImage.width}×{attachedImage.height}) — thin arrows
-              may be harder to trace; upload a sharper PNG/JPG for best results.
+              Low-resolution image ({attachedImage.width}×{attachedImage.height}) — thin arrows may be harder to trace.
             </span>
           </p>
         ) : null}
@@ -212,7 +207,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         resolvedModel &&
         (resolvedModel.provider === "ollama" || resolvedModel.provider === "bedrock") ? (
           <p className="p2a-btn-accent border-b px-3 py-1 text-[10px]">
-            Vision works best on OpenAI, Gemini, Anthropic Compatible, OpenAI Compatible, or Mock.
+            Vision works best on OpenAI, Gemini, or Anthropic.
           </p>
         ) : null}
 
@@ -236,12 +231,12 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           }}
           placeholder={
             isDraggingImage
-              ? "Drop PNG, JPEG, or WebP diagram image here..."
+              ? "Drop diagram image..."
               : mode === "generate"
-                ? "Describe the AWS architecture to generate (or drop a diagram image)..."
-                : "Describe AWS architecture changes (or drop a diagram image)..."
+                ? "Describe AWS architecture..."
+                : "Describe architecture changes..."
           }
-          className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-xs leading-relaxed text-[var(--p2a-text)] placeholder:text-[var(--p2a-text-muted)] focus:outline-none"
+          className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-xs text-[var(--p2a-text)] focus:outline-none"
         />
 
         <div className="flex items-center justify-between gap-1.5 border-t border-[var(--p2a-border-subtle)] bg-[var(--p2a-surface-subtle)] px-2 py-1.5">
@@ -252,31 +247,15 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 aria-label="AI Model"
                 data-testid="ai-model-select"
                 value={resolvedModel?.key ?? ""}
-                onChange={(e) => {
-                  if (e.target.value) onSelectModelKey(e.target.value);
-                }}
-                className="p2a-input w-full truncate rounded-lg border py-1 pr-1.5 pl-6 text-[11px] font-medium transition"
+                onChange={(e) => e.target.value && onSelectModelKey(e.target.value)}
+                className="p2a-input w-full truncate rounded-lg border py-1 pr-1.5 pl-6 text-[11px] font-medium"
               >
-                {showBuiltinMock ? (
-                  <option value="builtin:mock" className="p2a-option">
-                    Mock (Offline)
-                  </option>
-                ) : null}
-                {showBuiltinOllama ? (
-                  <option value="builtin:ollama" className="p2a-option">
-                    Ollama — llama3.1:8b (Local)
-                  </option>
-                ) : null}
+                {showBuiltinMock ? <option value="builtin:mock" className="p2a-option">Mock (Offline)</option> : null}
+                {showBuiltinOllama ? <option value="builtin:ollama" className="p2a-option">Ollama — llama3.1:8b (Local)</option> : null}
                 {sessionModels.map((m) => (
-                  <option key={m.id} value={`profile:${m.id}`} className="p2a-option">
-                    {m.model_id} · {m.provider_preset}
-                  </option>
+                  <option key={m.id} value={`profile:${m.id}`} className="p2a-option">{m.model_id} · {m.provider_preset}</option>
                 ))}
-                {!resolvedModel ? (
-                  <option value="" disabled className="p2a-option">
-                    No models — click + Models
-                  </option>
-                ) : null}
+                {!resolvedModel ? <option value="" disabled className="p2a-option">No models — click + Models</option> : null}
               </select>
             </div>
 
@@ -284,9 +263,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               type="button"
               data-testid="ai-open-models-btn"
               aria-label="Configure AI Models"
-              title="Configure AI Models & Custom API Keys"
               onClick={onOpenModels}
-              className="p2a-input inline-flex shrink-0 items-center gap-0.5 rounded-lg border px-1.5 py-1 text-[10px] font-semibold text-[var(--p2a-text-secondary)] transition hover:border-[#FF9900] hover:text-[var(--p2a-text)]"
+              className="p2a-input inline-flex shrink-0 items-center gap-0.5 rounded-lg border px-1.5 py-1 text-[10px] font-semibold text-[var(--p2a-text-secondary)] hover:border-[#FF9900] hover:text-[var(--p2a-text)]"
             >
               <Plus className="h-3 w-3 text-[#FF9900]" />
               <span>Models</span>
@@ -295,9 +273,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             <button
               type="button"
               aria-label="Upload Diagram Image"
-              title="Upload Diagram Image (PNG/JPG/WebP <= 4 MiB)"
               onClick={() => imageInputRef.current?.click()}
-              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition ${
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
                 attachedImage
                   ? "border-[#FF9900] bg-[var(--p2a-accent-bg)] text-[#FF9900]"
                   : "p2a-input text-[var(--p2a-text-muted)] hover:border-[#FF9900] hover:text-[#FF9900]"
@@ -324,24 +301,18 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg bg-gradient-to-r from-[#FF9900] to-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 shadow-xs transition hover:from-amber-400 hover:to-[#FF9900] disabled:cursor-not-allowed disabled:opacity-40"
             >
               {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
-              {mode === "generate" ? (
-                <>
-                  <span className="sr-only">Generate Preview</span>
-                  <span aria-hidden="true">Generate</span>
-                </>
-              ) : (
-                <>
-                  <span className="sr-only">Propose Semantic Patch</span>
-                  <span aria-hidden="true">Propose</span>
-                </>
-              )}
+          {mode === "generate" ? (
+            <><span className="sr-only">Generate Preview</span><span aria-hidden="true">Generate</span></>
+          ) : (
+            <><span className="sr-only">Propose Semantic Patch</span><span aria-hidden="true">Propose</span></>
+          )}
             </button>
           </div>
         </div>
       </form>
 
       <p className="mt-1.5 text-center text-[10px] text-[var(--p2a-text-muted)]">
-        Rust-validated · Diff preview before commit · Ctrl+Enter
+        Rust-validated · Ctrl+Enter
       </p>
     </div>
   );

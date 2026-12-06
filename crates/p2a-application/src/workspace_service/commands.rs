@@ -198,6 +198,8 @@ impl<'a> WorkspaceDocumentService<'a> {
             },
         )?;
 
+        enforce_no_duplicate_edge_on_update(&current, patch)?;
+
         let mut next_doc = match apply_topology_patch(&current, patch) {
             Ok(PatchApplyOutcome::Applied { document, .. }) => *document,
             Ok(PatchApplyOutcome::Conflict { conflict }) => {
@@ -276,17 +278,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         for proposed in &destructive_actions {
             match self.policy.evaluate_approval(ctx.actor, proposed) {
                 ApprovalDecision::Denied { reason } => {
-                    self.record_audit(
-                        Some(ctx.document_id),
-                        ctx.actor,
-                        proposed.action_name(),
-                        "denied",
-                        serde_json::json!({
-                            "request_id": ctx.patch.source.request_id,
-                            "reason": reason
-                        }),
-                        ctx.now_epoch_secs,
-                    )?;
+                    self.record_audit(Some(ctx.document_id), ctx.actor, proposed.action_name(), "denied", serde_json::json!({ "request_id": ctx.patch.source.request_id, "reason": reason }), ctx.now_epoch_secs)?;
                     return Err(ApplicationError::ApprovalRejected { reason });
                 }
                 ApprovalDecision::RequiresApproval { summary, .. } => {
@@ -313,17 +305,7 @@ impl<'a> WorkspaceDocumentService<'a> {
                 "destructive topology delete requires cryptographic approval ({})",
                 summaries.join("; ")
             );
-            self.record_audit(
-                Some(ctx.document_id),
-                ctx.actor,
-                required_action.as_str(),
-                "requires_approval",
-                serde_json::json!({
-                    "request_id": ctx.patch.source.request_id,
-                    "summaries": summaries
-                }),
-                ctx.now_epoch_secs,
-            )?;
+            self.record_audit(Some(ctx.document_id), ctx.actor, required_action.as_str(), "requires_approval", serde_json::json!({ "request_id": ctx.patch.source.request_id, "summaries": summaries }), ctx.now_epoch_secs)?;
             return Err(ApplicationError::ApprovalRejected { reason });
         };
 
@@ -337,17 +319,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             ctx.current_topo_fp,
             ctx.now_epoch_secs,
         ) {
-            self.record_audit(
-                Some(ctx.document_id),
-                ctx.actor,
-                required_action.as_str(),
-                "approval_rejected",
-                serde_json::json!({
-                    "request_id": ctx.patch.source.request_id,
-                    "reason": err.message
-                }),
-                ctx.now_epoch_secs,
-            )?;
+            self.record_audit(Some(ctx.document_id), ctx.actor, required_action.as_str(), "approval_rejected", serde_json::json!({ "request_id": ctx.patch.source.request_id, "reason": err.message }), ctx.now_epoch_secs)?;
             return Err(ApplicationError::ApprovalRejected {
                 reason: err.message,
             });
@@ -451,4 +423,54 @@ fn count_container_descendants(topology: &Topology, root_container_id: &str) -> 
     }
 
     descendant_containers.saturating_add(descendant_nodes)
+}
+
+fn norm_edge_label(label: Option<&str>) -> &str {
+    label.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("")
+}
+
+fn enforce_no_duplicate_edge_on_update(
+    doc: &ArchitectureDocument,
+    patch: &TopologyPatch,
+) -> Result<(), ApplicationError> {
+    let Some(page) = doc.pages.iter().find(|p| p.id == patch.target_page_id) else {
+        return Ok(());
+    };
+    for op in &patch.operations {
+        let TopologyOperation::UpdateEdge { id, changes } = op else {
+            continue;
+        };
+        let Some(target) = (changes.from.is_some() || changes.to.is_some())
+            .then(|| page.topology.edges.iter().find(|e| e.id == *id))
+            .flatten()
+        else {
+            continue;
+        };
+        let next_from = changes.from.as_deref().unwrap_or(target.from.as_str());
+        let next_to = changes.to.as_deref().unwrap_or(target.to.as_str());
+        if next_from == target.from && next_to == target.to {
+            continue;
+        }
+        let next_rel = changes.relation.unwrap_or(target.relation);
+        let next_lbl = norm_edge_label(
+            changes
+                .label
+                .as_ref()
+                .map_or(target.label.as_deref(), |o| o.as_deref()),
+        );
+        let dup = page.topology.edges.iter().any(|other| {
+            other.id != *id
+                && other.from == next_from
+                && other.to == next_to
+                && other.relation == next_rel
+                && norm_edge_label(other.label.as_deref()) == next_lbl
+        });
+        if dup {
+            return Err(ApplicationError::Conflict {
+                code: "APP_DUPLICATE_EDGE",
+                message: format!("edge ({next_from} -> {next_to}) with the same relation and label already exists on page '{}'", page.id),
+            });
+        }
+    }
+    Ok(())
 }

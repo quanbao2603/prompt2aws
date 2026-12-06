@@ -117,6 +117,31 @@ export interface LayoutPatchRequestPayload {
 
 export type PinNodePatchPayload = LayoutPatchRequestPayload;
 
+export type EdgeDirectionValue = "one_way" | "bidirectional" | "none";
+export type EdgeRelationValue =
+  | "traffic"
+  | "data_read"
+  | "data_write"
+  | "event_trigger"
+  | "deploy"
+  | "monitoring"
+  | "auth";
+
+export interface EdgeSemanticStylePayload {
+  dashed?: boolean;
+  animated?: boolean;
+  emphasis?: "normal" | "primary" | "muted";
+}
+
+export interface EdgeChangesPayload {
+  from?: string;
+  to?: string;
+  label?: string | null;
+  direction?: EdgeDirectionValue;
+  relation?: EdgeRelationValue | null;
+  style?: EdgeSemanticStylePayload | null;
+}
+
 export type TopologyOperationPayload =
   | {
       op: "add_container";
@@ -191,10 +216,15 @@ export type TopologyOperationPayload =
         from: string;
         to: string;
         label?: string | null;
-        direction?: "one_way" | "bidirectional" | "none" | string;
-        relation?: string | null;
-        style?: unknown;
+        direction?: EdgeDirectionValue | string;
+        relation?: EdgeRelationValue | string | null;
+        style?: EdgeSemanticStylePayload | null;
       };
+    }
+  | {
+      op: "update_edge";
+      id: string;
+      changes: EdgeChangesPayload;
     }
   | {
       op: "delete_edge";
