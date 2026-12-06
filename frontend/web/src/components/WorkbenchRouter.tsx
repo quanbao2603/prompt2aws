@@ -14,6 +14,7 @@ interface WorkbenchRouterProps {
   api: WorkbenchApiPort & GovernanceApiPort;
   activeTab: Exclude<WorkbenchTab, "canvas">;
   activeDocId: string;
+  activePageId?: string;
   bottleneckNodeIds: ReadonlySet<string>;
   onHighlightNodes: (ids: string[]) => void;
   onJumpToCanvas: () => void;
@@ -25,6 +26,7 @@ export const WorkbenchRouter: React.FC<WorkbenchRouterProps> = ({
   api,
   activeTab,
   activeDocId,
+  activePageId,
   bottleneckNodeIds,
   onHighlightNodes,
   onJumpToCanvas,
@@ -51,7 +53,7 @@ export const WorkbenchRouter: React.FC<WorkbenchRouterProps> = ({
     ) : activeTab === "terraform" ? (
       <TerraformView api={api} docId={activeDocId} />
     ) : activeTab === "pricing" ? (
-      <PricingView api={api} docId={activeDocId} />
+      <PricingView api={api} docId={activeDocId} activePageId={activePageId} />
     ) : activeTab === "simulation" ? (
       <SimulationView
         api={api}

@@ -41,6 +41,7 @@ export interface AiAssistantDrawerProps {
   onTestModel: (input: TestSessionModelInput) => Promise<ByokTestResult>;
   onToggleVisualPreview?: (show: boolean) => void;
   onRunProposal: (opts: RunAiProposalInput) => void;
+  onCancelRequest?: () => void;
   onAppendChatEntry?: (entry: ChatEntry) => void;
   onClearHistory?: () => void;
   onApproveCommit: () => void;
@@ -68,6 +69,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   onTestModel,
   onToggleVisualPreview,
   onRunProposal,
+  onCancelRequest,
   onAppendChatEntry,
   onClearHistory,
   onApproveCommit,
@@ -353,6 +355,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
             onSelectModelKey={onSelectModelKey}
             onOpenModels={() => setActiveView("models")}
             onSubmit={submitProposal}
+            onCancel={onCancelRequest}
           />
         </div>
       )}

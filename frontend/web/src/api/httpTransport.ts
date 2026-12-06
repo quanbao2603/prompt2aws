@@ -4,19 +4,30 @@
  * Security & Resilience invariants (`AGENTS.md` §7.3, §10, §12, §15):
  * - Reads `X-P2A-Token` strictly from volatile memory (`window.__P2A_BOOTSTRAP__`).
  * - Never writes credentials to browser storage and never puts tokens in query strings.
- * - Enforces `AbortController` request timeouts (15s CRUD default, 120s AI/Discovery).
+ * - Enforces `AbortController` request timeouts (15s CRUD default, 30s simulation, 135s discovery, 360s AI).
  * - Deduplicates concurrent icon fetches in-flight with a bounded RAM LRU cache.
  */
 
 import {
+  AI_REQUEST_TIMEOUT_MS,
   ApiClientError,
   CRUD_TIMEOUT_MS,
+  DISCOVERY_TIMEOUT_MS,
   LONG_TIMEOUT_MS,
+  SIMULATION_TIMEOUT_MS,
   type TransportPort,
   type TransportRequestInit
 } from "./transport";
 
-export { ApiClientError, CRUD_TIMEOUT_MS, LONG_TIMEOUT_MS, type TransportRequestInit };
+export {
+  AI_REQUEST_TIMEOUT_MS,
+  ApiClientError,
+  CRUD_TIMEOUT_MS,
+  DISCOVERY_TIMEOUT_MS,
+  LONG_TIMEOUT_MS,
+  SIMULATION_TIMEOUT_MS,
+  type TransportRequestInit
+};
 
 const MAX_ICON_CACHE_ENTRIES = 500;
 
@@ -55,21 +66,30 @@ export class HttpTransport implements TransportPort {
 
     const controller = new AbortController();
     let timedOut = false;
+    let userCancelled = Boolean(externalSignal?.aborted);
+    if (userCancelled) {
+      throw new ApiClientError(499, "REQUEST_CANCELLED", "Request cancelled by user");
+    }
+
     const timer =
       timeoutMs > 0
         ? setTimeout(() => {
-            timedOut = true;
-            controller.abort();
+            if (!userCancelled) {
+              timedOut = true;
+              controller.abort();
+            }
           }, timeoutMs)
         : null;
 
-    const onExternalAbort = () => controller.abort();
-    if (externalSignal) {
-      if (externalSignal.aborted) {
+    const onExternalAbort = () => {
+      if (!timedOut) {
+        userCancelled = true;
+        if (timer !== null) clearTimeout(timer);
         controller.abort();
-      } else {
-        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
       }
+    };
+    if (externalSignal) {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
     }
 
     try {
@@ -91,6 +111,9 @@ export class HttpTransport implements TransportPort {
           "REQUEST_TIMEOUT",
           `Request to ${path} timed out after ${Math.round(timeoutMs / 1000)}s`
         );
+      }
+      if (userCancelled || externalSignal?.aborted) {
+        throw new ApiClientError(499, "REQUEST_CANCELLED", "Request cancelled by user");
       }
       throw err;
     } finally {
@@ -116,7 +139,14 @@ export class HttpTransport implements TransportPort {
 
   async requestJson<T>(path: string, init?: TransportRequestInit): Promise<T> {
     const res = await this.fetchWithTimeout(path, init);
-    return this.parseOrThrow<T>(res);
+    try {
+      return await this.parseOrThrow<T>(res);
+    } catch (err) {
+      if (init?.signal?.aborted && !(err instanceof ApiClientError)) {
+        throw new ApiClientError(499, "REQUEST_CANCELLED", "Request cancelled by user");
+      }
+      throw err;
+    }
   }
 
   async fetchIconDataUrl(assetPath: string): Promise<string | null> {

@@ -1,9 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { LocalCanvasApiClient } from "./api/client";
+import { createAiApi } from "./api/aiApi";
+import { ApiClientError, LocalCanvasApiClient } from "./api/client";
+import {
+  AI_REQUEST_TIMEOUT_MS,
+  CRUD_TIMEOUT_MS,
+  DISCOVERY_TIMEOUT_MS,
+  HttpTransport,
+  LONG_TIMEOUT_MS,
+  SIMULATION_TIMEOUT_MS
+} from "./api/httpTransport";
+import { createWorkbenchApi } from "./api/workbenchApi";
 import { buildPinNodeLayoutPatch } from "./canvas/layoutAdapter";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -118,5 +129,111 @@ describe("prompt2aws-web thin client & security invariants", () => {
     expect(raw.setByokKey).toBeUndefined();
     expect(raw.testByokProvider).toBeUndefined();
     expect(raw.clearIconCache).toBeUndefined();
+  });
+
+  it("aligns timeout constants (CRUD=15s, Simulation=30s, Discovery=135s, AI=360s) per WL-1", async () => {
+    expect(CRUD_TIMEOUT_MS).toBe(15_000);
+    expect(SIMULATION_TIMEOUT_MS).toBe(30_000);
+    expect(DISCOVERY_TIMEOUT_MS).toBe(135_000);
+    expect(AI_REQUEST_TIMEOUT_MS).toBe(360_000);
+    expect(LONG_TIMEOUT_MS).toBe(AI_REQUEST_TIMEOUT_MS);
+
+    const requestJson = vi.fn().mockResolvedValue({});
+    const mockTransport = {
+      requestJson,
+      fetchIconDataUrl: vi.fn().mockResolvedValue(null)
+    };
+    const aiApi = createAiApi(mockTransport);
+    const workbenchApi = createWorkbenchApi(mockTransport);
+
+    const controller = new AbortController();
+    await aiApi.proposeAiEdit("doc_1", "Add WAF", "mock", undefined, { signal: controller.signal });
+    await aiApi.generateAiArchitecture("Build VPC", { signal: controller.signal });
+    await workbenchApi.runDiscoveryPreview({ target: "mock", region: "us-east-1" });
+    await workbenchApi.runSimulation("doc_1", { seed: 42 });
+
+    expect(requestJson.mock.calls[0]?.[1]).toMatchObject({
+      timeoutMs: AI_REQUEST_TIMEOUT_MS,
+      signal: controller.signal
+    });
+    expect(requestJson.mock.calls[1]?.[1]).toMatchObject({
+      timeoutMs: AI_REQUEST_TIMEOUT_MS,
+      signal: controller.signal
+    });
+    expect(requestJson.mock.calls[2]?.[1]).toMatchObject({
+      timeoutMs: DISCOVERY_TIMEOUT_MS
+    });
+    expect(requestJson.mock.calls[3]?.[1]).toMatchObject({
+      timeoutMs: SIMULATION_TIMEOUT_MS
+    });
+  });
+
+  it("throws REQUEST_TIMEOUT (408) on timer expiry using fake timers", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("The operation was aborted.", "AbortError"));
+          });
+        })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const transport = new HttpTransport("http://127.0.0.1:47831", "token-timeout");
+    const pending = transport.requestJson("/api/v1/documents/doc_1/ai/propose", {
+      method: "POST",
+      timeoutMs: 5_000
+    });
+    const assertion = expect(pending).rejects.toMatchObject({
+      name: "ApiClientError",
+      status: 408,
+      code: "REQUEST_TIMEOUT"
+    } satisfies Partial<ApiClientError>);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await assertion;
+  });
+
+  it("throws REQUEST_CANCELLED (499) on user AbortController abort and distinguishes it from REQUEST_TIMEOUT", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("The operation was aborted.", "AbortError"));
+          });
+        })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const transport = new HttpTransport("http://127.0.0.1:47831", "token-cancel");
+    const aiApi = createAiApi(transport);
+    const controller = new AbortController();
+
+    const pending = aiApi.proposeAiEdit("doc_1", "Add RDS", "mock", undefined, {
+      signal: controller.signal
+    });
+    const assertion = expect(pending).rejects.toMatchObject({
+      name: "ApiClientError",
+      status: 499,
+      code: "REQUEST_CANCELLED",
+      message: "REQUEST_CANCELLED: Request cancelled by user"
+    } satisfies Partial<ApiClientError>);
+
+    controller.abort();
+    await assertion;
+
+    // Pre-aborted signal fails fast without invoking fetch.
+    fetchMock.mockClear();
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(
+      aiApi.generateAiArchitecture("Build VPC", { signal: preAborted.signal })
+    ).rejects.toMatchObject({
+      status: 499,
+      code: "REQUEST_CANCELLED"
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

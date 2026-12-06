@@ -15,6 +15,7 @@ import { OutlinePanel } from "./OutlinePanel";
 interface CatalogSidebarProps {
   api: CatalogApiPort;
   document: ArchitectureDocument | null;
+  activePageId?: string;
   selected: SelectedElement | null;
   busy: boolean;
   resolvedTheme: ResolvedTheme;
@@ -93,6 +94,7 @@ const CatalogRow: React.FC<{
 export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
   api,
   document,
+  activePageId,
   selected,
   busy,
   resolvedTheme,
@@ -214,7 +216,10 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
     }
   };
 
-  const page = document?.pages[0] ?? null;
+  const page =
+    document?.pages?.find((p) => p.id === activePageId) ??
+    (!activePageId ? document?.pages?.[0] ?? null : null);
+  const pageNotFound = Boolean(document && activePageId && !page);
 
   return (
     <div className="p2a-panel flex h-full w-full flex-col">
@@ -326,6 +331,15 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
           </div>
 
           <div onScroll={handleScroll} className="flex-1 space-y-1 overflow-y-auto p-2">
+            {pageNotFound ? (
+              <div
+                data-testid="catalog-page-not-found"
+                className="p2a-badge-danger mb-2 rounded border px-2 py-1.5 text-[11px]"
+              >
+                <span className="font-mono font-semibold">PAGE_NOT_FOUND</span>: Active page "
+                {activePageId}" was not found.
+              </div>
+            ) : null}
             {kindFilter === "group" ? (
               <form
                 onSubmit={(e) => {
@@ -356,7 +370,7 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
                   />
                   <button
                     type="submit"
-                    disabled={busy || !document}
+                    disabled={busy || !document || pageNotFound}
                     className="inline-flex h-7 shrink-0 items-center gap-1 rounded bg-[#232F3E] px-2 text-[11px] font-semibold text-white hover:bg-slate-700 disabled:opacity-40"
                   >
                     <Plus className="h-3 w-3" />
@@ -373,7 +387,7 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
                 entry={entry}
                 assetPath={assetMode === "with-assets" && entry.asset ? entry.asset : null}
                 catalogRevision={catalogRevision}
-                disabled={!document || busy}
+                disabled={!document || pageNotFound || busy}
                 onAdd={onAddCatalogService}
               />
             ))}
@@ -390,6 +404,14 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
               </button>
             ) : null}
           </div>
+        </div>
+      ) : pageNotFound ? (
+        <div
+          data-testid="outline-page-not-found"
+          className="flex-1 overflow-y-auto p-3 text-center text-xs text-[var(--p2a-text-muted)]"
+        >
+          <p className="font-mono font-semibold text-amber-600">PAGE_NOT_FOUND</p>
+          <p className="mt-1">Active page "{activePageId}" was not found in this document.</p>
         </div>
       ) : (
         <OutlinePanel page={page} selected={selected} onSelect={onSelect} />

@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { AiApiPort } from "../api/client";
+import { ApiClientError, type AiApiPort } from "../api/client";
 import type {
   AiImageAttachment,
   AiProgressEvent,
@@ -66,6 +66,9 @@ export function useAiArchitect({
   const [aiProgressEvents, setAiProgressEvents] = useState<AiProgressEvent[]>([]);
   const [chatHistory, setChatHistory] = useState<ChatEntry[]>([]);
   const aiRequestIdRef = useRef<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const mapRowsToEntries = useCallback(
     (rows: ChatMessageDto[]): ChatEntry[] =>
@@ -118,6 +121,10 @@ export function useAiArchitect({
     aiRequestIdRef.current = null;
   }, []);
 
+  const cancelActiveRequest = useCallback(() => {
+    abortRef.current?.abort();
+  }, []);
+
   const handleSseAiProgress = useCallback((ev: AiProgressEvent) => {
     const activeReq = aiRequestIdRef.current;
     if (!activeReq || !ev.request_id || ev.request_id === activeReq) {
@@ -127,6 +134,10 @@ export function useAiArchitect({
 
   const handleRunAiProposal = useCallback(
     async (opts: RunAiProposalInput) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
       const reqId = opts.requestId || `web-ai-${Date.now()}`;
       aiRequestIdRef.current = reqId;
       setAiProgressEvents([]);
@@ -158,14 +169,19 @@ export function useAiArchitect({
                 model_profile_id: resolvedProfileId,
                 documentTitle: opts.title,
                 requestId: reqId,
-                image: opts.image ?? null
+                image: opts.image ?? null,
+                signal: controller.signal
               })
             : await api.proposeAiEdit(activeDocId, opts.prompt, resolvedProvider, resolvedModel, {
                 requestId: reqId,
                 selection,
                 image: opts.image ?? null,
-                model_profile_id: resolvedProfileId
+                model_profile_id: resolvedProfileId,
+                signal: controller.signal
               });
+        if (controller.signal.aborted || abortRef.current !== controller) {
+          throw new ApiClientError(499, "REQUEST_CANCELLED", "Request cancelled by user");
+        }
         const hasPreview = Boolean(
           (res.preview_layout ?? res.layout_preview) && res.proposed_document
         );
@@ -176,9 +192,25 @@ export function useAiArchitect({
           `AI proposal "${res.proposal_id}" ready (${res.status}). Review diff before committing.`
         );
       } catch (err) {
-        showError(err);
+        if (abortRef.current !== controller) return;
+        const isCancelled =
+          (err instanceof ApiClientError && err.code === "REQUEST_CANCELLED") ||
+          (typeof err === "object" &&
+            err !== null &&
+            "code" in err &&
+            (err as { code?: unknown }).code === "REQUEST_CANCELLED") ||
+          (controller.signal.aborted && err instanceof Error && err.name === "AbortError");
+        if (isCancelled) {
+          aiRequestIdRef.current = null;
+          showInfo("AI request cancelled.");
+        } else {
+          showError(err);
+        }
       } finally {
-        setBusy(false);
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+          setBusy(false);
+        }
       }
     },
     [
@@ -266,6 +298,7 @@ export function useAiArchitect({
     clearHistory,
     handleSseAiProgress,
     clearProposal,
+    cancelActiveRequest,
     handleRunAiProposal,
     handleApproveCommit,
     previewLayout,

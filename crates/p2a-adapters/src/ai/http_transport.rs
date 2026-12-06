@@ -2,7 +2,7 @@
 //! non-blocking secret lookup, bounded retry, and safe redacted error classification (`P1-6`, `P2-2`).
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use p2a_ports::{
     port_error_codes, CancellationCheck, PortError, PortErrorCategory, SecretKey, SecretStore,
@@ -14,6 +14,7 @@ use reqwest::Method;
 
 pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 15;
 pub const DEFAULT_TOTAL_TIMEOUT_SECS: u64 = 180;
+pub const DEFAULT_OVERALL_DEADLINE_SECS: u64 = 345;
 pub const DEFAULT_MAX_RETRIES: u8 = 4;
 pub const DEFAULT_RETRY_BASE_DELAY_MS: u64 = 1000;
 pub const MAX_RETRY_AFTER_SECS: u64 = 15;
@@ -24,6 +25,7 @@ pub const MAX_PROVIDER_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 pub struct AiHttpConfig {
     pub connect_timeout: Duration,
     pub total_timeout: Duration,
+    pub overall_deadline: Duration,
     pub max_retries: u8,
     pub max_response_bytes: usize,
     pub retry_base_delay: Duration,
@@ -34,6 +36,7 @@ impl Default for AiHttpConfig {
         Self {
             connect_timeout: Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS),
             total_timeout: Duration::from_secs(DEFAULT_TOTAL_TIMEOUT_SECS),
+            overall_deadline: Duration::from_secs(DEFAULT_OVERALL_DEADLINE_SECS),
             max_retries: DEFAULT_MAX_RETRIES,
             max_response_bytes: MAX_PROVIDER_RESPONSE_BYTES,
             retry_base_delay: Duration::from_millis(DEFAULT_RETRY_BASE_DELAY_MS),
@@ -79,58 +82,26 @@ struct BoundedHttpRequest<'a> {
 /// Only `408`, `429`, and `5xx` are marked `retryable = true`.
 /// `400`, `401`, `403`, `404` are strictly non-retryable.
 pub fn classify_http_status(provider_id: &str, status: u16, raw_body: &str) -> PortError {
-    let redactor = Redactor::new();
     let snippet: String = raw_body.chars().take(240).collect();
-    let (safe_snippet, _) = redactor.redact_text(&snippet);
+    let (safe_snippet, _) = Redactor::new().redact_text(&snippet);
+    let (code, cat, retry, suffix) = match status {
+        401 | 403 => (port_error_codes::AUTH_FAILED, PortErrorCategory::Auth, false, format!("rejected credentials (HTTP {status}) — please check or switch your API key or model: {safe_snippet}")),
+        400 => (port_error_codes::INVALID_RESPONSE, PortErrorCategory::InvalidResponse, false, format!("rejected request (HTTP 400) — verify the selected model supports image/JSON input or switch models: {safe_snippet}")),
+        429 => (port_error_codes::RATE_LIMITED, PortErrorCategory::RateLimited, true, format!("rate limit exceeded (HTTP 429): {safe_snippet}")),
+        408 => (port_error_codes::TIMEOUT, PortErrorCategory::Timeout, true, "request timed out (HTTP 408)".to_string()),
+        500..=599 => (port_error_codes::NETWORK_ERROR, PortErrorCategory::Network, true, format!("transient server error (HTTP {status}): {safe_snippet}")),
+        _ => (port_error_codes::INVALID_RESPONSE, PortErrorCategory::InvalidResponse, false, format!("rejected request (HTTP {status}): {safe_snippet}")),
+    };
+    PortError::new(code, cat, format!("{provider_id} {suffix}"), retry).with_status(status)
+}
 
-    match status {
-        401 | 403 => PortError::new(
-            port_error_codes::AUTH_FAILED,
-            PortErrorCategory::Auth,
-            format!(
-                "{provider_id} rejected credentials (HTTP {status}) — please check or switch your API key or model: {safe_snippet}"
-            ),
-            false,
-        )
-        .with_status(status),
-        400 => PortError::new(
-            port_error_codes::INVALID_RESPONSE,
-            PortErrorCategory::InvalidResponse,
-            format!(
-                "{provider_id} rejected request (HTTP 400) — verify the selected model supports image/JSON input or switch models: {safe_snippet}"
-            ),
-            false,
-        )
-        .with_status(status),
-        429 => PortError::new(
-            port_error_codes::RATE_LIMITED,
-            PortErrorCategory::RateLimited,
-            format!("{provider_id} rate limit exceeded (HTTP 429): {safe_snippet}"),
-            true,
-        )
-        .with_status(status),
-        408 => PortError::new(
-            port_error_codes::TIMEOUT,
-            PortErrorCategory::Timeout,
-            format!("{provider_id} request timed out (HTTP 408)"),
-            true,
-        )
-        .with_status(status),
-        500..=599 => PortError::new(
-            port_error_codes::NETWORK_ERROR,
-            PortErrorCategory::Network,
-            format!("{provider_id} transient server error (HTTP {status}): {safe_snippet}"),
-            true,
-        )
-        .with_status(status),
-        _ => PortError::new(
-            port_error_codes::INVALID_RESPONSE,
-            PortErrorCategory::InvalidResponse,
-            format!("{provider_id} rejected request (HTTP {status}): {safe_snippet}"),
-            false,
-        )
-        .with_status(status),
-    }
+fn internal_err(msg: String) -> PortError {
+    PortError::new(
+        port_error_codes::INTERNAL,
+        PortErrorCategory::Internal,
+        msg,
+        false,
+    )
 }
 
 pub fn build_http_client(cfg: &AiHttpConfig) -> Result<reqwest::Client, PortError> {
@@ -139,47 +110,23 @@ pub fn build_http_client(cfg: &AiHttpConfig) -> Result<reqwest::Client, PortErro
         .timeout(cfg.total_timeout)
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|err| {
-            PortError::new(
-                port_error_codes::INTERNAL,
-                PortErrorCategory::Internal,
-                format!("failed to construct HTTP client: {err}"),
-                false,
-            )
-        })
+        .map_err(|e| internal_err(format!("failed to construct HTTP client: {e}")))
 }
 
-/// Validates URL syntax, allowlist, AND DNS-resolved IP addresses off the async worker thread
-/// so DNS lookups never block Tokio (`AGENTS.md` §12 & `P0-5`).
+/// Validates URL syntax, allowlist, AND DNS-resolved IP addresses off the async worker thread.
 pub async fn validate_url_with_dns_async(
     policy: &OutboundNetPolicy,
     url: &str,
 ) -> Result<(), PortError> {
-    let policy_owned = policy.clone();
-    let url_owned = url.to_string();
+    let (policy_owned, url_owned) = (policy.clone(), url.to_string());
     tokio::task::spawn_blocking(move || policy_owned.validate_url_with_dns(&url_owned))
         .await
-        .map_err(|err| {
-            PortError::new(
-                port_error_codes::INTERNAL,
-                PortErrorCategory::Internal,
-                format!("SSRF DNS verification task failed: {err}"),
-                false,
-            )
-        })?
+        .map_err(|e| internal_err(format!("SSRF DNS verification task failed: {e}")))?
         .map(|_| ())
-        .map_err(|err| {
-            PortError::new(
-                port_error_codes::POLICY_DENIED,
-                PortErrorCategory::PolicyDenied,
-                err.to_string(),
-                false,
-            )
-        })
+        .map_err(|e| PortError::policy_denied(e.to_string()))
 }
 
-/// Loads a BYOK secret from a potentially blocking `SecretStore` (e.g. OS keyring IPC)
-/// on Tokio's blocking pool so async worker threads are never blocked (`P1-6`).
+/// Loads a BYOK secret from a potentially blocking `SecretStore` on Tokio's blocking pool.
 pub async fn get_secret_nonblocking(
     secret_store: &Arc<dyn SecretStore>,
     key: SecretKey,
@@ -187,18 +134,10 @@ pub async fn get_secret_nonblocking(
     let store = Arc::clone(secret_store);
     tokio::task::spawn_blocking(move || store.get_secret(&key))
         .await
-        .map_err(|err| {
-            PortError::new(
-                port_error_codes::INTERNAL,
-                PortErrorCategory::Internal,
-                format!("blocking secret lookup task failed: {err}"),
-                false,
-            )
-        })?
+        .map_err(|e| internal_err(format!("blocking secret lookup task failed: {e}")))?
 }
 
-/// Streams a `reqwest::Response` body chunk-by-chunk while strictly enforcing `max_bytes` and
-/// cooperative cancellation so oversized responses abort immediately without unbounded buffering.
+/// Streams a `reqwest::Response` body chunk-by-chunk enforcing `max_bytes` and cancellation.
 pub(crate) async fn read_bounded_response_bytes(
     provider_id: &str,
     resp: &mut reqwest::Response,
@@ -207,8 +146,7 @@ pub(crate) async fn read_bounded_response_bytes(
 ) -> Result<Vec<u8>, PortError> {
     let mut buf: Vec<u8> = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|err| {
-        let redactor = Redactor::new();
-        let (msg, _) = redactor.redact_text(&err.to_string());
+        let (msg, _) = Redactor::new().redact_text(&err.to_string());
         PortError::new(
             port_error_codes::NETWORK_ERROR,
             PortErrorCategory::Network,
@@ -244,13 +182,11 @@ pub(crate) fn compute_retry_delay(
     retry_after: Option<Duration>,
 ) -> Duration {
     let shift = u32::from(retry_attempt.saturating_sub(1).min(10));
-    let factor = 1u32.checked_shl(shift).unwrap_or(u32::MAX);
-    let exp_delay = base_delay.saturating_mul(factor);
+    let exp_delay = base_delay.saturating_mul(1u32.checked_shl(shift).unwrap_or(u32::MAX));
     let max_cap = Duration::from_secs(MAX_RETRY_AFTER_SECS);
-    match retry_after {
-        Some(ra) => exp_delay.max(ra).min(max_cap),
-        None => exp_delay.min(max_cap),
-    }
+    retry_after
+        .map_or(exp_delay, |ra| exp_delay.max(ra))
+        .min(max_cap)
 }
 
 pub(crate) async fn sleep_with_cancellation(
@@ -259,9 +195,6 @@ pub(crate) async fn sleep_with_cancellation(
 ) -> Result<(), PortError> {
     if cancel.is_cancelled() {
         return Err(PortError::cancelled());
-    }
-    if delay.is_zero() {
-        return Ok(());
     }
     let slice_cap = Duration::from_millis(CANCEL_POLL_INTERVAL_MS);
     let mut remaining = delay;
@@ -277,15 +210,12 @@ pub(crate) async fn sleep_with_cancellation(
 }
 
 pub(crate) fn format_retry_exhausted_error(mut err: PortError, attempts: u8) -> PortError {
-    let redactor = Redactor::new();
-    let (clean_msg, _) = redactor.redact_text(&err.message);
-    if attempts > 1 {
-        err.message = format!(
-            "{clean_msg}; failed after {attempts}/{attempts} attempts — please switch API key or model"
-        );
+    let (clean_msg, _) = Redactor::new().redact_text(&err.message);
+    err.message = if attempts > 1 {
+        format!("{clean_msg}; failed after {attempts}/{attempts} attempts — please switch API key or model")
     } else {
-        err.message = clean_msg;
-    }
+        clean_msg
+    };
     err
 }
 
@@ -298,14 +228,104 @@ fn classify_transport_error(provider_id: &str, err: &reqwest::Error) -> PortErro
             true,
         );
     }
-    let redactor = Redactor::new();
-    let (msg, _) = redactor.redact_text(&err.to_string());
+    let (msg, _) = Redactor::new().redact_text(&err.to_string());
     PortError::new(
         port_error_codes::NETWORK_ERROR,
         PortErrorCategory::Network,
         format!("{provider_id} transport error: {msg}"),
         err.is_connect() || err.is_body(),
     )
+}
+
+fn deadline_exceeded_error(provider_id: &str) -> PortError {
+    PortError::new(
+        port_error_codes::TIMEOUT,
+        PortErrorCategory::Timeout,
+        format!("{provider_id} request deadline exceeded"),
+        false,
+    )
+}
+
+fn remaining_budget(
+    cfg: &AiHttpConfig,
+    started: Instant,
+    provider_id: &str,
+) -> Result<Duration, PortError> {
+    let rem = cfg.overall_deadline.saturating_sub(started.elapsed());
+    if rem.is_zero() {
+        Err(deadline_exceeded_error(provider_id))
+    } else {
+        Ok(rem)
+    }
+}
+
+async fn send_and_read_once(
+    req: &BoundedHttpRequest<'_>,
+    attempt_timeout: Duration,
+    started: Instant,
+    cancel: &dyn CancellationCheck,
+) -> (Result<String, PortError>, Option<Duration>) {
+    let mut rb = req
+        .client
+        .request(req.method.clone(), req.url)
+        .headers(req.headers.clone())
+        .timeout(attempt_timeout);
+    if let Some(body) = req.json_body {
+        rb = rb.json(body);
+    }
+    let timeout_err = || {
+        PortError::new(
+            port_error_codes::TIMEOUT,
+            PortErrorCategory::Timeout,
+            format!("{} request timed out", req.provider_id),
+            true,
+        )
+    };
+    let mut resp = match tokio::time::timeout(attempt_timeout, rb.send()).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(err)) => return (Err(classify_transport_error(req.provider_id, &err)), None),
+        Err(_) => return (Err(timeout_err()), None),
+    };
+    let status = resp.status().as_u16();
+    let retry_after = parse_retry_after_secs(resp.headers());
+    let body_rem = match remaining_budget(req.cfg, started, req.provider_id) {
+        Ok(r) => r,
+        Err(e) => return (Err(e), None),
+    };
+    let buf = match tokio::time::timeout(
+        body_rem.min(req.cfg.total_timeout),
+        read_bounded_response_bytes(
+            req.provider_id,
+            &mut resp,
+            req.cfg.max_response_bytes,
+            cancel,
+        ),
+    )
+    .await
+    {
+        Ok(Ok(b)) => b,
+        Ok(Err(err)) => return (Err(err), retry_after),
+        Err(_) => return (Err(timeout_err()), retry_after),
+    };
+    let Ok(text) = String::from_utf8(buf) else {
+        return (
+            Err(PortError::new(
+                port_error_codes::INVALID_RESPONSE,
+                PortErrorCategory::InvalidResponse,
+                format!("{} returned non-UTF-8 response body", req.provider_id),
+                false,
+            )),
+            None,
+        );
+    };
+    if (200..300).contains(&status) {
+        (Ok(text), None)
+    } else {
+        (
+            Err(classify_http_status(req.provider_id, status, &text)),
+            retry_after,
+        )
+    }
 }
 
 async fn execute_bounded_request(
@@ -315,72 +335,45 @@ async fn execute_bounded_request(
     if cancel.is_cancelled() {
         return Err(PortError::cancelled());
     }
-
+    let started = Instant::now();
+    let _ = remaining_budget(req.cfg, started, req.provider_id)?;
     validate_url_with_dns_async(req.policy, req.url).await?;
 
     let attempts = req.max_attempts.max(1);
-    let mut last_err: Option<PortError> = None;
     let mut pending_delay: Option<Duration> = None;
-
-    for attempt in 0..attempts {
+    let mut attempt = 0u8;
+    loop {
         if cancel.is_cancelled() {
             return Err(PortError::cancelled());
         }
+        let mut remaining = remaining_budget(req.cfg, started, req.provider_id)?;
         if attempt > 0 {
             let delay = pending_delay
                 .take()
                 .unwrap_or_else(|| compute_retry_delay(req.cfg.retry_base_delay, attempt, None));
-            sleep_with_cancellation(delay, cancel).await?;
-        }
-
-        let mut req_builder = req
-            .client
-            .request(req.method.clone(), req.url)
-            .headers(req.headers.clone());
-        if let Some(body) = req.json_body {
-            req_builder = req_builder.json(body);
-        }
-
-        let mut resp = match req_builder.send().await {
-            Ok(r) => r,
-            Err(err) => {
-                let port_err = classify_transport_error(req.provider_id, &err);
-                if port_err.is_retryable() && attempt + 1 < attempts {
-                    pending_delay = Some(compute_retry_delay(
-                        req.cfg.retry_base_delay,
-                        attempt + 1,
-                        None,
-                    ));
-                    last_err = Some(port_err);
-                    continue;
-                }
-                return Err(if port_err.is_retryable() {
-                    format_retry_exhausted_error(port_err, attempts)
-                } else {
-                    port_err
-                });
+            if delay >= remaining {
+                return Err(deadline_exceeded_error(req.provider_id));
             }
-        };
-
-        let status = resp.status().as_u16();
-        let retry_after = parse_retry_after_secs(resp.headers());
-        let buf = match read_bounded_response_bytes(
-            req.provider_id,
-            &mut resp,
-            req.cfg.max_response_bytes,
-            cancel,
-        )
-        .await
-        {
-            Ok(b) => b,
+            sleep_with_cancellation(delay.min(remaining), cancel).await?;
+            remaining = remaining_budget(req.cfg, started, req.provider_id)?;
+        }
+        let (res, retry_after) =
+            send_and_read_once(&req, remaining.min(req.cfg.total_timeout), started, cancel).await;
+        match res {
+            Ok(text) => return Ok(text),
             Err(err) => {
+                if err.category == PortErrorCategory::Timeout
+                    && remaining_budget(req.cfg, started, req.provider_id).is_err()
+                {
+                    return Err(deadline_exceeded_error(req.provider_id));
+                }
                 if err.is_retryable() && attempt + 1 < attempts {
                     pending_delay = Some(compute_retry_delay(
                         req.cfg.retry_base_delay,
                         attempt + 1,
                         retry_after,
                     ));
-                    last_err = Some(err);
+                    attempt += 1;
                     continue;
                 }
                 return Err(if err.is_retryable() {
@@ -389,54 +382,12 @@ async fn execute_bounded_request(
                     err
                 });
             }
-        };
-
-        let text = String::from_utf8(buf).map_err(|_| {
-            PortError::new(
-                port_error_codes::INVALID_RESPONSE,
-                PortErrorCategory::InvalidResponse,
-                format!("{} returned non-UTF-8 response body", req.provider_id),
-                false,
-            )
-        })?;
-
-        if (200..300).contains(&status) {
-            return Ok(text);
         }
-
-        let err = classify_http_status(req.provider_id, status, &text);
-        if err.is_retryable() && attempt + 1 < attempts {
-            pending_delay = Some(compute_retry_delay(
-                req.cfg.retry_base_delay,
-                attempt + 1,
-                retry_after,
-            ));
-            last_err = Some(err);
-            continue;
-        }
-        return Err(if err.is_retryable() {
-            format_retry_exhausted_error(err, attempts)
-        } else {
-            err
-        });
     }
-
-    let fallback = last_err.unwrap_or_else(|| {
-        PortError::new(
-            port_error_codes::INTERNAL,
-            PortErrorCategory::Internal,
-            format!(
-                "{} exhausted retry attempts without a response",
-                req.provider_id
-            ),
-            false,
-        )
-    });
-    Err(format_retry_exhausted_error(fallback, attempts))
 }
 
-/// Executes a bounded JSON POST request enforcing DNS-aware SSRF allowlist, redirects disabled,
-/// cancellation, streaming size ceiling (`max_response_bytes`), and bounded retry on retryable errors.
+/// Executes a bounded JSON POST request enforcing SSRF allowlist, redirects disabled, cancellation,
+/// streaming size ceiling (`max_response_bytes`), overall deadline, and bounded retry.
 pub async fn post_json_bounded(
     req: BoundedJsonPost<'_>,
     cancel: &dyn CancellationCheck,
@@ -459,8 +410,7 @@ pub async fn post_json_bounded(
     .await
 }
 
-/// Executes a bounded HTTP GET enforcing DNS-aware SSRF allowlist, redirects disabled,
-/// cancellation, and streaming byte cap (no retries).
+/// Executes a bounded HTTP GET enforcing SSRF allowlist, redirects disabled, cancellation, and byte cap.
 pub async fn get_bounded(
     provider_id: &str,
     client: &reqwest::Client,
@@ -494,26 +444,20 @@ mod tests {
 
     #[test]
     fn retry_after_and_exponential_backoff_clamp_to_15_seconds() {
-        let mut headers = HeaderMap::new();
-        assert_eq!(parse_retry_after_secs(&headers), None);
-
-        headers.insert(RETRY_AFTER, HeaderValue::from_static(" 7 "));
+        let mut h = HeaderMap::new();
+        assert_eq!(parse_retry_after_secs(&h), None);
+        h.insert(RETRY_AFTER, HeaderValue::from_static(" 7 "));
+        assert_eq!(parse_retry_after_secs(&h), Some(Duration::from_secs(7)));
+        h.insert(RETRY_AFTER, HeaderValue::from_static("120"));
         assert_eq!(
-            parse_retry_after_secs(&headers),
-            Some(Duration::from_secs(7))
-        );
-
-        headers.insert(RETRY_AFTER, HeaderValue::from_static("120"));
-        assert_eq!(
-            parse_retry_after_secs(&headers),
+            parse_retry_after_secs(&h),
             Some(Duration::from_secs(MAX_RETRY_AFTER_SECS))
         );
 
         let base = Duration::from_millis(DEFAULT_RETRY_BASE_DELAY_MS);
-        assert_eq!(compute_retry_delay(base, 1, None), Duration::from_secs(1));
-        assert_eq!(compute_retry_delay(base, 2, None), Duration::from_secs(2));
-        assert_eq!(compute_retry_delay(base, 3, None), Duration::from_secs(4));
-        assert_eq!(compute_retry_delay(base, 4, None), Duration::from_secs(8));
+        for (a, s) in [(1, 1), (2, 2), (3, 4), (4, 8)] {
+            assert_eq!(compute_retry_delay(base, a, None), Duration::from_secs(s));
+        }
         assert_eq!(compute_retry_delay(Duration::ZERO, 1, None), Duration::ZERO);
         assert_eq!(
             compute_retry_delay(base, 1, Some(Duration::from_secs(15))),
@@ -534,5 +478,76 @@ mod tests {
             .message
             .contains("failed after 5/5 attempts — please switch API key or model"));
         assert!(!five.message.contains("sk-proj-secret1234567890abcd"));
+    }
+
+    async fn assert_deadline_case(
+        delay_ms: u64,
+        reply: &'static str,
+        total_ms: u64,
+        overall_ms: u64,
+        base_ms: u64,
+        max_ms: u64,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = l.local_addr()?;
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let mut b = [0u8; 1024];
+                    let _ = s.read(&mut b).await;
+                    if delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                    if !reply.is_empty() {
+                        let _ = s.write_all(reply.as_bytes()).await;
+                    }
+                });
+            }
+        });
+        let cfg = AiHttpConfig {
+            total_timeout: Duration::from_millis(total_ms),
+            overall_deadline: Duration::from_millis(overall_ms),
+            max_retries: 3,
+            retry_base_delay: Duration::from_millis(base_ms),
+            ..AiHttpConfig::default()
+        };
+        let client = build_http_client(&cfg)?;
+        let policy = OutboundNetPolicy::for_loopback_test(addr.port());
+        let (url, body) = (
+            format!("http://{addr}/v1/chat"),
+            serde_json::json!({"ok": true}),
+        );
+        let t0 = Instant::now();
+        let err = post_json_bounded(
+            BoundedJsonPost {
+                provider_id: "test",
+                client: &client,
+                policy: &policy,
+                cfg: &cfg,
+                url: &url,
+                headers: HeaderMap::new(),
+                body: &body,
+            },
+            &p2a_ports::NeverCancelled,
+        )
+        .await
+        .err()
+        .ok_or("expected deadline timeout")?;
+        assert_eq!(err.category, PortErrorCategory::Timeout);
+        assert!(err.message.contains("request deadline exceeded"));
+        assert!(t0.elapsed() < Duration::from_millis(max_ms));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn overall_deadline_clamps_slow_attempt_and_fast_fails_before_excess_backoff(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            AiHttpConfig::default().overall_deadline,
+            Duration::from_secs(DEFAULT_OVERALL_DEADLINE_SECS)
+        );
+        assert_deadline_case(5_000, "", 10_000, 120, 10, 1_000).await?;
+        assert_deadline_case(0, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy", 10_000, 150, 450, 250).await
     }
 }

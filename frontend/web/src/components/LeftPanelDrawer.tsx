@@ -71,6 +71,7 @@ export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
           onTestModel={models.handleTestSessionModel}
           onToggleVisualPreview={ai.setVisualPreviewActive}
           onRunProposal={(opts) => void ai.handleRunAiProposal(opts)}
+          onCancelRequest={ai.cancelActiveRequest}
           onAppendChatEntry={ai.appendChatEntry}
           onClearHistory={() => void ai.clearHistory()}
           onApproveCommit={() => void ai.handleApproveCommit()}
@@ -81,6 +82,7 @@ export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
         <CatalogSidebar
           api={api}
           document={ws.activeDoc}
+          activePageId={ws.activePageId}
           selected={selected}
           busy={ws.busy}
           resolvedTheme={resolvedTheme}

@@ -6,7 +6,10 @@
 import type { AiProgressEvent, SseEnvelope } from "./types";
 
 export const CRUD_TIMEOUT_MS = 15_000;
-export const LONG_TIMEOUT_MS = 120_000;
+export const SIMULATION_TIMEOUT_MS = 30_000;
+export const DISCOVERY_TIMEOUT_MS = 135_000;
+export const AI_REQUEST_TIMEOUT_MS = 360_000;
+export const LONG_TIMEOUT_MS = AI_REQUEST_TIMEOUT_MS;
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -23,6 +26,7 @@ export class ApiClientError extends Error {
 export interface TransportRequestInit extends RequestInit {
   timeoutMs?: number;
   includeJsonContentType?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface SseSubscriptionOptions {

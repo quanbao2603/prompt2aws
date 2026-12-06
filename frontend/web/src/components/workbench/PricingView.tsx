@@ -9,9 +9,10 @@ import { EmptyWorkbenchNotice, WorkbenchError } from "./WorkbenchShared";
 export interface PricingViewProps {
   api: WorkbenchApiPort;
   docId: string;
+  activePageId?: string;
 }
 
-export const PricingWorkbenchView: React.FC<PricingViewProps> = ({ api, docId }) => {
+export const PricingWorkbenchView: React.FC<PricingViewProps> = ({ api, docId, activePageId }) => {
   const [report, setReport] = useState<PricingReport | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -53,6 +54,7 @@ export const PricingWorkbenchView: React.FC<PricingViewProps> = ({ api, docId })
           <p className="text-xs text-[var(--p2a-text-muted)]">
             Region: <strong>{report.region}</strong> · Snapshot: {report.effective_date} · Source:{" "}
             {report.price_source} · Confidence: {report.confidence}
+            {activePageId ? ` · Page: ${activePageId}` : ""}
           </p>
         </div>
         <button

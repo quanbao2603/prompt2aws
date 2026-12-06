@@ -7,6 +7,7 @@ import type { SelectedElement } from "./canvas/ArchitectureCanvas";
 
 interface PropertiesPanelProps {
   document: ArchitectureDocument | null;
+  activePageId?: string;
   selected: SelectedElement | null;
   busy: boolean;
   onClose: () => void;
@@ -23,6 +24,7 @@ interface PropertiesPanelProps {
 
 export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   document,
+  activePageId,
   selected,
   busy,
   onClose,
@@ -30,7 +32,10 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   onUpdateContainer,
   onDelete
 }) => {
-  const page = document?.pages?.[0] ?? null;
+  const page =
+    document?.pages?.find((p) => p.id === activePageId) ??
+    (!activePageId ? document?.pages?.[0] ?? null : null);
+  const pageNotFound = Boolean(document && activePageId && !page);
   const pageContainers = page?.topology?.containers ?? [];
   const pageNodes = page?.topology?.nodes ?? [];
   const node =
@@ -63,6 +68,29 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
     const disallowed = collectDescendantContainerIds(container.id, pageContainers);
     return pageContainers.filter((c) => !disallowed.has(c.id));
   }, [container, pageContainers]);
+
+  if (pageNotFound) {
+    return (
+      <div data-testid="properties-page-not-found" className="p2a-panel border-b p-3 text-xs">
+        <div className="mb-1 flex items-center justify-between">
+          <span className="font-mono text-[11px] font-semibold text-amber-600">
+            PAGE_NOT_FOUND
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close inspector"
+            className="rounded p-0.5 text-[var(--p2a-text-muted)] hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+        <p className="text-[var(--p2a-text-muted)]">
+          Active page "{activePageId}" was not found in this document.
+        </p>
+      </div>
+    );
+  }
 
   if (!selected || (!node && !container) || !page) {
     return null;

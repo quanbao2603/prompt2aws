@@ -2,7 +2,7 @@
  * Workbench domain API port: Terraform HCL baseline, Pricing, Simulation, and Discovery.
  */
 
-import { LONG_TIMEOUT_MS, type TransportPort } from "./transport";
+import { DISCOVERY_TIMEOUT_MS, SIMULATION_TIMEOUT_MS, type TransportPort } from "./transport";
 import type {
   DiscoveryPreviewResponse,
   IacTargetFormat,
@@ -58,6 +58,7 @@ export function createWorkbenchApi(transport: TransportPort): WorkbenchApiPort {
         `/api/v1/documents/${encodeURIComponent(docId)}/workbench/simulate`,
         {
           method: "POST",
+          timeoutMs: SIMULATION_TIMEOUT_MS,
           body: JSON.stringify(config)
         }
       );
@@ -67,7 +68,7 @@ export function createWorkbenchApi(transport: TransportPort): WorkbenchApiPort {
     runDiscoveryPreview(options) {
       return transport.requestJson<DiscoveryPreviewResponse>("/api/v1/discovery/preview", {
         method: "POST",
-        timeoutMs: LONG_TIMEOUT_MS,
+        timeoutMs: DISCOVERY_TIMEOUT_MS,
         body: JSON.stringify({
           target: options.target ?? "mock",
           region: options.region ?? "us-east-1",

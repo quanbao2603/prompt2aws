@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { LocalCanvasApiClient } from "./api/client";
+import { ApiClientError, LocalCanvasApiClient } from "./api/client";
 import type {
   ArchitectureDocument,
   LayoutResult,
@@ -9,7 +9,9 @@ import type {
   TerraformBundle
 } from "./api/types";
 import { App } from "./App";
+import { CatalogSidebar } from "./components/CatalogSidebar";
 import { FindingsWorkbenchView } from "./components/governance/FindingsView";
+import { PropertiesPanel } from "./components/PropertiesPanel";
 
 // Minimal ResizeObserver mock for @xyflow/react inside jsdom.
 class MockResizeObserver {
@@ -1684,5 +1686,248 @@ describe("App Workbench UI (Sprint 1)", () => {
 
     fireEvent.click(screen.getByTestId("page-tab-page_main"));
     await waitFor(() => expect(getLayoutSpy).toHaveBeenCalledWith("aws_sample", "page_main"));
+  });
+
+  it("cancels in-flight AI proposal via Stop button without committing and resets state cleanly (WL-1)", async () => {
+    const client = createStubClient(true);
+    let capturedSignal: AbortSignal | undefined;
+    const commitSpy = vi.spyOn(client, "commitAiProposal");
+    const proposeSpy = vi.spyOn(client, "proposeAiEdit").mockImplementation(
+      (_docId, _prompt, _provider, _model, opts) =>
+        new Promise((_resolve, reject) => {
+          capturedSignal = opts?.signal;
+          opts?.signal?.addEventListener("abort", () => {
+            reject(new ApiClientError(499, "REQUEST_CANCELLED", "Request cancelled by user"));
+          });
+        })
+    );
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    const aiDrawer = await screen.findByTestId("ai-assistant-drawer");
+    fireEvent.click(within(aiDrawer).getByText("Propose Semantic Patch"));
+
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Stop button renders while busy and duplicate submit is blocked.
+    const cancelBtn = await within(aiDrawer).findByTestId("ai-cancel-btn");
+    expect(cancelBtn.textContent).toBe("Stop");
+    const promptInput = within(aiDrawer).getByLabelText("AI Prompt");
+    fireEvent.keyDown(promptInput, { key: "Enter", ctrlKey: true });
+    expect(proposeSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(cancelBtn);
+
+    await waitFor(() => expect(screen.getByText(/AI request cancelled\./)).toBeTruthy());
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(commitSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("ai-proposal-card")).toBeNull();
+    expect(within(aiDrawer).queryByTestId("ai-cancel-btn")).toBeNull();
+  });
+
+  it("resolves activePageId on Page 2 and Page 3 in CatalogSidebar Outline and PropertiesPanel without falling back to page 1 (WL-1)", async () => {
+    const client = createStubClient(true);
+    const doc3Pages: ArchitectureDocument = {
+      ...MOCK_DOC,
+      document_revision: 3,
+      pages: [
+        MOCK_DOC.pages[0],
+        {
+          id: "page_2",
+          name: "Async Workers",
+          topology: {
+            containers: [{ id: "vpc_p2", kind: "vpc", label: "Worker VPC" }],
+            nodes: [
+              {
+                id: "worker_p2",
+                kind: "aws_service",
+                label: "Page2 Worker",
+                parent: "vpc_p2",
+                catalog_ref: { slug: "lambda" }
+              }
+            ],
+            edges: []
+          }
+        },
+        {
+          id: "page_3",
+          name: "Data Tier",
+          topology: {
+            containers: [],
+            nodes: [
+              {
+                id: "db_p3",
+                kind: "aws_service",
+                label: "Page3 Database",
+                catalog_ref: { slug: "rds" }
+              }
+            ],
+            edges: []
+          }
+        }
+      ]
+    };
+    const layout2: LayoutResult = {
+      page_id: "page_2",
+      bounds: { x: 0, y: 0, w: 500, h: 400 },
+      topology_fingerprint: "sha256:topo-p2",
+      full_fingerprint: "sha256:full-p2",
+      containers: {
+        vpc_p2: {
+          outer_rect: { x: 20, y: 20, w: 300, h: 200 },
+          header_rect: { x: 20, y: 20, w: 300, h: 28 },
+          content_rect: { x: 32, y: 56, w: 276, h: 152 }
+        }
+      },
+      nodes: {
+        worker_p2: {
+          body_rect: { x: 80, y: 80, w: 64, h: 64 },
+          label_rect: { x: 70, y: 150, w: 84, h: 18 },
+          label_lines: ["Page2 Worker"]
+        }
+      },
+      edges: {}
+    };
+    const layout3: LayoutResult = {
+      page_id: "page_3",
+      bounds: { x: 0, y: 0, w: 500, h: 400 },
+      topology_fingerprint: "sha256:topo-p3",
+      full_fingerprint: "sha256:full-p3",
+      containers: {},
+      nodes: {
+        db_p3: {
+          body_rect: { x: 100, y: 100, w: 64, h: 64 },
+          label_rect: { x: 90, y: 170, w: 84, h: 18 },
+          label_lines: ["Page3 Database"]
+        }
+      },
+      edges: {}
+    };
+
+    vi.spyOn(client, "getLayout").mockImplementation(async (_docId, pageId) => {
+      const selectedLayout =
+        pageId === "page_2" ? layout2 : pageId === "page_3" ? layout3 : MOCK_LAYOUT;
+      return {
+        api_version: "1",
+        document_revision: 3,
+        topology_fingerprint: selectedLayout.topology_fingerprint,
+        full_fingerprint: selectedLayout.full_fingerprint,
+        document: doc3Pages,
+        validation: { issues: [] },
+        layouts: [selectedLayout]
+      };
+    });
+
+    const patchSpy = vi.spyOn(client, "applyTopologyPatch").mockImplementation(async (_id, req) => ({
+      document: doc3Pages,
+      topology_fingerprint:
+        req.patch.target_page_id === "page_3" ? "sha256:topo-p3-v2" : "sha256:topo-p2-v2",
+      full_fingerprint:
+        req.patch.target_page_id === "page_3" ? "sha256:full-p3-v2" : "sha256:full-p2-v2",
+      summary: {
+        id: "aws_sample",
+        title: "AWS Sample Architecture",
+        document_revision: 4,
+        topology_fingerprint: "sha256:topo-p2-v2",
+        full_fingerprint: "sha256:full-p2-v2"
+      },
+      version: {
+        version_id: "ver_p_edit",
+        document_revision: 4,
+        actor: "web-user",
+        summary: "Edited multi-page node",
+        created_at_epoch_secs: 1700000300
+      },
+      validation: { issues: [] },
+      layouts: [req.patch.target_page_id === "page_3" ? layout3 : layout2]
+    }));
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    // Switch to Page 2, inspect Outline, select worker_p2, edit label in PropertiesPanel.
+    fireEvent.click(await screen.findByTestId("page-tab-page_2"));
+    await waitFor(() => expect(screen.queryByTestId("dock-outline")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("dock-outline"));
+
+    const outlineDrawer = await screen.findByLabelText("AWS Catalog and Outline Drawer");
+    expect(await within(outlineDrawer).findByText("Page2 Worker")).toBeTruthy();
+    expect(within(outlineDrawer).queryByText("Application LB")).toBeNull();
+
+    fireEvent.click(within(outlineDrawer).getByRole("button", { name: /Page2 Worker/i }));
+    const inspector = await screen.findByLabelText("Properties Inspector Drawer");
+    const labelInput = within(inspector).getByLabelText("Label") as HTMLInputElement;
+    expect(labelInput.value).toBe("Page2 Worker");
+    fireEvent.change(labelInput, { target: { value: "Page2 Worker Updated" } });
+    fireEvent.click(within(inspector).getByRole("button", { name: /Save/i }));
+
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+    expect(patchSpy.mock.calls[0]?.[1].patch.target_page_id).toBe("page_2");
+    expect(patchSpy.mock.calls[0]?.[1].patch.operations[0]).toMatchObject({
+      op: "update_node",
+      id: "worker_p2",
+      changes: { label: "Page2 Worker Updated" }
+    });
+
+    // Switch to Page 3, inspect Outline, select db_p3, edit label in PropertiesPanel.
+    fireEvent.click(screen.getByTestId("page-tab-page_3"));
+    expect(await within(outlineDrawer).findByText("Page3 Database")).toBeTruthy();
+    expect(within(outlineDrawer).queryByText("Page2 Worker")).toBeNull();
+
+    fireEvent.click(within(outlineDrawer).getByRole("button", { name: /Page3 Database/i }));
+    const inspectorP3 = await screen.findByLabelText("Properties Inspector Drawer");
+    const labelInputP3 = within(inspectorP3).getByLabelText("Label") as HTMLInputElement;
+    expect(labelInputP3.value).toBe("Page3 Database");
+    fireEvent.change(labelInputP3, { target: { value: "Page3 DB Primary" } });
+    fireEvent.click(within(inspectorP3).getByRole("button", { name: /Save/i }));
+
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(2));
+    expect(patchSpy.mock.calls[1]?.[1].patch.target_page_id).toBe("page_3");
+    expect(patchSpy.mock.calls[1]?.[1].patch.operations[0]).toMatchObject({
+      op: "update_node",
+      id: "db_p3",
+      changes: { label: "Page3 DB Primary" }
+    });
+  });
+
+  it("renders explicit PAGE_NOT_FOUND notice instead of falling back to page 1 when activePageId is missing (WL-1)", () => {
+    const client = createStubClient(true);
+    const onUpdateNode = vi.fn();
+
+    const { rerender } = render(
+      <PropertiesPanel
+        document={MOCK_DOC}
+        activePageId="page_missing"
+        selected={{ type: "node", id: "alb" }}
+        busy={false}
+        onClose={() => undefined}
+        onUpdateNode={onUpdateNode}
+        onUpdateContainer={() => undefined}
+        onDelete={() => undefined}
+      />
+    );
+    expect(screen.getByTestId("properties-page-not-found").textContent).toContain("PAGE_NOT_FOUND");
+    expect(screen.queryByLabelText("Label")).toBeNull();
+    expect(onUpdateNode).not.toHaveBeenCalled();
+
+    rerender(
+      <CatalogSidebar
+        api={client}
+        document={MOCK_DOC}
+        activePageId="page_missing"
+        selected={null}
+        busy={false}
+        resolvedTheme="light"
+        activeTab="outline"
+        onAddCatalogService={() => undefined}
+        onSelect={() => undefined}
+      />
+    );
+    expect(screen.getByTestId("outline-page-not-found").textContent).toContain("PAGE_NOT_FOUND");
+    expect(screen.queryByText("Application LB")).toBeNull();
   });
 });

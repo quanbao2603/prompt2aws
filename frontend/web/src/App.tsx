@@ -386,6 +386,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
               api={api}
               activeTab={activeTab}
               activeDocId={ws.activeDocId}
+              activePageId={ws.activePageId}
               bottleneckNodeIds={bottleneckNodeIds}
               onHighlightNodes={(ids) => setBottleneckNodeIds(new Set(ids))}
               onJumpToCanvas={() => setActiveTab("canvas")}
@@ -403,6 +404,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
             <Suspense fallback={null}>
               <PropertiesPanel
                 document={ws.activeDoc}
+                activePageId={ws.activePageId}
                 selected={selected}
                 busy={ws.busy}
                 onClose={clearSelection}

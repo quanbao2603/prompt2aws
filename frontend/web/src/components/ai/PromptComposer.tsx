@@ -32,6 +32,7 @@ interface PromptComposerProps {
   onSelectModelKey: (key: string) => void;
   onOpenModels: () => void;
   onSubmit: () => void;
+  onCancel?: () => void;
 }
 
 export const PromptComposer: React.FC<PromptComposerProps> = ({
@@ -50,7 +51,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   onAttachedImageChange,
   onSelectModelKey,
   onOpenModels,
-  onSubmit
+  onSubmit,
+  onCancel
 }) => {
   const [imageError, setImageError] = useState<string | null>(null);
   const [isDraggingImage, setIsDraggingImage] = useState(false);
@@ -107,6 +109,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          if (busy) return;
           onSubmit();
         }}
         data-testid="ai-image-dropzone"
@@ -228,7 +231,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
               e.preventDefault();
-              onSubmit();
+              if (!busy) onSubmit();
             }
           }}
           placeholder={
@@ -304,24 +307,36 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             </button>
           </div>
 
-          <button
-            type="submit"
-            disabled={busy || !resolvedModel || (!prompt.trim() && !attachedImage)}
-            className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg bg-gradient-to-r from-[#FF9900] to-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 shadow-xs transition hover:from-amber-400 hover:to-[#FF9900] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
-            {mode === "generate" ? (
-              <>
-                <span className="sr-only">Generate Preview</span>
-                <span aria-hidden="true">Generate</span>
-              </>
-            ) : (
-              <>
-                <span className="sr-only">Propose Semantic Patch</span>
-                <span aria-hidden="true">Propose</span>
-              </>
-            )}
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            {busy && onCancel ? (
+              <button
+                type="button"
+                data-testid="ai-cancel-btn"
+                onClick={onCancel}
+                className="p2a-btn-danger inline-flex shrink-0 items-center justify-center rounded-lg border px-2 py-1 text-[11px] font-semibold transition hover:opacity-90"
+              >
+                Stop
+              </button>
+            ) : null}
+            <button
+              type="submit"
+              disabled={busy || !resolvedModel || (!prompt.trim() && !attachedImage)}
+              className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg bg-gradient-to-r from-[#FF9900] to-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 shadow-xs transition hover:from-amber-400 hover:to-[#FF9900] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+              {mode === "generate" ? (
+                <>
+                  <span className="sr-only">Generate Preview</span>
+                  <span aria-hidden="true">Generate</span>
+                </>
+              ) : (
+                <>
+                  <span className="sr-only">Propose Semantic Patch</span>
+                  <span aria-hidden="true">Propose</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </form>
 

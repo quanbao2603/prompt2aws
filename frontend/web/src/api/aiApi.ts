@@ -2,7 +2,7 @@
  * AI Architect proposal/generate/commit and RAM-only session model profile API port.
  */
 
-import { LONG_TIMEOUT_MS, type TransportPort } from "./transport";
+import { AI_REQUEST_TIMEOUT_MS, SIMULATION_TIMEOUT_MS, type TransportPort } from "./transport";
 import type {
   AiImageAttachment,
   AiProposalDto,
@@ -22,6 +22,7 @@ export interface ProposeAiEditOptions {
   selection?: AiSelectionPayload;
   image?: AiImageAttachment | null;
   model_profile_id?: string;
+  signal?: AbortSignal;
 }
 
 export interface GenerateAiArchitectureOptions {
@@ -32,6 +33,7 @@ export interface GenerateAiArchitectureOptions {
   documentTitle?: string;
   requestId?: string;
   image?: AiImageAttachment | null;
+  signal?: AbortSignal;
 }
 
 export interface AiApiPort {
@@ -81,7 +83,8 @@ export function createAiApi(transport: TransportPort): AiApiPort {
         `/api/v1/documents/${encodeURIComponent(docId)}/ai/propose`,
         {
           method: "POST",
-          timeoutMs: LONG_TIMEOUT_MS,
+          timeoutMs: AI_REQUEST_TIMEOUT_MS,
+          ...(opts?.signal ? { signal: opts.signal } : {}),
           body: JSON.stringify({
             prompt,
             provider,
@@ -110,7 +113,8 @@ export function createAiApi(transport: TransportPort): AiApiPort {
     async generateAiArchitecture(prompt, options) {
       const raw = await transport.requestJson<AiProposalDto>("/api/v1/documents/generate", {
         method: "POST",
-        timeoutMs: LONG_TIMEOUT_MS,
+        timeoutMs: AI_REQUEST_TIMEOUT_MS,
+        ...(options?.signal ? { signal: options.signal } : {}),
         body: JSON.stringify({
           prompt,
           provider: options?.provider ?? "mock",
@@ -179,7 +183,7 @@ export function createAiApi(transport: TransportPort): AiApiPort {
     testSessionModel(input) {
       return transport.requestJson<ByokTestResult>("/api/v1/session/models/test", {
         method: "POST",
-        timeoutMs: 30_000,
+        timeoutMs: SIMULATION_TIMEOUT_MS,
         body: JSON.stringify({
           ...(input.profile_id ? { profile_id: input.profile_id } : {}),
           protocol: input.protocol,
