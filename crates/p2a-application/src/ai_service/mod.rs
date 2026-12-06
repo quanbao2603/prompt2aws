@@ -5,20 +5,24 @@
 
 mod ask;
 mod commit;
+mod long_spec;
+mod long_spec_runs;
 mod types;
 
 pub use types::{
-    redact_chat_text, AiProposalPreview, AskArchitectureRequest, AskArchitectureResponse,
-    ChatHistoryTurn, CommitProposalRequest, CommitProposalResult, GenerateTopologyRequest,
-    PatchTopologyRequest, ProposalAuditEvent, ProposalProvenance, MAX_ASK_CONTEXT_BYTES,
-    MAX_ASK_PROMPT_BYTES,
+    redact_chat_text, summarize_prompt_for_chat, AiProposalPreview, AskArchitectureRequest,
+    AskArchitectureResponse, BoundedChatSummary, ChatHistoryTurn, CommitProposalRequest,
+    CommitProposalResult, GenerateTopologyRequest, PatchTopologyRequest, ProposalAuditEvent,
+    ProposalProvenance, LONG_SPEC_PREVIEW_RUN_KIND, MAX_ASK_CONTEXT_BYTES, MAX_ASK_PROMPT_BYTES,
+    MAX_BOUNDED_CHAT_EXCERPT_BYTES,
 };
 
 use std::collections::BTreeMap;
 
 use p2a_ai::{
-    run_semantic_healing_with_progress, summarize_topology_patch, AiError, AiProgressEvent,
-    AiProgressSink, AiProgressStage, NoopProgressSink, SemanticHealOutcome, SemanticHealStatus,
+    ai_error_codes, analyze_spec, run_semantic_healing_with_progress, summarize_topology_patch,
+    validate_mode_admission, AiError, AiProgressEvent, AiProgressSink, AiProgressStage,
+    LongSpecMode, NoopProgressSink, SemanticHealOutcome, SemanticHealStatus, SpecTier,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_layout::{layout_page, ApproxTextMeasurer, LayoutResult};
@@ -70,22 +74,62 @@ impl<'a> AiArchitectureService<'a> {
         cancel: &dyn CancellationCheck,
         progress: &dyn AiProgressSink,
     ) -> Result<AiProposalPreview, ApplicationError> {
+        if cancel.is_cancelled() {
+            return Err(ApplicationError::Ai(AiError::Cancelled));
+        }
         let starter = build_starter_document(req);
-        let patch_req = PatchTopologyRequest {
-            page_id: req.page_id.clone(),
-            user_prompt: req.user_prompt.clone(),
-            selection: AiSelection::default(),
-            request_id: req.request_id.clone(),
-            actor: req.actor.clone(),
-            now_epoch_secs: req.now_epoch_secs,
-            ttl_secs: req.ttl_secs,
-            heal_config: req.heal_config.clone(),
-            layout_options: req.layout_options.clone(),
-            history_context: Vec::new(),
+        let analysis = analyze_spec(&req.user_prompt)?;
+        let effective_mode = if req.spec_mode != LongSpecMode::Auto {
+            req.spec_mode
+        } else {
+            req.heal_config.spec_mode
         };
+        validate_mode_admission(&analysis, effective_mode)?;
 
-        self.patch_topology_with_progress(provider, &starter, &patch_req, cancel, progress)
-            .await
+        if !req.heal_config.image_attachments.is_empty()
+            && (analysis.tier == SpecTier::UltraLong
+                || req.heal_config.image_attachments.len() > 4
+                || effective_mode == LongSpecMode::MultiPage)
+        {
+            return Err(ApplicationError::Ai(AiError::InvalidInput {
+                code: ai_error_codes::MODE_BUDGET_EXCEEDED,
+                message: "combining Vision images with multi-page or ultra-long synthesis exceeds bounded multimodal budget".to_string(),
+            }));
+        }
+
+        let use_fast_path = (analysis.tier == SpecTier::Standard
+            && matches!(effective_mode, LongSpecMode::Auto | LongSpecMode::Standard))
+            || (!req.heal_config.image_attachments.is_empty()
+                && analysis.tier != SpecTier::UltraLong);
+
+        if use_fast_path {
+            let patch_req = PatchTopologyRequest {
+                page_id: req.page_id.clone(),
+                user_prompt: req.user_prompt.clone(),
+                selection: AiSelection::default(),
+                request_id: req.request_id.clone(),
+                actor: req.actor.clone(),
+                now_epoch_secs: req.now_epoch_secs,
+                ttl_secs: req.ttl_secs,
+                heal_config: req.heal_config.clone(),
+                layout_options: req.layout_options.clone(),
+                history_context: Vec::new(),
+            };
+            return self
+                .patch_topology_with_progress(provider, &starter, &patch_req, cancel, progress)
+                .await;
+        }
+
+        long_spec::synthesize_multi_page_preview(
+            self,
+            provider,
+            &starter,
+            req,
+            effective_mode,
+            cancel,
+            progress,
+        )
+        .await
     }
 
     /// Runs bounded semantic patching against `base_doc` and returns a non-mutating preview.
@@ -189,6 +233,8 @@ impl<'a> AiArchitectureService<'a> {
         let requires_approval =
             approval_decision.requires_approval() || approval_decision.is_denied();
 
+        let page_layouts: Vec<LayoutResult> = layout_preview.iter().cloned().collect();
+
         Ok(AiProposalPreview {
             status: heal.status,
             provenance,
@@ -201,6 +247,10 @@ impl<'a> AiArchitectureService<'a> {
             conflicts: heal.conflicts,
             validation: heal.validation,
             layout_preview,
+            page_layouts,
+            blueprint: None,
+            coverage_report: None,
+            long_spec_provenance: None,
             approval_decision,
             requires_approval,
             last_raw_response_redacted: heal.last_raw_response_redacted,

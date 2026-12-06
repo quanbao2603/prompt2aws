@@ -578,3 +578,168 @@ fn icon_sync_verifies_sha256_content_hash_and_rejects_tampered_or_missing_cached
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }
+
+#[test]
+fn b72_sqlite_persists_long_spec_preview_and_commits_three_pages_atomically() -> TestResult {
+    use p2a_application::{
+        AiArchitectureService, CommitProposalRequest, GenerateTopologyRequest, LongSpecMode,
+    };
+    use p2a_ports::{
+        AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
+        BoxFuture, CancellationCheck, NetworkState, PortError, TokenUsage,
+    };
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Mutex;
+    use std::task::{Context, Poll, Waker};
+
+    struct SqliteMockProvider(Mutex<usize>);
+    impl AiProviderPort for SqliteMockProvider {
+        fn provider_id(&self) -> &str {
+            "b72-sqlite-mock"
+        }
+        fn capabilities(&self) -> AiProviderCapabilities {
+            AiProviderCapabilities {
+                provider_id: "b72-sqlite-mock".to_string(),
+                model_id: "mock-1".to_string(),
+                supports_structured_json: true,
+                supports_vision: false,
+                supports_tool_calls: false,
+                max_context_bytes: 256 * 1024,
+                max_output_tokens: 16_384,
+                network_state: NetworkState::LocalOnly,
+                data_residency: "local".to_string(),
+            }
+        }
+        fn complete_structured<'a>(
+            &'a self,
+            request: AiCompletionRequest,
+            _cancel: &'a dyn CancellationCheck,
+        ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+            let bp = serde_json::json!({
+                "project_summary": "3-tier platform",
+                "pages": [
+                    { "page_id": "page_edge", "page_name": "Edge", "tier_focus": "CDN", "section_indices": [0], "estimated_services": ["cloudfront"], "shared_boundary_refs": [] },
+                    { "page_id": "page_app", "page_name": "App", "tier_focus": "Compute", "section_indices": [1], "estimated_services": ["ecs"], "shared_boundary_refs": [] },
+                    { "page_id": "page_data", "page_name": "Data", "tier_focus": "Storage", "section_indices": [2], "estimated_services": ["s3"], "shared_boundary_refs": [] }
+                ],
+                "requirements": [
+                    { "id": "REQ-01", "title": "CDN", "priority": "hard", "section_hint": 0, "expected_services": ["cloudfront"], "target_page_id": "page_edge" },
+                    { "id": "REQ-02", "title": "Compute", "priority": "hard", "section_hint": 1, "expected_services": ["ecs"], "target_page_id": "page_app" },
+                    { "id": "REQ-03", "title": "Storage", "priority": "hard", "section_hint": 2, "expected_services": ["s3"], "target_page_id": "page_data" }
+                ],
+                "cross_page_links": []
+            }).to_string();
+            Box::pin(async move {
+                let idx = {
+                    let mut g = self.0.lock().map_err(|_| PortError::conflict("lock"))?;
+                    *g += 1;
+                    *g
+                };
+                let fp = request
+                    .user_prompt
+                    .split("\"base_topology_fingerprint\":\"")
+                    .nth(1)
+                    .and_then(|s| s.split('"').next())
+                    .unwrap_or("sha256:0");
+                let mk_patch = |pid: &str, nid: &str, lbl: &str| {
+                    serde_json::json!({
+                        "patch_kind": "topology",
+                        "patch_version": 1,
+                        "target_page_id": pid,
+                        "base_topology_fingerprint": fp,
+                        "summary": format!("Add {pid}"),
+                        "source": { "actor": "ai", "request_id": "req-sql" },
+                        "operations": [
+                            { "op": "add_container", "container": { "id": format!("aws_{pid}"), "kind": "aws_cloud", "label": "AWS Cloud" } },
+                            { "op": "add_node", "node": { "id": nid, "kind": "service", "label": lbl, "parent": format!("aws_{pid}") } }
+                        ]
+                    }).to_string()
+                };
+                let content = match idx {
+                    1 => bp,
+                    2 => mk_patch("page_edge", "cf_1", "Amazon CloudFront"),
+                    3 => mk_patch("page_app", "ecs_1", "Amazon ECS"),
+                    _ => mk_patch("page_data", "s3_1", "Amazon S3"),
+                };
+                Ok(AiCompletionResponse {
+                    provider_id: "b72-sqlite-mock".to_string(),
+                    model_id: "mock-1".to_string(),
+                    request_id: request.request_id,
+                    content,
+                    usage: TokenUsage::default(),
+                })
+            })
+        }
+    }
+
+    let container = AppContainer::in_memory()?;
+    let services = container.services();
+    let snap = services.catalog.snapshot();
+    let ai_svc = AiArchitectureService::new(&snap, services.policy.as_ref());
+    let prd = format!(
+        "# 1. Edge\n{}\n\n# 2. App\n{}\n\n# 3. Data\n{}",
+        "Use CloudFront CDN. ".repeat(30),
+        "Use Amazon ECS Fargate. ".repeat(30),
+        "Use Amazon S3. ".repeat(30),
+    );
+    let provider = SqliteMockProvider(Mutex::new(0));
+    let gen_req = GenerateTopologyRequest {
+        document_id: "b72-sqlite-doc".to_string(),
+        document_title: "SQLite 3-Page".to_string(),
+        user_prompt: prd,
+        request_id: "req-b72-sql".to_string(),
+        actor: ApprovalActor::WebUser,
+        now_epoch_secs: 1_700_000_000,
+        ttl_secs: 900,
+        spec_mode: LongSpecMode::MultiPage,
+        ..Default::default()
+    };
+    let fut = ai_svc.generate_topology(&provider, &gen_req, &NeverCancelled);
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    let mut pinned = Box::pin(fut);
+    let Poll::Ready(preview_res) = Pin::as_mut(&mut pinned).poll(&mut cx) else {
+        return Err("future pending".into());
+    };
+    let preview = preview_res?;
+    assert_eq!(preview.page_layouts.len(), 3);
+
+    services.runtime_runs.save_long_spec_preview(&preview)?;
+    let token = services.issue_signed_ai_token(&preview, ApprovalActor::WebUser)?;
+    let (committed, _ver) = services.runtime_runs.commit_long_spec_preview(
+        "b72-sqlite-doc",
+        &preview.provenance.proposal_id,
+        &CommitProposalRequest {
+            expected_document_revision: 0,
+            expected_topology_fingerprint: preview.provenance.base_topology_fingerprint.clone(),
+            actor: ApprovalActor::WebUser,
+            approval_token: Some(token.clone()),
+            now_epoch_secs: 1_700_000_010,
+        },
+    )?;
+    assert_eq!(committed.document.pages.len(), 3);
+    assert_eq!(committed.document.document_revision, 1);
+
+    let reloaded = services
+        .workspace()
+        .open_document("b72-sqlite-doc")?
+        .ok_or("reloaded doc missing")?;
+    assert_eq!(reloaded.pages.len(), 3);
+    assert_eq!(reloaded.document_revision, 1);
+
+    // Replay of committed run must fail cleanly.
+    let replay = services.runtime_runs.commit_long_spec_preview(
+        "b72-sqlite-doc",
+        &preview.provenance.proposal_id,
+        &CommitProposalRequest {
+            expected_document_revision: 0,
+            expected_topology_fingerprint: preview.provenance.base_topology_fingerprint,
+            actor: ApprovalActor::WebUser,
+            approval_token: Some(token),
+            now_epoch_secs: 1_700_000_015,
+        },
+    );
+    assert!(replay.is_err());
+    Ok(())
+}

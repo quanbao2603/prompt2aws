@@ -3,6 +3,7 @@
 use p2a_ai::{AiError, SemanticHealStatus};
 use p2a_ports::{ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort};
 use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument};
+use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 
 use super::types::{
     hash_id, AiProposalPreview, CommitProposalRequest, CommitProposalResult, ProposalAuditEvent,
@@ -103,6 +104,19 @@ impl<'a> AiArchitectureService<'a> {
                         .to_string(),
                 })?;
 
+        let mut committed = preview.proposed_document.clone().ok_or_else(|| {
+            ApplicationError::ApprovalRejected {
+                reason: "proposal has no proposed_document".to_string(),
+            }
+        })?;
+        committed.document_revision = current_doc.document_revision.saturating_add(1);
+        let committed = canonicalize_document(&committed);
+        let validation = ArchitectureValidator::new(self.catalog)
+            .validate(&committed, ValidatorOptions::default());
+        if validation.has_errors() {
+            return Err(ApplicationError::ValidationBlocked { report: validation });
+        }
+
         verifier
             .verify_and_consume(
                 token,
@@ -117,14 +131,6 @@ impl<'a> AiArchitectureService<'a> {
             .map_err(|err| ApplicationError::ApprovalRejected {
                 reason: err.message,
             })?;
-
-        let mut committed = preview.proposed_document.clone().ok_or_else(|| {
-            ApplicationError::ApprovalRejected {
-                reason: "proposal has no proposed_document".to_string(),
-            }
-        })?;
-        committed.document_revision = current_doc.document_revision.saturating_add(1);
-        let committed = canonicalize_document(&committed);
 
         let new_fp = fingerprint_topology(&committed).map_err(|err| {
             ApplicationError::Ai(AiError::InvalidInput {

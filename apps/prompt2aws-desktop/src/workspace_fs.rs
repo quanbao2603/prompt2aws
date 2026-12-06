@@ -268,6 +268,10 @@ fn build_autofix_ai_proposal(
         conflicts: Vec::new(),
         validation: af.after_layout.validation.clone(),
         layout_preview: af.after_layout.layouts.first().cloned(),
+        page_layouts: af.after_layout.layouts.clone(),
+        blueprint: None,
+        coverage_report: None,
+        long_spec_provenance: None,
         approval_decision: ApprovalDecision::RequiresApproval {
             reason: "Well-Architected auto-fix requires user approval".to_string(),
             summary: af.auto_fix.summary.clone(),

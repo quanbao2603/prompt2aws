@@ -87,6 +87,7 @@ impl DesktopIpcBridge {
                 image_attachments,
             ),
             layout_options: Default::default(),
+            ..Default::default()
         };
         let preview = self
             .services

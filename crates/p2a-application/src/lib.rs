@@ -27,10 +27,11 @@ pub mod validation_service;
 pub mod workspace_service;
 
 pub use ai_service::{
-    redact_chat_text, AiArchitectureService, AiProposalPreview, AskArchitectureRequest,
-    AskArchitectureResponse, ChatHistoryTurn, CommitProposalRequest, CommitProposalResult,
-    GenerateTopologyRequest, PatchTopologyRequest, ProposalAuditEvent, ProposalProvenance,
-    MAX_ASK_CONTEXT_BYTES, MAX_ASK_PROMPT_BYTES,
+    redact_chat_text, summarize_prompt_for_chat, AiArchitectureService, AiProposalPreview,
+    AskArchitectureRequest, AskArchitectureResponse, BoundedChatSummary, ChatHistoryTurn,
+    CommitProposalRequest, CommitProposalResult, GenerateTopologyRequest, PatchTopologyRequest,
+    ProposalAuditEvent, ProposalProvenance, LONG_SPEC_PREVIEW_RUN_KIND, MAX_ASK_CONTEXT_BYTES,
+    MAX_ASK_PROMPT_BYTES, MAX_BOUNDED_CHAT_EXCERPT_BYTES,
 };
 pub use app_services::{AppServices, PureAppServices};
 pub use catalog_service::{
@@ -56,6 +57,7 @@ pub use model_profile_service::{
     ModelProfileService, ProbeModelRequest, ResolveAiProviderRequest, ResolvedAiProvider,
     SaveModelProfileRequest,
 };
+pub use p2a_ai::{ArchitectureBlueprint, LongSpecMode, LongSpecProvenance, SpecCoverageReport};
 pub use p2a_export::{
     DrawioImportOptions, ExportOutput, IconAssetProvider, ImportOutput, NoIconAssets,
 };

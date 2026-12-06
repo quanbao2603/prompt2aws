@@ -459,7 +459,7 @@ impl RuntimeRunService {
         Ok((summary_text, token))
     }
 
-    fn workspace(&self) -> WorkspaceDocumentService<'_> {
+    pub(crate) fn workspace(&self) -> WorkspaceDocumentService<'_> {
         let (d, v, a, p) = (&self.docs, &self.versions, &self.audit, &self.policy);
         WorkspaceDocumentService::new(d.as_ref(), v.as_ref(), a.as_ref(), p.as_ref())
     }

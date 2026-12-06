@@ -145,6 +145,7 @@ pub fn run_generate(
             ..Default::default()
         },
         layout_options: LayoutOptions::default(),
+        ..Default::default()
     };
     let preview = tokio_rt
         .block_on(runtime.services.generate_topology_with_progress(

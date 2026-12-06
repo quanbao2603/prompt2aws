@@ -7,8 +7,9 @@ use axum::http::StatusCode;
 use axum::Json;
 use p2a_ai::{AiProgressEvent, FnProgressSink, SemanticHealConfig};
 use p2a_application::{
-    redact_chat_text, AiProposalPreview, ApplicationError, ChatHistoryTurn,
-    GenerateTopologyRequest, PatchTopologyRequest, ResolveAiProviderRequest, ResolvedAiProvider,
+    redact_chat_text, summarize_prompt_for_chat, AiProposalPreview, ApplicationError,
+    ChatHistoryTurn, GenerateTopologyRequest, PatchTopologyRequest, ResolveAiProviderRequest,
+    ResolvedAiProvider,
 };
 use p2a_ports::ApprovalActor;
 use p2a_schema::fingerprint_topology;
@@ -277,7 +278,8 @@ pub async fn ai_generate_handler(
         .request_id
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("web-gen-{now}"));
-    let user_prompt_redacted = redact_chat_text(&req.prompt);
+    let chat_summary = summarize_prompt_for_chat(&req.prompt);
+    let user_prompt_redacted = chat_summary.summary_excerpt_redacted;
     let progress_sink = make_progress_sink(&state);
     let cancel_guard = CancelOnDrop::new();
 
@@ -302,6 +304,8 @@ pub async fn ai_generate_handler(
                     ..Default::default()
                 },
                 layout_options: Default::default(),
+                prompt_source_digest: Some(chat_summary.prompt_source_digest),
+                ..Default::default()
             },
             cancel_guard.flag(),
             &progress_sink,

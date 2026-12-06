@@ -350,6 +350,7 @@ fn ai_architecture_service_enforces_preview_edit_gate_and_approval_token() -> Te
                 ..Default::default()
             },
             layout_options: LayoutOptions::default(),
+            ..Default::default()
         },
         &NeverCancelled,
     ))??;

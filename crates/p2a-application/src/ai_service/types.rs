@@ -1,6 +1,9 @@
 //! DTOs, provenance models, and ID hashing helpers for `AiArchitectureService`.
 
-use p2a_ai::{HealRoundTrace, SemanticHealConfig, SemanticHealStatus, TopologyDiffSummary};
+use p2a_ai::{
+    ArchitectureBlueprint, HealRoundTrace, LongSpecMode, LongSpecProvenance, SemanticHealConfig,
+    SemanticHealStatus, SpecCoverageReport, TopologyDiffSummary,
+};
 use p2a_layout::{LayoutOptions, LayoutResult};
 use p2a_ports::{
     AiProviderCapabilities, ApprovalActor, ApprovalDecision, ApprovalToken, TokenUsage,
@@ -9,6 +12,45 @@ use p2a_schema::patch::PatchConflict;
 use p2a_schema::{AiSelection, ArchitectureDocument, TopologyPatch, ValidationReport};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+/// Runtime-run `kind` for persisted multi-page long-spec previews (`B7-C07`).
+pub const LONG_SPEC_PREVIEW_RUN_KIND: &str = "long_spec_preview";
+/// Maximum redacted prompt excerpt persisted into SQLite `ai_chat_messages` (`B7-C07`).
+pub const MAX_BOUNDED_CHAT_EXCERPT_BYTES: usize = 2_048;
+
+/// Bounded chat summary replacing huge raw PRD text in `ai_chat_messages` (`B7-C07`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoundedChatSummary {
+    pub prompt_source_digest: String,
+    pub summary_excerpt_redacted: String,
+    pub was_truncated: bool,
+}
+
+/// Computes SHA-256 `prompt_source_digest` and bounds long prompts (> 2K chars or > 8 KiB) to
+/// a redacted excerpt `<= 2_048` bytes so SQLite chat history never stores 200K raw PRDs (`B7-C07`).
+pub fn summarize_prompt_for_chat(prompt: &str) -> BoundedChatSummary {
+    let digest = format!("sha256:{}", hex::encode(Sha256::digest(prompt.as_bytes())));
+    let (redacted, _) = p2a_security_core::Redactor::new().redact_text(prompt.trim());
+    let is_long = prompt.chars().count() > 2_000 || prompt.len() > 8 * 1024;
+    if !is_long && redacted.len() <= MAX_BOUNDED_CHAT_EXCERPT_BYTES {
+        return BoundedChatSummary {
+            prompt_source_digest: digest,
+            summary_excerpt_redacted: redacted,
+            was_truncated: false,
+        };
+    }
+    let prefix = format!("[long-spec {digest}] ");
+    let budget = MAX_BOUNDED_CHAT_EXCERPT_BYTES.saturating_sub(prefix.len() + 3);
+    let mut cut = budget.min(redacted.len());
+    while cut > 0 && !redacted.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    BoundedChatSummary {
+        prompt_source_digest: digest,
+        summary_excerpt_redacted: format!("{prefix}{}...", &redacted[..cut]),
+        was_truncated: true,
+    }
+}
 
 /// Maximum accepted byte length for an `Ask` question before AI egress (`WL-4`).
 pub const MAX_ASK_PROMPT_BYTES: usize = 32 * 1024;
@@ -64,7 +106,7 @@ pub struct ProposalProvenance {
 
 /// Preview outcome returned by `GenerateTopology` and `PatchTopology`.
 /// NEVER mutates or commits the source document directly (`AGENTS.md` §7).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiProposalPreview {
     pub status: SemanticHealStatus,
     pub provenance: ProposalProvenance,
@@ -77,6 +119,14 @@ pub struct AiProposalPreview {
     pub conflicts: Vec<PatchConflict>,
     pub validation: ValidationReport,
     pub layout_preview: Option<LayoutResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_layouts: Vec<LayoutResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blueprint: Option<ArchitectureBlueprint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage_report: Option<SpecCoverageReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_spec_provenance: Option<LongSpecProvenance>,
     pub approval_decision: ApprovalDecision,
     pub requires_approval: bool,
     pub last_raw_response_redacted: Option<String>,
@@ -96,6 +146,34 @@ pub struct GenerateTopologyRequest {
     pub ttl_secs: u64,
     pub heal_config: SemanticHealConfig,
     pub layout_options: LayoutOptions,
+    pub spec_mode: LongSpecMode,
+    pub max_pages: Option<u8>,
+    pub max_requirements: Option<u8>,
+    pub deadline_ms: Option<u64>,
+    pub prompt_source_digest: Option<String>,
+}
+
+impl Default for GenerateTopologyRequest {
+    fn default() -> Self {
+        Self {
+            document_id: "generated-architecture".to_string(),
+            document_title: "Generated AWS Architecture".to_string(),
+            page_id: "page_main".to_string(),
+            page_name: "Main Architecture".to_string(),
+            user_prompt: String::new(),
+            request_id: String::new(),
+            actor: ApprovalActor::WebUser,
+            now_epoch_secs: 0,
+            ttl_secs: 900,
+            heal_config: SemanticHealConfig::default(),
+            layout_options: LayoutOptions::default(),
+            spec_mode: LongSpecMode::Auto,
+            max_pages: None,
+            max_requirements: None,
+            deadline_ms: None,
+            prompt_source_digest: None,
+        }
+    }
 }
 
 /// Bounded semantic conversation turn passed into AI patch prompt context.

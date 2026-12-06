@@ -199,6 +199,34 @@ impl<'a> WorkspaceDocumentService<'a> {
         verifier: &dyn ApprovalTokenVerifierPort,
         now_epoch_secs: u64,
     ) -> Result<(CommitProposalResult, DocumentVersionSummary), ApplicationError> {
+        self.commit_approved_proposal_with_run_cas(
+            ai_service,
+            document_id,
+            preview,
+            expected_revision,
+            expected_topology_fingerprint,
+            actor,
+            approval_token,
+            verifier,
+            now_epoch_secs,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_approved_proposal_with_run_cas(
+        &self,
+        ai_service: &AiArchitectureService<'_>,
+        document_id: &str,
+        preview: &AiProposalPreview,
+        expected_revision: u64,
+        expected_topology_fingerprint: String,
+        actor: ApprovalActor,
+        approval_token: Option<ApprovalToken>,
+        verifier: &dyn ApprovalTokenVerifierPort,
+        now_epoch_secs: u64,
+        run_cas: Option<(&str, &str, &str, u64)>,
+    ) -> Result<(CommitProposalResult, DocumentVersionSummary), ApplicationError> {
         let (live_doc, is_new_doc) =
             self.load_or_build_proposal_base_doc(document_id, preview, expected_revision)?;
 
@@ -243,7 +271,7 @@ impl<'a> WorkspaceDocumentService<'a> {
                 "topology_fingerprint": topo_fp,
                 "summary": summary_text
             }),
-            run_cas: None,
+            run_cas,
             now_epoch_secs,
         })?;
         Ok((committed, ver))
