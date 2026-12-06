@@ -39,7 +39,8 @@ pub use healer::{
 };
 pub use parser::{extract_and_parse_wire_patch, MAX_AI_RESPONSE_BYTES};
 pub use progress::{
-    AiProgressEvent, AiProgressSink, AiProgressStage, FnProgressSink, NoopProgressSink,
+    complete_structured_with_progress, AiProgressEvent, AiProgressSink, AiProgressStage,
+    AiRetryProgress, FnProgressSink, NoopProgressSink, AI_PROGRESS_SCHEMA_VERSION,
 };
 pub use prompt::{
     build_completion_request, PromptBuildInput, FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE,

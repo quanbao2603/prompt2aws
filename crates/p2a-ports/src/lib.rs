@@ -24,7 +24,8 @@ pub mod secret;
 pub use ai::{
     AiCompletionRequest, AiCompletionResponse, AiImageAttachment, AiProbeRequest, AiProbeResponse,
     AiProviderBuildRequest, AiProviderCapabilities, AiProviderFactoryPort, AiProviderPort,
-    AiProviderProbePort, BoxFuture, TokenUsage, ALLOWED_IMAGE_MIME_TYPES, MAX_IMAGE_BASE64_BYTES,
+    AiProviderProbePort, AiRetryAttemptEvent, AiRetryObserver, BoxFuture, TokenUsage,
+    ALLOWED_IMAGE_MIME_TYPES, MAX_IMAGE_BASE64_BYTES,
 };
 pub use cancellation::{AtomicCancelFlag, CancellationCheck, NeverCancelled};
 pub use catalog::{CatalogSyncPort, CatalogSyncResult, IconAssetResolverPort};

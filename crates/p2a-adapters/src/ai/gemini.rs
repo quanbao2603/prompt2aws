@@ -6,15 +6,16 @@ use std::sync::Arc;
 
 use p2a_ports::{
     port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
-    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, PortError, PortErrorCategory,
-    SecretKey, SecretStore, TokenUsage,
+    AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState, PortError,
+    PortErrorCategory, SecretKey, SecretStore, TokenUsage,
 };
 use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::Value;
 
 use crate::ai::http_transport::{
-    build_http_client, get_secret_nonblocking, post_json_bounded, AiHttpConfig, BoundedJsonPost,
+    build_http_client, get_secret_nonblocking, post_json_bounded_with_observer, AiHttpConfig,
+    BoundedJsonPost,
 };
 
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
@@ -207,6 +208,15 @@ impl AiProviderPort for GeminiAdapter {
         request: AiCompletionRequest,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        self.complete_structured_with_observer(request, cancel, None)
+    }
+
+    fn complete_structured_with_observer<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
             let model =
                 validate_gemini_model_id(request.model.as_deref().unwrap_or(&self.default_model))?;
@@ -237,7 +247,7 @@ impl AiProviderPort for GeminiAdapter {
             headers.insert(HeaderName::from_static("x-goog-api-key"), key_val);
 
             let body = build_gemini_request_body(&request);
-            let raw = post_json_bounded(
+            let raw = post_json_bounded_with_observer(
                 BoundedJsonPost {
                     provider_id: "gemini",
                     client: &self.client,
@@ -248,6 +258,7 @@ impl AiProviderPort for GeminiAdapter {
                     body: &body,
                 },
                 cancel,
+                observer.as_deref(),
             )
             .await?;
 

@@ -60,6 +60,7 @@ export interface AiImageAttachment {
 
 export type AiProgressStage =
   | "calling_provider"
+  | "retrying_provider"
   | "parsing"
   | "validating"
   | "self_healing"
@@ -67,13 +68,32 @@ export type AiProgressStage =
   | "ready"
   | "failed";
 
+export interface AiRetryProgress {
+  attempt: number;
+  max_attempts: number;
+  status_code?: number | null;
+  delay_ms: number;
+  retryable: boolean;
+}
+
 export interface AiProgressEvent {
+  schema_version?: number;
   request_id: string;
   provider: string;
   stage: AiProgressStage;
   round: number;
   max_rounds: number;
   message: string;
+  retry?: AiRetryProgress;
+}
+
+export interface AskAiResponse {
+  api_version?: string;
+  request_id: string;
+  provider_id: string;
+  model_id: string;
+  answer_markdown: string;
+  prompt_redactions?: number;
 }
 
 export interface AiSelectionPayload {
@@ -143,7 +163,7 @@ export interface ChatMessageDto {
 export interface ChatEntry {
   id: string;
   role: "user" | "assistant";
-  mode?: "patch" | "generate";
+  mode?: "ask" | "patch" | "generate";
   provider?: string;
   text: string;
   imageName?: string;

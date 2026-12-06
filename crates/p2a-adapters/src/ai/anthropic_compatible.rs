@@ -5,15 +5,16 @@ use std::sync::Arc;
 
 use p2a_ports::{
     port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
-    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, PortError, PortErrorCategory,
-    SecretKey, SecretStore, TokenUsage,
+    AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState, PortError,
+    PortErrorCategory, SecretKey, SecretStore, TokenUsage,
 };
 use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::Value;
 
 use crate::ai::http_transport::{
-    build_http_client, get_secret_nonblocking, post_json_bounded, AiHttpConfig, BoundedJsonPost,
+    build_http_client, get_secret_nonblocking, post_json_bounded_with_observer, AiHttpConfig,
+    BoundedJsonPost,
 };
 
 pub const DEFAULT_ANTHROPIC_COMPATIBLE_ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
@@ -277,6 +278,15 @@ impl AiProviderPort for AnthropicCompatibleAdapter {
         request: AiCompletionRequest,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        self.complete_structured_with_observer(request, cancel, None)
+    }
+
+    fn complete_structured_with_observer<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
             let api_key = get_secret_nonblocking(
                 &self.secret_store,
@@ -306,7 +316,7 @@ impl AiProviderPort for AnthropicCompatibleAdapter {
             );
 
             let body = build_anthropic_request_body(&request, &self.default_model);
-            let raw = post_json_bounded(
+            let raw = post_json_bounded_with_observer(
                 BoundedJsonPost {
                     provider_id: "anthropic_compatible",
                     client: &self.client,
@@ -317,6 +327,7 @@ impl AiProviderPort for AnthropicCompatibleAdapter {
                     body: &body,
                 },
                 cancel,
+                observer.as_deref(),
             )
             .await?;
 

@@ -30,7 +30,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     modelPlaceholder: "gpt-4.1-mini",
     defaultBaseUrl: "https://api.openai.com/v1/chat/completions",
     baseUrlPlaceholder: "https://api.openai.com/v1/chat/completions",
-    baseUrlHint: "Official OpenAI endpoint (HTTPS)",
+    baseUrlHint: "OpenAI HTTPS API",
     requiresKey: true
   },
   {
@@ -41,7 +41,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     modelPlaceholder: "gemini-2.5-flash",
     defaultBaseUrl: "https://generativelanguage.googleapis.com",
     baseUrlPlaceholder: "https://generativelanguage.googleapis.com",
-    baseUrlHint: "Google Gemini Generative Language API",
+    baseUrlHint: "Google Gemini API",
     requiresKey: true
   },
   {
@@ -52,7 +52,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     modelPlaceholder: "anthropic/claude-3.7-sonnet",
     defaultBaseUrl: "https://openrouter.ai/api/v1/chat/completions",
     baseUrlPlaceholder: "https://openrouter.ai/api/v1/chat/completions",
-    baseUrlHint: "OpenRouter OpenAI-compatible gateway",
+    baseUrlHint: "OpenRouter gateway",
     requiresKey: true
   },
   {
@@ -63,7 +63,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     modelPlaceholder: "deepseek-chat",
     defaultBaseUrl: "https://api.deepseek.com/v1/chat/completions",
     baseUrlPlaceholder: "https://api.deepseek.com/v1/chat/completions",
-    baseUrlHint: "DeepSeek OpenAI-compatible API",
+    baseUrlHint: "DeepSeek API",
     requiresKey: true
   },
   {
@@ -74,7 +74,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     modelPlaceholder: "kimi-k2-0711-preview",
     defaultBaseUrl: "https://api.moonshot.ai/v1/chat/completions",
     baseUrlPlaceholder: "https://api.moonshot.ai/v1/chat/completions",
-    baseUrlHint: "Moonshot Kimi OpenAI-compatible API",
+    baseUrlHint: "Moonshot Kimi API",
     requiresKey: true
   },
   {
@@ -85,7 +85,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     modelPlaceholder: "MiniMax-M1",
     defaultBaseUrl: "https://api.minimax.io/v1/chat/completions",
     baseUrlPlaceholder: "https://api.minimax.io/v1/chat/completions",
-    baseUrlHint: "MiniMax International OpenAI-compatible API",
+    baseUrlHint: "MiniMax Global API",
     requiresKey: true
   },
   {
@@ -96,7 +96,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     modelPlaceholder: "MiniMax-M1",
     defaultBaseUrl: "https://api.minimaxi.com/v1/chat/completions",
     baseUrlPlaceholder: "https://api.minimaxi.com/v1/chat/completions",
-    baseUrlHint: "MiniMax China OpenAI-compatible API",
+    baseUrlHint: "MiniMax China API",
     requiresKey: true
   },
   {
@@ -107,7 +107,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     modelPlaceholder: "llama-3.3-70b-versatile",
     defaultBaseUrl: "https://api.groq.com/openai/v1/chat/completions",
     baseUrlPlaceholder: "https://api.groq.com/openai/v1/chat/completions",
-    baseUrlHint: "Groq LPU OpenAI-compatible endpoint",
+    baseUrlHint: "Groq LPU API",
     requiresKey: true
   },
   {
@@ -118,7 +118,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     modelPlaceholder: "llama3.1:8b",
     defaultBaseUrl: "http://127.0.0.1:11434/api/chat",
     baseUrlPlaceholder: "http://127.0.0.1:11434/api/chat",
-    baseUrlHint: "Local loopback Ollama server (no API key needed)",
+    baseUrlHint: "Local Ollama (no key)",
     requiresKey: false
   },
   {
@@ -129,7 +129,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     modelPlaceholder: "anthropic.claude-3-7-sonnet-20250219-v1:0",
     defaultBaseUrl: "",
     baseUrlPlaceholder: "Optional regional endpoint",
-    baseUrlHint: "AWS Bedrock runtime model ID",
+    baseUrlHint: "Bedrock model ID",
     requiresKey: true
   },
   {
@@ -140,7 +140,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     modelPlaceholder: "e.g. deepseek-chat, gpt-4.1-mini",
     defaultBaseUrl: "",
     baseUrlPlaceholder: "https://api.example.com/v1/chat/completions",
-    baseUrlHint: "Auto-normalizes /v1/chat/completions · HTTPS (or localhost)",
+    baseUrlHint: "HTTPS / localhost · /v1/chat/completions",
     requiresKey: false
   },
   {
@@ -151,7 +151,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     modelPlaceholder: "claude-3-7-sonnet-20250219",
     defaultBaseUrl: "https://api.anthropic.com/v1/messages",
     baseUrlPlaceholder: "https://api.anthropic.com/v1/messages",
-    baseUrlHint: "Auto-normalizes /v1/messages · x-api-key + Vision supported",
+    baseUrlHint: "x-api-key + Vision · /v1/messages",
     requiresKey: true
   }
 ];
@@ -159,25 +159,18 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
 export const POPULAR_PRESETS = PROVIDER_PRESETS.filter((p) => p.group === "Popular");
 export const CUSTOM_PRESETS = PROVIDER_PRESETS.filter((p) => p.group === "Custom");
 
+const PROTOCOL_BADGES: Record<string, string> = {
+  openai_compatible: "OpenAI Compat",
+  anthropic_compatible: "Anthropic Compat",
+  openai: "OpenAI",
+  gemini: "Gemini",
+  bedrock: "Bedrock",
+  ollama: "Ollama",
+  mock: "Mock"
+};
+
 export function formatProtocolBadge(protocol: ModelProtocol): string {
-  switch (protocol) {
-    case "openai_compatible":
-      return "OpenAI Compat";
-    case "anthropic_compatible":
-      return "Anthropic Compat";
-    case "openai":
-      return "OpenAI";
-    case "gemini":
-      return "Gemini";
-    case "bedrock":
-      return "Bedrock";
-    case "ollama":
-      return "Ollama";
-    case "mock":
-      return "Mock";
-    default:
-      return protocol;
-  }
+  return PROTOCOL_BADGES[protocol] ?? protocol;
 }
 
 export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -200,26 +193,33 @@ export function resolveImageMime(file: File): AiImageAttachment["mime_type"] | n
   return null;
 }
 
+export const ASK_TEMPLATES = [
+  { label: "Explain flow", subtitle: "Topology & traffic", prompt: "Summarize this AWS architecture." },
+  { label: "Security & SPOF", subtitle: "Exposure & HA gaps", prompt: "Identify SPOFs and exposure risks." }
+] as const;
+
+const STAGE_MESSAGES: Record<string, string> = {
+  parsing: "Parsing semantic patch...",
+  validating: "Validating AWS scopes...",
+  rendering_preview: "Rendering preview...",
+  ready: "Preview ready for approval",
+  failed: "AI proposal failed"
+};
+
 export function formatProgressText(ev: AiProgressEvent): string {
-  if (ev.message && ev.message.trim()) return ev.message;
-  switch (ev.stage) {
-    case "calling_provider":
-      return `Calling ${ev.provider}...`;
-    case "parsing":
-      return "Parsing semantic patch...";
-    case "validating":
-      return "Validating AWS scopes...";
-    case "self_healing":
-      return `Self-healing round ${ev.round}/${ev.max_rounds}...`;
-    case "rendering_preview":
-      return "Rendering preview...";
-    case "ready":
-      return "Preview ready for approval";
-    case "failed":
-      return "AI proposal failed";
-    default:
-      return ev.stage;
+  if (ev.stage === "retrying_provider") {
+    if (ev.retry) {
+      const { attempt, max_attempts, status_code, delay_ms } = ev.retry;
+      const status = status_code ? ` (HTTP ${status_code})` : "";
+      const delay = delay_ms >= 1000 ? `${Math.round(delay_ms / 1000)}s` : `${delay_ms}ms`;
+      return `Transient error${status}, waiting to retry ${attempt}/${max_attempts} (${delay})...`;
+    }
+    return ev.message?.trim() || `Retrying ${ev.provider} (${ev.round}/${ev.max_rounds})...`;
   }
+  if (ev.message?.trim()) return ev.message;
+  if (ev.stage === "calling_provider") return `Calling ${ev.provider}...`;
+  if (ev.stage === "self_healing") return `Self-healing round ${ev.round}/${ev.max_rounds}...`;
+  return STAGE_MESSAGES[ev.stage] ?? ev.stage;
 }
 
 export function pickNextVisibleModelKey(
@@ -235,56 +235,49 @@ export function pickNextVisibleModelKey(
 export const GENERATE_TEMPLATES = [
   {
     label: "3-Tier HA Web",
-    subtitle: "CloudFront · ALB · ECS · Multi-AZ RDS",
+    subtitle: "CloudFront · ALB · ECS · RDS",
     title: "3-Tier HA Web App",
-    prompt:
-      "Design a 3-tier high-availability web architecture inside AWS Cloud and a Production VPC with Public Subnet (ALB), Private App Subnet (ECS Fargate), Private Data Subnet (Multi-AZ RDS PostgreSQL + ElastiCache Redis), plus CloudFront, WAF, and S3 static assets."
+    prompt: "3-tier HA web app in AWS Cloud + VPC: CloudFront, WAF, Public ALB, Private ECS Fargate, Multi-AZ RDS PostgreSQL, ElastiCache Redis, S3."
   },
   {
     label: "Serverless API",
-    subtitle: "API GW · Lambda · DynamoDB · Cognito",
+    subtitle: "API GW · Lambda · DynamoDB",
     title: "Serverless AWS API",
-    prompt:
-      "Design a serverless API inside AWS Cloud with CloudFront, API Gateway, AWS Lambda handlers, DynamoDB table, Cognito auth, and S3 bucket."
+    prompt: "Serverless AWS API: CloudFront, API Gateway, Lambda, DynamoDB, Cognito, and S3."
   },
   {
-    label: "Event-Driven EDA",
-    subtitle: "EventBridge · SQS · SNS · Workers",
+    label: "Event-Driven",
+    subtitle: "EventBridge · SQS · SNS",
     title: "Event-Driven Microservices",
-    prompt:
-      "Design an event-driven architecture inside AWS Cloud with API Gateway, EventBridge bus, SQS queue, SNS topic, Lambda workers, DynamoDB, and S3 event archive."
+    prompt: "Event-driven AWS app: API Gateway, EventBridge, SQS, SNS, Lambda workers, DynamoDB, S3."
   },
   {
     label: "Data Lake",
     subtitle: "Kinesis · S3 · Glue · Athena",
     title: "AWS Serverless Data Lake",
-    prompt:
-      "Design an AWS serverless data lake inside AWS Cloud with Kinesis Data Streams, S3 raw and curated buckets, AWS Glue ETL, Amazon Athena, and QuickSight."
+    prompt: "Serverless AWS data lake: Kinesis, S3 raw/curated, Glue ETL, Athena, QuickSight."
   }
 ] as const;
 
 export const PATCH_TEMPLATES = [
   {
     label: "Add CloudFront + WAF",
-    subtitle: "Edge CDN & firewall in front of ingress",
-    prompt: "Add Amazon CloudFront CDN and AWS WAF in front of the public ingress tier."
+    subtitle: "Edge CDN & firewall",
+    prompt: "Add CloudFront CDN and WAF in front of ingress."
   },
   {
     label: "Add Multi-AZ RDS",
-    subtitle: "PostgreSQL database in private data tier",
-    prompt:
-      "Add a Multi-AZ Amazon RDS PostgreSQL database in a private data subnet and connect the compute tier to it."
+    subtitle: "Private PostgreSQL DB",
+    prompt: "Add Multi-AZ RDS PostgreSQL in private data subnet and connect compute."
   },
   {
     label: "Add SQS + Worker",
-    subtitle: "Async queue & Lambda background consumer",
-    prompt:
-      "Add an Amazon SQS queue and an async AWS Lambda worker to decouple background processing."
+    subtitle: "Async queue & Lambda",
+    prompt: "Add SQS queue and Lambda worker for async processing."
   },
   {
     label: "Add Redis Cache",
-    subtitle: "Low-latency ElastiCache for app tier",
-    prompt:
-      "Add an Amazon ElastiCache Redis cluster in the private subnet and connect the application tier."
+    subtitle: "ElastiCache for app tier",
+    prompt: "Add ElastiCache Redis in private subnet connected to app tier."
   }
 ] as const;

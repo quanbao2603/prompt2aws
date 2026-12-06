@@ -3,7 +3,67 @@ import { ArrowUpRight, CheckCircle2, Loader2, Sparkles, XCircle } from "lucide-r
 
 import type { AiProgressEvent, ChatEntry } from "../../api/types";
 import type { AiMode } from "../../hooks/useAiArchitect";
-import { formatProgressText, GENERATE_TEMPLATES, PATCH_TEMPLATES } from "./providerPresets";
+import { ASK_TEMPLATES, formatProgressText, GENERATE_TEMPLATES, PATCH_TEMPLATES } from "./providerPresets";
+
+function renderInline(text: string): React.ReactNode[] {
+  return text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g).map((p, i) =>
+    p.startsWith("`") && p.endsWith("`") && p.length > 2 ? (
+      <code key={i} className="rounded bg-[var(--p2a-surface-subtle)] px-1 font-mono text-[10px]">
+        {p.slice(1, -1)}
+      </code>
+    ) : p.startsWith("**") && p.endsWith("**") && p.length > 4 ? (
+      <strong key={i}>{p.slice(2, -2)}</strong>
+    ) : (
+      p
+    )
+  );
+}
+
+export const SafeMarkdown: React.FC<{ text: string }> = ({ text }) => {
+  const blocks: React.ReactNode[] = [];
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  for (let i = 0; i < lines.length; ) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      i += 1;
+    } else if (trimmed.startsWith("```")) {
+      const code: string[] = [];
+      for (i += 1; i < lines.length && !lines[i].trimStart().startsWith("```"); i += 1) code.push(lines[i]);
+      i += 1;
+      blocks.push(
+        <pre key={blocks.length} className="my-1 overflow-x-auto rounded border border-[var(--p2a-border)] bg-[var(--p2a-surface-subtle)] p-1.5 font-mono text-[10px]">
+          <code>{code.join("\n")}</code>
+        </pre>
+      );
+    } else if (/^#{1,3}\s+/.test(trimmed)) {
+      blocks.push(
+        <div key={blocks.length} className="mt-1 font-semibold text-[var(--p2a-text)]">
+          {renderInline(trimmed.replace(/^#{1,3}\s+/, ""))}
+        </div>
+      );
+      i += 1;
+    } else if (/^[-*]\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) items.push(lines[i++].trim().slice(2));
+      blocks.push(
+        <ul key={blocks.length} className="my-1 space-y-0.5 pl-3">
+          {items.map((item, j) => (
+            <li key={j} className="break-words">• {renderInline(item)}</li>
+          ))}
+        </ul>
+      );
+    } else {
+      blocks.push(<p key={blocks.length} className="my-0.5 break-words">{renderInline(lines[i++])}</p>);
+    }
+  }
+  return <div data-testid="safe-markdown" className="space-y-0.5">{blocks}</div>;
+};
+
+const IDLE_COPY = {
+  generate: ["Generate a new AWS architecture", "Describe your workload or drop a screenshot — Rust validates scopes and layout.", GENERATE_TEMPLATES],
+  ask: ["Ask about this architecture", "Read-only Q&A grounded in the active topology — never edits revision.", ASK_TEMPLATES],
+  patch: ["Refine your AWS diagram", "Describe semantic changes or drop a diagram — pinned positions stay intact.", PATCH_TEMPLATES]
+} as const;
 
 export type { ChatEntry };
 
@@ -29,7 +89,7 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
   onClearHistory
 }) => {
   if (isIdle) {
-    const templates = mode === "generate" ? GENERATE_TEMPLATES : PATCH_TEMPLATES;
+    const [heading, subtitle, templates] = IDLE_COPY[mode];
     return (
       <div className="flex h-full flex-col justify-between gap-4">
         <div>
@@ -38,14 +98,10 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
               <Sparkles className="h-5 w-5" />
             </div>
             <h2 className="mt-3 text-[13px] font-semibold tracking-tight text-[var(--p2a-text)]">
-              {mode === "generate"
-                ? "Generate a new AWS architecture"
-                : "Refine your AWS diagram"}
+              {heading}
             </h2>
             <p className="mt-1 max-w-[268px] text-[11px] leading-relaxed text-[var(--p2a-text-muted)]">
-              {mode === "generate"
-                ? "Describe your workload or drop a screenshot — Rust validates every scope and computes clean layout."
-                : "Describe semantic changes or drop a reference diagram — Rust preserves pinned positions and previews diffs."}
+              {subtitle}
             </p>
           </div>
 
@@ -81,8 +137,7 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
         </div>
 
         <div className="rounded-xl border border-dashed border-[var(--p2a-border-strong)] bg-[var(--p2a-surface-subtle)] px-3 py-2 text-center text-[10px] leading-relaxed text-[var(--p2a-text-muted)]">
-          AI never auto-commits or invents coordinates. Every change is validated by Rust and
-          previewed as a diff.
+          Rust validates every change and previews diffs before commit.
         </div>
       </div>
     );
@@ -116,7 +171,9 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
                 <div key={item.id} className="flex justify-end">
                   <div className="p2a-btn-accent max-w-[90%] rounded-2xl rounded-br-sm border px-3 py-2 text-[11px] leading-relaxed">
                     <div className="mb-0.5 flex items-center justify-between gap-2 text-[9px] font-semibold tracking-wide uppercase opacity-75">
-                      <span>{item.mode === "generate" ? "Generate" : "Patch"}</span>
+                      <span>
+                        {item.mode === "generate" ? "Generate" : item.mode === "ask" ? "Ask" : "Patch"}
+                      </span>
                       {item.imageName ? (
                         <span className="truncate rounded bg-[var(--p2a-surface-input)] px-1 py-0.5 font-mono normal-case text-[var(--p2a-text)]">
                           img: {item.imageName}
@@ -139,7 +196,11 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
                         {item.provider ?? "ai"}
                       </span>
                     </div>
-                    <p className="break-words">{item.text}</p>
+                    {item.mode === "ask" ? (
+                      <SafeMarkdown text={item.text} />
+                    ) : (
+                      <p className="break-words">{item.text}</p>
+                    )}
                   </div>
                 </div>
               )

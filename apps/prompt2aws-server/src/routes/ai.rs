@@ -27,7 +27,7 @@ pub struct ListAiMessagesQuery {
     pub limit: Option<usize>,
 }
 
-fn make_progress_sink(
+pub(super) fn make_progress_sink(
     state: &Arc<ServerState>,
 ) -> FnProgressSink<impl Fn(AiProgressEvent) + Send + Sync> {
     let state_for_progress = Arc::clone(state);
@@ -73,7 +73,7 @@ fn preview_response_json(
     obj
 }
 
-fn resolve_provider(
+pub(super) fn resolve_provider(
     state: &ServerState,
     model_profile_id: Option<String>,
     provider: Option<String>,

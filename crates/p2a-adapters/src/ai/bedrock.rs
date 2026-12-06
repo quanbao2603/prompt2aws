@@ -5,20 +5,23 @@
 //! (`png | jpeg | webp`), SigV4 (`service: "bedrock"`), and `Redactor` error sanitization.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use p2a_ports::{
     port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
-    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, PortError, PortErrorCategory,
-    SecretKey, SecretStore, SecretString, TokenUsage,
+    AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState, PortError,
+    PortErrorCategory, SecretKey, SecretStore, SecretString, TokenUsage,
 };
-use p2a_security::{OutboundNetPolicy, Redactor};
+use p2a_security::OutboundNetPolicy;
 use serde_json::Value;
 
 use crate::ai::http_transport::{
-    build_http_client, classify_http_status, compute_retry_delay, format_retry_exhausted_error,
-    get_secret_nonblocking, parse_retry_after_secs, read_bounded_response_bytes,
-    sleep_with_cancellation, validate_url_with_dns_async, AiHttpConfig,
+    build_http_client, get_secret_nonblocking, read_bounded_response_bytes,
+    validate_url_with_dns_async, AiHttpConfig,
+};
+use crate::ai::retry_policy::{
+    build_retry_attempt_event, classify_http_status, classify_transport_error, compute_retry_delay,
+    format_retry_exhausted_error, parse_retry_after_secs, sleep_with_cancellation,
 };
 use crate::cloud::sigv4::{
     resolve_aws_credentials_async, sign_aws_request, AwsCredentials, SigV4Request,
@@ -276,10 +279,12 @@ impl BedrockAdapter {
         &self,
         request: AiCompletionRequest,
         cancel: &dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
     ) -> Result<AiCompletionResponse, PortError> {
         if cancel.is_cancelled() {
             return Err(PortError::cancelled());
         }
+        let started = Instant::now();
         let model = validate_bedrock_model_id(
             request
                 .model
@@ -304,79 +309,80 @@ impl BedrockAdapter {
         })?;
 
         let attempts = self.http_cfg.max_retries.saturating_add(1).clamp(1, 5);
-        let mut last_err: Option<PortError> = None;
-        let mut pending_delay: Option<Duration> = None;
-        for attempt in 0..attempts {
+        let mut attempt = 0u8;
+        loop {
             if cancel.is_cancelled() {
                 return Err(PortError::cancelled());
             }
-            if attempt > 0 {
-                let delay = pending_delay.take().unwrap_or_else(|| {
-                    compute_retry_delay(self.http_cfg.retry_base_delay, attempt, None)
-                });
-                sleep_with_cancellation(delay, cancel).await?;
+            let remaining = self
+                .http_cfg
+                .overall_deadline
+                .saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(bedrock_err(
+                    port_error_codes::TIMEOUT,
+                    PortErrorCategory::Timeout,
+                    "bedrock request deadline exceeded",
+                    false,
+                ));
             }
-            match self
+            let attempt_timeout = remaining.min(self.http_cfg.total_timeout);
+            let res = self
                 .send_once(
                     &creds,
                     &url,
                     &host_header,
                     &canonical_uri,
                     &body_bytes,
+                    attempt_timeout,
                     cancel,
                 )
-                .await
-            {
-                Ok((status, text, _retry_after)) if (200..300).contains(&status) => {
+                .await;
+            let (err, retry_after) = match res {
+                Ok((status, text, _)) if (200..300).contains(&status) => {
                     return parse_bedrock_converse_response_body(
                         &text,
                         &request.request_id,
                         &model,
                     );
                 }
-                Ok((status, text, retry_after)) => {
-                    let err = classify_http_status("bedrock", status, &text);
-                    if err.is_retryable() && attempt + 1 < attempts {
-                        pending_delay = Some(compute_retry_delay(
-                            self.http_cfg.retry_base_delay,
-                            attempt + 1,
-                            retry_after,
-                        ));
-                        last_err = Some(err);
-                        continue;
-                    }
-                    return Err(if err.is_retryable() {
-                        format_retry_exhausted_error(err, attempts)
-                    } else {
-                        err
-                    });
-                }
-                Err((err, retry_after)) if err.is_retryable() && attempt + 1 < attempts => {
-                    pending_delay = Some(compute_retry_delay(
-                        self.http_cfg.retry_base_delay,
-                        attempt + 1,
-                        retry_after,
+                Ok((status, text, ra)) => (classify_http_status("bedrock", status, &text), ra),
+                Err(pair) => pair,
+            };
+            if err.is_retryable() && attempt + 1 < attempts {
+                let delay =
+                    compute_retry_delay(self.http_cfg.retry_base_delay, attempt + 1, retry_after);
+                let rem_after = self
+                    .http_cfg
+                    .overall_deadline
+                    .saturating_sub(started.elapsed());
+                if delay >= rem_after {
+                    return Err(bedrock_err(
+                        port_error_codes::TIMEOUT,
+                        PortErrorCategory::Timeout,
+                        "bedrock request deadline exceeded",
+                        false,
                     ));
-                    last_err = Some(err);
                 }
-                Err((err, _)) => {
-                    return Err(if err.is_retryable() {
-                        format_retry_exhausted_error(err, attempts)
-                    } else {
-                        err
-                    });
+                if let Some(obs) = observer.as_deref() {
+                    obs.on_retry(&build_retry_attempt_event(
+                        "bedrock",
+                        attempt + 1,
+                        attempts,
+                        &err,
+                        delay,
+                    ));
                 }
+                sleep_with_cancellation(delay, cancel).await?;
+                attempt += 1;
+                continue;
             }
+            return Err(if err.is_retryable() {
+                format_retry_exhausted_error(err, attempts)
+            } else {
+                err
+            });
         }
-        let fallback = last_err.unwrap_or_else(|| {
-            bedrock_err(
-                port_error_codes::INTERNAL,
-                PortErrorCategory::Internal,
-                "bedrock exhausted retry attempts without a response",
-                false,
-            )
-        });
-        Err(format_retry_exhausted_error(fallback, attempts))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -387,6 +393,7 @@ impl BedrockAdapter {
         host_header: &str,
         canonical_uri: &str,
         body_bytes: &[u8],
+        attempt_timeout: Duration,
         cancel: &dyn CancellationCheck,
     ) -> Result<(u16, String, Option<Duration>), (PortError, Option<Duration>)> {
         let client = self.client.as_ref().map_err(|err| (err.clone(), None))?;
@@ -404,25 +411,50 @@ impl BedrockAdapter {
         );
         let mut rb = client
             .post(url)
+            .timeout(attempt_timeout)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .body(body_bytes.to_vec());
         for (k, v) in signed {
             rb = rb.header(k, v);
         }
-        let mut resp = rb
-            .send()
+        let mut resp = tokio::time::timeout(attempt_timeout, rb.send())
             .await
-            .map_err(|e| (redact_bedrock_transport_error(&e), None))?;
+            .map_err(|_| {
+                (
+                    bedrock_err(
+                        port_error_codes::TIMEOUT,
+                        PortErrorCategory::Timeout,
+                        "bedrock request timed out",
+                        true,
+                    ),
+                    None,
+                )
+            })?
+            .map_err(|e| (classify_transport_error("bedrock", &e), None))?;
         let status = resp.status().as_u16();
         let retry_after = parse_retry_after_secs(resp.headers());
-        let raw_bytes = read_bounded_response_bytes(
-            "bedrock",
-            &mut resp,
-            self.http_cfg.max_response_bytes,
-            cancel,
+        let raw_bytes = tokio::time::timeout(
+            attempt_timeout,
+            read_bounded_response_bytes(
+                "bedrock",
+                &mut resp,
+                self.http_cfg.max_response_bytes,
+                cancel,
+            ),
         )
         .await
+        .map_err(|_| {
+            (
+                bedrock_err(
+                    port_error_codes::TIMEOUT,
+                    PortErrorCategory::Timeout,
+                    "bedrock request timed out",
+                    true,
+                ),
+                retry_after,
+            )
+        })?
         .map_err(|err| (err, retry_after))?;
         let text = String::from_utf8(raw_bytes).map_err(|_| {
             (
@@ -475,25 +507,6 @@ fn parse_secret_store_aws_creds(secret: &SecretString) -> Option<AwsCredentials>
     })
 }
 
-fn redact_bedrock_transport_error(err: &reqwest::Error) -> PortError {
-    if err.is_timeout() {
-        return PortError::new(
-            port_error_codes::TIMEOUT,
-            PortErrorCategory::Timeout,
-            "bedrock request timed out",
-            true,
-        );
-    }
-    let redactor = Redactor::new();
-    let (msg, _) = redactor.redact_text(&err.to_string());
-    PortError::new(
-        port_error_codes::NETWORK_ERROR,
-        PortErrorCategory::Network,
-        format!("bedrock transport error: {msg}"),
-        err.is_connect() || err.is_body(),
-    )
-}
-
 impl AiProviderPort for BedrockAdapter {
     fn provider_id(&self) -> &str {
         "bedrock"
@@ -518,6 +531,15 @@ impl AiProviderPort for BedrockAdapter {
         request: AiCompletionRequest,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        Box::pin(async move { self.execute_converse(request, cancel).await })
+        self.complete_structured_with_observer(request, cancel, None)
+    }
+
+    fn complete_structured_with_observer<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        Box::pin(async move { self.execute_converse(request, cancel, observer).await })
     }
 }

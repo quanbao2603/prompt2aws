@@ -109,7 +109,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   useEffect(() => {
     if (prevHasActiveDocRef.current === hasActiveDoc) return;
     prevHasActiveDocRef.current = hasActiveDoc;
-    if (!hasActiveDoc && mode === "patch") {
+    if (!hasActiveDoc && (mode === "patch" || mode === "ask")) {
       onModeChange("generate");
     } else if (hasActiveDoc && mode === "generate" && !proposal) {
       onModeChange("patch");
@@ -172,9 +172,10 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
 
   const submitProposal = () => {
     if (busy || !resolvedModel) return;
+    if (mode === "ask" && !hasActiveDoc) return;
     const effectivePrompt =
       prompt.trim() ||
-      (attachedImage
+      (attachedImage && mode !== "ask"
         ? "Reconstruct this AWS architecture diagram faithfully into AWS services, containers, and edges."
         : "");
     if (!effectivePrompt) return;
@@ -185,7 +186,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
       mode,
       provider: resolvedModel.provider,
       text: effectivePrompt,
-      imageName: attachedImage?.fileName
+      imageName: mode === "ask" ? undefined : attachedImage?.fileName
     };
     appendEntry(userEntry);
     onRunProposal({
@@ -196,7 +197,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
       modelProfileId: resolvedModel.modelProfileId,
       title: mode === "generate" ? title.trim() || undefined : undefined,
       requestId,
-      image: attachedImage?.attachment ?? null
+      image: mode === "ask" ? null : (attachedImage?.attachment ?? null)
     });
   };
 
@@ -271,25 +272,34 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
               ) : null}
             </div>
 
-            <div className="mt-2.5 grid grid-cols-2 gap-1 rounded-xl border border-[var(--p2a-border)] bg-[var(--p2a-surface-subtle)] p-0.5">
+            <div className="mt-2.5 grid grid-cols-3 gap-1 rounded-xl border border-[var(--p2a-border)] bg-[var(--p2a-surface-subtle)] p-0.5">
+              <button
+                type="button"
+                disabled={!hasActiveDoc}
+                onClick={() => onModeChange("ask")}
+                className={`${toggleClass(mode === "ask")} disabled:cursor-not-allowed disabled:opacity-40`}
+              >
+                Ask
+              </button>
               <button
                 type="button"
                 disabled={!hasActiveDoc}
                 onClick={() => onModeChange("patch")}
                 className={`${toggleClass(mode === "patch")} disabled:cursor-not-allowed disabled:opacity-40`}
               >
-                Patch Active Doc
+                Patch
               </button>
               <button
                 type="button"
+                aria-label="Generate New"
                 onClick={() => onModeChange("generate")}
                 className={toggleClass(mode === "generate")}
               >
-                Generate New
+                Generate
               </button>
             </div>
 
-            {mode === "patch" && selected && selected.type !== "edge" ? (
+            {(mode === "patch" || mode === "ask") && selected && selected.type !== "edge" ? (
               <div
                 data-testid="ai-selection-pill"
                 className="p2a-btn-accent mt-2 inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10px] font-medium"
@@ -334,6 +344,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           </div>
 
           <PromptComposer
+            hasActiveDoc={hasActiveDoc}
             mode={mode}
             title={title}
             prompt={prompt}

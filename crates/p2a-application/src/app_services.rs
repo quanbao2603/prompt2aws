@@ -20,8 +20,8 @@ use p2a_schema::ArchitectureDocument;
 use p2a_validator::ValidatorOptions;
 
 use crate::ai_service::{
-    AiArchitectureService, AiProposalPreview, CommitProposalResult, GenerateTopologyRequest,
-    PatchTopologyRequest,
+    AiArchitectureService, AiProposalPreview, AskArchitectureRequest, AskArchitectureResponse,
+    CommitProposalResult, GenerateTopologyRequest, PatchTopologyRequest,
 };
 use crate::catalog_service::CatalogService;
 use crate::cloud_service::{CloudDiscoveryService, DiscoveryPreview};
@@ -265,6 +265,40 @@ impl AppServices {
         let snap = self.catalog.snapshot();
         AiArchitectureService::new(&snap, self.policy.as_ref())
             .patch_topology_with_progress(provider, base_doc, req, cancel, progress)
+            .await
+    }
+
+    /// Answers an architecture question read-only against a loaded `base_doc` (never mutates).
+    pub async fn ask_architecture_question_with_progress(
+        &self,
+        provider: &dyn AiProviderPort,
+        base_doc: &ArchitectureDocument,
+        req: &AskArchitectureRequest,
+        cancel: &dyn CancellationCheck,
+        progress: &dyn AiProgressSink,
+    ) -> Result<AskArchitectureResponse, ApplicationError> {
+        let snap = self.catalog.snapshot();
+        AiArchitectureService::new(&snap, self.policy.as_ref())
+            .ask_question_with_progress(provider, base_doc, req, cancel, progress)
+            .await
+    }
+
+    /// Loads `req.document_id` read-only and answers an architecture question (`WL-4`).
+    pub async fn ask_architecture_question(
+        &self,
+        provider: &dyn AiProviderPort,
+        req: &AskArchitectureRequest,
+        cancel: &dyn CancellationCheck,
+        progress: &dyn AiProgressSink,
+    ) -> Result<AskArchitectureResponse, ApplicationError> {
+        let doc = self
+            .workspace()
+            .open_document(&req.document_id)?
+            .ok_or_else(|| ApplicationError::NotFound {
+                code: "NOT_FOUND",
+                message: format!("document '{}' not found", req.document_id),
+            })?;
+        self.ask_architecture_question_with_progress(provider, &doc, req, cancel, progress)
             .await
     }
 

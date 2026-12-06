@@ -26,9 +26,10 @@ pub mod validation_service;
 pub mod workspace_service;
 
 pub use ai_service::{
-    redact_chat_text, AiArchitectureService, AiProposalPreview, ChatHistoryTurn,
-    CommitProposalRequest, CommitProposalResult, GenerateTopologyRequest, PatchTopologyRequest,
-    ProposalAuditEvent, ProposalProvenance,
+    redact_chat_text, AiArchitectureService, AiProposalPreview, AskArchitectureRequest,
+    AskArchitectureResponse, ChatHistoryTurn, CommitProposalRequest, CommitProposalResult,
+    GenerateTopologyRequest, PatchTopologyRequest, ProposalAuditEvent, ProposalProvenance,
+    MAX_ASK_CONTEXT_BYTES, MAX_ASK_PROMPT_BYTES,
 };
 pub use app_services::{AppServices, PureAppServices};
 pub use catalog_service::{

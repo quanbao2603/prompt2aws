@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use p2a_ports::{
     port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
-    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, PortError, PortErrorCategory,
-    SecretKey, SecretStore,
+    AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState, PortError,
+    PortErrorCategory, SecretKey, SecretStore,
 };
 use p2a_security::OutboundNetPolicy;
 
@@ -152,6 +152,19 @@ impl AiProviderPort for OpenAiCompatibleAdapter {
         request: AiCompletionRequest,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        Box::pin(async move { self.wire.complete_structured(request, cancel).await })
+        self.complete_structured_with_observer(request, cancel, None)
+    }
+
+    fn complete_structured_with_observer<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        Box::pin(async move {
+            self.wire
+                .complete_structured_with_observer(request, cancel, observer)
+                .await
+        })
     }
 }

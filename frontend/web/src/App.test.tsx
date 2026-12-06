@@ -2324,4 +2324,110 @@ describe("App Workbench UI (Sprint 1)", () => {
     await waitFor(() => expect(topoSpy).toHaveBeenCalledTimes(7));
     expect(topoSpy.mock.calls[6]?.[1].patch.operations[0]).toEqual({ op: "delete_edge", id: "e_alb_ecs_auth" });
   });
+
+  it("supports read-only Ask mode with safe Markdown rendering, disables Ask without active doc, and never mutates document revision (WL-4)", async () => {
+    // 1. No active document -> Ask & Patch tabs disabled.
+    const emptyClient = createStubClient(false);
+    const { unmount } = render(<App client={emptyClient} />);
+    fireEvent.click(await screen.findByTestId("dock-ai"));
+    const emptyDrawer = await screen.findByTestId("ai-assistant-drawer");
+    expect((within(emptyDrawer).getByRole("button", { name: /^Ask$/i }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(emptyDrawer).getByRole("button", { name: /^Patch$/i }) as HTMLButtonElement).disabled).toBe(true);
+    unmount();
+
+    // 2. Active document -> Ask submits question, renders safe Markdown, never calls patch/commit or changes revision.
+    const client = createStubClient(true);
+    const askSpy = vi.spyOn(client, "askAiQuestion").mockResolvedValue({
+      api_version: "1",
+      request_id: "ask-req-1",
+      provider_id: "mock",
+      model_id: "mock-architect",
+      answer_markdown:
+        "# Traffic Flow\n- Use **Multi-AZ** `RDS`\n- Untrusted <script>alert(1)</script>\n```hcl\nresource \"aws_lb\" \"main\" {}\n```"
+    });
+    const proposeSpy = vi.spyOn(client, "proposeAiEdit");
+    const generateSpy = vi.spyOn(client, "generateAiArchitecture");
+    const commitSpy = vi.spyOn(client, "commitAiProposal");
+    const topoSpy = vi.spyOn(client, "applyTopologyPatch");
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    const aiDrawer = await screen.findByTestId("ai-assistant-drawer");
+    fireEvent.click(within(aiDrawer).getByRole("button", { name: /^Ask$/i }));
+
+    fireEvent.change(within(aiDrawer).getByLabelText("AI Prompt"), {
+      target: { value: "Explain SPOFs in this diagram" }
+    });
+    fireEvent.click(within(aiDrawer).getByRole("button", { name: /Ask AI Question/i }));
+
+    await waitFor(() => expect(askSpy).toHaveBeenCalledTimes(1));
+    expect(askSpy.mock.calls[0]?.[0]).toBe("aws_sample");
+    expect(askSpy.mock.calls[0]?.[1]).toBe("Explain SPOFs in this diagram");
+
+    const markdown = await within(aiDrawer).findByTestId("safe-markdown");
+    expect(markdown.textContent).toContain("Traffic Flow");
+    expect(markdown.querySelector("strong")?.textContent).toBe("Multi-AZ");
+    expect(markdown.querySelector("code")?.textContent).toBe("RDS");
+    expect(markdown.querySelector("script")).toBeNull();
+    expect(markdown.textContent).toContain("<script>alert(1)</script>");
+
+    // Never produces proposal, never commits, and leaves document revision untouched at r1.
+    expect(within(aiDrawer).queryByTestId("ai-approve-commit-btn")).toBeNull();
+    expect(proposeSpy).not.toHaveBeenCalled();
+    expect(generateSpy).not.toHaveBeenCalled();
+    expect(commitSpy).not.toHaveBeenCalled();
+    expect(topoSpy).not.toHaveBeenCalled();
+    expect(screen.getByText(/AWS Sample Architecture \(r1\)/)).toBeTruthy();
+  });
+
+  it("displays SSE retrying_provider progress telemetry from 1/5 to 5/5 (WL-4)", async () => {
+    const client = createStubClient(true);
+    let sseListener: ((env: SseEnvelope) => void) | null = null;
+    vi.spyOn(client, "subscribeEvents").mockImplementation((cb) => {
+      sseListener = cb;
+      return () => {
+        sseListener = null;
+      };
+    });
+    const proposeSpy = vi.spyOn(client, "proposeAiEdit").mockImplementation(() => new Promise(() => {}));
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    fireEvent.click(await screen.findByText("Propose Semantic Patch"));
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+    const reqId = proposeSpy.mock.calls[0]?.[4]?.requestId;
+
+    for (const attempt of [1, 2, 5]) {
+      act(() => {
+        sseListener?.({
+          schema_version: 1,
+          event: "ai_progress",
+          data: {
+            schema_version: 1,
+            request_id: reqId,
+            provider: "openai",
+            stage: "retrying_provider",
+            round: 1,
+            max_rounds: 3,
+            message: "",
+            retry: {
+              attempt,
+              max_attempts: 5,
+              status_code: 503,
+              delay_ms: 2000,
+              retryable: true
+            }
+          }
+        });
+      });
+    }
+
+    const feed = await screen.findByTestId("ai-progress-feed");
+    expect(feed.textContent).toContain("Transient error (HTTP 503), waiting to retry 1/5 (2s)...");
+    expect(feed.textContent).toContain("Transient error (HTTP 503), waiting to retry 5/5 (2s)...");
+  });
 });

@@ -18,7 +18,7 @@ import type {
 import type { PreviewDiffSets } from "../canvas/layoutAdapter";
 import type { SelectedElement } from "./useCanvasMutations";
 
-export type AiMode = "patch" | "generate";
+export type AiMode = "ask" | "patch" | "generate";
 
 export interface RunAiProposalInput {
   mode: AiMode;
@@ -26,6 +26,7 @@ export interface RunAiProposalInput {
   provider: string;
   model?: string;
   modelProfileId?: string;
+  pageId?: string | null;
   title?: string;
   requestId?: string;
   image?: AiImageAttachment | null;
@@ -134,6 +135,16 @@ export function useAiArchitect({
 
   const handleRunAiProposal = useCallback(
     async (opts: RunAiProposalInput) => {
+      if (opts.mode === "ask" && !activeDocId) {
+        showError(
+          new ApiClientError(
+            400,
+            "ACTIVE_DOC_REQUIRED",
+            "Open or generate a document before asking AI questions."
+          )
+        );
+        return;
+      }
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -156,11 +167,34 @@ export function useAiArchitect({
           }
         }
         const selection =
-          opts.mode === "patch" && selected && selected.type !== "edge"
+          (opts.mode === "patch" || opts.mode === "ask") && selected && selected.type !== "edge"
             ? selected.type === "node"
               ? { selected_nodes: [selected.id] }
               : { selected_containers: [selected.id] }
             : undefined;
+        if (opts.mode === "ask") {
+          const askRes = await api.askAiQuestion(activeDocId, opts.prompt, {
+            pageId: opts.pageId,
+            selection,
+            provider: resolvedProvider,
+            model: resolvedModel,
+            model_profile_id: resolvedProfileId,
+            requestId: reqId,
+            signal: controller.signal
+          });
+          if (controller.signal.aborted || abortRef.current !== controller) {
+            throw new ApiClientError(499, "REQUEST_CANCELLED", "Request cancelled by user");
+          }
+          appendChatEntry({
+            id: `a-${reqId}`,
+            role: "assistant",
+            mode: "ask",
+            provider: askRes.model_id || askRes.provider_id,
+            text: askRes.answer_markdown,
+            ok: true
+          });
+          return;
+        }
         const res =
           opts.mode === "generate" || !activeDocId
             ? await api.generateAiArchitecture(opts.prompt, {
@@ -214,6 +248,7 @@ export function useAiArchitect({
       selected,
       selectedModelKey,
       sessionModels,
+      appendChatEntry,
       triggerFit,
       setBusy,
       showInfo,

@@ -129,6 +129,22 @@ pub struct AiCompletionResponse {
     pub usage: TokenUsage,
 }
 
+/// Safe, secret-free retry telemetry emitted before provider backoff sleeps (`WL-4`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiRetryAttemptEvent {
+    pub attempt: u8,
+    pub max_attempts: u8,
+    pub status_code: Option<u16>,
+    pub delay_ms: u64,
+    pub retryable: bool,
+    pub message: String,
+}
+
+/// Pure synchronous observer notified before bounded provider retry backoff sleeps.
+pub trait AiRetryObserver: Send + Sync {
+    fn on_retry(&self, event: &AiRetryAttemptEvent);
+}
+
 /// Single-purpose outbound port for structured LLM completions.
 pub trait AiProviderPort: Send + Sync {
     fn provider_id(&self) -> &str;
@@ -139,6 +155,15 @@ pub trait AiProviderPort: Send + Sync {
         request: AiCompletionRequest,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>>;
+
+    fn complete_structured_with_observer<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+        _observer: Option<Arc<dyn AiRetryObserver>>,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        self.complete_structured(request, cancel)
+    }
 }
 
 /// Bounded connectivity probe request for an AI provider (`P1-3`).

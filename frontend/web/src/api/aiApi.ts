@@ -8,6 +8,7 @@ import type {
   AiProposalDto,
   AiSelectionPayload,
   ArchitectureDocument,
+  AskAiResponse,
   ByokTestResult,
   ChatMessageDto,
   ModelProtocol,
@@ -36,6 +37,16 @@ export interface GenerateAiArchitectureOptions {
   signal?: AbortSignal;
 }
 
+export interface AskAiQuestionOptions {
+  pageId?: string | null;
+  selection?: AiSelectionPayload;
+  provider?: string;
+  model?: string;
+  model_profile_id?: string;
+  requestId?: string;
+  signal?: AbortSignal;
+}
+
 export interface AiApiPort {
   proposeAiEdit(
     docId: string,
@@ -48,6 +59,11 @@ export interface AiApiPort {
     prompt: string,
     options?: GenerateAiArchitectureOptions
   ): Promise<AiProposalDto>;
+  askAiQuestion(
+    docId: string,
+    question: string,
+    opts?: AskAiQuestionOptions
+  ): Promise<AskAiResponse>;
   commitAiProposal(
     docId: string,
     proposal: AiProposalDto
@@ -77,19 +93,23 @@ function normalizeProposal(raw: AiProposalDto): AiProposalDto {
 }
 
 export function createAiApi(transport: TransportPort): AiApiPort {
-  const runAiRequest = async (
+  const postAiJson = <T>(
     path: string,
     payload: Record<string, unknown>,
     signal?: AbortSignal
-  ): Promise<AiProposalDto> => {
-    const raw = await transport.requestJson<AiProposalDto>(path, {
+  ): Promise<T> =>
+    transport.requestJson<T>(path, {
       method: "POST",
       timeoutMs: AI_REQUEST_TIMEOUT_MS,
       ...(signal ? { signal } : {}),
       body: JSON.stringify(payload)
     });
-    return normalizeProposal(raw);
-  };
+
+  const runAiRequest = async (
+    path: string,
+    payload: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<AiProposalDto> => normalizeProposal(await postAiJson<AiProposalDto>(path, payload, signal));
 
   return {
     proposeAiEdit(docId, prompt, provider = "mock", model, opts) {
@@ -129,6 +149,27 @@ export function createAiApi(transport: TransportPort): AiApiPort {
           ...(options?.image ? { image: options.image } : {})
         },
         options?.signal
+      );
+    },
+
+    askAiQuestion(docId, question, opts) {
+      return postAiJson<AskAiResponse>(
+        `/api/v1/documents/${encodeURIComponent(docId)}/ai/ask`,
+        {
+          ...(opts?.pageId !== undefined ? { page_id: opts.pageId } : {}),
+          question,
+          ...(opts?.selection?.selected_nodes?.length
+            ? { selected_nodes: opts.selection.selected_nodes }
+            : {}),
+          ...(opts?.selection?.selected_containers?.length
+            ? { selected_containers: opts.selection.selected_containers }
+            : {}),
+          ...(opts?.model_profile_id?.trim() ? { model_profile_id: opts.model_profile_id.trim() } : {}),
+          ...(opts?.provider ? { provider: opts.provider } : {}),
+          ...(opts?.model?.trim() ? { model: opts.model.trim() } : {}),
+          ...(opts?.requestId?.trim() ? { request_id: opts.requestId.trim() } : {})
+        },
+        opts?.signal
       );
     },
 

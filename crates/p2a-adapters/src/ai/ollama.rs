@@ -1,16 +1,18 @@
 //! Local-first Ollama adapter (`http://127.0.0.1:11434/api/chat`, `NetworkState::LocalOnly`).
 
+use std::sync::Arc;
+
 use p2a_ports::{
     port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
-    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, PortError, PortErrorCategory,
-    TokenUsage,
+    AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState, PortError,
+    PortErrorCategory, TokenUsage,
 };
 use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
 use serde_json::Value;
 
 use crate::ai::http_transport::{
-    build_http_client, post_json_bounded, AiHttpConfig, BoundedJsonPost,
+    build_http_client, post_json_bounded_with_observer, AiHttpConfig, BoundedJsonPost,
 };
 
 pub const DEFAULT_OLLAMA_ENDPOINT: &str = "http://127.0.0.1:11434/api/chat";
@@ -159,11 +161,20 @@ impl AiProviderPort for OllamaAdapter {
         request: AiCompletionRequest,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        self.complete_structured_with_observer(request, cancel, None)
+    }
+
+    fn complete_structured_with_observer<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
             let mut headers = HeaderMap::new();
             headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             let body = build_ollama_request_body(&request, &self.default_model);
-            let raw = post_json_bounded(
+            let raw = post_json_bounded_with_observer(
                 BoundedJsonPost {
                     provider_id: "ollama",
                     client: &self.client,
@@ -174,6 +185,7 @@ impl AiProviderPort for OllamaAdapter {
                     body: &body,
                 },
                 cancel,
+                observer.as_deref(),
             )
             .await?;
 

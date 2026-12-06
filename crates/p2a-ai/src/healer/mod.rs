@@ -89,14 +89,14 @@ pub(crate) struct HealRunCtx<'a> {
 
 impl HealRunCtx<'_> {
     pub(crate) fn emit(&self, stage: AiProgressStage, round: u8, message: String) {
-        self.progress.on_progress(AiProgressEvent {
-            request_id: self.request_id.to_string(),
-            provider: self.provider_id.clone(),
+        self.progress.on_progress(AiProgressEvent::new(
+            self.request_id,
+            self.provider_id.clone(),
             stage,
             round,
-            max_rounds: self.config.max_heal_rounds,
+            self.config.max_heal_rounds,
             message,
-        });
+        ));
     }
 }
 

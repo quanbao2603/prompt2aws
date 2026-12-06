@@ -16,6 +16,7 @@ export interface AttachedImageState {
 }
 
 interface PromptComposerProps {
+  hasActiveDoc: boolean;
   mode: AiMode;
   title: string;
   prompt: string;
@@ -36,6 +37,7 @@ interface PromptComposerProps {
 }
 
 export const PromptComposer: React.FC<PromptComposerProps> = ({
+  hasActiveDoc,
   mode,
   title,
   prompt,
@@ -226,7 +228,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
               e.preventDefault();
-              if (!busy) onSubmit();
+              if (!busy && !(mode === "ask" && !hasActiveDoc)) onSubmit();
             }
           }}
           placeholder={
@@ -234,7 +236,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               ? "Drop diagram image..."
               : mode === "generate"
                 ? "Describe AWS architecture..."
-                : "Describe architecture changes..."
+                : mode === "ask"
+                  ? hasActiveDoc
+                    ? "Ask a read-only question about this AWS architecture..."
+                    : "Open a document to ask questions..."
+                  : "Describe architecture changes..."
           }
           className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-xs text-[var(--p2a-text)] focus:outline-none"
         />
@@ -297,12 +303,19 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             ) : null}
             <button
               type="submit"
-              disabled={busy || !resolvedModel || (!prompt.trim() && !attachedImage)}
+              disabled={
+                busy ||
+                !resolvedModel ||
+                (mode === "ask" && !hasActiveDoc) ||
+                (!prompt.trim() && (mode === "ask" || !attachedImage))
+              }
               className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg bg-gradient-to-r from-[#FF9900] to-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 shadow-xs transition hover:from-amber-400 hover:to-[#FF9900] disabled:cursor-not-allowed disabled:opacity-40"
             >
               {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
           {mode === "generate" ? (
             <><span className="sr-only">Generate Preview</span><span aria-hidden="true">Generate</span></>
+          ) : mode === "ask" ? (
+            <><span className="sr-only">Ask AI Question</span><span aria-hidden="true">Ask</span></>
           ) : (
             <><span className="sr-only">Propose Semantic Patch</span><span aria-hidden="true">Propose</span></>
           )}

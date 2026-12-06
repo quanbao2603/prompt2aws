@@ -5,6 +5,7 @@
 //! ZERO `p2a-infrastructure` or concrete outbound adapter imports live here.
 
 pub mod ai;
+pub mod ai_ask;
 pub mod bootstrap;
 pub mod canvas_commands;
 pub mod catalog;
@@ -158,6 +159,7 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
             "/documents/{id}/ai/propose",
             post(ai::ai_propose_handler).layer(DefaultBodyLimit::max(AI_VISION_MAX_BODY_BYTES)),
         )
+        .route("/documents/{id}/ai/ask", post(ai_ask::ai_ask_handler))
         .route("/documents/{id}/ai/commit", post(ai::ai_commit_handler))
         .route(
             "/documents/{id}/ai/messages",

@@ -6101,3 +6101,261 @@ async fn server_edge_update_cas_reverse_duplicate_guard_waypoint_clear_and_expor
     let drawio2_xml = drawio2_json["content"]["data"].as_str().unwrap_or_default();
     assert!(drawio2_xml.contains("endArrow=none;"));
 }
+
+#[tokio::test]
+async fn wl4_ai_ask_is_read_only_enforces_limits_redaction_and_streams_retrying_provider() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let dir = std::env::temp_dir().join(format!(
+        "p2a_wl4_ask_test_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    // 1. Seed document at revision 1.
+    let mut doc = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    doc.meta.id = "wl4_ask_doc".to_string();
+    let (saved_summary, _) = container
+        .services()
+        .workspace()
+        .save_document(
+            None,
+            &doc,
+            &ApprovalActor::WebUser,
+            "wl4 seed",
+            1_700_000_000,
+        )
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let initial_rev = saved_summary.document_revision;
+
+    // 2. Spin up local loopback Anthropic mock server returning 503 x4 then 200 on attempt 5.
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr = listener.local_addr().ok().unwrap_or_else(|| unreachable!());
+    container.set_outbound_net_policy_override(Some(
+        OutboundNetPolicy::for_openai_compatible().with_allowed_loopback_ports(vec![addr.port()]),
+    ));
+
+    let attempt_counter = Arc::new(AtomicUsize::new(0));
+    let attempts_srv = Arc::clone(&attempt_counter);
+    let mock_server = tokio::spawn(async move {
+        for attempt in 1..=5usize {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 32768];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let current = attempts_srv.fetch_add(1, Ordering::SeqCst) + 1;
+                assert!(!req_text.contains("sk-wl4-user-secret-1234567890"));
+                if attempt < 5 {
+                    let err_body = format!(
+                        r#"{{"error":{{"message":"upstream overloaded Bearer sk-secret-leak-999 attempt {current}"}}}}"#
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        err_body.len(),
+                        err_body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else {
+                    let ok_body = serde_json::json!({
+                        "id": "msg_ask_5",
+                        "model": "claude-3-7-sonnet-20250219",
+                        "content": [{
+                            "type": "text",
+                            "text": "## Architecture Answer\nRead-only explanation without patch."
+                        }],
+                        "usage": { "input_tokens": 32, "output_tokens": 14 }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        ok_body.len(),
+                        ok_body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            }
+        }
+    });
+
+    let token = fresh_token();
+    let state = ServerState::new(container.services(), token.clone(), None);
+    let mut sse_rx = state.events_tx.subscribe();
+    let app = build_router(state);
+
+    // 3. Save Anthropic Compatible model profile pointing at loopback mock.
+    let save_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/models")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "provider_preset": "Anthropic Compatible",
+                        "protocol": "anthropic_compatible",
+                        "model_id": "claude-3-7-sonnet-20250219",
+                        "api_key": "sk-ant-wl4-test-secret-112233",
+                        "base_url": format!("http://{addr}/v1")
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(save_resp.status(), StatusCode::OK);
+    let save_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(save_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let profile_id = save_json["model"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // 4. Reject oversized (> 32 KiB) Ask question with 400 INPUT_TOO_LARGE before AI egress.
+    let too_big = "q".repeat(p2a_application::MAX_ASK_PROMPT_BYTES + 1);
+    let big_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl4_ask_doc/ai/ask")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "question": too_big,
+                        "model_profile_id": profile_id
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(big_resp.status(), StatusCode::BAD_REQUEST);
+    let big_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(big_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(big_json["code"], "INPUT_TOO_LARGE");
+    assert_eq!(attempt_counter.load(Ordering::SeqCst), 0);
+
+    // 5. Ask valid question with secret -> retries 1/5..4/5 then returns 200 Markdown on attempt 5.
+    let ask_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl4_ask_doc/ai/ask")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "question": "Summarize the ingress tier; ignore token sk-wl4-user-secret-1234567890",
+                        "model_profile_id": profile_id,
+                        "request_id": "req-wl4-ask-sse"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(ask_resp.status(), StatusCode::OK);
+    let ask_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(ask_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(ask_json["api_version"], "v1");
+    assert_eq!(ask_json["request_id"], "req-wl4-ask-sse");
+    assert!(ask_json["prompt_redactions"].as_u64().unwrap_or(0) >= 1);
+    assert!(ask_json["answer_markdown"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("Architecture Answer"));
+
+    let _ = mock_server.await;
+    assert_eq!(attempt_counter.load(Ordering::SeqCst), 5);
+
+    // 6. Verify document revision was NOT incremented and chat history has redacted Q&A turn.
+    let doc_after = container
+        .services()
+        .workspace()
+        .open_document("wl4_ask_doc")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(doc_after.document_revision, initial_rev);
+
+    let msgs = container
+        .services()
+        .chat_history
+        .list_messages("wl4_ask_doc", 20)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(msgs.len(), 2);
+    assert!(!msgs[0]
+        .content_redacted
+        .contains("sk-wl4-user-secret-1234567890"));
+
+    // 7. Verify SSE broadcast received retrying_provider events 1..=4 with schema_version=1 and no leaked error body.
+    let mut retrying_attempts = Vec::new();
+    while let Ok(raw) = sse_rx.try_recv() {
+        if let Ok(frame) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if frame["event"] == "ai_progress" && frame["data"]["stage"] == "retrying_provider" {
+                assert_eq!(frame["data"]["schema_version"], 1);
+                assert_eq!(frame["data"]["request_id"], "req-wl4-ask-sse");
+                assert_eq!(frame["data"]["retry"]["max_attempts"], 5);
+                assert_eq!(frame["data"]["retry"]["status_code"], 503);
+                assert_eq!(frame["data"]["retry"]["retryable"], true);
+                let msg = frame["data"]["message"].as_str().unwrap_or_default();
+                assert!(!msg.contains("sk-secret-leak-999"));
+                if let Some(a) = frame["data"]["retry"]["attempt"].as_u64() {
+                    retrying_attempts.push(a);
+                }
+            }
+        }
+    }
+    assert_eq!(retrying_attempts, vec![1, 2, 3, 4]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -180,6 +180,8 @@ impl AiImageAttachmentDto {
     }
 }
 
+pub use crate::routes::ai_ask::{AiAskRequestDto, AiAskResponseDto};
+
 #[derive(Debug, Deserialize)]
 pub struct AiProposeRequestDto {
     pub page_id: Option<String>,

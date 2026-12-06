@@ -4,15 +4,16 @@ use std::sync::Arc;
 
 use p2a_ports::{
     port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
-    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, PortError, PortErrorCategory,
-    SecretKey, SecretStore, TokenUsage,
+    AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState, PortError,
+    PortErrorCategory, SecretKey, SecretStore, TokenUsage,
 };
 use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::Value;
 
 use crate::ai::http_transport::{
-    build_http_client, get_secret_nonblocking, post_json_bounded, AiHttpConfig, BoundedJsonPost,
+    build_http_client, get_secret_nonblocking, post_json_bounded_with_observer, AiHttpConfig,
+    BoundedJsonPost,
 };
 
 pub const DEFAULT_OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
@@ -73,10 +74,11 @@ impl OpenAiWireClient {
         })
     }
 
-    pub(crate) async fn complete_structured(
+    pub(crate) async fn complete_structured_with_observer(
         &self,
         request: AiCompletionRequest,
         cancel: &dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
     ) -> Result<AiCompletionResponse, PortError> {
         let api_key = get_secret_nonblocking(&self.secret_store, self.secret_key.clone())
             .await?
@@ -96,7 +98,7 @@ impl OpenAiWireClient {
         headers.insert(AUTHORIZATION, auth_val);
 
         let body = build_openai_request_body(&request, &self.default_model);
-        let raw = post_json_bounded(
+        let raw = post_json_bounded_with_observer(
             BoundedJsonPost {
                 provider_id: self.provider_id,
                 client: &self.client,
@@ -107,6 +109,7 @@ impl OpenAiWireClient {
                 body: &body,
             },
             cancel,
+            observer.as_deref(),
         )
         .await?;
 
@@ -297,6 +300,19 @@ impl AiProviderPort for OpenAiAdapter {
         request: AiCompletionRequest,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        Box::pin(async move { self.wire.complete_structured(request, cancel).await })
+        self.complete_structured_with_observer(request, cancel, None)
+    }
+
+    fn complete_structured_with_observer<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        Box::pin(async move {
+            self.wire
+                .complete_structured_with_observer(request, cancel, observer)
+                .await
+        })
     }
 }

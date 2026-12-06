@@ -17,7 +17,7 @@ use crate::healer::{
     SemanticHealOutcome, SemanticHealRequest, SemanticHealStatus, MAX_ALLOWED_HEAL_ROUNDS,
 };
 use crate::parser::extract_and_parse_wire_patch;
-use crate::progress::{AiProgressEvent, AiProgressStage};
+use crate::progress::{complete_structured_with_progress, AiProgressEvent, AiProgressStage};
 use crate::prompt::{build_completion_request, PromptBuildInput};
 
 const VISION_MIN_CATALOG_HINTS: usize = 96;
@@ -94,14 +94,14 @@ fn prepare_run_context(req: SemanticHealRequest<'_>) -> Result<HealRunCtx<'_>, A
     }
     for img in &req.config.image_attachments {
         if let Err(err) = img.validate() {
-            req.progress.on_progress(AiProgressEvent {
-                request_id: req.request_id.to_string(),
-                provider: provider_id.clone(),
-                stage: AiProgressStage::Failed,
-                round: 0,
-                max_rounds: req.config.max_heal_rounds,
-                message: err.message.clone(),
-            });
+            req.progress.on_progress(AiProgressEvent::new(
+                req.request_id,
+                provider_id.clone(),
+                AiProgressStage::Failed,
+                0,
+                req.config.max_heal_rounds,
+                err.message.clone(),
+            ));
             return Err(AiError::InvalidInput {
                 code: ai_error_codes::INVALID_IMAGE,
                 message: err.message,
@@ -303,10 +303,16 @@ async fn call_provider_round(
         ),
     );
 
-    let response = match ctx
-        .provider
-        .complete_structured(completion_req, ctx.cancel)
-        .await
+    let response = match complete_structured_with_progress(
+        ctx.provider,
+        completion_req,
+        ctx.request_id,
+        ctx.cancel,
+        ctx.progress,
+        round,
+        ctx.config.max_heal_rounds,
+    )
+    .await
     {
         Ok(resp) => resp,
         Err(source) => {

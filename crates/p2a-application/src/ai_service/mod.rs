@@ -3,13 +3,15 @@
 //! Pure & WASM-compatible: orchestrates `p2a-ai`, `p2a-ports`, `p2a-validator`,
 //! and `p2a-layout` without touching Tokio, HTTP, or the filesystem.
 
+mod ask;
 mod commit;
 mod types;
 
 pub use types::{
-    redact_chat_text, AiProposalPreview, ChatHistoryTurn, CommitProposalRequest,
-    CommitProposalResult, GenerateTopologyRequest, PatchTopologyRequest, ProposalAuditEvent,
-    ProposalProvenance,
+    redact_chat_text, AiProposalPreview, AskArchitectureRequest, AskArchitectureResponse,
+    ChatHistoryTurn, CommitProposalRequest, CommitProposalResult, GenerateTopologyRequest,
+    PatchTopologyRequest, ProposalAuditEvent, ProposalProvenance, MAX_ASK_CONTEXT_BYTES,
+    MAX_ASK_PROMPT_BYTES,
 };
 
 use std::collections::BTreeMap;
@@ -247,14 +249,14 @@ fn compute_layout_preview(
     let Some(ref proposed) = heal.proposed_document else {
         return Ok(None);
     };
-    progress.on_progress(AiProgressEvent {
-        request_id: req.request_id.clone(),
-        provider: heal.provider_id.clone(),
-        stage: AiProgressStage::RenderingPreview,
-        round: heal.rounds_used,
-        max_rounds: req.heal_config.max_heal_rounds,
-        message: "Computing deterministic Rust layout preview...".to_string(),
-    });
+    progress.on_progress(AiProgressEvent::new(
+        req.request_id.clone(),
+        heal.provider_id.clone(),
+        AiProgressStage::RenderingPreview,
+        heal.rounds_used,
+        req.heal_config.max_heal_rounds,
+        "Computing deterministic Rust layout preview...",
+    ));
     let computed = match layout_page(
         proposed,
         &req.page_id,
@@ -264,25 +266,25 @@ fn compute_layout_preview(
     ) {
         Ok(res) => res,
         Err(err) => {
-            progress.on_progress(AiProgressEvent {
-                request_id: req.request_id.clone(),
-                provider: heal.provider_id.clone(),
-                stage: AiProgressStage::Failed,
-                round: heal.rounds_used,
-                max_rounds: req.heal_config.max_heal_rounds,
-                message: format!("Layout preview failed: {}", err.error_code()),
-            });
+            progress.on_progress(AiProgressEvent::new(
+                req.request_id.clone(),
+                heal.provider_id.clone(),
+                AiProgressStage::Failed,
+                heal.rounds_used,
+                req.heal_config.max_heal_rounds,
+                format!("Layout preview failed: {}", err.error_code()),
+            ));
             return Err(err.into());
         }
     };
-    progress.on_progress(AiProgressEvent {
-        request_id: req.request_id.clone(),
-        provider: heal.provider_id.clone(),
-        stage: AiProgressStage::Ready,
-        round: heal.rounds_used,
-        max_rounds: req.heal_config.max_heal_rounds,
-        message: "Visual preview ready for approval.".to_string(),
-    });
+    progress.on_progress(AiProgressEvent::new(
+        req.request_id.clone(),
+        heal.provider_id.clone(),
+        AiProgressStage::Ready,
+        heal.rounds_used,
+        req.heal_config.max_heal_rounds,
+        "Visual preview ready for approval.",
+    ));
     Ok(Some(computed))
 }
 

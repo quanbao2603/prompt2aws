@@ -2,11 +2,46 @@
 
 use p2a_ai::{HealRoundTrace, SemanticHealConfig, SemanticHealStatus, TopologyDiffSummary};
 use p2a_layout::{LayoutOptions, LayoutResult};
-use p2a_ports::{AiProviderCapabilities, ApprovalActor, ApprovalDecision, ApprovalToken};
+use p2a_ports::{
+    AiProviderCapabilities, ApprovalActor, ApprovalDecision, ApprovalToken, TokenUsage,
+};
 use p2a_schema::patch::PatchConflict;
 use p2a_schema::{AiSelection, ArchitectureDocument, TopologyPatch, ValidationReport};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+/// Maximum accepted byte length for an `Ask` question before AI egress (`WL-4`).
+pub const MAX_ASK_PROMPT_BYTES: usize = 32 * 1024;
+/// Maximum serialized topology context byte budget for `Ask` requests (`WL-4`).
+pub const MAX_ASK_CONTEXT_BYTES: usize = 128 * 1024;
+
+/// Request DTO for read-only `AskArchitectureQuestion` (`WL-4`).
+#[derive(Debug, Clone)]
+pub struct AskArchitectureRequest {
+    pub document_id: String,
+    pub page_id: Option<String>,
+    pub question: String,
+    pub selected_nodes: Vec<String>,
+    pub selected_containers: Vec<String>,
+    pub request_id: String,
+    pub actor: ApprovalActor,
+    pub model_profile_id: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub max_output_tokens: u32,
+    pub max_context_bytes: usize,
+}
+
+/// Read-only Markdown answer returned by `AskArchitectureQuestion` (zero `TopologyPatch`, zero mutation).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskArchitectureResponse {
+    pub request_id: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub answer_markdown: String,
+    pub prompt_redactions: usize,
+    pub usage: TokenUsage,
+}
 
 /// Provenance bound to every AI proposal (`AGENTS.md` §16.0 & phase-4 §0.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

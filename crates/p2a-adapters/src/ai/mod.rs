@@ -8,6 +8,7 @@ pub mod ollama;
 pub mod openai;
 pub mod openai_compatible;
 pub mod probe;
+pub mod retry_policy;
 
 #[cfg(feature = "bedrock")]
 pub mod bedrock;
@@ -20,7 +21,7 @@ pub use anthropic_compatible::{
 pub use gemini::GeminiAdapter;
 pub use http_transport::{
     classify_http_status, AiHttpConfig, DEFAULT_CONNECT_TIMEOUT_SECS, DEFAULT_MAX_RETRIES,
-    DEFAULT_TOTAL_TIMEOUT_SECS, MAX_PROVIDER_RESPONSE_BYTES,
+    DEFAULT_OVERALL_DEADLINE_SECS, DEFAULT_TOTAL_TIMEOUT_SECS, MAX_PROVIDER_RESPONSE_BYTES,
 };
 pub use mock::MockAiAdapter;
 pub use ollama::OllamaAdapter;

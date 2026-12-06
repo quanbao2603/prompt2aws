@@ -324,4 +324,46 @@ describe("prompt2aws-web thin client & security invariants", () => {
     });
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("posts read-only askAiQuestion with AI_REQUEST_TIMEOUT_MS and supports AbortController cancellation (WL-4)", async () => {
+    const requestJson = vi.fn().mockResolvedValue({
+      api_version: "1",
+      request_id: "ask-1",
+      provider_id: "openai",
+      model_id: "gpt-4o",
+      answer_markdown: "# Architecture\n- ALB routes to ECS",
+      prompt_redactions: 0
+    });
+    const aiApi = createAiApi({
+      requestJson,
+      fetchIconDataUrl: vi.fn().mockResolvedValue(null)
+    });
+    const controller = new AbortController();
+
+    const res = await aiApi.askAiQuestion("doc/1", "How does traffic flow?", {
+      pageId: "page_2",
+      selection: { selected_nodes: ["alb"] },
+      provider: "openai",
+      model: "gpt-4o",
+      model_profile_id: "m_1",
+      requestId: "ask-1",
+      signal: controller.signal
+    });
+
+    expect(res.answer_markdown).toContain("ALB routes to ECS");
+    expect(requestJson).toHaveBeenCalledWith("/api/v1/documents/doc%2F1/ai/ask", {
+      method: "POST",
+      timeoutMs: AI_REQUEST_TIMEOUT_MS,
+      signal: controller.signal,
+      body: JSON.stringify({
+        page_id: "page_2",
+        question: "How does traffic flow?",
+        selected_nodes: ["alb"],
+        model_profile_id: "m_1",
+        provider: "openai",
+        model: "gpt-4o",
+        request_id: "ask-1"
+      })
+    });
+  });
 });

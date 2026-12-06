@@ -17,7 +17,7 @@ use crate::healer::{
     SemanticHealOutcome, SemanticHealStatus,
 };
 use crate::parser::extract_and_parse_wire_patch;
-use crate::progress::AiProgressStage;
+use crate::progress::{complete_structured_with_progress, AiProgressStage};
 use crate::prompt::{build_completion_request, PromptBuildInput};
 
 pub(crate) enum VisionAuditResult {
@@ -194,10 +194,16 @@ async fn call_pass2_provider(
         ),
     );
 
-    match ctx
-        .provider
-        .complete_structured(completion_req_p2, ctx.cancel)
-        .await
+    match complete_structured_with_progress(
+        ctx.provider,
+        completion_req_p2,
+        ctx.request_id,
+        ctx.cancel,
+        ctx.progress,
+        round_pass2,
+        ctx.config.max_heal_rounds,
+    )
+    .await
     {
         Err(source)
             if source.category == PortErrorCategory::Cancelled || ctx.cancel.is_cancelled() =>

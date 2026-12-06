@@ -4,7 +4,13 @@
  * `TransportPort` (`HttpTransport` on Web, lazy `TauriTransport` on Desktop).
  */
 
-import { createAiApi, type AiApiPort, type GenerateAiArchitectureOptions, type ProposeAiEditOptions } from "./aiApi";
+import {
+  createAiApi,
+  type AiApiPort,
+  type AskAiQuestionOptions,
+  type GenerateAiArchitectureOptions,
+  type ProposeAiEditOptions
+} from "./aiApi";
 import { downloadBlob, downloadTextFile, triggerArtifactDownload } from "./artifactDownload";
 import { createCatalogApi, type CatalogApiPort, type IconLoaderPort } from "./catalogApi";
 import { createDocumentApi, type DocumentApiPort } from "./documentApi";
@@ -232,6 +238,10 @@ export class LocalCanvasApiClient implements LocalCanvasApiPort {
 
   generateAiArchitecture(prompt: string, options?: GenerateAiArchitectureOptions) {
     return this.ai.generateAiArchitecture(prompt, options);
+  }
+
+  askAiQuestion(docId: string, question: string, opts?: AskAiQuestionOptions) {
+    return this.ai.askAiQuestion(docId, question, opts);
   }
 
   commitAiProposal(docId: string, proposal: AiProposalDto) {

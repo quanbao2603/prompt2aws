@@ -23,8 +23,12 @@ export default defineConfig({
           }
           if (norm.includes("/src/canvas/")) return "canvas-adapter";
           if (norm.includes("/src/api/")) return "api-client";
-          if (norm.includes("/src/components/workbench/")) return "workbench-views";
-          if (norm.includes("/src/components/governance/")) return "governance-views";
+          if (
+            norm.includes("/src/components/workbench/") ||
+            norm.includes("/src/components/governance/")
+          ) {
+            return "workbench-views";
+          }
           if (norm.includes("/src/components/ai/")) return "ai-drawer";
           return undefined;
         }
