@@ -28,7 +28,7 @@ pub enum RequirementPriority {
 pub struct SpecRequirement {
     pub id: String,
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_priority")]
     pub priority: RequirementPriority,
     #[serde(default)]
     pub section_hint: Option<usize>,
@@ -164,6 +164,7 @@ pub fn validate_and_normalize_blueprint(
     let mut page_ids = BTreeSet::new();
     let sec_count = source_sections.len();
     for page in &mut bp.pages {
+        page.page_id = normalize_snake_id(&page.page_id);
         if !is_snake_case_id(&page.page_id) {
             return Err(wire_err(format!(
                 "invalid snake_case page_id '{}'",
@@ -211,6 +212,8 @@ pub fn validate_and_normalize_blueprint(
 
     let mut req_ids = BTreeSet::new();
     for req in &mut bp.requirements {
+        req.id = normalize_req_id(&req.id);
+        req.target_page_id = normalize_snake_id(&req.target_page_id);
         if !is_valid_req_id(&req.id) {
             return Err(wire_err(format!("invalid requirement id '{}'", req.id)));
         }
@@ -240,6 +243,8 @@ pub fn validate_and_normalize_blueprint(
     }
 
     for link in &mut bp.cross_page_links {
+        link.from_page = normalize_snake_id(&link.from_page);
+        link.to_page = normalize_snake_id(&link.to_page);
         if !page_ids.contains(&link.from_page) || !page_ids.contains(&link.to_page) {
             return Err(wire_err("cross_page_links references unknown page_id"));
         }
@@ -291,6 +296,54 @@ fn wire_err(msg: impl Into<String>) -> AiError {
 fn scrub(redactor: &Redactor, s: &str, max_chars: usize) -> String {
     let (clean, _) = redactor.redact_text(s);
     sanitize_untrusted_context(&clean, max_chars)
+}
+
+fn deserialize_priority<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<RequirementPriority, D::Error> {
+    let s = String::deserialize(deserializer)?;
+    match s.trim().to_ascii_lowercase().as_str() {
+        "hard" | "high" | "must" => Ok(RequirementPriority::Hard),
+        "soft" | "medium" | "low" | "should" => Ok(RequirementPriority::Soft),
+        other => Err(serde::de::Error::custom(format!(
+            "invalid requirement priority '{other}'"
+        ))),
+    }
+}
+
+fn normalize_snake_id(s: &str) -> String {
+    let t = s.trim();
+    if !t.is_empty()
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b' '))
+    {
+        t.bytes()
+            .map(|b| match b {
+                b'-' | b' ' => '_',
+                c => c.to_ascii_lowercase() as char,
+            })
+            .collect()
+    } else {
+        t.to_string()
+    }
+}
+
+fn normalize_req_id(s: &str) -> String {
+    let t = s.trim();
+    let rest = (t.len() >= 4
+        && t[..3].eq_ignore_ascii_case("req")
+        && matches!(t.as_bytes()[3], b'-' | b'_'))
+    .then(|| &t[4..]);
+    if let Some(d) =
+        rest.filter(|d| !d.is_empty() && d.len() <= 8 && d.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return if d.len() == 1 {
+            format!("REQ-0{d}")
+        } else {
+            format!("REQ-{d}")
+        };
+    }
+    t.to_string()
 }
 
 fn is_snake_case_id(s: &str) -> bool {
@@ -379,39 +432,4 @@ pub struct LongSpecProvenance {
     pub ruleset_hash: String,
     pub used_fallback_single_page: bool,
     pub cumulative_tokens: u32,
-}
-
-pub struct LongSpecSynthesisRequest<'a> {
-    pub provider: &'a dyn p2a_ports::AiProviderPort,
-    pub registry: &'a p2a_catalog::CatalogRegistry,
-    pub document_id: &'a str,
-    pub document_title: &'a str,
-    pub user_prompt: &'a str,
-    pub request_id: &'a str,
-    pub config: &'a crate::healer::SemanticHealConfig,
-    pub max_pages: usize,
-    pub max_requirements: usize,
-    pub coverage_threshold_pct: u8,
-    pub cancel: &'a dyn p2a_ports::CancellationCheck,
-    pub progress: &'a dyn crate::progress::AiProgressSink,
-}
-
-impl std::fmt::Debug for LongSpecSynthesisRequest<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LongSpecSynthesisRequest")
-            .field("provider", &self.provider.provider_id())
-            .field("document_id", &self.document_id)
-            .field("request_id", &self.request_id)
-            .finish()
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct LongSpecSynthesisResult {
-    pub document: p2a_schema::ArchitectureDocument,
-    pub validation: p2a_schema::ValidationReport,
-    pub blueprint: ArchitectureBlueprint,
-    pub coverage_report: crate::long_spec::coverage::SpecCoverageReport,
-    pub provenance: LongSpecProvenance,
-    pub warnings: Vec<String>,
 }

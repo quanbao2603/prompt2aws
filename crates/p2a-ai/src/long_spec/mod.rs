@@ -23,14 +23,14 @@ pub use analyzer::{
 };
 pub use blueprint::{
     parse_and_validate_blueprint, validate_and_normalize_blueprint, ArchitectureBlueprint,
-    BlueprintSourceSection, CrossPageLink, LongSpecProvenance, LongSpecSynthesisRequest,
-    LongSpecSynthesisResult, PlannedPage, RequirementPriority, SpecRequirement,
-    MAX_BLUEPRINT_PAGES, MAX_BLUEPRINT_REQUIREMENTS, MAX_CROSS_PAGE_LINKS,
+    BlueprintSourceSection, CrossPageLink, LongSpecProvenance, PlannedPage, RequirementPriority,
+    SpecRequirement, MAX_BLUEPRINT_PAGES, MAX_BLUEPRINT_REQUIREMENTS, MAX_CROSS_PAGE_LINKS,
     MAX_ESTIMATED_NODES_PER_PAGE, MAX_SHARED_BOUNDARY_REFS,
 };
 pub use coverage::{
-    audit_requirements_coverage, CoverageItemStatus, SpecCoverageItem, SpecCoverageReport,
-    COVERAGE_POLICY_VERSION, DEFAULT_COVERAGE_THRESHOLD_PCT,
+    audit_requirements_coverage, CoverageItemStatus, LongSpecSynthesisRequest,
+    LongSpecSynthesisResult, SpecCoverageItem, SpecCoverageReport, COVERAGE_POLICY_VERSION,
+    DEFAULT_COVERAGE_THRESHOLD_PCT,
 };
 pub use decomposer::{
     build_blueprint_source_sections, build_single_page_fallback_blueprint,

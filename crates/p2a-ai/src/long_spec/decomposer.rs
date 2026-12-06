@@ -120,6 +120,7 @@ pub async fn decompose_spec_to_blueprint(
 
     let provider_id = input.provider.provider_id().to_string();
     let mut recovery_feedback = String::new();
+    let mut last_rejection: Option<(String, String)> = None;
     for attempt in 1..=MAX_BLUEPRINT_ATTEMPTS {
         if input.cancel.is_cancelled() {
             return Err(AiError::Cancelled);
@@ -189,19 +190,26 @@ pub async fn decompose_spec_to_blueprint(
                 } else {
                     ""
                 };
+                let (clean_err, _) = Redactor::new().redact_text(&err.to_string());
+                last_rejection = Some((err.code().to_string(), clean_err));
                 recovery_feedback =
                     format!("Previous attempt rejected ({}): {}{note}", err.code(), err);
             }
         }
     }
 
-    let fallback = build_single_page_fallback_blueprint(
+    let mut fallback = build_single_page_fallback_blueprint(
         input.prompt,
         input.analysis,
         input.source_sections,
         req_cap,
         "SinglePageStaged fallback after blueprint validation failures",
     )?;
+    if let Some((code, msg)) = last_rejection {
+        let note = sanitize_untrusted_context(&format!("Last rejection [{code}]: {msg}"), 160);
+        fallback.assumptions.push(note);
+        validate_and_normalize_blueprint(&mut fallback, input.source_sections, 1, req_cap)?;
+    }
     Ok((fallback, true))
 }
 

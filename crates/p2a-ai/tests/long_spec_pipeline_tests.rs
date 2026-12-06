@@ -595,3 +595,136 @@ fn blueprint_firewall_rejects_coordinates_xml_and_redacts_secrets_and_coverage_e
     assert_eq!(cov.items[2].status, CoverageItemStatus::Missing);
     Ok(())
 }
+
+#[test]
+fn blueprint_normalization_and_empty_page_synthesis_rejection_work(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let registry = CatalogRegistry::from_embedded()?;
+    let sections = vec![
+        BlueprintSourceSection {
+            index: 0,
+            heading: "Edge".to_string(),
+            byte_start: 0,
+            byte_end: 20,
+            sha256: "abc".to_string(),
+        },
+        BlueprintSourceSection {
+            index: 1,
+            heading: "Data".to_string(),
+            byte_start: 20,
+            byte_end: 40,
+            sha256: "def".to_string(),
+        },
+    ];
+    let raw_bp = json!({
+        "project_summary": "Normalized test",
+        "pages": [
+            { "page_id": "page-edge", "page_name": "Edge", "tier_focus": "CDN", "section_indices": [0], "estimated_services": ["amazon-cloudfront"], "shared_boundary_refs": [] },
+            { "page_id": "Page Data", "page_name": "Data", "tier_focus": "S3", "section_indices": [1], "estimated_services": ["amazon-simple-storage-service"], "shared_boundary_refs": [] }
+        ],
+        "requirements": [
+            { "id": "req-1", "title": "CDN", "priority": "HIGH", "section_hint": 0, "expected_services": ["amazon-cloudfront"], "target_page_id": "page-edge" },
+            { "id": "REQ_2", "title": "S3", "priority": "should", "section_hint": 1, "expected_services": ["amazon-simple-storage-service"], "target_page_id": "page_data" }
+        ],
+        "cross_page_links": [
+            { "from_page": "page-edge", "from_service": "amazon-cloudfront", "to_page": "Page Data", "to_service": "amazon-simple-storage-service", "protocol": "HTTPS" }
+        ]
+    })
+    .to_string();
+    let norm = parse_and_validate_blueprint(&raw_bp, &sections, 4, 20)?;
+    assert_eq!(norm.pages[0].page_id, "page_edge");
+    assert_eq!(norm.pages[1].page_id, "page_data");
+    assert_eq!(norm.requirements[0].id, "REQ-01");
+    assert_eq!(norm.requirements[0].priority, RequirementPriority::Hard);
+    assert_eq!(norm.requirements[1].id, "REQ-02");
+    assert_eq!(norm.requirements[1].priority, RequirementPriority::Soft);
+    assert_eq!(norm.cross_page_links[0].from_page, "page_edge");
+    assert_eq!(norm.cross_page_links[0].to_page, "page_data");
+
+    // Empty `operations: []` page synthesis must be rejected with AI_EMPTY_PAGE_SYNTHESIS and retried.
+    struct EmptyThenValidMock(Mutex<Vec<String>>);
+    impl AiProviderPort for EmptyThenValidMock {
+        fn provider_id(&self) -> &str {
+            "empty-then-valid-mock"
+        }
+        fn capabilities(&self) -> AiProviderCapabilities {
+            AiProviderCapabilities {
+                provider_id: "empty-then-valid-mock".to_string(),
+                model_id: "mock".to_string(),
+                supports_structured_json: true,
+                supports_vision: false,
+                supports_tool_calls: false,
+                max_context_bytes: 256 * 1024,
+                max_output_tokens: 16_384,
+                network_state: NetworkState::LocalOnly,
+                data_residency: "local".to_string(),
+            }
+        }
+        fn complete_structured<'a>(
+            &'a self,
+            request: AiCompletionRequest,
+            _cancel: &'a dyn CancellationCheck,
+        ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+            let single_bp = json!({
+                "project_summary": "Retry empty page",
+                "pages": [{ "page_id": "page_main", "page_name": "Main", "tier_focus": "S3", "section_indices": [0], "estimated_services": ["amazon-simple-storage-service"], "shared_boundary_refs": [] }],
+                "requirements": [{ "id": "REQ-01", "title": "S3 Bucket", "priority": "hard", "section_hint": 0, "expected_services": ["amazon-simple-storage-service"], "target_page_id": "page_main" }],
+                "cross_page_links": []
+            })
+            .to_string();
+            Box::pin(async move {
+                let idx = if let Ok(mut g) = self.0.lock() {
+                    g.push(request.user_prompt.clone());
+                    g.len()
+                } else {
+                    1
+                };
+                let content = match idx {
+                    1 => single_bp,
+                    2 => copy_fp_patch("page_main", &request.user_prompt, json!([])),
+                    _ => copy_fp_patch(
+                        "page_main",
+                        &request.user_prompt,
+                        json!([
+                            { "op": "add_container", "container": { "id": "aws_c", "kind": "aws_cloud", "label": "AWS Cloud" } },
+                            { "op": "add_node", "node": { "id": "s3_1", "kind": "service", "label": "Amazon S3", "parent": "aws_c" } }
+                        ]),
+                    ),
+                };
+                Ok(AiCompletionResponse {
+                    provider_id: "empty-then-valid-mock".to_string(),
+                    model_id: "mock".to_string(),
+                    request_id: request.request_id,
+                    content,
+                    usage: TokenUsage::default(),
+                })
+            })
+        }
+    }
+
+    let provider = EmptyThenValidMock(Mutex::new(Vec::new()));
+    let prompt = format!(
+        "# 1. Storage\n{}",
+        "Amazon S3 durable object storage bucket. ".repeat(60)
+    );
+    let res = block_on_ready(run_long_spec_synthesis(LongSpecSynthesisRequest {
+        provider: &provider,
+        registry: &registry,
+        document_id: "empty-retry-doc",
+        document_title: "Empty Retry",
+        user_prompt: &prompt,
+        request_id: "req-empty-retry",
+        config: &SemanticHealConfig::default(),
+        max_pages: 2,
+        max_requirements: 20,
+        coverage_threshold_pct: 85,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
+    .ok_or("future pending")??;
+    assert_eq!(res.document.pages[0].topology.nodes.len(), 1);
+    let prompts = provider.0.lock().map(|g| g.clone()).unwrap_or_default();
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[2].contains("AI_EMPTY_PAGE_SYNTHESIS"));
+    Ok(())
+}

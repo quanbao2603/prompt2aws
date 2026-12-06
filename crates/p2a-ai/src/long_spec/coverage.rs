@@ -11,7 +11,9 @@ use p2a_security_core::Redactor;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::long_spec::blueprint::{ArchitectureBlueprint, RequirementPriority, SpecRequirement};
+use crate::long_spec::blueprint::{
+    ArchitectureBlueprint, LongSpecProvenance, RequirementPriority, SpecRequirement,
+};
 use crate::long_spec::phrase_matcher::{fold_vietnamese_accents, tokenize_unicode_words};
 
 pub const COVERAGE_POLICY_VERSION: &str = "p2a-coverage/1";
@@ -332,4 +334,39 @@ fn collect_touching_edges(
             }
         }
     }
+}
+
+pub struct LongSpecSynthesisRequest<'a> {
+    pub provider: &'a dyn p2a_ports::AiProviderPort,
+    pub registry: &'a p2a_catalog::CatalogRegistry,
+    pub document_id: &'a str,
+    pub document_title: &'a str,
+    pub user_prompt: &'a str,
+    pub request_id: &'a str,
+    pub config: &'a crate::healer::SemanticHealConfig,
+    pub max_pages: usize,
+    pub max_requirements: usize,
+    pub coverage_threshold_pct: u8,
+    pub cancel: &'a dyn p2a_ports::CancellationCheck,
+    pub progress: &'a dyn crate::progress::AiProgressSink,
+}
+
+impl std::fmt::Debug for LongSpecSynthesisRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LongSpecSynthesisRequest")
+            .field("provider", &self.provider.provider_id())
+            .field("document_id", &self.document_id)
+            .field("request_id", &self.request_id)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LongSpecSynthesisResult {
+    pub document: ArchitectureDocument,
+    pub validation: ValidationReport,
+    pub blueprint: ArchitectureBlueprint,
+    pub coverage_report: SpecCoverageReport,
+    pub provenance: LongSpecProvenance,
+    pub warnings: Vec<String>,
 }

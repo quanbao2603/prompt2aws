@@ -274,12 +274,24 @@ async fn synthesize_single_page(
         };
 
         let val_report = validator.validate(&candidate_doc, input.config.validator_options);
-        let errs: Vec<ValidationIssue> = val_report
+        let mut errs: Vec<ValidationIssue> = val_report
             .issues
             .iter()
             .filter(|i| i.severity == Severity::Error)
             .cloned()
             .collect();
+        let has_nodes = candidate_doc
+            .pages
+            .first()
+            .is_some_and(|p| !p.topology.nodes.is_empty());
+        if !has_nodes {
+            errs.push(ValidationIssue {
+                code: "AI_EMPTY_PAGE_SYNTHESIS".to_string(),
+                severity: Severity::Error,
+                path: "$.operations".to_string(),
+                message: "page synthesis produced 0 service nodes; emit add_container, add_node, and add_edge operations for expected services".to_string(),
+            });
+        }
         if errs.is_empty() {
             let page =
                 candidate_doc
@@ -293,7 +305,11 @@ async fn synthesize_single_page(
             return Ok((page, warnings));
         }
 
-        if let Some(p) = candidate_doc.pages.first() {
+        if let Some(p) = candidate_doc
+            .pages
+            .first()
+            .filter(|p| !p.topology.nodes.is_empty())
+        {
             if let Ok(fp) = fingerprint_topology(&candidate_doc) {
                 checkpoint_digest = Some(fp);
                 checkpoint_page = Some(p.clone());
