@@ -2,7 +2,23 @@
 
 use p2a_schema::AiSelection;
 
-pub const SYSTEM_PROMPT_VERSION: &str = "p2a-ai-prompt/4";
+pub const SYSTEM_PROMPT_VERSION: &str = "p2a-ai-prompt/5";
+
+/// Stage-1 blueprint decomposition instructions for `Long` and `UltraLong` specifications (`B7-1`).
+pub const BLUEPRINT_DECOMPOSITION_PROMPT: &str = r#"You are prompt2aws Architecture Blueprint Decomposer.
+Given structured PRD section summaries, output ONLY a valid JSON `ArchitectureBlueprint` object (NO markdown fences if avoidable, ZERO coordinates x/y/w/h/waypoints, ZERO XML).
+SCHEMA RULES:
+- `project_summary`: concise 1-2 sentence overview.
+- `pages`: 1..=4 pages with unique snake_case `page_id` (e.g. `page_network`, `page_data`), `page_name`, `tier_focus`, `section_indices` (0-based valid section indices), `estimated_services` (<= 45), `shared_boundary_refs`.
+- `requirements`: 1..=40 items with unique ID (`REQ-01`, `REQ-02`, ...), `title`, `priority` (`"hard"` or `"soft"`), `section_hint`, `expected_services` (canonical AWS slugs/names), `target_page_id` (must match a `pages[*].page_id`).
+- `cross_page_links`: optional metadata links (`from_page`, `from_service`, `to_page`, `to_service`, `protocol`) between distinct pages; NEVER treat as topology edges.
+- `assumptions`, `ambiguities`, `unknown_services`: list inferred or non-AWS items honestly."#;
+
+/// Stage-2 page-scoped synthesis note appended to scoped PRD sections (`B7-1`).
+pub const SCOPED_PAGE_SYNTHESIS_NOTE: &str = "\n\nSCOPED PAGE SYNTHESIS: Generate ONLY the containers, nodes, and intra-page edges for THIS target page's assigned sections and expected services. Represent cross-page integrations strictly as local boundary interfaces or annotations — NEVER reference node IDs from other pages in `add_edge`.";
+
+/// Recovery prompt note appended when a previous response hit `RESPONSE_TRUNCATED` (`B7-1`).
+pub const TRUNCATION_RECOVERY_NOTE: &str = "\n\nTRUNCATION RECOVERY: Your previous JSON output was truncated before closing braces. Keep `summary`, `subtitle`, and `edge.label` very concise, omit redundant descriptions, and emit a COMPLETE, closed JSON object within the output token budget.";
 
 /// Compact, schema-valid 1-shot `TopologyPatch` v1 example for surgical patches on existing pages.
 pub const FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE: &str = r#"{"patch_kind":"topology","patch_version":1,"target_page_id":"page_main","base_topology_fingerprint":"sha256:COPY_FROM_CONTEXT","summary":"Add S3 static bucket connected from CloudFront","source":{"actor":"ai","request_id":"req-1"},"operations":[{"op":"add_node","node":{"id":"static_assets_s3","kind":"service","label":"Static Assets Bucket","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:storage:amazon-simple-storage-service","kind":"service","slug":"amazon-simple-storage-service"}}},{"op":"add_edge","edge":{"id":"edge_cf_to_s3","from":"cloudfront","to":"static_assets_s3","label":"Origin HTTPS","direction":"one_way"}}]}"#;

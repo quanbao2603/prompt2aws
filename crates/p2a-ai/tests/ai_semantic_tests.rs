@@ -2236,8 +2236,8 @@ fn wave_b3_4b_seeds_96_non_aws_canonicalize_and_prompt_v4_work() {
         _ => unreachable!(),
     }
 
-    // 3. SYSTEM_PROMPT_VERSION bumped to p2a-ai-prompt/4 and vision rules + conciseness included.
-    assert_eq!(SYSTEM_PROMPT_VERSION, "p2a-ai-prompt/4");
+    // 3. SYSTEM_PROMPT_VERSION bumped to p2a-ai-prompt/5 and vision rules + conciseness preserved.
+    assert_eq!(SYSTEM_PROMPT_VERSION, "p2a-ai-prompt/5");
     let valid_img = AiImageAttachment {
         mime_type: "image/png".to_string(),
         base64_data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_string(),
@@ -2259,7 +2259,7 @@ fn wave_b3_4b_seeds_96_non_aws_canonicalize_and_prompt_v4_work() {
     })
     .ok()
     .unwrap_or_else(|| unreachable!());
-    assert!(vis_req.system_prompt.contains("p2a-ai-prompt/4"));
+    assert!(vis_req.system_prompt.contains(SYSTEM_PROMPT_VERSION));
     assert!(vis_req.system_prompt.contains("aws_account"));
     assert!(vis_req.system_prompt.contains("external_system"));
     assert!(vis_req.system_prompt.contains("auto_scaling_group"));

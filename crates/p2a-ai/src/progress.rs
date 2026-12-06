@@ -21,6 +21,10 @@ const fn default_progress_schema_version() -> u32 {
 pub enum AiProgressStage {
     CallingProvider,
     RetryingProvider,
+    AnalyzingSpec,
+    DecomposingBlueprint,
+    SynthesizingPage,
+    AuditingCoverage,
     Parsing,
     Validating,
     SelfHealing,

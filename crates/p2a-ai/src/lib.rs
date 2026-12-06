@@ -40,11 +40,18 @@ pub use healer::{
     AI_VISION_EDGE_SANITY_CODE, AI_VISION_ISOLATED_NODE_CODE, MAX_ALLOWED_HEAL_ROUNDS,
 };
 pub use long_spec::{
-    analyze_spec, extract_ngrams, fold_vietnamese_accents, match_bilingual_aws_services,
-    normalize_for_matching, select_section_spread_hints, tokenize_unicode_words,
-    validate_mode_admission, LongSpecMode, SpecAnalysis, SpecSection, SpecTier, LONG_HINT_LIMIT,
-    LONG_SPEC_DEFAULT_OUTPUT_TOKENS, MAX_INPUT_BYTES, MAX_INPUT_CHARS, MAX_SECTIONS,
-    MAX_SECTION_BYTES, STANDARD_HINT_LIMIT, ULTRA_LONG_HINT_LIMIT, ULTRA_LONG_MAX_HINT_LIMIT,
+    analyze_spec, audit_requirements_coverage, build_blueprint_source_sections,
+    build_single_page_fallback_blueprint, extract_ngrams, fold_vietnamese_accents,
+    match_bilingual_aws_services, normalize_for_matching, parse_and_validate_blueprint,
+    run_long_spec_synthesis, select_section_spread_hints, tokenize_unicode_words,
+    validate_and_normalize_blueprint, validate_mode_admission, ArchitectureBlueprint,
+    BlueprintSourceSection, CoverageItemStatus, CrossPageLink, LongSpecMode, LongSpecProvenance,
+    LongSpecSynthesisRequest, LongSpecSynthesisResult, PlannedPage, RequirementPriority,
+    SpecAnalysis, SpecCoverageItem, SpecCoverageReport, SpecRequirement, SpecSection, SpecTier,
+    COVERAGE_POLICY_VERSION, DEFAULT_COVERAGE_THRESHOLD_PCT, LONG_HINT_LIMIT,
+    LONG_SPEC_DEFAULT_OUTPUT_TOKENS, MAX_BLUEPRINT_PAGES, MAX_BLUEPRINT_REQUIREMENTS,
+    MAX_INPUT_BYTES, MAX_INPUT_CHARS, MAX_SECTIONS, MAX_SECTION_BYTES, STANDARD_HINT_LIMIT,
+    ULTRA_LONG_HINT_LIMIT, ULTRA_LONG_MAX_HINT_LIMIT,
 };
 pub use parser::{
     extract_and_parse_wire_patch, inspect_wire_truncation, TruncatedResponseDiagnostic,
@@ -55,7 +62,8 @@ pub use progress::{
     AiRetryProgress, FnProgressSink, NoopProgressSink, AI_PROGRESS_SCHEMA_VERSION,
 };
 pub use prompt::{
-    build_completion_request, PromptBuildInput, FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE,
-    FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE, FEW_SHOT_VISUAL_EDGE_AUDIT_EXAMPLE,
-    LARGE_TOPOLOGY_NODE_THRESHOLD, SYSTEM_PROMPT_VERSION,
+    build_completion_request, PromptBuildInput, BLUEPRINT_DECOMPOSITION_PROMPT,
+    FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE, FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE,
+    FEW_SHOT_VISUAL_EDGE_AUDIT_EXAMPLE, LARGE_TOPOLOGY_NODE_THRESHOLD, SCOPED_PAGE_SYNTHESIS_NOTE,
+    SYSTEM_PROMPT_VERSION, TRUNCATION_RECOVERY_NOTE,
 };
