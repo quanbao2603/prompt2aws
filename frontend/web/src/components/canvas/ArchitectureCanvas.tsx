@@ -49,8 +49,14 @@ export interface ArchitectureCanvasProps {
   previewDiff?: PreviewDiffSets;
   previewOverlay?: CanvasPreviewOverlay;
   viewportCenterRef?: React.MutableRefObject<(() => { x: number; y: number }) | null>;
+  viewportFocusRef?: React.MutableRefObject<((x: number, y: number) => void) | null>;
   onSelect: (sel: SelectedElement | null) => void;
   onPinElements: (items: PinElementTarget[]) => void;
+  onMoveNodeParent?: (
+    nodeId: string,
+    newParentId: string | null,
+    pinPosition?: { x: number; y: number }
+  ) => void;
   onDeleteElements: (items: DeleteElementTarget[]) => void;
   onSetEdgeWaypoints?: (edgeId: string, waypoints: IntPoint[]) => void;
   onAlignSelected?: (selectedIds: string[], mode: AlignMode) => void;
@@ -85,8 +91,10 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   previewDiff,
   previewOverlay,
   viewportCenterRef,
+  viewportFocusRef,
   onSelect,
   onPinElements,
+  onMoveNodeParent,
   onDeleteElements,
   onSetEdgeWaypoints,
   onAlignSelected,
@@ -162,8 +170,10 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
                 topologyFingerprint={topologyFingerprint ?? layout.topology_fingerprint}
                 previewOverlay={previewOverlay}
                 viewportCenterRef={viewportCenterRef}
+                viewportFocusRef={viewportFocusRef}
                 onSelect={onSelect}
                 onPinElements={onPinElements}
+                onMoveNodeParent={onMoveNodeParent}
                 onDeleteElements={onDeleteElements}
                 onSetEdgeWaypoints={onSetEdgeWaypoints}
                 onAlignSelected={onAlignSelected}

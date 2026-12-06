@@ -10,6 +10,7 @@ pub mod bootstrap;
 pub mod canvas_commands;
 pub mod catalog;
 pub mod documents;
+pub mod drift_sync;
 pub mod export;
 pub mod pages;
 pub mod versions;
@@ -34,7 +35,9 @@ use crate::state::ServerState;
 use crate::workbench::{
     discovery::{discovery_preview_handler, discovery_targets_handler},
     events::sse_events_handler,
-    iac::{workbench_pricing_handler, workbench_terraform_handler},
+    iac::{
+        workbench_pricing_handler, workbench_pricing_what_if_handler, workbench_terraform_handler,
+    },
     import::{import_drawio_handler, import_yaml_handler},
     mcp_approvals::{decide_mcp_proposal_handler, list_mcp_proposals_handler},
     models::{
@@ -148,6 +151,10 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
             post(canvas_commands::auto_layout_command_handler),
         )
         .route(
+            "/documents/{id}/commands/move-node-parent",
+            post(canvas_commands::move_node_parent_command_handler),
+        )
+        .route(
             "/documents/{id}/versions",
             get(versions::list_versions_handler),
         )
@@ -183,7 +190,7 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
         )
         .route(
             "/documents/{id}/workbench/pricing",
-            get(workbench_pricing_handler),
+            get(workbench_pricing_handler).post(workbench_pricing_what_if_handler),
         )
         .route(
             "/documents/{id}/workbench/simulate",
@@ -199,6 +206,14 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
             post(validate_document_iac_handler),
         )
         .route("/documents/{id}/drift/compare", post(drift_compare_handler))
+        .route(
+            "/documents/{id}/drift/compare-path",
+            post(drift_sync::drift_compare_path_handler),
+        )
+        .route(
+            "/documents/{id}/drift/sync-apply",
+            post(drift_sync::drift_sync_apply_handler),
+        )
 }
 
 fn build_api_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
@@ -218,6 +233,10 @@ fn build_api_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
         .route("/session/models/{id}", delete(delete_session_model_handler))
         .route("/discovery/targets", get(discovery_targets_handler))
         .route("/discovery/preview", post(discovery_preview_handler))
+        .route(
+            "/workspace/iac-files",
+            get(drift_sync::list_workspace_iac_files_handler),
+        )
         .route("/import/drawio", post(import_drawio_handler))
         .route("/import/iac-preview", post(import_iac_preview_handler))
         .route("/catalog/search", get(catalog::catalog_search_handler))

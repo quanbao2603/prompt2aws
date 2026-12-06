@@ -64,23 +64,14 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     setImageError(null);
     if (!file) return;
     const mime = resolveImageMime(file);
-    if (!mime) {
-      setImageError("Unsupported format. Use PNG, JPEG, or WebP.");
-      return;
-    }
-    if (file.size > MAX_IMAGE_BYTES) {
-      setImageError("Image exceeds 4 MiB limit.");
-      return;
-    }
+    if (!mime) return setImageError("Use PNG, JPEG, or WebP.");
+    if (file.size > MAX_IMAGE_BYTES) return setImageError("Image exceeds 4 MiB.");
     const reader = new FileReader();
     reader.onload = () => {
       const result = typeof reader.result === "string" ? reader.result : "";
-      const commaIdx = result.indexOf(",");
-      const base64 = commaIdx >= 0 ? result.slice(commaIdx + 1) : result;
-      if (!base64) {
-        setImageError("Failed to read image data.");
-        return;
-      }
+      const idx = result.indexOf(",");
+      const base64 = idx >= 0 ? result.slice(idx + 1) : result;
+      if (!base64) return setImageError("Failed to read image.");
       const initial: AttachedImageState = {
         attachment: { mime_type: mime, base64_data: base64 },
         previewUrl: result,
@@ -92,17 +83,13 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         const img = new Image();
         img.onload = () => {
           if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-            onAttachedImageChange({
-              ...initial,
-              width: img.naturalWidth,
-              height: img.naturalHeight
-            });
+            onAttachedImageChange({ ...initial, width: img.naturalWidth, height: img.naturalHeight });
           }
         };
         img.src = result;
       }
     };
-    reader.onerror = () => setImageError("Failed to read image file.");
+    reader.onerror = () => setImageError("Failed to read image.");
     reader.readAsDataURL(file);
   };
 
@@ -125,10 +112,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           setIsDraggingImage(false);
           handleImageFile(e.dataTransfer.files?.[0]);
         }}
-        className={`p2a-card overflow-hidden rounded-2xl border transition ${
+        className={`p2a-card overflow-hidden rounded-2xl border ${
           isDraggingImage
             ? "border-[#FF9900] bg-[var(--p2a-accent-bg)] ring-2 ring-[#FF9900]/40"
-            : "shadow-sm focus-within:border-[#FF9900] focus-within:ring-1 focus-within:ring-[#FF9900]/25"
+            : "focus-within:border-[#FF9900]"
         }`}
       >
         <input
@@ -194,23 +181,14 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         attachedImage.height &&
         attachedImage.width < 720 &&
         attachedImage.height < 500 ? (
-          <p
-            data-testid="ai-image-lowres-warning"
-            className="p2a-btn-accent flex items-center gap-1.5 border-b px-3 py-1 text-[10px]"
-          >
+          <p data-testid="ai-image-lowres-warning" className="p2a-btn-accent flex items-center gap-1 border-b px-3 py-1 text-[10px]">
             <AlertTriangle className="h-3 w-3 shrink-0 text-amber-500" />
-            <span>
-              Low-resolution image ({attachedImage.width}×{attachedImage.height}) — thin arrows may be harder to trace.
-            </span>
+            <span>Low-resolution image ({attachedImage.width}×{attachedImage.height}) — thin arrows harder to trace.</span>
           </p>
         ) : null}
 
-        {attachedImage &&
-        resolvedModel &&
-        (resolvedModel.provider === "ollama" || resolvedModel.provider === "bedrock") ? (
-          <p className="p2a-btn-accent border-b px-3 py-1 text-[10px]">
-            Vision works best on OpenAI, Gemini, or Anthropic.
-          </p>
+        {attachedImage && resolvedModel && (resolvedModel.provider === "ollama" || resolvedModel.provider === "bedrock") ? (
+          <p className="p2a-btn-accent border-b px-3 py-1 text-[10px]">Vision works best on OpenAI, Gemini, or Anthropic.</p>
         ) : null}
 
         {imageError ? (
@@ -270,7 +248,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               data-testid="ai-open-models-btn"
               aria-label="Configure AI Models"
               onClick={onOpenModels}
-              className="p2a-input inline-flex shrink-0 items-center gap-0.5 rounded-lg border px-1.5 py-1 text-[10px] font-semibold text-[var(--p2a-text-secondary)] hover:border-[#FF9900] hover:text-[var(--p2a-text)]"
+              className="p2a-input inline-flex shrink-0 items-center gap-0.5 rounded-lg border px-1.5 py-1 text-[10px] font-semibold text-[var(--p2a-text-secondary)]"
             >
               <Plus className="h-3 w-3 text-[#FF9900]" />
               <span>Models</span>
@@ -283,7 +261,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
                 attachedImage
                   ? "border-[#FF9900] bg-[var(--p2a-accent-bg)] text-[#FF9900]"
-                  : "p2a-input text-[var(--p2a-text-muted)] hover:border-[#FF9900] hover:text-[#FF9900]"
+                  : "p2a-input text-[var(--p2a-text-muted)]"
               }`}
             >
               <ImagePlus className="h-3.5 w-3.5" />
@@ -296,7 +274,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 type="button"
                 data-testid="ai-cancel-btn"
                 onClick={onCancel}
-                className="p2a-btn-danger inline-flex shrink-0 items-center justify-center rounded-lg border px-2 py-1 text-[11px] font-semibold transition hover:opacity-90"
+                className="p2a-btn-danger inline-flex shrink-0 items-center rounded-lg border px-2 py-1 text-[11px] font-semibold"
               >
                 Stop
               </button>
@@ -309,7 +287,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 (mode === "ask" && !hasActiveDoc) ||
                 (!prompt.trim() && (mode === "ask" || !attachedImage))
               }
-              className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg bg-gradient-to-r from-[#FF9900] to-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 shadow-xs transition hover:from-amber-400 hover:to-[#FF9900] disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#FF9900] px-2.5 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
             >
               {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
           {mode === "generate" ? (

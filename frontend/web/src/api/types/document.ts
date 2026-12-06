@@ -280,6 +280,25 @@ export interface AutoLayoutResponse {
   adopted_count: number;
 }
 
+export interface MoveNodeParentRequest {
+  expected_document_revision: number;
+  page_id?: string;
+  node_id: string;
+  new_parent_id: string | null;
+  pin_position?: { x: number; y: number };
+  request_id?: string;
+}
+
+export interface MoveNodeParentResponse {
+  document: ArchitectureDocument;
+  topology_fingerprint: string;
+  full_fingerprint: string;
+  summary: DocumentSummary;
+  version: VersionSummary;
+  validation: ValidationReport;
+  layouts: LayoutResult[];
+}
+
 export interface ExportArtifactResponse {
   api_version: string;
   format: string;

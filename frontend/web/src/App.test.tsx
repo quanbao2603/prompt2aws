@@ -2430,4 +2430,224 @@ describe("App Workbench UI (Sprint 1)", () => {
     expect(feed.textContent).toContain("Transient error (HTTP 503), waiting to retry 1/5 (2s)...");
     expect(feed.textContent).toContain("Transient error (HTTP 503), waiting to retry 5/5 (2s)...");
   });
+
+  it("opens lazy QuickSearchModal on Ctrl+K, filters elements, shows empty state, and selects on Enter (WL-5A)", async () => {
+    const client = createStubClient(true);
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const modal = await screen.findByTestId("quick-search-modal");
+    const input = within(modal).getByTestId("quick-search-input");
+
+    fireEvent.change(input, { target: { value: "nonexistent-xyz" } });
+    expect(within(modal).getByTestId("quick-search-empty")).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: "Application LB" } });
+    expect(within(modal).getByTestId("quick-search-item-alb")).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => expect(screen.queryByTestId("quick-search-modal")).toBeNull());
+    const inspector = await screen.findByLabelText("Properties Inspector Drawer");
+    expect(within(inspector).getByDisplayValue("Application LB")).toBeTruthy();
+  });
+
+  it("supports interactive Pricing What-If mode, unknown_sku_node_ids, quantity bounds, and explicit Save SKU/Qty CAS (WL-5B)", async () => {
+    const client = createStubClient(true);
+    vi.spyOn(client, "getPricingReport").mockResolvedValue({
+      engine_version: "1",
+      price_source: "offline-snapshot",
+      effective_date: "2026-01-01",
+      ttl_days: 30,
+      confidence: "high",
+      currency: "USD",
+      region: "us-east-1",
+      document_id: "aws_sample",
+      document_revision: 1,
+      page_id: "page_main",
+      topology_fingerprint: "sha256:topo-1",
+      line_items: [
+        {
+          node_id: "alb",
+          label: "Application LB",
+          service_key: "elbv2",
+          sku: "alb.standard",
+          quantity: 1,
+          monthly_usd_min: 18,
+          monthly_usd_est: 22.5,
+          monthly_usd_max: 30,
+          assumption: "1 ALB"
+        }
+      ],
+      totals_by_container: {},
+      total_monthly_usd_min: 18,
+      total_monthly_usd_est: 22.5,
+      total_monthly_usd_max: 30,
+      unpriced_node_ids: [],
+      unknown_sku_node_ids: []
+    });
+    const whatIfSpy = vi.spyOn(client, "estimatePricingWhatIf").mockResolvedValue({
+      engine_version: "1",
+      price_source: "offline-snapshot",
+      effective_date: "2026-01-01",
+      ttl_days: 30,
+      confidence: "high",
+      currency: "USD",
+      region: "us-east-1",
+      document_id: "aws_sample",
+      document_revision: 1,
+      page_id: "page_main",
+      topology_fingerprint: "sha256:topo-1",
+      line_items: [
+        {
+          node_id: "alb",
+          label: "Application LB",
+          service_key: "elbv2",
+          sku: "bad.sku",
+          quantity: 3,
+          unknown_sku: true,
+          monthly_usd_min: 0,
+          monthly_usd_est: 0,
+          monthly_usd_max: 0,
+          assumption: "Unknown SKU"
+        }
+      ],
+      totals_by_container: {},
+      total_monthly_usd_min: 0,
+      total_monthly_usd_est: 0,
+      total_monthly_usd_max: 0,
+      unpriced_node_ids: [],
+      unknown_sku_node_ids: ["alb"]
+    });
+    const patchSpy = vi.spyOn(client, "applyTopologyPatch").mockResolvedValue({
+      document: MOCK_DOC,
+      topology_fingerprint: "sha256:topo-2",
+      full_fingerprint: "sha256:full-2",
+      summary: { id: "aws_sample", title: "AWS Sample Architecture", document_revision: 2, topology_fingerprint: "sha256:topo-2", full_fingerprint: "sha256:full-2" },
+      version: { version_id: "v2", document_revision: 2, actor: "web-user", summary: "Pricing", created_at_epoch_secs: 1700000001 },
+      validation: { issues: [] },
+      layouts: [MOCK_LAYOUT]
+    });
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+    fireEvent.click(screen.getByTestId("workbench-tools-trigger"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Pricing/i }));
+
+    const skuInput = await screen.findByTestId("pricing-sku-alb");
+    const qtyInput = screen.getByTestId("pricing-qty-alb");
+    fireEvent.change(skuInput, { target: { value: "bad.sku" } });
+    fireEvent.change(qtyInput, { target: { value: "-5" } });
+    expect(screen.getByTestId("pricing-whatif-badge")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("pricing-recalc-btn"));
+    expect(await screen.findByText(/PRICING_INVALID_QUANTITY/)).toBeTruthy();
+    expect(whatIfSpy).not.toHaveBeenCalled();
+
+    fireEvent.change(qtyInput, { target: { value: "3" } });
+    fireEvent.click(screen.getByTestId("pricing-recalc-btn"));
+    await waitFor(() => expect(whatIfSpy).toHaveBeenCalledWith("aws_sample", {
+      region: "us-east-1",
+      page_id: "page_main",
+      overrides: { alb: { sku: "bad.sku", quantity: 3 } }
+    }));
+    expect(await screen.findByTestId("pricing-unknown-badge-alb")).toBeTruthy();
+    expect(screen.getByTestId("pricing-unknown-skus").textContent).toContain("alb");
+    expect(patchSpy).not.toHaveBeenCalled();
+
+    // Explicit Save SKU/Qty persists via UpdateNode CAS.
+    fireEvent.click(screen.getByTestId("pricing-save-alb"));
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+    expect(patchSpy.mock.calls[0]?.[1].patch.operations[0]).toEqual({
+      op: "update_node",
+      id: "alb",
+      changes: { pricing: { region: "us-east-1", sku: "bad.sku", quantity: 3 } }
+    });
+  });
+
+  it("loads workspace IaC files, rejects oversized upload, compares path, and applies approval-gated drift sync (WL-5C)", async () => {
+    const client = createStubClient(true);
+    vi.spyOn(client, "listWorkspaceIacFiles").mockResolvedValue([
+      { rel_path: "terraform/main.tf", size_bytes: 256, extension: "tf" }
+    ]);
+    const comparePathSpy = vi.spyOn(client, "compareDriftPath").mockResolvedValue({
+      proposal_id: "p_drift_top",
+      document_id: "aws_sample",
+      document_revision: 1,
+      requires_approval: true,
+      approval_token: { proposal_id: "p_drift_top", hmac: "hmac_tok_1" },
+      base_topology_fingerprint: "sha256:topo-1",
+      comparison: {
+        import_preview: { source_kind: "terraform", source_id: "terraform/main.tf", mapped_count: 1, unknown_resources: [], requires_approval: true, warnings: [] },
+        drift: {
+          report_id: "dr_1",
+          policy: "manual_approval_merge",
+          diagram_id: "aws_sample",
+          diagram_revision: 1,
+          diagram_topology_fingerprint: "sha256:topo-1",
+          source_kind: "terraform",
+          source_id: "terraform/main.tf",
+          source_fingerprint: "sha256:src-1",
+          items: [],
+          stale_candidates: [],
+          in_sync_count: 1,
+          requires_approval: true
+        },
+        source_to_diagram_proposal: {
+          proposal_id: "p_iac_1",
+          document_id: "aws_sample",
+          document_revision: 1,
+          requires_approval: true,
+          layout_pins_preserved: true,
+          stale_candidates_preserved: [],
+          topology_patch: { summary: "Add S3", operations: [] }
+        },
+        diagram_to_iac_proposal: {
+          proposal_id: "p_diag_1",
+          document_id: "aws_sample",
+          document_revision: 1,
+          requires_approval: true,
+          presentation_only_skipped: true,
+          operations: [],
+          proposed_hcl_preview: ""
+        }
+      }
+    });
+    const syncSpy = vi.spyOn(client, "applyDriftSync").mockResolvedValue({
+      api_version: "1",
+      outcome: { direction: "iac_to_diagram", written_files: [] }
+    });
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+    fireEvent.click(screen.getByTestId("workbench-tools-trigger"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Drift/i }));
+
+    const select = await screen.findByTestId("drift-workspace-select");
+    expect(select.textContent).toContain("terraform/main.tf");
+
+    // Reject oversized (> 512 KiB) upload cleanly.
+    const bigFile = new File([new Uint8Array(513 * 1024)], "huge.tf", { type: "text/plain" });
+    fireEvent.change(screen.getByTestId("drift-file-upload"), { target: { files: [bigFile] } });
+    expect(await screen.findByText(/exceeds 512 KiB/i)).toBeTruthy();
+
+    // Compare workspace file and approve sync.
+    fireEvent.click(screen.getByTestId("drift-compare-path-btn"));
+    await waitFor(() => expect(comparePathSpy).toHaveBeenCalledWith("aws_sample", {
+      rel_path: "terraform/main.tf",
+      source_kind: "terraform",
+      policy: "manual_approval_merge"
+    }));
+
+    fireEvent.click(screen.getByRole("button", { name: /IaC -> Diagram Proposal/i }));
+    fireEvent.click(await screen.findByTestId("drift-apply-sync-btn"));
+    await waitFor(() => expect(syncSpy).toHaveBeenCalledTimes(1));
+    expect(syncSpy.mock.calls[0]?.[1]).toMatchObject({
+      direction: "iac_to_diagram",
+      proposal_id: "p_drift_top",
+      expected_document_revision: 1,
+      base_topology_fingerprint: "sha256:topo-1",
+      approval_token: { proposal_id: "p_drift_top", hmac: "hmac_tok_1" }
+    });
+  });
 });

@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createAiApi } from "./api/aiApi";
 import { ApiClientError, LocalCanvasApiClient } from "./api/client";
+import { createDocumentApi } from "./api/documentApi";
+import { createGovernanceApi } from "./api/governanceApi";
 import {
   AI_REQUEST_TIMEOUT_MS,
   CRUD_TIMEOUT_MS,
@@ -11,7 +13,7 @@ import {
   SIMULATION_TIMEOUT_MS
 } from "./api/httpTransport";
 import { createWorkbenchApi } from "./api/workbenchApi";
-import { buildPinNodeLayoutPatch } from "./canvas/layoutAdapter";
+import { buildPinNodeLayoutPatch, findDropTargetContainer } from "./canvas/layoutAdapter";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -363,6 +365,98 @@ describe("prompt2aws-web thin client & security invariants", () => {
         provider: "openai",
         model: "gpt-4o",
         request_id: "ask-1"
+      })
+    });
+  });
+
+  it("picks innermost container via findDropTargetContainer and calls moveNodeParentAtomic (WL-5A)", async () => {
+    const containers = [
+      { id: "vpc_1", outer_rect: { x: 0, y: 0, w: 500, h: 400 }, depth: 1 },
+      { id: "pub_sub", outer_rect: { x: 40, y: 60, w: 220, h: 180 }, depth: 2 }
+    ];
+    expect(findDropTargetContainer({ x: 80, y: 90, w: 64, h: 64 }, containers)).toBe("pub_sub");
+    expect(findDropTargetContainer({ x: 350, y: 120, w: 64, h: 64 }, containers)).toBe("vpc_1");
+    expect(findDropTargetContainer({ x: 700, y: 500, w: 64, h: 64 }, containers)).toBeNull();
+
+    const requestJson = vi.fn().mockResolvedValue({ document: {}, layouts: [], summary: {} });
+    const docApi = createDocumentApi({ requestJson, fetchIconDataUrl: vi.fn().mockResolvedValue(null) });
+    await docApi.moveNodeParentAtomic("doc 1", {
+      expected_document_revision: 4,
+      page_id: "page_1",
+      node_id: "alb",
+      new_parent_id: "pub_sub",
+      pin_position: { x: 80, y: 90 },
+      request_id: "mv-1"
+    });
+    expect(requestJson).toHaveBeenCalledWith("/api/v1/documents/doc%201/commands/move-node-parent", {
+      method: "POST",
+      body: JSON.stringify({
+        expected_document_revision: 4,
+        page_id: "page_1",
+        node_id: "alb",
+        new_parent_id: "pub_sub",
+        pin_position: { x: 80, y: 90 },
+        request_id: "mv-1"
+      })
+    });
+  });
+
+  it("passes region/page_id in pricing GET/POST and calls workspace drift endpoints (WL-5B/5C)", async () => {
+    const requestJson = vi.fn().mockResolvedValue({
+      pricing: { region: "eu-west-1", line_items: [], unpriced_node_ids: [], total_monthly_usd_min: 0, total_monthly_usd_est: 0, total_monthly_usd_max: 0 },
+      files: [{ rel_path: "infra/main.tf", size_bytes: 128, extension: "tf" }],
+      outcome: { direction: "iac_to_diagram", written_files: [] }
+    });
+    const transport = { requestJson, fetchIconDataUrl: vi.fn().mockResolvedValue(null) };
+    const wbApi = createWorkbenchApi(transport);
+    const govApi = createGovernanceApi(transport);
+
+    await wbApi.getPricingReport("doc_1", { region: "eu-west-1", pageId: "page_2" });
+    expect(requestJson).toHaveBeenNthCalledWith(
+      1,
+      "/api/v1/documents/doc_1/workbench/pricing?region=eu-west-1&page_id=page_2"
+    );
+
+    await wbApi.estimatePricingWhatIf("doc_1", {
+      region: "eu-west-1",
+      page_id: "page_2",
+      overrides: { alb: { sku: "alb.standard", quantity: 2 } }
+    });
+    expect(requestJson).toHaveBeenNthCalledWith(2, "/api/v1/documents/doc_1/workbench/pricing", {
+      method: "POST",
+      timeoutMs: CRUD_TIMEOUT_MS,
+      body: JSON.stringify({
+        region: "eu-west-1",
+        page_id: "page_2",
+        overrides: { alb: { sku: "alb.standard", quantity: 2 } }
+      })
+    });
+
+    const files = await govApi.listWorkspaceIacFiles();
+    expect(files).toHaveLength(1);
+    expect(requestJson).toHaveBeenNthCalledWith(3, "/api/v1/workspace/iac-files");
+
+    await govApi.compareDriftPath("doc_1", { rel_path: "infra/main.tf", source_kind: "terraform", policy: "manual_approval_merge" });
+    expect(requestJson).toHaveBeenNthCalledWith(4, "/api/v1/documents/doc_1/drift/compare-path", {
+      method: "POST",
+      body: JSON.stringify({ rel_path: "infra/main.tf", source_kind: "terraform", policy: "manual_approval_merge" })
+    });
+
+    await govApi.applyDriftSync("doc_1", {
+      direction: "iac_to_diagram",
+      proposal_id: "prop_1",
+      expected_document_revision: 2,
+      base_topology_fingerprint: "sha256:fp2",
+      approval_token: { proposal_id: "prop_1", nonce: "n1" }
+    });
+    expect(requestJson).toHaveBeenNthCalledWith(5, "/api/v1/documents/doc_1/drift/sync-apply", {
+      method: "POST",
+      body: JSON.stringify({
+        direction: "iac_to_diagram",
+        proposal_id: "prop_1",
+        expected_document_revision: 2,
+        base_topology_fingerprint: "sha256:fp2",
+        approval_token: { proposal_id: "prop_1", nonce: "n1" }
       })
     });
   });

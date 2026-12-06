@@ -1,11 +1,14 @@
 //! Offline deterministic Terraform HCL baseline and offline AWS cost estimation routes.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
-use p2a_application::{ApplicationError, IacTargetFormat};
+use p2a_application::{
+    ApplicationError, IacTargetFormat, PricingEstimateOptions, PricingWhatIfNodeOverride,
+};
 use serde::Deserialize;
 
 use crate::dto::{ApiError, API_CONTRACT_VERSION};
@@ -80,10 +83,57 @@ pub async fn workbench_terraform_handler(
     })))
 }
 
-/// `GET /api/v1/documents/{id}/workbench/pricing` — Offline AWS cost estimate (never mutates doc).
+#[derive(Debug, Default, Deserialize)]
+pub struct WorkbenchPricingQuery {
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub page_id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct PricingWhatIfRequestDto {
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub page_id: Option<String>,
+    #[serde(default)]
+    pub overrides: BTreeMap<String, PricingWhatIfNodeOverride>,
+}
+
+/// `GET /api/v1/documents/{id}/workbench/pricing` — Page-aware offline AWS cost estimate (never mutates doc).
 pub async fn workbench_pricing_handler(
     State(state): State<Arc<ServerState>>,
     AxumPath(id): AxumPath<String>,
+    Query(q): Query<WorkbenchPricingQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let opts = PricingEstimateOptions {
+        region: q.region,
+        page_id: q.page_id,
+        what_if_overrides: BTreeMap::new(),
+    };
+    run_pricing_what_if(state, id, opts, false).await
+}
+
+/// `POST /api/v1/documents/{id}/workbench/pricing` — RAM-only What-If offline pricing (never mutates doc).
+pub async fn workbench_pricing_what_if_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<PricingWhatIfRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let opts = PricingEstimateOptions {
+        region: req.region,
+        page_id: req.page_id,
+        what_if_overrides: req.overrides,
+    };
+    run_pricing_what_if(state, id, opts, true).await
+}
+
+async fn run_pricing_what_if(
+    state: Arc<ServerState>,
+    id: String,
+    opts: PricingEstimateOptions,
+    what_if_mode: bool,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
     let report = tokio::task::spawn_blocking(move || {
@@ -96,7 +146,7 @@ pub async fn workbench_pricing_handler(
         };
         services
             .pricing
-            .estimate_offline(&doc, None)
+            .estimate_offline_with_options(&doc, &opts)
             .map_err(ApiError::from_app)
     })
     .await
@@ -104,6 +154,7 @@ pub async fn workbench_pricing_handler(
 
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
+        "what_if_mode": what_if_mode,
         "pricing": report
     })))
 }

@@ -1,6 +1,8 @@
 //! Local-first SQLite persistence (`SqliteRepository`) and path-safe workspace file store.
 
 pub mod error;
+pub mod iac_fs;
+mod iac_fs_path;
 pub mod lock;
 pub mod project_fs;
 pub mod sqlite;

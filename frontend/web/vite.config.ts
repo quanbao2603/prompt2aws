@@ -4,9 +4,13 @@ import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  esbuild: { legalComments: "none" },
   build: {
+    target: "es2022",
+    modulePreload: false,
     rollupOptions: {
       output: {
+        compact: true,
         manualChunks(id) {
           const norm = id.replace(/\\/g, "/");
           if (norm.includes("@xyflow/react")) return "react-flow";
@@ -18,8 +22,16 @@ export default defineConfig({
             return "react-vendor";
           }
           if (norm.includes("lucide-react")) return "icons-vendor";
-          if (norm.includes("PageTabsBar") || norm.includes("SelectionAlignBar")) {
-            return "canvas-pro";
+          if (
+            norm.includes("PageTabsBar") ||
+            norm.includes("SelectionAlignBar") ||
+            norm.includes("QuickConnectPicker") ||
+            norm.includes("PropertiesPanel") ||
+            norm.includes("EdgePropertiesForm") ||
+            norm.includes("VersionHistoryModal") ||
+            norm.includes("CatalogSidebar")
+          ) {
+            return "canvas-panels";
           }
           if (norm.includes("/src/canvas/")) return "canvas-adapter";
           if (norm.includes("/src/api/")) return "api-client";

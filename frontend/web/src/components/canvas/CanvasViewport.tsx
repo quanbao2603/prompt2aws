@@ -1,42 +1,18 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Background,
-  BackgroundVariant,
-  ConnectionLineType,
-  ConnectionMode,
-  Controls,
-  MiniMap,
-  ReactFlow,
-  SelectionMode,
-  useEdgesState,
-  useNodesState,
-  useReactFlow,
-  type Edge as RfEdge,
-  type Node as RfNode
+  Background, BackgroundVariant, ConnectionLineType, ConnectionMode, Controls, MiniMap,
+  ReactFlow, SelectionMode, useEdgesState, useNodesState, useReactFlow,
+  type Edge as RfEdge, type Node as RfNode
 } from "@xyflow/react";
 
 import type { CatalogApiPort } from "../../api/client";
-import type {
-  CatalogIconEntry,
-  CatalogMetadataResponse,
-  IntPoint,
-  ResolvedTheme,
-  ThemePreset
-} from "../../api/types";
+import type { CatalogIconEntry, CatalogMetadataResponse, IntPoint, ResolvedTheme, ThemePreset } from "../../api/types";
 import {
-  dispatchCanvasClipboardShortcut,
-  type AlignMode,
-  type DeleteElementTarget,
-  type PinElementTarget,
-  type QuickConnectDirection
+  dispatchCanvasClipboardShortcut, findDropTargetContainer,
+  type AlignMode, type DeleteElementTarget, type PinElementTarget, type QuickConnectDirection
 } from "../../canvas/layoutAdapter";
 import type { SelectedElement } from "../../hooks/useCanvasMutations";
-import {
-  AwsContainerNode,
-  AwsServiceNode,
-  CanvasQuickConnectContext,
-  OrthogonalRustEdge
-} from "./CanvasNodes";
+import { AwsContainerNode, AwsServiceNode, CanvasQuickConnectContext, OrthogonalRustEdge } from "./CanvasNodes";
 import { CanvasEdgeRouteContext } from "./OrthogonalRustEdge";
 import type { QuickConnectAnchor } from "./QuickConnectPicker";
 
@@ -56,6 +32,15 @@ const EDGE_TYPES = { orthogonalRust: OrthogonalRustEdge };
 const FIT_VIEW_OPTIONS = {
   padding: { top: "48px", right: "56px", bottom: "56px", left: "92px" }
 } as const;
+
+function toNodeBox(node: RfNode) {
+  return {
+    x: node.position.x,
+    y: node.position.y,
+    w: Number(node.width ?? node.style?.width ?? 64),
+    h: Number(node.height ?? node.style?.height ?? 64)
+  };
+}
 
 function toPinTargets(draggedNodes: RfNode[]): PinElementTarget[] {
   return draggedNodes.map((n) => ({
@@ -80,8 +65,14 @@ export interface CanvasViewportProps {
   topologyFingerprint?: string;
   previewOverlay?: CanvasPreviewOverlay;
   viewportCenterRef?: React.MutableRefObject<(() => { x: number; y: number }) | null>;
+  viewportFocusRef?: React.MutableRefObject<((x: number, y: number) => void) | null>;
   onSelect: (sel: SelectedElement | null) => void;
   onPinElements: (items: PinElementTarget[]) => void;
+  onMoveNodeParent?: (
+    nodeId: string,
+    newParentId: string | null,
+    pinPosition?: { x: number; y: number }
+  ) => void;
   onDeleteElements: (items: DeleteElementTarget[]) => void;
   onSetEdgeWaypoints?: (edgeId: string, waypoints: IntPoint[]) => void;
   onAlignSelected?: (selectedIds: string[], mode: AlignMode) => void;
@@ -110,8 +101,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   topologyFingerprint,
   previewOverlay,
   viewportCenterRef,
+  viewportFocusRef,
   onSelect,
   onPinElements,
+  onMoveNodeParent,
   onDeleteElements,
   onSetEdgeWaypoints,
   onAlignSelected,
@@ -124,6 +117,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const [nodes, setNodes, onNodesChange] = useNodesState<RfNode>(rfNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<RfEdge>(rfEdges);
   const [ctrlPanning, setCtrlPanning] = useState(false);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [quickConnectAnchor, setQuickConnectAnchor] = useState<QuickConnectAnchor | null>(null);
   const [containerSize, setContainerSize] = useState({ width: 1000, height: 700 });
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
@@ -135,7 +129,17 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     startVpY: number;
     zoom: number;
   } | null>(null);
-  const { fitView, getViewport, setViewport, screenToFlowPosition } = useReactFlow();
+  const { fitView, getViewport, setCenter, setViewport, screenToFlowPosition } = useReactFlow();
+
+  useEffect(() => {
+    if (!viewportFocusRef) return undefined;
+    viewportFocusRef.current = (x: number, y: number) => {
+      void setCenter(x, y, { zoom: Math.max(getViewport().zoom, 1), duration: 200 });
+    };
+    return () => {
+      viewportFocusRef.current = null;
+    };
+  }, [viewportFocusRef, setCenter, getViewport]);
 
   useEffect(() => {
     if (!viewportCenterRef) return undefined;
@@ -237,6 +241,29 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   );
 
   const previewActive = Boolean(previewOverlay?.active);
+  const containerBoxes = useMemo(
+    () =>
+      nodes
+        .filter((n) => n.type === "awsContainer")
+        .map((n) => ({
+          id: n.id,
+          outer_rect: {
+            x: n.position.x,
+            y: n.position.y,
+            w: Number(n.width ?? n.style?.width ?? 240),
+            h: Number(n.height ?? n.style?.height ?? 160)
+          },
+          depth: n.zIndex ?? 1
+        })),
+    [nodes]
+  );
+  const renderedNodes = useMemo(
+    () =>
+      dropTargetId
+        ? nodes.map((n) => (n.id === dropTargetId ? { ...n, className: "ring-2 ring-[#FF9900] rounded-xl" } : n))
+        : nodes,
+    [nodes, dropTargetId]
+  );
   const selectedNodeIds = useMemo(() => nodes.filter((n) => n.selected).map((n) => n.id), [nodes]);
   const selectedIdsRef = useRef<string[]>([]);
   selectedIdsRef.current = selectedNodeIds;
@@ -300,7 +327,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               "--xy-background-color-default": bgHex
             } as React.CSSProperties
           }
-          nodes={nodes}
+          nodes={renderedNodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
@@ -351,8 +378,22 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             setQuickConnectAnchor(null);
             onSelect(null);
           }}
+          onNodeDrag={(_ev, node) => {
+            if (previewActive || node.type !== "awsService") return;
+            const hit = findDropTargetContainer(toNodeBox(node), containerBoxes);
+            setDropTargetId((prev) => (prev === hit ? prev : hit));
+          }}
           onNodeDragStop={(_ev, node, draggedNodes) => {
+            setDropTargetId(null);
             if (previewActive) return;
+            if (onMoveNodeParent && node.type === "awsService" && (!draggedNodes || draggedNodes.length <= 1)) {
+              const nextParent = findDropTargetContainer(toNodeBox(node), containerBoxes);
+              const prevParent = (node.data as { parent?: string | null } | undefined)?.parent ?? null;
+              if (nextParent !== prevParent) {
+                onMoveNodeParent(node.id, nextParent, node.position);
+                return;
+              }
+            }
             onPinElements(toPinTargets(draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node]));
           }}
           onSelectionDragStop={(_ev, draggedNodes) => {
@@ -368,16 +409,15 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           <Background variant={BackgroundVariant.Dots} bgColor={bgHex} gap={20} size={1.4} color={dotColor} />
           <Controls position="bottom-right" fitViewOptions={FIT_VIEW_OPTIONS} />
           {showMiniMap ? (
-            <MiniMap
-              position="bottom-right"
-              style={{ marginRight: 44 }}
-              pannable
-              zoomable
-              nodeColor={(n) => (n.type === "awsContainer" ? "#cbd5e1" : "#FF9900")}
-              maskColor={isLight ? "rgba(241, 245, 249, 0.7)" : "rgba(6, 17, 36, 0.72)"}
-            />
+            <MiniMap position="bottom-right" style={{ marginRight: 44 }} pannable zoomable nodeColor={(n) => (n.type === "awsContainer" ? "#cbd5e1" : "#FF9900")} maskColor={isLight ? "rgba(241, 245, 249, 0.7)" : "rgba(6, 17, 36, 0.72)"} />
           ) : null}
         </ReactFlow>
+
+        {dropTargetId && !previewActive ? (
+          <div data-testid="drop-target-pill" className="p2a-btn-accent pointer-events-none absolute top-3 left-1/2 z-30 -translate-x-1/2 rounded-full border px-3 py-1 text-[11px] font-semibold shadow">
+            Drop into {dropTargetId}
+          </div>
+        ) : null}
 
         {previewActive ? (
           <div role="status" data-testid="canvas-preview-banner" className="p2a-drawer pointer-events-auto absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-emerald-500/60 px-3 py-1.5 text-xs shadow-xl backdrop-blur-md">

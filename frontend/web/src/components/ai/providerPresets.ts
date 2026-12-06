@@ -21,140 +21,49 @@ export interface ProviderPreset {
   requiresKey: boolean;
 }
 
-export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
-  {
-    group: "Popular",
-    label: "OpenAI",
-    protocol: "openai",
-    defaultModel: "gpt-4.1-mini",
-    modelPlaceholder: "gpt-4.1-mini",
-    defaultBaseUrl: "https://api.openai.com/v1/chat/completions",
-    baseUrlPlaceholder: "https://api.openai.com/v1/chat/completions",
-    baseUrlHint: "OpenAI HTTPS API",
-    requiresKey: true
-  },
-  {
-    group: "Popular",
-    label: "Google",
-    protocol: "gemini",
-    defaultModel: "gemini-2.5-flash",
-    modelPlaceholder: "gemini-2.5-flash",
-    defaultBaseUrl: "https://generativelanguage.googleapis.com",
-    baseUrlPlaceholder: "https://generativelanguage.googleapis.com",
-    baseUrlHint: "Google Gemini API",
-    requiresKey: true
-  },
-  {
-    group: "Popular",
-    label: "OpenRouter",
-    protocol: "openai_compatible",
-    defaultModel: "anthropic/claude-3.7-sonnet",
-    modelPlaceholder: "anthropic/claude-3.7-sonnet",
-    defaultBaseUrl: "https://openrouter.ai/api/v1/chat/completions",
-    baseUrlPlaceholder: "https://openrouter.ai/api/v1/chat/completions",
-    baseUrlHint: "OpenRouter gateway",
-    requiresKey: true
-  },
-  {
-    group: "Popular",
-    label: "DeepSeek",
-    protocol: "openai_compatible",
-    defaultModel: "deepseek-chat",
-    modelPlaceholder: "deepseek-chat",
-    defaultBaseUrl: "https://api.deepseek.com/v1/chat/completions",
-    baseUrlPlaceholder: "https://api.deepseek.com/v1/chat/completions",
-    baseUrlHint: "DeepSeek API",
-    requiresKey: true
-  },
-  {
-    group: "Popular",
-    label: "Kimi",
-    protocol: "openai_compatible",
-    defaultModel: "kimi-k2-0711-preview",
-    modelPlaceholder: "kimi-k2-0711-preview",
-    defaultBaseUrl: "https://api.moonshot.ai/v1/chat/completions",
-    baseUrlPlaceholder: "https://api.moonshot.ai/v1/chat/completions",
-    baseUrlHint: "Moonshot Kimi API",
-    requiresKey: true
-  },
-  {
-    group: "Popular",
-    label: "MiniMax - International",
-    protocol: "openai_compatible",
-    defaultModel: "MiniMax-M1",
-    modelPlaceholder: "MiniMax-M1",
-    defaultBaseUrl: "https://api.minimax.io/v1/chat/completions",
-    baseUrlPlaceholder: "https://api.minimax.io/v1/chat/completions",
-    baseUrlHint: "MiniMax Global API",
-    requiresKey: true
-  },
-  {
-    group: "Popular",
-    label: "MiniMax - China",
-    protocol: "openai_compatible",
-    defaultModel: "MiniMax-M1",
-    modelPlaceholder: "MiniMax-M1",
-    defaultBaseUrl: "https://api.minimaxi.com/v1/chat/completions",
-    baseUrlPlaceholder: "https://api.minimaxi.com/v1/chat/completions",
-    baseUrlHint: "MiniMax China API",
-    requiresKey: true
-  },
-  {
-    group: "Popular",
-    label: "Groq",
-    protocol: "openai_compatible",
-    defaultModel: "llama-3.3-70b-versatile",
-    modelPlaceholder: "llama-3.3-70b-versatile",
-    defaultBaseUrl: "https://api.groq.com/openai/v1/chat/completions",
-    baseUrlPlaceholder: "https://api.groq.com/openai/v1/chat/completions",
-    baseUrlHint: "Groq LPU API",
-    requiresKey: true
-  },
-  {
-    group: "Popular",
-    label: "Ollama (Local)",
-    protocol: "ollama",
-    defaultModel: "llama3.1:8b",
-    modelPlaceholder: "llama3.1:8b",
-    defaultBaseUrl: "http://127.0.0.1:11434/api/chat",
-    baseUrlPlaceholder: "http://127.0.0.1:11434/api/chat",
-    baseUrlHint: "Local Ollama (no key)",
-    requiresKey: false
-  },
-  {
-    group: "Popular",
-    label: "AWS Bedrock",
-    protocol: "bedrock",
-    defaultModel: "anthropic.claude-3-7-sonnet-20250219-v1:0",
-    modelPlaceholder: "anthropic.claude-3-7-sonnet-20250219-v1:0",
-    defaultBaseUrl: "",
-    baseUrlPlaceholder: "Optional regional endpoint",
-    baseUrlHint: "Bedrock model ID",
-    requiresKey: true
-  },
-  {
-    group: "Custom",
-    label: "OpenAI Compatible",
-    protocol: "openai_compatible",
-    defaultModel: "",
-    modelPlaceholder: "e.g. deepseek-chat, gpt-4.1-mini",
-    defaultBaseUrl: "",
-    baseUrlPlaceholder: "https://api.example.com/v1/chat/completions",
-    baseUrlHint: "HTTPS / localhost · /v1/chat/completions",
-    requiresKey: false
-  },
-  {
-    group: "Custom",
-    label: "Anthropic Compatible",
-    protocol: "anthropic_compatible",
-    defaultModel: "claude-3-7-sonnet-20250219",
-    modelPlaceholder: "claude-3-7-sonnet-20250219",
-    defaultBaseUrl: "https://api.anthropic.com/v1/messages",
-    baseUrlPlaceholder: "https://api.anthropic.com/v1/messages",
-    baseUrlHint: "x-api-key + Vision · /v1/messages",
-    requiresKey: true
-  }
+const OAI_COMP = "openai_compatible";
+const CHAT_SUFFIX = "/v1/chat/completions";
+
+type PresetTuple = readonly [
+  "Popular" | "Custom",
+  string,
+  ModelProtocol,
+  string,
+  string,
+  string,
+  boolean,
+  string?,
+  string?
 ];
+
+const RAW_PRESETS: readonly PresetTuple[] = [
+  ["Popular", "OpenAI", "openai", "gpt-4.1-mini", `https://api.openai.com${CHAT_SUFFIX}`, "OpenAI HTTPS API", true],
+  ["Popular", "Google", "gemini", "gemini-2.5-flash", "https://generativelanguage.googleapis.com", "Google Gemini API", true],
+  ["Popular", "OpenRouter", OAI_COMP, "anthropic/claude-3.7-sonnet", `https://openrouter.ai/api${CHAT_SUFFIX}`, "OpenRouter gateway", true],
+  ["Popular", "DeepSeek", OAI_COMP, "deepseek-chat", `https://api.deepseek.com${CHAT_SUFFIX}`, "DeepSeek API", true],
+  ["Popular", "Kimi", OAI_COMP, "kimi-k2-0711-preview", `https://api.moonshot.ai${CHAT_SUFFIX}`, "Moonshot Kimi API", true],
+  ["Popular", "MiniMax - International", OAI_COMP, "MiniMax-M1", `https://api.minimax.io${CHAT_SUFFIX}`, "MiniMax Global API", true],
+  ["Popular", "MiniMax - China", OAI_COMP, "MiniMax-M1", `https://api.minimaxi.com${CHAT_SUFFIX}`, "MiniMax China API", true],
+  ["Popular", "Groq", OAI_COMP, "llama-3.3-70b-versatile", `https://api.groq.com/openai${CHAT_SUFFIX}`, "Groq LPU API", true],
+  ["Popular", "Ollama (Local)", "ollama", "llama3.1:8b", "http://127.0.0.1:11434/api/chat", "Local Ollama (no key)", false],
+  ["Popular", "AWS Bedrock", "bedrock", "anthropic.claude-3-7-sonnet-20250219-v1:0", "", "Bedrock model ID", true, undefined, "Optional regional endpoint"],
+  ["Custom", "OpenAI Compatible", OAI_COMP, "", "", "HTTPS / localhost · /v1/chat/completions", false, "e.g. deepseek-chat, gpt-4.1-mini", `https://api.example.com${CHAT_SUFFIX}`],
+  ["Custom", "Anthropic Compatible", "anthropic_compatible", "claude-3-7-sonnet-20250219", "https://api.anthropic.com/v1/messages", "x-api-key + Vision · /v1/messages", true]
+];
+
+export const PROVIDER_PRESETS: readonly ProviderPreset[] = RAW_PRESETS.map(
+  ([group, label, protocol, defaultModel, defaultBaseUrl, baseUrlHint, requiresKey, modelPlaceholder, baseUrlPlaceholder]) => ({
+    group,
+    label,
+    protocol,
+    defaultModel,
+    modelPlaceholder: modelPlaceholder ?? defaultModel,
+    defaultBaseUrl,
+    baseUrlPlaceholder: baseUrlPlaceholder ?? defaultBaseUrl,
+    baseUrlHint,
+    requiresKey
+  })
+);
 
 export const POPULAR_PRESETS = PROVIDER_PRESETS.filter((p) => p.group === "Popular");
 export const CUSTOM_PRESETS = PROVIDER_PRESETS.filter((p) => p.group === "Custom");

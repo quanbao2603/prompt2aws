@@ -171,24 +171,20 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   };
 
   const submitProposal = () => {
-    if (busy || !resolvedModel) return;
-    if (mode === "ask" && !hasActiveDoc) return;
+    if (busy || !resolvedModel || (mode === "ask" && !hasActiveDoc)) return;
+    const isAsk = mode === "ask";
     const effectivePrompt =
-      prompt.trim() ||
-      (attachedImage && mode !== "ask"
-        ? "Reconstruct this AWS architecture diagram faithfully into AWS services, containers, and edges."
-        : "");
+      prompt.trim() || (attachedImage && !isAsk ? "Reconstruct this AWS architecture diagram." : "");
     if (!effectivePrompt) return;
     const requestId = `web-ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const userEntry: ChatEntry = {
+    appendEntry({
       id: `u-${requestId}`,
       role: "user",
       mode,
       provider: resolvedModel.provider,
       text: effectivePrompt,
-      imageName: mode === "ask" ? undefined : attachedImage?.fileName
-    };
-    appendEntry(userEntry);
+      imageName: isAsk ? undefined : attachedImage?.fileName
+    });
     onRunProposal({
       mode,
       prompt: effectivePrompt,
@@ -197,7 +193,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
       modelProfileId: resolvedModel.modelProfileId,
       title: mode === "generate" ? title.trim() || undefined : undefined,
       requestId,
-      image: mode === "ask" ? null : (attachedImage?.attachment ?? null)
+      image: isAsk ? null : (attachedImage?.attachment ?? null)
     });
   };
 
@@ -209,10 +205,10 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   const isIdle = chatHistory.length === 0 && !proposal && !busy && progressEvents.length === 0;
 
   const toggleClass = (active: boolean) =>
-    `rounded-lg py-1.5 text-[11px] font-semibold transition ${
+    `rounded-lg py-1.5 text-[11px] font-semibold ${
       active
-        ? "bg-[var(--p2a-surface-active)] text-[var(--p2a-text)] shadow-xs ring-1 ring-[var(--p2a-border-strong)]"
-        : "text-[var(--p2a-text-muted)] hover:text-[var(--p2a-text)]"
+        ? "bg-[var(--p2a-surface-active)] text-[var(--p2a-text)] ring-1 ring-[var(--p2a-border-strong)]"
+        : "text-[var(--p2a-text-muted)]"
     }`;
 
   return (
@@ -248,16 +244,12 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           <div className="shrink-0 border-b border-[var(--p2a-border)] bg-[var(--p2a-surface-header)] px-3.5 pt-3 pb-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-[#FF9900] to-amber-500 text-slate-950 shadow-sm">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#FF9900] text-slate-950">
                   <Sparkles className="h-3.5 w-3.5" />
                 </span>
                 <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="truncate text-[13px] font-semibold tracking-tight text-[var(--p2a-text)]">
-                    AI Architect
-                  </span>
-                  <span className="p2a-btn-accent shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold">
-                    Preview → Approve
-                  </span>
+                  <span className="truncate text-[13px] font-semibold text-[var(--p2a-text)]">AI Architect</span>
+                  <span className="p2a-btn-accent shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold">Preview → Approve</span>
                 </div>
               </div>
               {onClose ? (

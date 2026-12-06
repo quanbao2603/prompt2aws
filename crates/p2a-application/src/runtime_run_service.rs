@@ -44,13 +44,13 @@ struct ApproveCommitCtx<'a> {
 
 /// Application service owning `RuntimeRunRepository` and the unified MCP approval lifecycle.
 pub struct RuntimeRunService {
-    runs: Arc<dyn RuntimeRunRepository>,
-    docs: Arc<dyn DocumentRepository>,
-    versions: Arc<dyn VersionRepository>,
-    audit: Arc<dyn AuditLogPort>,
-    policy: Arc<dyn PolicyPort>,
-    verifier: Arc<dyn ApprovalTokenVerifierPort>,
-    catalog: Arc<CatalogService>,
+    pub(crate) runs: Arc<dyn RuntimeRunRepository>,
+    pub(crate) docs: Arc<dyn DocumentRepository>,
+    pub(crate) versions: Arc<dyn VersionRepository>,
+    pub(crate) audit: Arc<dyn AuditLogPort>,
+    pub(crate) policy: Arc<dyn PolicyPort>,
+    pub(crate) verifier: Arc<dyn ApprovalTokenVerifierPort>,
+    pub(crate) catalog: Arc<CatalogService>,
 }
 
 impl std::fmt::Debug for RuntimeRunService {
@@ -460,11 +460,7 @@ impl RuntimeRunService {
     }
 
     fn workspace(&self) -> WorkspaceDocumentService<'_> {
-        WorkspaceDocumentService::new(
-            self.docs.as_ref(),
-            self.versions.as_ref(),
-            self.audit.as_ref(),
-            self.policy.as_ref(),
-        )
+        let (d, v, a, p) = (&self.docs, &self.versions, &self.audit, &self.policy);
+        WorkspaceDocumentService::new(d.as_ref(), v.as_ref(), a.as_ref(), p.as_ref())
     }
 }

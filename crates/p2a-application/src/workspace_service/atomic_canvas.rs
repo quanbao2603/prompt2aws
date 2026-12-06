@@ -280,7 +280,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         })
     }
 
-    fn load_for_cas(
+    pub(super) fn load_for_cas(
         &self,
         document_id: &str,
         expected_revision: u64,

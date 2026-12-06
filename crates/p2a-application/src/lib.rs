@@ -9,6 +9,7 @@ pub mod app_services;
 pub mod catalog_metadata;
 pub mod catalog_service;
 pub mod cloud_service;
+pub mod drift_sync;
 pub mod error;
 pub mod governance_service;
 pub mod iac_service;
@@ -40,6 +41,10 @@ pub use cloud_service::{
     map_discovered_graph_to_document, merge_discovered_into_existing, CloudDiscoveryService,
     DiscoveryMergeSummary, DiscoveryPreview, DiscoveryProvenance,
 };
+pub use drift_sync::{
+    DriftComparePathOutcome, DriftComparePathRequest, DriftSyncApplyOutcome, DriftSyncApplyRequest,
+    DriftSyncDirection, DRIFT_SYNC_PROPOSAL_RUN_KIND,
+};
 pub use error::ApplicationError;
 pub use governance_service::{
     parse_guardrail_policy, ArchitectureGovernanceService, ArchitectureReviewBundle,
@@ -58,8 +63,9 @@ pub use p2a_well_architected::AutoFixPlan;
 pub use policy::DefaultApprovalPolicy;
 pub use pricing_service::{
     compare_pricing_reports, compute_cost_delta, estimate_architecture_cost_offline,
-    estimate_online_cost, CostDeltaReport, NodeCostLine, OnlinePricingOutcome, PricingDiscrepancy,
-    PricingReport, PricingService, OFFLINE_PRICE_SNAPSHOT_DATE, OFFLINE_PRICE_TTL_DAYS,
+    estimate_offline_for_page, estimate_online_cost, CostDeltaReport, NodeCostLine,
+    OnlinePricingOutcome, PricingDiscrepancy, PricingEstimateOptions, PricingReport,
+    PricingService, PricingWhatIfNodeOverride, OFFLINE_PRICE_SNAPSHOT_DATE, OFFLINE_PRICE_TTL_DAYS,
     PRICING_ENGINE_VERSION,
 };
 pub use render_export_service::{
@@ -80,5 +86,6 @@ pub use validation_service::ValidationService;
 pub use workspace_service::{
     next_audit_event_id, AddElementRequest, AddElementResult, AddElementType,
     ApplyLayoutCommandResult, ApplyTopologyCommandResult, AutoLayoutRequest, AutoLayoutResult,
-    QuickConnectFrom, RestoreVersionResult, WorkspaceDocumentService,
+    MoveNodeParentRequest, MoveNodeParentResult, QuickConnectFrom, RestoreVersionResult,
+    WorkspaceDocumentService,
 };

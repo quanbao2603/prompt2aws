@@ -60,9 +60,9 @@ export const SafeMarkdown: React.FC<{ text: string }> = ({ text }) => {
 };
 
 const IDLE_COPY = {
-  generate: ["Generate a new AWS architecture", "Describe your workload or drop a screenshot — Rust validates scopes and layout.", GENERATE_TEMPLATES],
-  ask: ["Ask about this architecture", "Read-only Q&A grounded in the active topology — never edits revision.", ASK_TEMPLATES],
-  patch: ["Refine your AWS diagram", "Describe semantic changes or drop a diagram — pinned positions stay intact.", PATCH_TEMPLATES]
+  generate: ["Generate a new AWS architecture", "Describe workload or drop screenshot — Rust validates scopes & layout.", GENERATE_TEMPLATES],
+  ask: ["Ask about this architecture", "Read-only Q&A on active topology — never edits revision.", ASK_TEMPLATES],
+  patch: ["Refine your AWS diagram", "Describe changes or drop diagram — pinned positions stay intact.", PATCH_TEMPLATES]
 } as const;
 
 export type { ChatEntry };
@@ -94,22 +94,15 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
       <div className="flex h-full flex-col justify-between gap-4">
         <div>
           <div className="flex flex-col items-center pt-3 pb-4 text-center">
-            <div className="p2a-btn-accent flex h-11 w-11 items-center justify-center rounded-2xl border text-[#FF9900] shadow-xs">
+            <div className="p2a-btn-accent flex h-10 w-10 items-center justify-center rounded-xl border text-[#FF9900]">
               <Sparkles className="h-5 w-5" />
             </div>
-            <h2 className="mt-3 text-[13px] font-semibold tracking-tight text-[var(--p2a-text)]">
-              {heading}
-            </h2>
-            <p className="mt-1 max-w-[268px] text-[11px] leading-relaxed text-[var(--p2a-text-muted)]">
-              {subtitle}
-            </p>
+            <h2 className="mt-2.5 text-[13px] font-semibold text-[var(--p2a-text)]">{heading}</h2>
+            <p className="mt-1 max-w-xs text-[11px] text-[var(--p2a-text-muted)]">{subtitle}</p>
           </div>
-
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-[10px] font-semibold tracking-wider text-[var(--p2a-text-muted)] uppercase">
-              Starter Prompts
-            </span>
-            <span className="text-[10px] text-[var(--p2a-text-muted)]">Click to fill</span>
+          <div className="mb-2 flex items-center justify-between text-[10px] text-[var(--p2a-text-muted)]">
+            <span className="font-semibold uppercase">Starter Prompts</span>
+            <span>Click to fill</span>
           </div>
 
           <div className="grid grid-cols-2 gap-2">
@@ -136,8 +129,8 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
           </div>
         </div>
 
-        <div className="rounded-xl border border-dashed border-[var(--p2a-border-strong)] bg-[var(--p2a-surface-subtle)] px-3 py-2 text-center text-[10px] leading-relaxed text-[var(--p2a-text-muted)]">
-          Rust validates every change and previews diffs before commit.
+        <div className="rounded-xl border border-dashed border-[var(--p2a-border-strong)] bg-[var(--p2a-surface-subtle)] px-3 py-2 text-center text-[10px] text-[var(--p2a-text-muted)]">
+          Rust validates changes &amp; previews diffs before commit.
         </div>
       </div>
     );
@@ -169,13 +162,11 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
             {chatHistory.map((item) =>
               item.role === "user" ? (
                 <div key={item.id} className="flex justify-end">
-                  <div className="p2a-btn-accent max-w-[90%] rounded-2xl rounded-br-sm border px-3 py-2 text-[11px] leading-relaxed">
-                    <div className="mb-0.5 flex items-center justify-between gap-2 text-[9px] font-semibold tracking-wide uppercase opacity-75">
-                      <span>
-                        {item.mode === "generate" ? "Generate" : item.mode === "ask" ? "Ask" : "Patch"}
-                      </span>
+                  <div className="p2a-btn-accent max-w-[90%] rounded-xl border px-3 py-2 text-[11px]">
+                    <div className="mb-0.5 flex items-center justify-between gap-2 text-[9px] font-semibold uppercase opacity-75">
+                      <span>{item.mode === "generate" ? "Generate" : item.mode === "ask" ? "Ask" : "Patch"}</span>
                       {item.imageName ? (
-                        <span className="truncate rounded bg-[var(--p2a-surface-input)] px-1 py-0.5 font-mono normal-case text-[var(--p2a-text)]">
+                        <span className="truncate rounded bg-[var(--p2a-surface-input)] px-1 font-mono normal-case text-[var(--p2a-text)]">
                           img: {item.imageName}
                         </span>
                       ) : null}
@@ -185,22 +176,14 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
                 </div>
               ) : (
                 <div key={item.id} className="flex justify-start">
-                  <div className="p2a-card max-w-[94%] rounded-2xl rounded-bl-sm border px-3 py-2 text-[11px] leading-relaxed shadow-2xs">
+                  <div className="p2a-card max-w-[94%] rounded-xl border px-3 py-2 text-[11px]">
                     <div className="mb-1 flex items-center gap-1.5">
-                      <span
-                        className={`h-2 w-2 shrink-0 rounded-full ${
-                          item.ok === false ? "bg-rose-500" : "bg-emerald-400"
-                        }`}
-                      />
+                      <span className={`h-2 w-2 shrink-0 rounded-full ${item.ok === false ? "bg-rose-500" : "bg-emerald-400"}`} />
                       <span className="rounded bg-[var(--p2a-surface-chip)] px-1.5 py-0.5 font-mono text-[9px] font-semibold text-[var(--p2a-text-secondary)] uppercase">
                         {item.provider ?? "ai"}
                       </span>
                     </div>
-                    {item.mode === "ask" ? (
-                      <SafeMarkdown text={item.text} />
-                    ) : (
-                      <p className="break-words">{item.text}</p>
-                    )}
+                    {item.mode === "ask" ? <SafeMarkdown text={item.text} /> : <p className="break-words">{item.text}</p>}
                   </div>
                 </div>
               )

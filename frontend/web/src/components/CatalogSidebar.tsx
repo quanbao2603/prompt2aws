@@ -82,7 +82,7 @@ const CatalogRow: React.FC<{
         type="button"
         disabled={disabled}
         onClick={() => onAdd(entry)}
-        title={`Add ${entry.name}`}
+        aria-label={`Add ${entry.name} to canvas`}
         className="p2a-input inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border text-[var(--p2a-text-secondary)] hover:border-[#FF9900] hover:bg-[#FF9900] hover:text-white disabled:opacity-35"
       >
         <Plus className="h-3.5 w-3.5" />

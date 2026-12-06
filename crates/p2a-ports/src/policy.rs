@@ -78,6 +78,10 @@ pub enum ProposedAction {
     ExternalWrite {
         target: String,
     },
+    DriftSyncApply {
+        direction: String,
+        target: String,
+    },
 }
 
 /// Action kind bound to an `ApprovalToken` and verified by `ApprovalTokenVerifierPort` (`P0-2`).
@@ -94,6 +98,7 @@ pub enum ApprovalAction {
     CloudDeploy,
     CloudDestroy,
     ExternalWrite,
+    DriftSyncApply,
 }
 
 impl ApprovalAction {
@@ -109,6 +114,7 @@ impl ApprovalAction {
             Self::CloudDeploy => "cloud_deploy",
             Self::CloudDestroy => "cloud_destroy",
             Self::ExternalWrite => "external_write",
+            Self::DriftSyncApply => "drift_sync_apply",
         }
     }
 }
@@ -126,6 +132,7 @@ impl ProposedAction {
             Self::CloudDeploy { .. } => ApprovalAction::CloudDeploy,
             Self::CloudDestroy { .. } => ApprovalAction::CloudDestroy,
             Self::ExternalWrite { .. } => ApprovalAction::ExternalWrite,
+            Self::DriftSyncApply { .. } => ApprovalAction::DriftSyncApply,
         }
     }
 

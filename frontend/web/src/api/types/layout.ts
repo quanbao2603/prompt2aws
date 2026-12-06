@@ -183,6 +183,7 @@ export type TopologyOperationPayload =
         label?: string;
         subtitle?: string | null;
         parent?: string | null;
+        pricing?: { region?: string; sku?: string; quantity?: number } | null;
       };
     }
   | {

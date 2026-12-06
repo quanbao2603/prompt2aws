@@ -27,9 +27,12 @@ import type {
   AiProposalDto,
   ArchitectureDocument,
   AutoLayoutRequest,
+  DriftSyncApplyRequest,
   ExportFormat,
   IacTargetFormat,
   LayoutPatchRequestPayload,
+  MoveNodeParentRequest,
+  PricingWhatIfOverride,
   ResolvedTheme,
   SampleId,
   SaveSessionModelInput,
@@ -185,6 +188,10 @@ export class LocalCanvasApiClient implements LocalCanvasApiPort {
     return this.docs.addElementAtomic(docId, payload);
   }
 
+  moveNodeParentAtomic(docId: string, payload: MoveNodeParentRequest) {
+    return this.docs.moveNodeParentAtomic(docId, payload);
+  }
+
   autoLayoutAtomic(docId: string, payload: AutoLayoutRequest) {
     return this.docs.autoLayoutAtomic(docId, payload);
   }
@@ -280,8 +287,15 @@ export class LocalCanvasApiClient implements LocalCanvasApiPort {
     return this.workbench.getIacBundle(docId, format);
   }
 
-  getPricingReport(docId: string) {
-    return this.workbench.getPricingReport(docId);
+  getPricingReport(docId: string, options?: { region?: string; pageId?: string }) {
+    return this.workbench.getPricingReport(docId, options);
+  }
+
+  estimatePricingWhatIf(
+    docId: string,
+    payload: { region?: string; page_id?: string; overrides: Record<string, PricingWhatIfOverride> }
+  ) {
+    return this.workbench.estimatePricingWhatIf(docId, payload);
   }
 
   runSimulation(
@@ -320,6 +334,21 @@ export class LocalCanvasApiClient implements LocalCanvasApiPort {
     req: { source_kind: string; source_id?: string; content: string; policy?: string }
   ) {
     return this.governance.compareDrift(docId, req);
+  }
+
+  listWorkspaceIacFiles() {
+    return this.governance.listWorkspaceIacFiles();
+  }
+
+  compareDriftPath(
+    docId: string,
+    req: { rel_path: string; source_kind?: string; policy?: string }
+  ) {
+    return this.governance.compareDriftPath(docId, req);
+  }
+
+  applyDriftSync(docId: string, payload: DriftSyncApplyRequest) {
+    return this.governance.applyDriftSync(docId, payload);
   }
 
   subscribeEvents(onEvent: (envelope: SseEnvelope) => void, options?: SseSubscriptionOptions) {

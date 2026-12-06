@@ -16,6 +16,7 @@ import type {
   HealthResponse,
   LayoutPatchRequestPayload,
   LayoutResult,
+  MoveNodeParentRequest,
   PageMutationResponse,
   ResolvedTheme,
   SampleId,
@@ -98,6 +99,7 @@ export interface DocumentApiPort {
     payload: TopologyPatchRequestPayload
   ): Promise<DocumentMutationResult>;
   addElementAtomic(docId: string, payload: AddElementRequest): Promise<AddElementResponse>;
+  moveNodeParentAtomic(docId: string, payload: MoveNodeParentRequest): Promise<DocumentMutationResult>;
   autoLayoutAtomic(docId: string, payload: AutoLayoutRequest): Promise<AutoLayoutResponse>;
   listVersions(docId: string): Promise<VersionSummary[]>;
   restoreVersion(
@@ -275,6 +277,13 @@ export function createDocumentApi(transport: TransportPort) {
     addElementAtomic(docId: string, payload: AddElementRequest) {
       return transport.requestJson<AddElementResponse>(
         `/api/v1/documents/${encodeURIComponent(docId)}/commands/add-element`,
+        { method: "POST", body: JSON.stringify(payload) }
+      );
+    },
+
+    moveNodeParentAtomic(docId: string, payload: MoveNodeParentRequest) {
+      return transport.requestJson<DocumentMutationResult>(
+        `/api/v1/documents/${encodeURIComponent(docId)}/commands/move-node-parent`,
         { method: "POST", body: JSON.stringify(payload) }
       );
     },

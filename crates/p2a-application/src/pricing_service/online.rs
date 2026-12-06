@@ -191,6 +191,7 @@ pub async fn estimate_online_cost(
         total_monthly_usd_est: round2(acc.total_est),
         total_monthly_usd_max: round2(acc.total_max),
         unpriced_node_ids: acc.unpriced_node_ids,
+        unknown_sku_node_ids: offline_baseline.unknown_sku_node_ids.clone(),
     };
 
     let discrepancy = compare_pricing_reports(&offline_baseline, &report);

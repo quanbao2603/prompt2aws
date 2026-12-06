@@ -95,6 +95,12 @@ impl PolicyPort for DefaultApprovalPolicy {
                 reason: "writing outside project workspace requires explicit approval".to_string(),
                 summary: format!("write external target '{target}'"),
             },
+            ProposedAction::DriftSyncApply { direction, target } => {
+                ApprovalDecision::RequiresApproval {
+                    reason: "applying bidirectional drift sync requires explicit approval".to_string(),
+                    summary: format!("apply drift sync ({direction}) for '{target}'"),
+                }
+            }
         }
     }
 }

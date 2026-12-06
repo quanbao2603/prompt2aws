@@ -14,7 +14,8 @@ use p2a_ports::{
     AiProviderPort, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, AuditLogPort,
     CancellationCheck, ChatHistoryRepository, CloudDiscoveryFactoryPort,
     CloudDiscoveryTargetRequest, CloudPricingPort, DiscoveryRequest, DocumentRepository,
-    DocumentVersionSummary, PolicyPort, SecretStore, VersionRepository,
+    DocumentVersionSummary, PolicyPort, SecretStore, VersionRepository, WorkspaceIacFileEntry,
+    WorkspaceIacFilePort, MAX_IAC_DIR_DEPTH, MAX_IAC_LIST_FILES,
 };
 use p2a_schema::ArchitectureDocument;
 use p2a_validator::ValidatorOptions;
@@ -25,6 +26,9 @@ use crate::ai_service::{
 };
 use crate::catalog_service::CatalogService;
 use crate::cloud_service::{CloudDiscoveryService, DiscoveryPreview};
+use crate::drift_sync::{
+    DriftComparePathOutcome, DriftComparePathRequest, DriftSyncApplyOutcome, DriftSyncApplyRequest,
+};
 use crate::governance_service::ArchitectureGovernanceService;
 use crate::iac_service::IacService;
 use crate::model_profile_service::ModelProfileService;
@@ -35,7 +39,7 @@ use crate::simulation_service::SimulationService;
 use crate::validation_service::ValidationService;
 use crate::workspace_service::{
     AddElementRequest, AddElementResult, AutoLayoutRequest, AutoLayoutResult,
-    WorkspaceDocumentService,
+    MoveNodeParentRequest, MoveNodeParentResult, WorkspaceDocumentService,
 };
 use crate::{
     ApplicationError, ExportArchitectureRequest, ExportArchitectureResult,
@@ -137,6 +141,7 @@ pub struct AppServices {
     pub approval_verifier: Arc<dyn ApprovalTokenVerifierPort>,
     pub cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort>,
     pub aws_profiles: Arc<dyn AwsProfileDiscoveryPort>,
+    pub workspace_iac: Arc<dyn WorkspaceIacFilePort>,
     pub cloud_pricing: Option<Arc<dyn CloudPricingPort>>,
     pub secret_store: Arc<dyn SecretStore>,
 }
@@ -190,6 +195,26 @@ impl AppServices {
         let snap = self.catalog.snapshot();
         self.workspace()
             .auto_layout_atomic(document_id, req, &snap, actor, now_epoch_secs, cancel)
+    }
+
+    /// Atomically reparents a node into `new_parent_id` (or page root) with AWS scope + layout checks.
+    pub fn move_node_parent_atomic(
+        &self,
+        document_id: &str,
+        req: &MoveNodeParentRequest,
+        actor: &ApprovalActor,
+        now_epoch_secs: u64,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<MoveNodeParentResult, ApplicationError> {
+        let snap = self.catalog.snapshot();
+        self.workspace().move_node_parent_atomic(
+            document_id,
+            req,
+            &snap,
+            actor,
+            now_epoch_secs,
+            cancel,
+        )
     }
 
     /// Returns a `PureAppServices` projection sharing the exact same live `Arc<CatalogService>`.
@@ -366,6 +391,31 @@ impl AppServices {
                 cancel,
             )
             .await
+    }
+
+    /// Lists allowlisted workspace IaC files safely (`WL-5` / 5C).
+    pub fn list_workspace_iac_files(&self) -> Result<Vec<WorkspaceIacFileEntry>, ApplicationError> {
+        self.workspace_iac
+            .list_iac_files(MAX_IAC_LIST_FILES, MAX_IAC_DIR_DEPTH)
+            .map_err(ApplicationError::Port)
+    }
+
+    /// Compares diagram vs a workspace-relative IaC file and records an approval-gated drift proposal.
+    pub fn compare_drift_from_workspace_path(
+        &self,
+        req: &DriftComparePathRequest,
+    ) -> Result<DriftComparePathOutcome, ApplicationError> {
+        self.runtime_runs
+            .compare_drift_from_workspace_path(self.workspace_iac.as_ref(), req)
+    }
+
+    /// Applies an approved `drift_sync_proposal` (`iac_to_diagram` or `diagram_to_iac`).
+    pub fn apply_drift_sync(
+        &self,
+        req: &DriftSyncApplyRequest,
+    ) -> Result<DriftSyncApplyOutcome, ApplicationError> {
+        self.runtime_runs
+            .apply_drift_sync(self.workspace_iac.as_ref(), req)
     }
 }
 

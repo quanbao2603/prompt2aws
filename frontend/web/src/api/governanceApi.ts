@@ -6,9 +6,12 @@ import type { TransportPort } from "./transport";
 import type {
   AiProposalDto,
   ArchitectureReviewBundle,
+  DriftCompareResponse,
+  DriftSyncApplyRequest,
+  DriftSyncApplyResponse,
   FindingAutoFixPreview,
   HclValidationReport,
-  SourceComparisonBundle
+  WorkspaceIacFileEntry
 } from "./types";
 
 export interface GovernanceApiPort {
@@ -28,12 +31,13 @@ export interface GovernanceApiPort {
   compareDrift(
     docId: string,
     req: { source_kind: string; source_id?: string; content: string; policy?: string }
-  ): Promise<{
-    document_id: string;
-    document_revision: number;
-    requires_approval: boolean;
-    comparison: SourceComparisonBundle;
-  }>;
+  ): Promise<DriftCompareResponse>;
+  listWorkspaceIacFiles(): Promise<WorkspaceIacFileEntry[]>;
+  compareDriftPath(
+    docId: string,
+    req: { rel_path: string; source_kind?: string; policy?: string }
+  ): Promise<DriftCompareResponse>;
+  applyDriftSync(docId: string, payload: DriftSyncApplyRequest): Promise<DriftSyncApplyResponse>;
 }
 
 export function createGovernanceApi(transport: TransportPort): GovernanceApiPort {
@@ -99,6 +103,27 @@ export function createGovernanceApi(transport: TransportPort): GovernanceApiPort
         method: "POST",
         body: JSON.stringify(req)
       });
+    },
+
+    async listWorkspaceIacFiles() {
+      const body = await transport.requestJson<{ files?: WorkspaceIacFileEntry[] }>(
+        "/api/v1/workspace/iac-files"
+      );
+      return body.files ?? [];
+    },
+
+    compareDriftPath(docId, req) {
+      return transport.requestJson(
+        `/api/v1/documents/${encodeURIComponent(docId)}/drift/compare-path`,
+        { method: "POST", body: JSON.stringify(req) }
+      );
+    },
+
+    applyDriftSync(docId, payload) {
+      return transport.requestJson(
+        `/api/v1/documents/${encodeURIComponent(docId)}/drift/sync-apply`,
+        { method: "POST", body: JSON.stringify(payload) }
+      );
     }
   };
 }

@@ -22,7 +22,7 @@ use p2a_ports::{
     CatalogSyncPort, ChatHistoryRepository, CloudDiscoveryFactoryPort, CloudPricingPort,
     DocumentRepository, IacCliValidatorPort, IconAssetResolverPort, ModelProfileMetadataRepository,
     ModelProfileStore, ModelStorageMode, PolicyPort, RuntimeRunRepository, SecretStore,
-    VersionRepository,
+    VersionRepository, WorkspaceIacFilePort,
 };
 use p2a_security::{
     load_or_create_workspace_approval_guard, ApprovalTokenGuard, EnvSecretStore,
@@ -226,6 +226,7 @@ impl AppContainer {
         let cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort> =
             Arc::new(DefaultCloudDiscoveryFactory::new());
         let aws_profiles: Arc<dyn AwsProfileDiscoveryPort> = Arc::new(OsAwsProfileDiscovery::new());
+        let workspace_iac: Arc<dyn WorkspaceIacFilePort> = Arc::new(workspace_fs.clone());
 
         let cloud_pricing: Option<Arc<dyn CloudPricingPort>> = {
             #[cfg(feature = "aws-live")]
@@ -258,6 +259,7 @@ impl AppContainer {
             approval_verifier,
             cloud_discovery_factory,
             aws_profiles,
+            workspace_iac,
             cloud_pricing,
             secret_store,
         });

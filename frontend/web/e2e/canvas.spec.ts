@@ -332,12 +332,26 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     const topoFpBeforeLambdaDrag = await main.getAttribute("data-topology-fingerprint");
     const lambdaBox = await addedLambdaNode.boundingBox();
     expect(lambdaBox).not.toBeNull();
-    if (lambdaBox && awsCloudBoxBefore) {
-      const targetX = awsCloudBoxBefore.x + awsCloudBoxBefore.width * 0.25;
-      const targetY = awsCloudBoxBefore.y + awsCloudBoxBefore.height * 0.35;
+    // Drag to a clear root spot outside every container so parent stays null (pure position pin, zero topology change).
+    const clearPoint = await page.evaluate(() => {
+      const flow = document.querySelector(".react-flow")?.getBoundingClientRect();
+      const boxes = Array.from(document.querySelectorAll(".react-flow__node-awsContainer")).map((el) =>
+        el.getBoundingClientRect()
+      );
+      if (!flow) return { x: 140, y: 120 };
+      const insideAny = (x: number, y: number) =>
+        boxes.some((b) => x >= b.left - 4 && x <= b.right + 4 && y >= b.top - 4 && y <= b.bottom + 4);
+      for (let y = flow.top + 64; y < flow.bottom - 64; y += 24) {
+        for (let x = flow.left + 76; x < flow.right - 64; x += 24) {
+          if (!insideAny(x, y)) return { x: Math.round(x), y: Math.round(y) };
+        }
+      }
+      return { x: Math.round(flow.left + 76), y: Math.round(flow.top + 64) };
+    });
+    if (lambdaBox) {
       await page.mouse.move(lambdaBox.x + lambdaBox.width / 2, lambdaBox.y + lambdaBox.height / 2);
       await page.mouse.down();
-      await page.mouse.move(targetX, targetY, { steps: 8 });
+      await page.mouse.move(clearPoint.x, clearPoint.y, { steps: 8 });
       await page.mouse.up();
     }
     await expect(page.getByTestId("status-banner")).toContainText(`Saved position for "${addedLambdaId}"`);
@@ -780,6 +794,62 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
       session: window.sessionStorage.length
     }));
     expect(storageCounts).toEqual({ local: 0, session: 0 });
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("E2E-6 (WL-5 Drag-into-Container MoveNodeParent & Quick Search Ctrl+K): drags root node into container and focuses element via Ctrl+K", async ({
+    page
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await openSavedAwsExample(page);
+    const main = page.locator("main[aria-label='Architecture Workspace']");
+
+    // Ensure no container is selected so added AWS Lambda starts at root (parent: null).
+    await page.locator(".react-flow__pane").click({ position: { x: 12, y: 12 }, force: true });
+    await page.getByTestId("dock-catalog").click();
+    await page.getByRole("button", { name: /^Services$/ }).click();
+    await page.getByPlaceholder("Search EC2, Lambda, RDS, S3...").fill("Lambda");
+    await page.getByRole("button", { name: /Add AWS Lambda to canvas/i }).first().click();
+    await expect(page.getByTestId("status-banner")).toContainText('Added AWS service "AWS Lambda"');
+    await page.getByTestId("dock-catalog").click();
+
+    const movedNode = page.locator(".react-flow__node-awsService.selected").first();
+    const movedId = await movedNode.getAttribute("data-id");
+    expect(movedId).toBeTruthy();
+    const revBeforeMove = Number(await main.getAttribute("data-document-revision"));
+
+    const targetContainer = page.locator(".react-flow__node-awsContainer").first();
+    const containerBox = await targetContainer.boundingBox();
+    const nodeBox = await movedNode.boundingBox();
+    expect(containerBox).not.toBeNull();
+    expect(nodeBox).not.toBeNull();
+    if (nodeBox && containerBox) {
+      await page.mouse.move(nodeBox.x + nodeBox.width / 2, nodeBox.y + nodeBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(containerBox.x + containerBox.width * 0.18, containerBox.y + containerBox.height * 0.25, {
+        steps: 8
+      });
+      await page.mouse.up();
+    }
+    await expect(page.getByTestId("status-banner")).toContainText(`Moved "${movedId}" into`);
+    expect(Number(await main.getAttribute("data-document-revision"))).toBe(revBeforeMove + 1);
+
+    // Clear selection and test Ctrl+K Quick Search -> Enter selects & opens inspector.
+    await page.locator(".react-flow__pane").click({ position: { x: 12, y: 12 }, force: true });
+    await page.keyboard.press("Control+k");
+    const modal = page.getByTestId("quick-search-modal");
+    await expect(modal).toBeVisible();
+    const searchInput = modal.getByTestId("quick-search-input");
+    await searchInput.fill("AWS Lambda");
+    await expect(modal.getByTestId(`quick-search-item-${movedId}`)).toBeVisible();
+    await page.keyboard.press("Enter");
+
+    await expect(modal).toBeHidden();
+    const inspector = page.getByLabel("Properties Inspector Drawer");
+    await expect(inspector).toBeVisible();
+    await expect(inspector.getByLabel("Label")).toHaveValue("AWS Lambda");
     expect(pageErrors).toEqual([]);
   });
 });

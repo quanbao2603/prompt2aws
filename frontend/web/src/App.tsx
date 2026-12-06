@@ -19,16 +19,20 @@ const VersionHistoryModal = lazy(() =>
   import("./components/VersionHistoryModal").then((m) => ({ default: m.VersionHistoryModal }))
 );
 const PageTabsBar = lazy(() => import("./components/canvas/PageTabsBar"));
+const QuickSearchModal = lazy(() => import("./components/canvas/QuickSearchModal"));
 
 interface AppProps {
   client?: LocalCanvasApiPort;
 }
 
-function formatAutofixDelta(delta: number): string {
-  return !Number.isFinite(delta) || Math.abs(delta) < 0.005
-    ? "$0.00/mo"
-    : `${delta > 0 ? "+" : "-"}$${Math.abs(delta).toFixed(2)}/mo`;
-}
+const formatAutofixDelta = (d: number) =>
+  !Number.isFinite(d) || Math.abs(d) < 0.005 ? "$0.00/mo" : `${d > 0 ? "+" : "-"}$${Math.abs(d).toFixed(2)}/mo`;
+
+const DIFF_KEY_MAP: Record<string, keyof PreviewDiffSets> = {
+  add_node: "addedNodes", update_node: "updatedNodes", move_node_parent: "updatedNodes", delete_node: "deletedNodes",
+  add_container: "addedContainers", update_container: "updatedContainers", delete_container: "deletedContainers",
+  add_edge: "addedEdges", update_edge: "updatedEdges", delete_edge: "deletedEdges"
+};
 
 function buildAutofixDiff(preview: FindingAutoFixPreview): PreviewDiffSets {
   const diff: Record<keyof PreviewDiffSets, Set<string>> = {
@@ -36,16 +40,10 @@ function buildAutofixDiff(preview: FindingAutoFixPreview): PreviewDiffSets {
     addedContainers: new Set(), updatedContainers: new Set(), deletedContainers: new Set(),
     addedEdges: new Set(), updatedEdges: new Set(), deletedEdges: new Set()
   };
-  const keyMap: Record<string, keyof PreviewDiffSets> = {
-    add_node: "addedNodes", update_node: "updatedNodes", move_node_parent: "updatedNodes", delete_node: "deletedNodes",
-    add_container: "addedContainers", update_container: "updatedContainers", delete_container: "deletedContainers",
-    add_edge: "addedEdges", update_edge: "updatedEdges", delete_edge: "deletedEdges"
-  };
   for (const op of preview.auto_fix.patch.operations ?? []) {
-    const kind = typeof op.op === "string" ? op.op : "";
-    const targetId = (typeof op.id === "string" ? op.id : "") || (op.node as { id?: string } | undefined)?.id || (op.container as { id?: string } | undefined)?.id || (op.edge as { id?: string } | undefined)?.id;
-    const setKey = keyMap[kind];
-    if (setKey && targetId) diff[setKey].add(targetId);
+    const k = DIFF_KEY_MAP[String(op.op ?? "")];
+    const id = (typeof op.id === "string" && op.id) || (op.node as { id?: string } | undefined)?.id || (op.container as { id?: string } | undefined)?.id || (op.edge as { id?: string } | undefined)?.id;
+    if (k && id) diff[k].add(id);
   }
   return diff;
 }
@@ -82,6 +80,19 @@ export const App: React.FC<AppProps> = ({ client }) => {
   const api = useMemo<LocalCanvasApiPort>(() => client ?? new LocalCanvasApiClient(), [client]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const viewportCenterRef = useRef<(() => { x: number; y: number }) | null>(null);
+  const viewportFocusRef = useRef<((x: number, y: number) => void) | null>(null);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setQuickSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const {
     theme,
@@ -287,8 +298,10 @@ export const App: React.FC<AppProps> = ({ client }) => {
                   previewDiff={ai.isVisualPreview ? ai.previewDiff : autofixDiff}
                   previewOverlay={activePreviewOverlay}
                   viewportCenterRef={viewportCenterRef}
+                  viewportFocusRef={viewportFocusRef}
                   onSelect={setSelected}
                   onPinElements={(items) => void mutations.handlePinElements(items)}
+                  onMoveNodeParent={(nid, pid, pos) => void mutations.handleMoveNodeParent(nid, pid, pos)}
                   onDeleteElements={mutations.handleDeleteElements}
                   onSetEdgeWaypoints={(eid, wps) => void mutations.handleSetEdgeWaypoints(eid, wps)}
                   onAlignSelected={(ids, mode) => void mutations.handleAlignSelected(ids, mode)}
@@ -361,9 +374,13 @@ export const App: React.FC<AppProps> = ({ client }) => {
               activeTab={activeTab}
               activeDocId={ws.activeDocId}
               activePageId={ws.activePageId}
+              document={ws.activeDoc}
+              topologyFingerprint={ws.topoFp}
               bottleneckNodeIds={bottleneckNodeIds}
               onHighlightNodes={(ids) => setBottleneckNodeIds(new Set(ids))}
               onJumpToCanvas={() => setActiveTab("canvas")}
+              onSelectPage={(pid) => void ws.handleSwitchPage(pid)}
+              onDocMutated={() => ws.refreshAll(ws.activeDocId || undefined)}
               onApproveDiscoveredDoc={ws.handleApproveDiscoveredDoc}
               onPreviewAutofix={handlePreviewAutofix}
             />
@@ -405,6 +422,24 @@ export const App: React.FC<AppProps> = ({ client }) => {
             onRestore={(vid) => {
               history.setVersionsOpen(false);
               void history.handleRestoreVersion(vid, false);
+            }}
+          />
+        </Suspense>
+      ) : null}
+      {quickSearchOpen ? (
+        <Suspense fallback={null}>
+          <QuickSearchModal
+            open={quickSearchOpen}
+            document={ws.activeDoc}
+            activePageId={ws.activePageId}
+            layout={ws.layout}
+            onClose={() => setQuickSearchOpen(false)}
+            onSelectAndFocus={(sel, center) => {
+              setSelected(sel);
+              if (activeTab !== "canvas") setActiveTab("canvas");
+              if (center) {
+                setTimeout(() => viewportFocusRef.current?.(center.x, center.y), 0);
+              }
             }}
           />
         </Suspense>

@@ -192,24 +192,44 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
     [runAtomicAdd]
   );
 
-  const handleAutoLayout = useCallback(() => {
-    void withBusy(async () => {
-      const cur = latestDocRef.current;
-      if (!cur.docId || !cur.doc) return;
-      const res = await api.autoLayoutAtomic(cur.docId, {
-        expected_document_revision: cur.revision, page_id: cur.pageId, adopt_visual_containment: true, request_id: `web-auto-${Date.now()}`
-      });
-      commitDocState(cur.docId, res.document, res.summary.document_revision, res.topology_fingerprint, res.full_fingerprint, pickLayout(res.layouts, cur.pageId), { pageId: cur.pageId, fit: true });
-      await refreshDocLists(cur.docId);
-      showInfo("Auto-layout applied.");
-    });
-  }, [withBusy, api, latestDocRef, commitDocState, refreshDocLists, showInfo]);
+  const runDocAtomic = useCallback(
+    (exec: (cur: LatestDocSnapshot) => Promise<{ doc: NonNullable<LatestDocSnapshot["doc"]>; summary: DocumentSummary; topology_fingerprint: string; full_fingerprint: string; layouts: LayoutResult[] }>, msg: string, fit = false) =>
+      void withBusy(async () => {
+        const cur = latestDocRef.current;
+        if (!cur.docId || !cur.doc) return;
+        try {
+          const res = await exec(cur);
+          commitDocState(cur.docId, res.doc, res.summary.document_revision, res.topology_fingerprint, res.full_fingerprint, pickLayout(res.layouts, cur.pageId), { pageId: cur.pageId, ...(fit ? { fit: true } : {}) });
+          await refreshDocLists(cur.docId);
+          showInfo(msg);
+        } catch (err) {
+          void loadDocument(cur.docId);
+          throw err;
+        }
+      }),
+    [withBusy, latestDocRef, commitDocState, refreshDocLists, loadDocument, showInfo]
+  );
+
+  const handleAutoLayout = useCallback(
+    () =>
+      runDocAtomic(
+        async (cur) => {
+          const r = await api.autoLayoutAtomic(cur.docId, {
+            expected_document_revision: cur.revision, page_id: cur.pageId, adopt_visual_containment: true, request_id: `web-auto-${Date.now()}`
+          });
+          return { ...r, doc: r.document };
+        },
+        "Auto-layout applied.",
+        true
+      ),
+    [runDocAtomic, api]
+  );
 
   const handleUpdateNode = useCallback(
     (id: string, changes: { label?: string; subtitle?: string | null; parent?: string | null }) =>
       void enqueueTopologyMutation((cur) => ({
         payload: buildUpdateNodeTopologyPatch(cur.pageId, cur.revision, cur.topoFp, id, changes),
-        successMsg: `Saved "${id}".`
+        successMsg: `Saved changes to "${id}".`
       })),
     [enqueueTopologyMutation]
   );
@@ -218,9 +238,28 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
     (id: string, changes: { label?: string; subtitle?: string | null; parent?: string | null }) =>
       void enqueueTopologyMutation((cur) => ({
         payload: buildUpdateContainerTopologyPatch(cur.pageId, cur.revision, cur.topoFp, id, changes),
-        successMsg: `Saved "${id}".`
+        successMsg: `Saved changes to "${id}".`
       })),
     [enqueueTopologyMutation]
+  );
+
+  const handleMoveNodeParent = useCallback(
+    (nodeId: string, newParentId: string | null, pinPosition?: { x: number; y: number }) =>
+      runDocAtomic(
+        async (cur) => {
+          const r = await api.moveNodeParentAtomic(cur.docId, {
+            expected_document_revision: cur.revision,
+            page_id: cur.pageId,
+            node_id: nodeId,
+            new_parent_id: newParentId,
+            ...(pinPosition ? { pin_position: { x: Math.round(pinPosition.x), y: Math.round(pinPosition.y) } } : {}),
+            request_id: `web-move-${Date.now()}`
+          });
+          return { ...r, doc: r.document };
+        },
+        newParentId ? `Moved "${nodeId}" into "${newParentId}".` : `Moved "${nodeId}" to root.`
+      ),
+    [runDocAtomic, api]
   );
 
   const handleDeleteElements = useCallback(
@@ -320,7 +359,7 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
 
   return {
     handlePinElements, handleAddCatalogService, handleQuickConnectService, handleAutoLayout,
-    handleUpdateNode, handleUpdateContainer, handleDeleteElement, handleDeleteElements,
+    handleUpdateNode, handleUpdateContainer, handleMoveNodeParent, handleDeleteElement, handleDeleteElements,
     handleAlignSelected, handleCopySelected, handlePasteClipboard, handleDuplicateSelected,
     ...edgeMutations
   };

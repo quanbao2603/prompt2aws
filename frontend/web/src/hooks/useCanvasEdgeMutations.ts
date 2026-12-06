@@ -78,7 +78,7 @@ export function useCanvasEdgeMutations({
         const page = pickPage(cur.doc, cur.pageId);
         return {
           payload: buildSetEdgeRouteLayoutPatch(cur.pageId, cur.revision, cur.fullFp, edgeId, waypoints, page?.layout_overrides?.edges?.[edgeId]),
-          successMsg: waypoints.length === 0 ? `Reset route "${edgeId}".` : `Updated route "${edgeId}".`
+          successMsg: waypoints.length === 0 ? `Reset route "${edgeId}".` : `Updated route for "${edgeId}".`
         };
       }),
     [enqueueLayoutMutation]

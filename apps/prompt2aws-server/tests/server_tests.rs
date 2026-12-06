@@ -6359,3 +6359,510 @@ async fn wl4_ai_ask_is_read_only_enforces_limits_redaction_and_streams_retrying_
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn wl5_move_node_parent_what_if_pricing_and_workspace_drift_sync_apply() {
+    let dir = std::env::temp_dir().join(format!(
+        "p2a_wl5_srv_test_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    let doc = parse_yaml(
+        r#"
+schema_version: 1
+meta:
+  id: "wl5_srv_doc"
+  title: "WL5 Server Doc"
+pages:
+  - id: "page_main"
+    name: "Main"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - { id: "aws_cloud", kind: "aws_cloud", label: "AWS Cloud" }
+        - { id: "vpc_1", kind: "vpc", label: "VPC", parent: "aws_cloud" }
+        - { id: "sub_a", kind: "private_subnet", label: "Sub A", parent: "vpc_1" }
+        - { id: "sub_b", kind: "private_subnet", label: "Sub B", parent: "vpc_1" }
+      nodes:
+        - id: "ec2_1"
+          kind: "service"
+          label: "Web EC2"
+          parent: "sub_a"
+          catalog_ref:
+            catalog_id: "aws-official"
+            entry_id: "service:compute:amazon-ec2"
+            kind: "service"
+            category: "compute"
+            slug: "amazon-ec2"
+        - id: "s3_1"
+          kind: "service"
+          label: "Assets S3"
+          parent: "aws_cloud"
+          catalog_ref:
+            catalog_id: "aws-official"
+            entry_id: "service:storage:amazon-simple-storage-service"
+            kind: "service"
+            category: "storage"
+            slug: "amazon-simple-storage-service"
+      edges: []
+    layout_overrides:
+      nodes:
+        s3_1: { x: 500.0, y: 100.0, pinned: true }
+  - id: "page_2"
+    name: "Secondary"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - { id: "p2_cloud", kind: "aws_cloud", label: "AWS Cloud" }
+      nodes:
+        - id: "p2_ec2"
+          kind: "service"
+          label: "Batch EC2"
+          parent: "p2_cloud"
+          catalog_ref:
+            catalog_id: "aws-official"
+            entry_id: "service:compute:amazon-ec2"
+            kind: "service"
+            category: "compute"
+            slug: "amazon-ec2"
+          pricing: { sku: "t3.micro", quantity: 2.0 }
+      edges: []
+"#,
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let (saved, _) = container
+        .services()
+        .workspace()
+        .save_document(
+            None,
+            &doc,
+            &ApprovalActor::WebUser,
+            "wl5 seed",
+            1_700_000_000,
+        )
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let rev0 = saved.document_revision;
+
+    // Seed workspace IaC + disallowed file for 5C.
+    std::fs::create_dir_all(dir.join("infra"))
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    std::fs::write(
+        dir.join("infra/main.tf"),
+        "# sk-tf-secret-1234567890abcd\nresource \"aws_s3_bucket\" \"drift_bucket\" {\n  bucket = \"drift-bucket\"\n}\n",
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    std::fs::write(dir.join("notes.txt"), "ignored")
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    let token = fresh_token();
+    let app = build_router(ServerState::new(container.services(), token.clone(), None));
+
+    // 5A: MoveNodeParent sub_a -> sub_b (preserves s3_1 pin) + invalid parent 422 + stale CAS 409.
+    let mv_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl5_srv_doc/commands/move-node-parent")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": rev0,
+                        "page_id": "page_main",
+                        "node_id": "ec2_1",
+                        "new_parent_id": "sub_b",
+                        "pin_position": { "x": 220.0, "y": 140.0 },
+                        "request_id": "wl5-mv-1"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(mv_ok.status(), StatusCode::OK);
+    let mv_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(mv_ok.into_body(), 256 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(mv_json["summary"]["document_revision"], rev0 + 1);
+    assert_eq!(mv_json["new_parent_id"], "sub_b");
+    assert_eq!(
+        mv_json["document"]["pages"][0]["layout_overrides"]["nodes"]["s3_1"]["x"],
+        500.0
+    );
+
+    let mv_bad = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl5_srv_doc/commands/move-node-parent")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_document_revision": rev0 + 1,
+                        "page_id": "page_main",
+                        "node_id": "s3_1",
+                        "new_parent_id": "sub_a"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(mv_bad.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 5B: GET page_2 pricing, POST what-if override, POST invalid quantity -> 400 PRICING_INVALID_QUANTITY.
+    let fp_before_price = mv_json["topology_fingerprint"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let get_p2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/documents/wl5_srv_doc/workbench/pricing?region=ap-southeast-1&page_id=page_2")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(get_p2.status(), StatusCode::OK);
+    let p2_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(get_p2.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(p2_json["pricing"]["line_items"][0]["node_id"], "p2_ec2");
+
+    let bad_qty = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl5_srv_doc/workbench/pricing")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "page_id": "page_2",
+                        "overrides": { "p2_ec2": { "quantity": -5.0 } }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(bad_qty.status(), StatusCode::BAD_REQUEST);
+    let bad_qty_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(bad_qty.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(bad_qty_json["code"], "PRICING_INVALID_QUANTITY");
+
+    let what_if_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl5_srv_doc/workbench/pricing")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "page_id": "page_2",
+                        "region": "us-east-1",
+                        "overrides": { "p2_ec2": { "sku": "m6i.large", "quantity": 2.0 } }
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(what_if_ok.status(), StatusCode::OK);
+    let what_if_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(what_if_ok.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(what_if_json["what_if_mode"], true);
+    assert_eq!(what_if_json["pricing"]["document_revision"], rev0 + 1);
+    assert_eq!(
+        what_if_json["pricing"]["topology_fingerprint"],
+        fp_before_price
+    );
+
+    // 5C: Workspace IaC files listing, traversal rejection, compare-path, forged/valid/replay sync-apply.
+    let list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/workspace/iac-files")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(list_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(list_json["files"].as_array().map(Vec::len), Some(1));
+    assert_eq!(list_json["files"][0]["rel_path"], "infra/main.tf");
+
+    let trav_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl5_srv_doc/drift/compare-path")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "rel_path": "../escape.tf" }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(trav_resp.status(), StatusCode::FORBIDDEN);
+
+    let cmp_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl5_srv_doc/drift/compare-path")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "rel_path": "infra/main.tf" }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(cmp_resp.status(), StatusCode::OK);
+    let cmp_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(cmp_resp.into_body(), 256 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let proposal_id = cmp_json["proposal_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let approval_token = cmp_json["approval_token"].clone();
+
+    // Forged signature -> 403 Forbidden.
+    let mut forged_tok = approval_token.clone();
+    forged_tok["signature"] = serde_json::json!("deadbeef");
+    let forged_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl5_srv_doc/drift/sync-apply")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "direction": "iac_to_diagram",
+                        "proposal_id": proposal_id,
+                        "expected_document_revision": rev0 + 1,
+                        "base_topology_fingerprint": fp_before_price,
+                        "approval_token": forged_tok
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(forged_resp.status(), StatusCode::FORBIDDEN);
+
+    // Valid approval_token applies IaC -> Diagram (+1 revision).
+    let apply_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl5_srv_doc/drift/sync-apply")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "direction": "iac_to_diagram",
+                        "proposal_id": proposal_id,
+                        "expected_document_revision": rev0 + 1,
+                        "base_topology_fingerprint": fp_before_price,
+                        "approval_token": approval_token
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(apply_ok.status(), StatusCode::OK);
+
+    // Replay of already-applied proposal -> 409 Conflict.
+    let replay_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl5_srv_doc/drift/sync-apply")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "direction": "iac_to_diagram",
+                        "proposal_id": proposal_id,
+                        "expected_document_revision": rev0 + 1,
+                        "base_topology_fingerprint": fp_before_price,
+                        "approval_token": approval_token
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(replay_resp.status(), StatusCode::CONFLICT);
+
+    // Also test diagram_to_iac compare-path + sync-apply writing allowlisted HCL cleanly.
+    let app2 = build_router(ServerState::new(container.services(), token.clone(), None));
+    let cmp2 = app2
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl5_srv_doc/drift/compare-path")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "rel_path": "infra/main.tf" }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(cmp2.status(), StatusCode::OK);
+    let cmp2_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(cmp2.into_body(), 256 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let apply_d2i = app2
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wl5_srv_doc/drift/sync-apply")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "direction": "diagram_to_iac",
+                        "proposal_id": cmp2_json["proposal_id"],
+                        "expected_document_revision": cmp2_json["document_revision"],
+                        "base_topology_fingerprint": cmp2_json["base_topology_fingerprint"],
+                        "approval_token": cmp2_json["approval_token"],
+                        "target_rel_path": "infra/exported.tf"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(apply_d2i.status(), StatusCode::OK);
+    assert!(dir.join("infra/exported.tf").exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

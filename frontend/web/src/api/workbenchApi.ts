@@ -14,6 +14,7 @@ import type {
   DiscoveryTargetsResponse,
   IacTargetFormat,
   PricingReport,
+  PricingWhatIfOverride,
   SimulationRun,
   TerraformBundle
 } from "./types";
@@ -31,7 +32,14 @@ export interface RunDiscoveryPreviewOptions {
 export interface WorkbenchApiPort {
   getTerraformBundle(docId: string): Promise<TerraformBundle>;
   getIacBundle(docId: string, format?: IacTargetFormat): Promise<TerraformBundle>;
-  getPricingReport(docId: string): Promise<PricingReport>;
+  getPricingReport(
+    docId: string,
+    options?: { region?: string; pageId?: string }
+  ): Promise<PricingReport>;
+  estimatePricingWhatIf(
+    docId: string,
+    payload: { region?: string; page_id?: string; overrides: Record<string, PricingWhatIfOverride> }
+  ): Promise<PricingReport>;
   runSimulation(
     docId: string,
     config: { seed?: number; initial_requests?: number; max_events?: number }
@@ -59,9 +67,25 @@ export function createWorkbenchApi(transport: TransportPort): WorkbenchApiPort {
       return getIacBundle(docId, "terraform");
     },
 
-    async getPricingReport(docId) {
+    async getPricingReport(docId, options) {
+      const qs = new URLSearchParams();
+      if (options?.region) qs.set("region", options.region);
+      if (options?.pageId) qs.set("page_id", options.pageId);
+      const q = qs.toString() ? `?${qs.toString()}` : "";
       const body = await transport.requestJson<{ pricing: PricingReport }>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/workbench/pricing`
+        `/api/v1/documents/${encodeURIComponent(docId)}/workbench/pricing${q}`
+      );
+      return body.pricing;
+    },
+
+    async estimatePricingWhatIf(docId, payload) {
+      const body = await transport.requestJson<{ pricing: PricingReport }>(
+        `/api/v1/documents/${encodeURIComponent(docId)}/workbench/pricing`,
+        {
+          method: "POST",
+          timeoutMs: CRUD_TIMEOUT_MS,
+          body: JSON.stringify(payload)
+        }
       );
       return body.pricing;
     },

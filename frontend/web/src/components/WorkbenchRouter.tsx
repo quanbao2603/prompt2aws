@@ -1,6 +1,6 @@
 import React, { Suspense, lazy } from "react";
 
-import type { GovernanceApiPort, WorkbenchApiPort } from "../api/client";
+import type { DocumentApiPort, GovernanceApiPort, WorkbenchApiPort } from "../api/client";
 import type { ArchitectureDocument, FindingAutoFixPreview, WorkbenchTab } from "../api/types";
 
 const TerraformView = lazy(() => import("./workbench/TerraformView"));
@@ -11,13 +11,17 @@ const FindingsView = lazy(() => import("./governance/FindingsView"));
 const DriftView = lazy(() => import("./governance/DriftView"));
 
 interface WorkbenchRouterProps {
-  api: WorkbenchApiPort & GovernanceApiPort;
+  api: WorkbenchApiPort & GovernanceApiPort & Partial<Pick<DocumentApiPort, "applyTopologyPatch">>;
   activeTab: Exclude<WorkbenchTab, "canvas">;
   activeDocId: string;
   activePageId?: string;
+  document?: ArchitectureDocument | null;
+  topologyFingerprint?: string;
   bottleneckNodeIds: ReadonlySet<string>;
   onHighlightNodes: (ids: string[]) => void;
   onJumpToCanvas: () => void;
+  onSelectPage?: (pageId: string) => void;
+  onDocMutated?: () => Promise<void> | void;
   onApproveDiscoveredDoc: (doc: ArchitectureDocument) => Promise<void>;
   onPreviewAutofix?: (preview: FindingAutoFixPreview) => void;
 }
@@ -27,9 +31,13 @@ export const WorkbenchRouter: React.FC<WorkbenchRouterProps> = ({
   activeTab,
   activeDocId,
   activePageId,
+  document,
+  topologyFingerprint,
   bottleneckNodeIds,
   onHighlightNodes,
   onJumpToCanvas,
+  onSelectPage,
+  onDocMutated,
   onApproveDiscoveredDoc,
   onPreviewAutofix
 }) => (
@@ -49,11 +57,24 @@ export const WorkbenchRouter: React.FC<WorkbenchRouterProps> = ({
         onPreviewAutofix={onPreviewAutofix}
       />
     ) : activeTab === "drift" ? (
-      <DriftView api={api} docId={activeDocId} />
+      <DriftView
+        api={api}
+        docId={activeDocId}
+        document={document}
+        topologyFingerprint={topologyFingerprint}
+        onDocMutated={onDocMutated}
+      />
     ) : activeTab === "terraform" ? (
       <TerraformView api={api} docId={activeDocId} />
     ) : activeTab === "pricing" ? (
-      <PricingView api={api} docId={activeDocId} activePageId={activePageId} />
+      <PricingView
+        api={api}
+        docId={activeDocId}
+        activePageId={activePageId}
+        document={document}
+        onSelectPage={onSelectPage}
+        onDocMutated={onDocMutated}
+      />
     ) : activeTab === "simulation" ? (
       <SimulationView
         api={api}

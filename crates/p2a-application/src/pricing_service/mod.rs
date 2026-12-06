@@ -5,7 +5,9 @@
 mod offline;
 mod online;
 
-pub use offline::{compute_cost_delta, estimate_architecture_cost_offline};
+pub use offline::{
+    compute_cost_delta, estimate_architecture_cost_offline, estimate_offline_for_page,
+};
 pub use online::estimate_online_cost;
 
 use std::collections::BTreeMap;
@@ -68,6 +70,28 @@ pub struct PricingReport {
     pub total_monthly_usd_est: f64,
     pub total_monthly_usd_max: f64,
     pub unpriced_node_ids: Vec<String>,
+    #[serde(default)]
+    pub unknown_sku_node_ids: Vec<String>,
+}
+
+/// RAM-only What-If override for a single node (`WL-5` / 5B).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PricingWhatIfNodeOverride {
+    #[serde(default)]
+    pub sku: Option<String>,
+    #[serde(default)]
+    pub quantity: Option<f64>,
+}
+
+/// Page-aware and What-If estimation options (`WL-5` / 5B).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PricingEstimateOptions {
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub page_id: Option<String>,
+    #[serde(default)]
+    pub what_if_overrides: BTreeMap<String, PricingWhatIfNodeOverride>,
 }
 
 /// Computes the cost discrepancy between an offline baseline and an online/live pricing report (`refactor.md` §4 R9).
@@ -115,6 +139,15 @@ impl PricingService {
         region_override: Option<&str>,
     ) -> Result<PricingReport, ApplicationError> {
         estimate_architecture_cost_offline(doc, region_override)
+    }
+
+    /// Page-aware & RAM-only What-If offline pricing estimate (`WL-5` / 5B).
+    pub fn estimate_offline_with_options(
+        &self,
+        doc: &ArchitectureDocument,
+        options: &PricingEstimateOptions,
+    ) -> Result<PricingReport, ApplicationError> {
+        estimate_offline_for_page(doc, options)
     }
 
     /// Computes before/after monthly cost delta between two canonical documents.

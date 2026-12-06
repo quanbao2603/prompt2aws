@@ -28,10 +28,20 @@ export interface NodeCostLine {
   node_id: string;
   label: string;
   service_key: string;
+  sku?: string | null;
+  quantity?: number | null;
+  unit_monthly_usd?: number | null;
+  unknown_sku?: boolean;
   monthly_usd_min: number;
   monthly_usd_est: number;
   monthly_usd_max: number;
   assumption: string;
+}
+
+export interface PricingWhatIfOverride {
+  sku?: string;
+  quantity?: number;
+  region?: string;
 }
 
 export interface PricingReport {
@@ -44,6 +54,7 @@ export interface PricingReport {
   region: string;
   document_id: string;
   document_revision: number;
+  page_id?: string;
   topology_fingerprint: string;
   line_items: NodeCostLine[];
   totals_by_container: Record<string, number>;
@@ -51,6 +62,7 @@ export interface PricingReport {
   total_monthly_usd_est: number;
   total_monthly_usd_max: number;
   unpriced_node_ids: string[];
+  unknown_sku_node_ids?: string[];
 }
 
 export interface SimulationRun {
@@ -346,5 +358,46 @@ export interface SourceComparisonBundle {
     operations: unknown[];
     proposed_hcl_preview: string;
     validation?: HclValidationReport | null;
+  };
+}
+
+export interface WorkspaceIacFileEntry {
+  rel_path?: string;
+  relative_path?: string;
+  size_bytes: number;
+  extension?: string;
+  source_kind?: string;
+}
+
+export interface DriftCompareResponse {
+  proposal_id?: string;
+  document_id: string;
+  document_revision: number;
+  requires_approval: boolean;
+  approval_token?: unknown;
+  base_topology_fingerprint?: string;
+  comparison: SourceComparisonBundle;
+}
+
+export interface DriftSyncApplyRequest {
+  direction: "iac_to_diagram" | "diagram_to_iac";
+  proposal_id: string;
+  expected_document_revision: number;
+  base_topology_fingerprint: string;
+  approval_token: unknown;
+  request_id?: string;
+  target_rel_path?: string;
+}
+
+export interface DriftSyncApplyResponse {
+  api_version?: string;
+  direction?: string;
+  applied?: boolean;
+  document?: ArchitectureDocument;
+  written_path?: string;
+  outcome?: {
+    direction: string;
+    written_files?: string[];
+    committed_document?: ArchitectureDocument;
   };
 }

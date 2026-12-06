@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument};
 
 use super::{
-    round2, CostDeltaReport, NodeCostLine, PricingReport, OFFLINE_PRICE_SNAPSHOT_DATE,
-    OFFLINE_PRICE_TTL_DAYS, PRICING_ENGINE_VERSION,
+    round2, CostDeltaReport, NodeCostLine, PricingEstimateOptions, PricingReport,
+    OFFLINE_PRICE_SNAPSHOT_DATE, OFFLINE_PRICE_TTL_DAYS, PRICING_ENGINE_VERSION,
 };
 use crate::ApplicationError;
 
@@ -77,9 +77,45 @@ pub fn estimate_architecture_cost_offline(
     doc: &ArchitectureDocument,
     region_override: Option<&str>,
 ) -> Result<PricingReport, ApplicationError> {
+    estimate_offline_for_page(
+        doc,
+        &PricingEstimateOptions {
+            region: region_override.map(str::to_string),
+            ..Default::default()
+        },
+    )
+}
+
+/// Page-aware and RAM-only What-If offline AWS cost estimator (`WL-5` / 5B).
+pub fn estimate_offline_for_page(
+    doc: &ArchitectureDocument,
+    options: &PricingEstimateOptions,
+) -> Result<PricingReport, ApplicationError> {
     let canonical = canonicalize_document(doc);
     let topo_fp = fingerprint_topology(&canonical)?;
-    let region = region_override
+    let requested_page = options
+        .page_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let target_page = match requested_page {
+        Some(pid) => Some(
+            canonical
+                .pages
+                .iter()
+                .find(|p| p.id == pid)
+                .ok_or_else(|| ApplicationError::PageNotFound {
+                    page_id: pid.to_string(),
+                })?,
+        ),
+        None => canonical.pages.first(),
+    };
+
+    let region = options
+        .region
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .or(canonical
             .profiles
             .pricing
@@ -97,33 +133,72 @@ pub fn estimate_architecture_cost_offline(
 
     let region_mult = match region.as_str() {
         "us-east-1" | "us-east-2" | "us-west-2" => 1.0,
-        "eu-west-1" | "eu-central-1" => 1.08,
-        "ap-southeast-1" | "ap-northeast-1" => 1.12,
+        "us-west-1" => 1.05,
+        "eu-west-1" | "eu-central-1" | "eu-west-2" => 1.08,
+        "ap-southeast-1" | "ap-northeast-1" | "ap-southeast-2" => 1.12,
+        "ap-south-1" => 1.03,
         _ => 1.05,
     };
 
     let mut line_items = Vec::new();
     let mut totals_by_container: BTreeMap<String, f64> = BTreeMap::new();
     let mut unpriced_node_ids = Vec::new();
+    let mut unknown_sku_node_ids = Vec::new();
     let mut total_min = 0.0f64;
     let mut total_est = 0.0f64;
     let mut total_max = 0.0f64;
 
-    if let Some(page) = canonical.pages.first() {
+    if let Some(page) = target_page {
         for node in &page.topology.nodes {
-            let key = node
+            let what_if = options.what_if_overrides.get(&node.id);
+            let raw_qty = what_if
+                .and_then(|o| o.quantity)
+                .or_else(|| node.pricing.as_ref().and_then(|p| p.quantity));
+            let qty = match raw_qty {
+                Some(q) => {
+                    if !q.is_finite() || q < 0.0 || q > 1_000_000.0 {
+                        return Err(ApplicationError::InvalidInput {
+                            code: "PRICING_INVALID_QUANTITY",
+                            message: format!(
+                                "invalid pricing quantity '{q}' for node '{}': must be finite within 0..=1000000",
+                                node.id
+                            ),
+                        });
+                    }
+                    q
+                }
+                None => 1.0,
+            };
+
+            let explicit_sku = what_if
+                .and_then(|o| o.sku.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    node.pricing
+                        .as_ref()
+                        .and_then(|p| p.sku.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                });
+            let service_slug = node
                 .catalog_ref
                 .as_ref()
                 .map(|c| c.slug.as_str())
                 .unwrap_or(node.id.as_str());
-            let qty = node
-                .pricing
-                .as_ref()
-                .and_then(|p| p.quantity)
-                .filter(|q| q.is_finite() && *q > 0.0)
-                .unwrap_or(1.0);
 
-            if let Some((min_u, est_u, max_u, assumption)) = baseline_unit_price_usd(key) {
+            let quote = if let Some(sku) = explicit_sku {
+                if let Some(found) = lookup_sku_unit_price_usd(sku) {
+                    Some((sku.to_string(), found))
+                } else {
+                    unknown_sku_node_ids.push(node.id.clone());
+                    continue;
+                }
+            } else {
+                baseline_unit_price_usd(service_slug).map(|found| (service_slug.to_string(), found))
+            };
+
+            if let Some((service_key, (min_u, est_u, max_u, assumption))) = quote {
                 let min_v = round2(min_u * qty * region_mult);
                 let est_v = round2(est_u * qty * region_mult);
                 let max_v = round2(max_u * qty * region_mult);
@@ -138,7 +213,7 @@ pub fn estimate_architecture_cost_offline(
                 line_items.push(NodeCostLine {
                     node_id: node.id.clone(),
                     label: node.label.clone(),
-                    service_key: key.to_string(),
+                    service_key,
                     monthly_usd_min: min_v,
                     monthly_usd_est: est_v,
                     monthly_usd_max: max_v,
@@ -177,7 +252,41 @@ pub fn estimate_architecture_cost_offline(
         total_monthly_usd_est: round2(total_est),
         total_monthly_usd_max: round2(total_max),
         unpriced_node_ids,
+        unknown_sku_node_ids,
     })
+}
+
+fn lookup_sku_unit_price_usd(sku: &str) -> Option<(f64, f64, f64, &'static str)> {
+    match sku.trim().to_ascii_lowercase().as_str() {
+        "t3.micro" => Some((6.5, 7.6, 9.5, "EC2 t3.micro On-Demand 730h")),
+        "t3.small" => Some((13.0, 15.2, 19.0, "EC2 t3.small On-Demand 730h")),
+        "t3.medium" => Some((25.0, 30.4, 38.0, "EC2 t3.medium On-Demand 730h")),
+        "t3.large" => Some((50.0, 60.8, 76.0, "EC2 t3.large On-Demand 730h")),
+        "m6i.large" => Some((60.0, 70.1, 88.0, "EC2 m6i.large On-Demand 730h")),
+        "m6i.xlarge" => Some((120.0, 140.2, 175.0, "EC2 m6i.xlarge On-Demand 730h")),
+        "c6i.large" => Some((52.0, 62.1, 78.0, "EC2 c6i.large On-Demand 730h")),
+        "db.t4g.micro" => Some((10.0, 12.4, 18.0, "RDS db.t4g.micro Single-AZ 730h")),
+        "db.t4g.small" => Some((20.0, 24.8, 35.0, "RDS db.t4g.small Single-AZ 730h")),
+        "db.t4g.medium" => Some((42.0, 49.6, 98.0, "RDS db.t4g.medium 730h + storage")),
+        "db.r6g.large" => Some((140.0, 175.2, 340.0, "RDS db.r6g.large 730h + storage")),
+        "db.r6g.xlarge" => Some((280.0, 350.4, 680.0, "RDS db.r6g.xlarge 730h + storage")),
+        "cache.t4g.micro" => Some((10.0, 11.7, 16.0, "ElastiCache cache.t4g.micro 730h")),
+        "cache.t4g.medium" => Some((36.0, 46.7, 65.0, "ElastiCache cache.t4g.medium 730h")),
+        "cache.r6g.large" => Some((115.0, 138.0, 190.0, "ElastiCache cache.r6g.large 730h")),
+        "nat-gateway" | "nat" => Some((32.85, 45.0, 120.0, "NAT Gateway + data processing")),
+        "alb" | "nlb" | "load-balancer" => Some((16.4, 28.0, 75.0, "ALB/NLB + LCU baseline")),
+        "lambda" | "lambda-512mb" => Some((0.0, 8.5, 45.0, "5M requests @ 512 MB / 200 ms")),
+        "lambda-128mb" => Some((0.0, 2.5, 15.0, "5M requests @ 128 MB / 200 ms")),
+        "lambda-1024mb" => Some((0.0, 17.0, 90.0, "5M requests @ 1024 MB / 200 ms")),
+        "s3-standard" | "s3" => Some((1.5, 12.0, 60.0, "500 GB S3 Standard + requests")),
+        "s3-ia" => Some((0.8, 6.8, 35.0, "500 GB S3 Standard-IA + retrievals")),
+        "s3-glacier" => Some((0.3, 2.2, 12.0, "500 GB S3 Glacier Instant/Flexible")),
+        "dynamodb-ondemand" => Some((2.0, 18.0, 90.0, "DynamoDB On-Demand RCU/WCU")),
+        "dynamodb-provisioned" => Some((5.0, 14.0, 60.0, "DynamoDB Provisioned capacity")),
+        "t3.medium.search" => Some((45.0, 54.0, 120.0, "OpenSearch t3.medium.search + EBS")),
+        "m6g.large.search" => Some((85.0, 102.0, 220.0, "OpenSearch m6g.large.search + EBS")),
+        _ => None,
+    }
 }
 
 fn baseline_unit_price_usd(slug: &str) -> Option<(f64, f64, f64, &'static str)> {
