@@ -41,8 +41,47 @@ pub struct SigV4Request<'a> {
     pub payload: &'a [u8],
 }
 
+/// Returns `true` when `name` is a safe AWS CLI/INI profile identifier
+/// (`[A-Za-z0-9_.-]{1,64}`, rejecting `..`, path separators, whitespace, and control chars).
+pub fn is_valid_aws_profile_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// Pure INI parser returning deduplicated, order-preserved valid profile names
+/// from `[section]` headers without ever inspecting or returning secret values.
+pub fn list_aws_credential_profile_names_from_ini(raw: &str) -> Vec<String> {
+    let clean = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+    let mut names = Vec::new();
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if let Some(sec) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let candidate = sec.trim();
+            if is_valid_aws_profile_name(candidate) && !names.iter().any(|n| n == candidate) {
+                names.push(candidate.to_string());
+            }
+        }
+    }
+    names
+}
+
 /// Resolves AWS credentials from env vars or `~/.aws/credentials` for `profile`.
 pub fn resolve_aws_credentials(profile: Option<&str>) -> Result<AwsCredentials, PortError> {
+    if let Some(explicit) = profile {
+        if !is_valid_aws_profile_name(explicit) {
+            return Err(PortError::invalid_input(
+                "invalid AWS profile name; expected [A-Za-z0-9_.-]{1,64} without '..'",
+            ));
+        }
+    }
+
     if profile.is_none() {
         if let (Ok(ak), Ok(sk)) = (
             std::env::var("AWS_ACCESS_KEY_ID"),
@@ -65,33 +104,90 @@ pub fn resolve_aws_credentials(profile: Option<&str>) -> Result<AwsCredentials, 
     let env_profile = std::env::var("AWS_PROFILE")
         .ok()
         .filter(|s| !s.trim().is_empty());
-    let target_profile = profile
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(env_profile.as_deref())
-        .unwrap_or("default");
+    if profile.is_none() {
+        if let Some(ref ep) = env_profile {
+            if !is_valid_aws_profile_name(ep) {
+                return Err(PortError::invalid_input(
+                    "invalid AWS_PROFILE name; expected [A-Za-z0-9_.-]{1,64} without '..'",
+                ));
+            }
+        }
+    }
+    let target_profile = profile.or(env_profile.as_deref()).unwrap_or("default");
 
     let creds_path = std::env::var("AWS_SHARED_CREDENTIALS_FILE")
-        .map(PathBuf::from)
         .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
         .or_else(|| {
             std::env::var("HOME")
                 .or_else(|_| std::env::var("USERPROFILE"))
                 .ok()
+                .filter(|s| !s.trim().is_empty())
                 .map(|h| PathBuf::from(h).join(".aws").join("credentials"))
         });
 
-    if let Some(path) = creds_path {
-        if let Ok(raw) = fs::read_to_string(&path) {
-            if let Some(found) = parse_ini_profile(&raw, target_profile) {
-                return Ok(found);
-            }
-        }
+    let Some(path) = creds_path else {
+        return Err(PortError::not_configured(format!(
+            "AWS credentials not found in environment or ~/.aws/credentials for profile '{target_profile}'"
+        )));
+    };
+
+    let meta = fs::metadata(&path).map_err(|e| map_cred_io_error(&e, target_profile))?;
+    if meta.is_dir() {
+        return Err(PortError::not_configured(
+            "AWS_SHARED_CREDENTIALS_FILE points to a directory; expected an INI credentials file",
+        ));
+    }
+
+    let raw = fs::read_to_string(&path).map_err(|e| map_cred_io_error(&e, target_profile))?;
+    if let Some(found) = parse_ini_profile(&raw, target_profile) {
+        return Ok(found);
+    }
+
+    if !is_valid_ini_document(&raw) {
+        return Err(PortError::invalid_input(
+            "AWS credentials file is not a valid INI document",
+        ));
     }
 
     Err(PortError::not_configured(format!(
-        "AWS credentials not found in environment or ~/.aws/credentials for profile '{target_profile}'"
+        "AWS credentials not found in credentials file for profile '{target_profile}'"
     )))
+}
+
+fn map_cred_io_error(err: &std::io::Error, target_profile: &str) -> PortError {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => PortError::not_found(format!(
+            "AWS credentials file not found for profile '{target_profile}'"
+        )),
+        std::io::ErrorKind::PermissionDenied => {
+            PortError::policy_denied("permission denied reading AWS credentials file")
+        }
+        kind => PortError::not_configured(format!("unable to read AWS credentials file ({kind})")),
+    }
+}
+
+fn is_valid_ini_document(raw: &str) -> bool {
+    let clean = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+    let mut seen_section = false;
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            if trimmed.ends_with(']') {
+                seen_section = true;
+                continue;
+            }
+            return false;
+        }
+        if !seen_section || !trimmed.contains('=') {
+            return false;
+        }
+    }
+    true
 }
 
 /// Async-safe credential resolution offloading `~/.aws/credentials` file I/O to Tokio's
@@ -111,13 +207,18 @@ pub async fn resolve_aws_credentials_async(
         })?
 }
 
-fn parse_ini_profile(raw: &str, profile: &str) -> Option<AwsCredentials> {
+/// Pure INI parser extracting credentials for `profile` from standard AWS INI contents.
+pub fn parse_ini_profile(raw: &str, profile: &str) -> Option<AwsCredentials> {
+    if !is_valid_aws_profile_name(profile) {
+        return None;
+    }
+    let clean = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
     let mut in_section = false;
     let mut ak: Option<String> = None;
     let mut sk: Option<String> = None;
     let mut st: Option<String> = None;
 
-    for line in raw.lines() {
+    for line in clean.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
             continue;
@@ -237,3 +338,7 @@ fn utc_amz_timestamps() -> (String, String) {
     let amz_date = format!("{date_stamp}T{hour:02}{min:02}{sec:02}Z");
     (amz_date, date_stamp)
 }
+
+#[cfg(test)]
+#[path = "sigv4_tests.rs"]
+mod sigv4_tests;

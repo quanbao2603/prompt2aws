@@ -6,9 +6,11 @@
       "Effect": "Allow",
       "Action": [
         "ec2:DescribeVpcs",
-        "ec2:DescribeSubnets",
         "ec2:DescribeRouteTables",
+        "ec2:DescribeSubnets",
         "ec2:DescribeInstances",
+        "ec2:DescribeNatGateways",
+        "ec2:DescribeInternetGateways",
         "elasticloadbalancing:DescribeLoadBalancers",
         "elasticloadbalancing:DescribeTargetHealth",
         "rds:DescribeDBInstances",
@@ -16,11 +18,17 @@
         "lambda:ListFunctions",
         "lambda:ListEventSourceMappings",
         "ecs:ListClusters",
+        "ecs:ListServices",
         "ecs:DescribeServices",
         "dynamodb:ListTables",
         "sqs:ListQueues",
         "sns:ListTopics",
-        "cloudfront:ListDistributions"
+        "cloudfront:ListDistributions",
+        "apigateway:GET",
+        "cognito-idp:ListUserPools",
+        "events:ListEventBuses",
+        "states:ListStateMachines",
+        "appsync:ListGraphqlApis"
       ],
       "Resource": "*"
     },

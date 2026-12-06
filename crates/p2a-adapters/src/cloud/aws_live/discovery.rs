@@ -137,7 +137,70 @@ impl DiscoveryAction {
             Self::AppSyncListGraphqlApis => "ListGraphqlApis",
         }
     }
+
+    #[cfg(test)]
+    pub(super) const fn iam_actions(self) -> &'static [&'static str] {
+        match self {
+            Self::Ec2DescribeVpcs => &["ec2:DescribeVpcs"],
+            Self::Ec2DescribeRouteTables => &["ec2:DescribeRouteTables"],
+            Self::Ec2DescribeSubnets => &["ec2:DescribeSubnets"],
+            Self::Ec2DescribeInstances => &["ec2:DescribeInstances"],
+            Self::Ec2DescribeNatGateways => &["ec2:DescribeNatGateways"],
+            Self::Ec2DescribeInternetGateways => &["ec2:DescribeInternetGateways"],
+            Self::ElbDescribeLoadBalancers => &["elasticloadbalancing:DescribeLoadBalancers"],
+            Self::ElbDescribeTargetHealth => &["elasticloadbalancing:DescribeTargetHealth"],
+            Self::RdsDescribeDbInstances => &["rds:DescribeDBInstances"],
+            Self::S3ListBuckets => &["s3:ListAllMyBuckets"],
+            Self::LambdaListFunctions => &["lambda:ListFunctions"],
+            Self::LambdaListEventSourceMappings => &["lambda:ListEventSourceMappings"],
+            Self::EcsListServices => &[
+                "ecs:ListClusters",
+                "ecs:ListServices",
+                "ecs:DescribeServices",
+            ],
+            Self::DynamoDbListTables => &["dynamodb:ListTables"],
+            Self::SqsListQueues => &["sqs:ListQueues"],
+            Self::SnsListTopics => &["sns:ListTopics"],
+            Self::CloudFrontListDistributions => &["cloudfront:ListDistributions"],
+            Self::ApiGatewayGetApis => &["apigateway:GET"],
+            Self::CognitoListUserPools => &["cognito-idp:ListUserPools"],
+            Self::EventBridgeListEventBuses => &["events:ListEventBuses"],
+            Self::StepFunctionsListStateMachines => &["states:ListStateMachines"],
+            Self::AppSyncListGraphqlApis => &["appsync:ListGraphqlApis"],
+        }
+    }
 }
+
+/// Complete, authoritative list of strictly Read-Only IAM actions required by `aws-live`
+/// discovery (`DiscoveryAction::ALL`), CloudWatch Logs (`FilterLogEvents`), and Pricing (`GetProducts`).
+pub const DISCOVERY_IAM_ACTIONS: &[&str] = &[
+    "ec2:DescribeVpcs",
+    "ec2:DescribeRouteTables",
+    "ec2:DescribeSubnets",
+    "ec2:DescribeInstances",
+    "ec2:DescribeNatGateways",
+    "ec2:DescribeInternetGateways",
+    "elasticloadbalancing:DescribeLoadBalancers",
+    "elasticloadbalancing:DescribeTargetHealth",
+    "rds:DescribeDBInstances",
+    "s3:ListAllMyBuckets",
+    "lambda:ListFunctions",
+    "lambda:ListEventSourceMappings",
+    "ecs:ListClusters",
+    "ecs:ListServices",
+    "ecs:DescribeServices",
+    "dynamodb:ListTables",
+    "sqs:ListQueues",
+    "sns:ListTopics",
+    "cloudfront:ListDistributions",
+    "apigateway:GET",
+    "cognito-idp:ListUserPools",
+    "events:ListEventBuses",
+    "states:ListStateMachines",
+    "appsync:ListGraphqlApis",
+    "logs:FilterLogEvents",
+    "pricing:GetProducts",
+];
 
 /// Cohesive request parameters for a single paginated read-only AWS Query/JSON call.
 struct ServiceJsonCall<'a> {

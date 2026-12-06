@@ -25,7 +25,7 @@ mod pricing;
 pub use client::{
     aws_percent_encode, classify_aws_http_status, AwsLiveConfig, MAX_HTTP_BODY_BYTES,
 };
-pub use discovery::AwsLiveDiscoveryAdapter;
+pub use discovery::{AwsLiveDiscoveryAdapter, DISCOVERY_IAM_ACTIONS};
 pub use logs::AwsLiveLogsAdapter;
 pub use pricing::AwsOnlinePricingAdapter;
 
@@ -47,6 +47,22 @@ mod tests {
             secret_access_key: SecretString::new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
             session_token: None,
         }
+    }
+
+    #[test]
+    fn discovery_iam_actions_cover_all_discovery_action_variants_without_duplicates() {
+        let mut expected = std::collections::BTreeSet::new();
+        for &action in discovery::DiscoveryAction::ALL {
+            for &iam in action.iam_actions() {
+                assert!(expected.insert(iam));
+            }
+        }
+        expected.insert("logs:FilterLogEvents");
+        expected.insert("pricing:GetProducts");
+        let actual: std::collections::BTreeSet<&str> =
+            DISCOVERY_IAM_ACTIONS.iter().copied().collect();
+        assert_eq!(actual.len(), DISCOVERY_IAM_ACTIONS.len());
+        assert_eq!(actual, expected);
     }
 
     #[test]
