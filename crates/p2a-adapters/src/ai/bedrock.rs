@@ -16,8 +16,9 @@ use p2a_security::{OutboundNetPolicy, Redactor};
 use serde_json::Value;
 
 use crate::ai::http_transport::{
-    build_http_client, classify_http_status, get_secret_nonblocking, read_bounded_response_bytes,
-    validate_url_with_dns_async, AiHttpConfig,
+    build_http_client, classify_http_status, compute_retry_delay, format_retry_exhausted_error,
+    get_secret_nonblocking, parse_retry_after_secs, read_bounded_response_bytes,
+    sleep_with_cancellation, validate_url_with_dns_async, AiHttpConfig,
 };
 use crate::cloud::sigv4::{
     resolve_aws_credentials_async, sign_aws_request, AwsCredentials, SigV4Request,
@@ -302,20 +303,18 @@ impl BedrockAdapter {
             )
         })?;
 
-        let attempts = self.http_cfg.max_retries.saturating_add(1).clamp(1, 3);
+        let attempts = self.http_cfg.max_retries.saturating_add(1).clamp(1, 5);
         let mut last_err: Option<PortError> = None;
+        let mut pending_delay: Option<Duration> = None;
         for attempt in 0..attempts {
             if cancel.is_cancelled() {
                 return Err(PortError::cancelled());
             }
             if attempt > 0 {
-                tokio::time::sleep(Duration::from_millis(
-                    200u64.saturating_mul(1u64 << attempt),
-                ))
-                .await;
-                if cancel.is_cancelled() {
-                    return Err(PortError::cancelled());
-                }
+                let delay = pending_delay.take().unwrap_or_else(|| {
+                    compute_retry_delay(self.http_cfg.retry_base_delay, attempt, None)
+                });
+                sleep_with_cancellation(delay, cancel).await?;
             }
             match self
                 .send_once(
@@ -328,33 +327,56 @@ impl BedrockAdapter {
                 )
                 .await
             {
-                Ok((status, text)) if (200..300).contains(&status) => {
+                Ok((status, text, _retry_after)) if (200..300).contains(&status) => {
                     return parse_bedrock_converse_response_body(
                         &text,
                         &request.request_id,
                         &model,
                     );
                 }
-                Ok((status, text)) => {
+                Ok((status, text, retry_after)) => {
                     let err = classify_http_status("bedrock", status, &text);
                     if err.is_retryable() && attempt + 1 < attempts {
+                        pending_delay = Some(compute_retry_delay(
+                            self.http_cfg.retry_base_delay,
+                            attempt + 1,
+                            retry_after,
+                        ));
                         last_err = Some(err);
                         continue;
                     }
-                    return Err(err);
+                    return Err(if err.is_retryable() {
+                        format_retry_exhausted_error(err, attempts)
+                    } else {
+                        err
+                    });
                 }
-                Err(err) if err.is_retryable() && attempt + 1 < attempts => last_err = Some(err),
-                Err(err) => return Err(err),
+                Err((err, retry_after)) if err.is_retryable() && attempt + 1 < attempts => {
+                    pending_delay = Some(compute_retry_delay(
+                        self.http_cfg.retry_base_delay,
+                        attempt + 1,
+                        retry_after,
+                    ));
+                    last_err = Some(err);
+                }
+                Err((err, _)) => {
+                    return Err(if err.is_retryable() {
+                        format_retry_exhausted_error(err, attempts)
+                    } else {
+                        err
+                    });
+                }
             }
         }
-        Err(last_err.unwrap_or_else(|| {
+        let fallback = last_err.unwrap_or_else(|| {
             bedrock_err(
                 port_error_codes::INTERNAL,
                 PortErrorCategory::Internal,
                 "bedrock exhausted retry attempts without a response",
                 false,
             )
-        }))
+        });
+        Err(format_retry_exhausted_error(fallback, attempts))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -366,8 +388,8 @@ impl BedrockAdapter {
         canonical_uri: &str,
         body_bytes: &[u8],
         cancel: &dyn CancellationCheck,
-    ) -> Result<(u16, String), PortError> {
-        let client = self.client.as_ref().map_err(Clone::clone)?;
+    ) -> Result<(u16, String, Option<Duration>), (PortError, Option<Duration>)> {
+        let client = self.client.as_ref().map_err(|err| (err.clone(), None))?;
         let signed = sign_aws_request(
             creds,
             &SigV4Request {
@@ -391,24 +413,29 @@ impl BedrockAdapter {
         let mut resp = rb
             .send()
             .await
-            .map_err(|e| redact_bedrock_transport_error(&e))?;
+            .map_err(|e| (redact_bedrock_transport_error(&e), None))?;
         let status = resp.status().as_u16();
+        let retry_after = parse_retry_after_secs(resp.headers());
         let raw_bytes = read_bounded_response_bytes(
             "bedrock",
             &mut resp,
             self.http_cfg.max_response_bytes,
             cancel,
         )
-        .await?;
+        .await
+        .map_err(|err| (err, retry_after))?;
         let text = String::from_utf8(raw_bytes).map_err(|_| {
-            bedrock_err(
-                port_error_codes::INVALID_RESPONSE,
-                PortErrorCategory::InvalidResponse,
-                "bedrock returned non-UTF-8 response body",
-                false,
+            (
+                bedrock_err(
+                    port_error_codes::INVALID_RESPONSE,
+                    PortErrorCategory::InvalidResponse,
+                    "bedrock returned non-UTF-8 response body",
+                    false,
+                ),
+                None,
             )
         })?;
-        Ok((status, text))
+        Ok((status, text, retry_after))
     }
 }
 
@@ -463,7 +490,7 @@ fn redact_bedrock_transport_error(err: &reqwest::Error) -> PortError {
         port_error_codes::NETWORK_ERROR,
         PortErrorCategory::Network,
         format!("bedrock transport error: {msg}"),
-        err.is_connect(),
+        err.is_connect() || err.is_body(),
     )
 }
 

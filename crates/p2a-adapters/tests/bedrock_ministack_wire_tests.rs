@@ -3,6 +3,7 @@
 
 #[cfg(feature = "bedrock")]
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "bedrock")]
 use std::sync::Arc;
 
 use p2a_application::CloudDiscoveryService;
@@ -277,6 +278,138 @@ async fn bedrock_converse_wire_signs_sigv4_sends_vision_blocks_and_classifies_40
         .err()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(redir_err.category, PortErrorCategory::InvalidResponse);
+}
+
+#[cfg(feature = "bedrock")]
+#[tokio::test]
+async fn bedrock_retries_up_to_five_attempts_honors_retry_after_and_cancels_mid_backoff() {
+    use p2a_ports::AtomicCancelFlag;
+    use std::time::{Duration, Instant};
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr = listener.local_addr().ok().unwrap_or_else(|| unreachable!());
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_srv = Arc::clone(&attempts);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let ctr = Arc::clone(&attempts_srv);
+            tokio::spawn(async move {
+                let raw = read_http_request(&mut sock).await;
+                let first_line = raw.lines().next().unwrap_or_default();
+                if first_line.contains("recover5-model") {
+                    let n = ctr.fetch_add(1, Ordering::SeqCst);
+                    if n == 1 {
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 120\r\n\r\n{\"output\":",
+                            )
+                            .await;
+                        let _ = sock.shutdown().await;
+                        return;
+                    }
+                    let (status, body) = if n < 4 {
+                        (
+                            "503 Service Unavailable",
+                            json!({ "message": "ServiceUnavailable" }).to_string(),
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            json!({
+                                "output": { "message": { "content": [{ "text": "{\"bedrock\":5}" }] } },
+                                "usage": { "inputTokens": 10, "outputTokens": 5, "totalTokens": 15 }
+                            })
+                            .to_string(),
+                        )
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else if first_line.contains("exhaust5-model") {
+                    let body = json!({ "message": "fail AKIAIOSFODNN7EXAMPLE" }).to_string();
+                    let resp = format!(
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else if first_line.contains("cancelafter-model") {
+                    let resp = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            });
+        }
+    });
+
+    let store = Arc::new(InMemorySecretStore::new());
+    let _ = store.set_secret(
+        &SecretKey::bedrock_api_key(),
+        &SecretString::new("AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+    );
+
+    let adapter = BedrockAdapter::new(
+        "us-east-1",
+        None,
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+    )
+    .with_endpoint_override(format!("http://{addr}"))
+    .with_net_policy(OutboundNetPolicy::for_loopback_test(addr.port()))
+    .with_http_config(AiHttpConfig {
+        retry_base_delay: Duration::from_millis(2),
+        ..AiHttpConfig::default()
+    });
+
+    let make_req = |model: &str| AiCompletionRequest {
+        request_id: format!("req-{model}"),
+        model: Some(model.to_string()),
+        system_prompt: "sys".to_string(),
+        user_prompt: "usr".to_string(),
+        max_output_tokens: 64,
+        temperature_tenths: 0,
+        expect_json: false,
+        image_attachments: Vec::new(),
+    };
+
+    let ok_5 = adapter
+        .complete_structured(make_req("recover5-model"), &NeverCancelled)
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(ok_5.content, "{\"bedrock\":5}");
+    assert_eq!(attempts.load(Ordering::SeqCst), 5);
+
+    let err_5 = adapter
+        .complete_structured(make_req("exhaust5-model"), &NeverCancelled)
+        .await
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert!(err_5
+        .message
+        .contains("failed after 5/5 attempts — please switch API key or model"));
+    assert!(!err_5.message.contains("AKIAIOSFODNN7EXAMPLE"));
+
+    let cancel = AtomicCancelFlag::new();
+    let cancel_trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        cancel_trigger.cancel();
+    });
+    let t0 = Instant::now();
+    let cancel_err = adapter
+        .complete_structured(make_req("cancelafter-model"), &cancel)
+        .await
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(cancel_err.category, PortErrorCategory::Cancelled);
+    assert!(t0.elapsed() < Duration::from_secs(2));
 }
 
 #[tokio::test]

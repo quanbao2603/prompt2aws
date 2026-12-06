@@ -10,13 +10,6 @@
 
 ## Live WASM Playground (Zero-Backend Browser Demo)
 
-> **Status (Plan B1 Placeholder):** `https://<github-username>.github.io/prompt2aws/` *(replace with your live GitHub Pages URL once enabled)*
->
-> **How to publish via GitHub Pages (`.github/workflows/pages.yml`):**
-> 1. Open **Settings → Pages → Build and deployment → Source** and select **GitHub Actions**.
-> 2. Run **Actions → Deploy WASM Demo (GitHub Pages)** (`pages.yml`) on `main` (or publish a GitHub Release tag).
-> 3. Run locally anytime with `pwsh ./scripts/build-wasm-demo.ps1` and serve `frontend/wasm-demo/` over HTTP.
-
 The browser playground (`frontend/wasm-demo/` + `p2a-wasm`) executes **11/11 pure-Rust WASM capabilities** client-side with zero backend, zero network calls, and zero browser storage:
 `SVG Preview` · `Layout JSON` · `Validation` · `Draw.io XML` · `Mermaid` · `Terraform HCL` · `Validate IaC/HCL` · `Well-Architected` · `Drift Compare` · `Pricing` · `Simulation`.
 

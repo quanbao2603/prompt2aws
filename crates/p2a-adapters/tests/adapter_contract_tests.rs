@@ -1,7 +1,9 @@
 //! Offline contract tests for OpenAI, Gemini, Ollama, and Mock adapters (`phase-4` §5 4C).
 
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use p2a_adapters::ai::gemini::{
     build_gemini_request_body, parse_gemini_response_body, validate_gemini_model_id,
@@ -20,8 +22,8 @@ use p2a_adapters::{
     MiniStackDiscoveryAdapter, MockAiAdapter, OllamaAdapter, OpenAiAdapter,
 };
 use p2a_ports::{
-    AiCompletionRequest, AiImageAttachment, AiProviderPort, CloudDiscoveryPort, DiscoveryRequest,
-    NeverCancelled, PortErrorCategory, SecretKey, SecretStore, SecretString,
+    AiCompletionRequest, AiImageAttachment, AiProviderPort, AtomicCancelFlag, CloudDiscoveryPort,
+    DiscoveryRequest, NeverCancelled, PortErrorCategory, SecretKey, SecretStore, SecretString,
 };
 use p2a_security::{InMemorySecretStore, OutboundNetPolicy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -170,10 +172,10 @@ async fn cloud_adapter_blocks_ssrf_and_ollama_enforces_size_limit_and_retries_50
     });
 
     let cfg = AiHttpConfig {
-        connect_timeout: Duration::from_secs(5),
-        total_timeout: Duration::from_secs(10),
         max_retries: 2,
         max_response_bytes: 1024,
+        retry_base_delay: Duration::from_millis(5),
+        ..AiHttpConfig::default()
     };
     let ollama = OllamaAdapter::new(Some(format!("http://{addr}/api/chat")), None, cfg)
         .ok()
@@ -934,4 +936,515 @@ async fn bedrock_adapter_reports_live_capabilities_validates_models_and_blocks_s
         .unwrap_or_else(|| unreachable!());
     assert_eq!(err.category, PortErrorCategory::PolicyDenied);
     assert!(!err.is_retryable());
+}
+
+fn encode_base64_bytes(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(char::from(TABLE[((n >> 18) & 0x3f) as usize]));
+        out.push(char::from(TABLE[((n >> 12) & 0x3f) as usize]));
+        out.push(if chunk.len() > 1 {
+            char::from(TABLE[((n >> 6) & 0x3f) as usize])
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            char::from(TABLE[(n & 0x3f) as usize])
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn build_compat_test_adapter(
+    addr: std::net::SocketAddr,
+    api_key: &str,
+    cfg: AiHttpConfig,
+) -> OpenAiCompatibleAdapter {
+    let store = Arc::new(InMemorySecretStore::new());
+    let _ = store.set_secret(
+        &SecretKey::openai_compatible_api_key(),
+        &SecretString::new(api_key),
+    );
+    OpenAiCompatibleAdapter::new_with_policy(
+        store,
+        Some(format!("http://{addr}/v1")),
+        Some("deepseek-chat".to_string()),
+        cfg,
+        OutboundNetPolicy::for_loopback_test(addr.port()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!())
+}
+
+#[tokio::test]
+async fn http_transport_succeeds_on_fifth_attempt_after_retryable_503_and_stream_drop() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr = listener.local_addr().ok().unwrap_or_else(|| unreachable!());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    let server = tokio::spawn(async move {
+        for _ in 0..5 {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let n = hits_srv.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            match n {
+                0 | 2 => {
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy",
+                        )
+                        .await;
+                }
+                1 => {
+                    // Truncated body stream drop must trigger retryable stream error -> continue.
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 120\r\n\r\n{\"truncated\":")
+                        .await;
+                    let _ = sock.shutdown().await;
+                }
+                3 => {
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 5\r\nConnection: close\r\n\r\nlimit",
+                        )
+                        .await;
+                }
+                _ => {
+                    let body = r#"{"model":"deepseek-chat","choices":[{"message":{"content":"{\"ok\":5}"}}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            }
+        }
+    });
+
+    let cfg = AiHttpConfig {
+        retry_base_delay: Duration::from_millis(2),
+        ..AiHttpConfig::default()
+    };
+    assert_eq!(cfg.max_retries, 4);
+    let adapter = build_compat_test_adapter(addr, "sk-proj-testkey1234567890", cfg);
+
+    let resp = adapter
+        .complete_structured(sample_req(), &NeverCancelled)
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(resp.content, "{\"ok\":5}");
+    assert_eq!(hits.load(Ordering::SeqCst), 5);
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn http_transport_fails_cleanly_after_five_attempts_and_stops_early_on_401_400() {
+    // 1. 5/5 exhaustion with redacted secret and switch key/model guidance
+    let listener_5 = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr_5 = listener_5
+        .local_addr()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let hits_5 = Arc::new(AtomicUsize::new(0));
+    let hits_5_srv = Arc::clone(&hits_5);
+    let srv_5 = tokio::spawn(async move {
+        for _ in 0..5 {
+            let Ok((mut sock, _)) = listener_5.accept().await else {
+                break;
+            };
+            hits_5_srv.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"{"error":"upstream fail sk-proj-leak5555666677778888"}"#;
+            let resp = format!(
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+    let adapter_5 = build_compat_test_adapter(
+        addr_5,
+        "sk-proj-leak5555666677778888",
+        AiHttpConfig {
+            retry_base_delay: Duration::from_millis(2),
+            ..AiHttpConfig::default()
+        },
+    );
+    let err_5 = adapter_5
+        .complete_structured(sample_req(), &NeverCancelled)
+        .await
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(hits_5.load(Ordering::SeqCst), 5);
+    assert!(
+        err_5
+            .message
+            .contains("failed after 5/5 attempts — please switch API key or model"),
+        "unexpected 5/5 error message: {}",
+        err_5.message
+    );
+    assert!(!err_5.message.contains("sk-proj-leak5555666677778888"));
+    let _ = srv_5.await;
+
+    // 2. Early non-retryable stop on 401 and 400 (1 request each, no retries, redacted)
+    for (status_line, code, secret, expected_hint) in [
+        (
+            "401 Unauthorized",
+            401u16,
+            "sk-proj-secret401401401401",
+            "API key or model",
+        ),
+        (
+            "400 Bad Request",
+            400u16,
+            "sk-proj-secret400400400400",
+            "switch models",
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let addr = listener.local_addr().ok().unwrap_or_else(|| unreachable!());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let srv = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let body = format!(r#"{{"error":"rejected {secret}"}}"#);
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let adapter = build_compat_test_adapter(
+            addr,
+            secret,
+            AiHttpConfig {
+                retry_base_delay: Duration::from_millis(2),
+                ..AiHttpConfig::default()
+            },
+        );
+        let err = adapter
+            .complete_structured(sample_req(), &NeverCancelled)
+            .await
+            .err()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(err.status_code, Some(code));
+        assert!(!err.is_retryable());
+        assert!(!err.message.contains(secret));
+        assert!(err.message.contains(expected_hint));
+        assert!(!err.message.contains("failed after"));
+        let _ = srv.await;
+    }
+}
+
+#[tokio::test]
+async fn http_transport_honors_retry_after_cancels_mid_backoff_and_keeps_single_attempt_clean() {
+    // 1. Honors Retry-After: 1 even when retry_base_delay is 1ms
+    let listener_ra = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr_ra = listener_ra
+        .local_addr()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let srv_ra = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener_ra.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 4\r\nConnection: close\r\n\r\nwait",
+                )
+                .await;
+        }
+        if let Ok((mut sock, _)) = listener_ra.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body =
+                r#"{"model":"deepseek-chat","choices":[{"message":{"content":"{\"ok\":true}"}}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+    let adapter_ra = build_compat_test_adapter(
+        addr_ra,
+        "sk-proj-retry-after-key",
+        AiHttpConfig {
+            retry_base_delay: Duration::from_millis(1),
+            ..AiHttpConfig::default()
+        },
+    );
+    let started = Instant::now();
+    let ok_ra = adapter_ra
+        .complete_structured(sample_req(), &NeverCancelled)
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(ok_ra.content, "{\"ok\":true}");
+    assert!(
+        started.elapsed() >= Duration::from_millis(850),
+        "expected Retry-After: 1 to delay retry, elapsed={:?}",
+        started.elapsed()
+    );
+    let _ = srv_ra.await;
+
+    // 2. Retry-After: 120 (clamped <= 15s) + cooperative cancellation aborts mid-backoff promptly
+    let listener_cancel = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr_cancel = listener_cancel
+        .local_addr()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let srv_cancel = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener_cancel.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nContent-Length: 4\r\nConnection: close\r\n\r\nwait",
+                )
+                .await;
+        }
+    });
+    let adapter_cancel = build_compat_test_adapter(
+        addr_cancel,
+        "sk-proj-cancel-test-key",
+        AiHttpConfig::default(),
+    );
+    let cancel_flag = AtomicCancelFlag::new();
+    let cancel_trigger = cancel_flag.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        cancel_trigger.cancel();
+    });
+    let cancel_started = Instant::now();
+    let cancel_err = adapter_cancel
+        .complete_structured(sample_req(), &cancel_flag)
+        .await
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(cancel_err.category, PortErrorCategory::Cancelled);
+    assert!(
+        cancel_started.elapsed() < Duration::from_secs(2),
+        "cancellation should abort mid-backoff promptly, elapsed={:?}",
+        cancel_started.elapsed()
+    );
+    let _ = srv_cancel.await;
+
+    // 3. Single-attempt probe / get_bounded (attempts == 1) must NOT emit "1/1 attempts — please switch API key or model"
+    let listener_probe = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr_probe = listener_probe
+        .local_addr()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let probe_hits = Arc::new(AtomicUsize::new(0));
+    let probe_hits_srv = Arc::clone(&probe_hits);
+    let srv_probe = tokio::spawn(async move {
+        for _ in 0..2 {
+            let Ok((mut sock, _)) = listener_probe.accept().await else {
+                break;
+            };
+            probe_hits_srv.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndown",
+                )
+                .await;
+        }
+    });
+    let probe_store = Arc::new(InMemorySecretStore::new());
+    let _ = probe_store.set_secret(
+        &SecretKey::openai_compatible_api_key(),
+        &SecretString::new("sk-proj-probe-test-key"),
+    );
+    let policy = OutboundNetPolicy::for_loopback_test(addr_probe.port());
+    let compat_probe = probe_ai_provider_with_policy(
+        "openai_compatible",
+        Some("deepseek-chat".to_string()),
+        None,
+        Some(format!("http://{addr_probe}/v1")),
+        None,
+        Arc::clone(&probe_store) as Arc<dyn SecretStore>,
+        Some(policy.clone()),
+    )
+    .await
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(!compat_probe.ok);
+    assert!(!compat_probe.message.contains("1/1 attempts"));
+    assert!(!compat_probe
+        .message
+        .contains("please switch API key or model"));
+
+    let ollama_probe = probe_ai_provider_with_policy(
+        "ollama",
+        None,
+        Some(format!("http://{addr_probe}/api/chat")),
+        None,
+        None,
+        probe_store,
+        Some(policy),
+    )
+    .await
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(!ollama_probe.ok);
+    assert!(!ollama_probe.message.contains("1/1 attempts"));
+    assert!(!ollama_probe
+        .message
+        .contains("please switch API key or model"));
+    assert_eq!(probe_hits.load(Ordering::SeqCst), 2);
+    let _ = srv_probe.await;
+}
+
+#[ignore = "requires live API credentials via env"]
+#[tokio::test]
+async fn live_preflight_ping_15_png() -> Result<(), String> {
+    let api_key = match std::env::var("P2A_OPENAI_COMPATIBLE_API_KEY") {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => return Err("missing P2A_OPENAI_COMPATIBLE_API_KEY env var".to_string()),
+    };
+    let base_url = match std::env::var("P2A_PREFLIGHT_BASE_URL") {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => return Err("missing P2A_PREFLIGHT_BASE_URL env var".to_string()),
+    };
+    let model = match std::env::var("P2A_PREFLIGHT_MODEL") {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => return Err("missing P2A_PREFLIGHT_MODEL env var".to_string()),
+    };
+
+    let img_path = std::env::var("P2A_PREFLIGHT_IMAGE")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let rel = Path::new("fixtures/vision-benchmark/images/15.png");
+            if rel.exists() {
+                rel.to_path_buf()
+            } else {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/vision-benchmark/images/15.png")
+            }
+        });
+    let png_bytes = match std::fs::read(&img_path) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            return Err(format!(
+                "failed reading preflight image {}: {e}",
+                img_path.display()
+            ))
+        }
+    };
+    let b64 = encode_base64_bytes(&png_bytes);
+
+    let store = Arc::new(InMemorySecretStore::new());
+    let _ = store.set_secret(
+        &SecretKey::openai_compatible_api_key(),
+        &SecretString::new(api_key),
+    );
+    let adapter = match OpenAiCompatibleAdapter::new(
+        store,
+        Some(base_url),
+        Some(model),
+        AiHttpConfig::default(),
+    ) {
+        Ok(a) => a,
+        Err(e) => return Err(format!("preflight adapter construction failed: {e}")),
+    };
+
+    let req = AiCompletionRequest {
+        request_id: "b3-0-preflight-15".to_string(),
+        model: None,
+        system_prompt: "You are an AWS architecture extractor. Return strictly valid JSON (TopologyPatch v1) listing every service, actor, and directed edge visible in the diagram.".to_string(),
+        user_prompt: "Extract the AWS architecture from this diagram as JSON with nodes and edges.".to_string(),
+        max_output_tokens: 2048,
+        temperature_tenths: 0,
+        expect_json: true,
+        image_attachments: vec![AiImageAttachment {
+            mime_type: "image/png".to_string(),
+            base64_data: b64,
+        }],
+    };
+    let resp = match adapter.complete_structured(req, &NeverCancelled).await {
+        Ok(r) => r,
+        Err(e) => return Err(format!("preflight ping failed: {e}")),
+    };
+    eprintln!(
+        "PREFLIGHT_OK model={} tokens={:?}",
+        resp.model_id, resp.usage.total_tokens
+    );
+    let trimmed = resp.content.trim();
+    let json_text = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .and_then(|s| s.strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+    let parsed: serde_json::Value = match serde_json::from_str(json_text) {
+        Ok(v) => v,
+        Err(e) => return Err(format!("preflight JSON parse failed: {e}")),
+    };
+    assert!(parsed.is_object());
+    let lower = json_text.to_ascii_lowercase();
+    for expected in ["users", "s3", "lambda", "dynamodb", "iam"] {
+        assert!(
+            lower.contains(expected),
+            "preflight JSON missing '{expected}'"
+        );
+    }
+    assert!(
+        lower.contains("api gateway")
+            || lower.contains("api_gateway")
+            || lower.contains("apigateway"),
+        "preflight JSON missing API Gateway"
+    );
+    Ok(())
 }

@@ -153,6 +153,7 @@ fn cloud_probe_http_cfg() -> AiHttpConfig {
         total_timeout: Duration::from_secs(CLOUD_PROBE_TIMEOUT_SECS),
         max_retries: 0,
         max_response_bytes: PROBE_MAX_RESPONSE_BYTES,
+        ..AiHttpConfig::default()
     }
 }
 
@@ -250,6 +251,7 @@ async fn probe_ollama(
         total_timeout: Duration::from_secs(OLLAMA_PROBE_TIMEOUT_SECS),
         max_retries: 0,
         max_response_bytes: PROBE_MAX_RESPONSE_BYTES,
+        ..AiHttpConfig::default()
     };
     let client = build_http_client(&cfg)?;
     match get_bounded(
