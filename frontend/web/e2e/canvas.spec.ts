@@ -514,6 +514,16 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     await page.getByRole("button", { name: /Generate Preview/i }).click();
     await expect(previewBanner).toBeVisible();
     await expect(page.locator("[data-preview-badge='added']").first()).toBeVisible();
+    const drawerRect = await aiDrawer.boundingBox();
+    const bannerRect = await previewBanner.boundingBox();
+    const discardRect = await previewBanner.getByRole("button", { name: /^Discard$/i }).boundingBox();
+    expect(drawerRect).not.toBeNull();
+    expect(bannerRect).not.toBeNull();
+    expect(discardRect).not.toBeNull();
+    if (drawerRect && bannerRect && discardRect) {
+      expect(bannerRect.x).toBeGreaterThanOrEqual(drawerRect.x + drawerRect.width);
+      expect(discardRect.x).toBeGreaterThanOrEqual(drawerRect.x + drawerRect.width);
+    }
     await previewBanner.getByRole("button", { name: /^Discard$/i }).click();
     await expect(previewBanner).toHaveCount(0);
     await aiDrawer.getByRole("button", { name: /Close AI Architect panel/i }).click();

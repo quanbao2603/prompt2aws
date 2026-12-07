@@ -16,6 +16,8 @@ export interface CanvasPreviewOverlay {
   onSelectPreviewPage?: (pageId: string) => void;
   onApprove?: () => void;
   onDiscard?: () => void;
+  leftInset?: number;
+  rightInset?: number;
 }
 
 export const CanvasPreviewBanner: React.FC<{ overlay: CanvasPreviewOverlay }> = ({ overlay }) => {
@@ -24,10 +26,14 @@ export const CanvasPreviewBanner: React.FC<{ overlay: CanvasPreviewOverlay }> = 
 
   return (
     <div
-      role="status"
-      data-testid="canvas-preview-banner"
-      className="p2a-drawer pointer-events-auto absolute top-3 left-1/2 z-30 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-full border border-emerald-500/60 px-3 py-1.5 text-xs shadow-xl backdrop-blur-md"
+      className="pointer-events-none absolute top-3 z-40 flex justify-center"
+      style={{ left: overlay.leftInset ?? 16, right: overlay.rightInset ?? 16 }}
     >
+      <div
+        role="status"
+        data-testid="canvas-preview-banner"
+        className="p2a-drawer pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-2 rounded-full border border-emerald-500/60 px-3 py-1.5 text-xs shadow-xl backdrop-blur-md"
+      >
       <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
       <span className="whitespace-nowrap font-semibold">
         {overlay.title ?? "AI Preview Mode — Not committed yet"}
@@ -83,6 +89,7 @@ export const CanvasPreviewBanner: React.FC<{ overlay: CanvasPreviewOverlay }> = 
           Discard
         </button>
       ) : null}
+      </div>
     </div>
   );
 };

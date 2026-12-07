@@ -189,7 +189,15 @@ export const App: React.FC<AppProps> = ({ client }) => {
                   busy={ws.busy}
                   topologyFingerprint={ws.topoFp}
                   previewDiff={previews.previewDiff}
-                  previewOverlay={previews.activePreviewOverlay}
+                  previewOverlay={
+                    previews.activePreviewOverlay
+                      ? {
+                          ...previews.activePreviewOverlay,
+                          leftInset: leftPanel === "ai" ? 432 : leftPanel ? 364 : 76,
+                          rightInset: selected ? 344 : 16
+                        }
+                      : undefined
+                  }
                   viewportCenterRef={viewportCenterRef}
                   viewportFocusRef={viewportFocusRef}
                   onSelect={setSelected}
