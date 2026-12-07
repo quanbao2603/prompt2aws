@@ -9,6 +9,7 @@ import { CanvasEdgeRouteContext, OrthogonalRustEdge } from "../components/canvas
 import { PageTabsBar } from "../components/canvas/PageTabsBar";
 import { SelectionAlignBar } from "../components/canvas/SelectionAlignBar";
 import {
+  buildCrossPagePasteOps,
   buildDuplicateTopologyAndPinOps,
   captureClipboardSnapshot,
   computeAlignLayoutOps
@@ -407,5 +408,63 @@ describe("Wave U5 Canvas Pro: alignment & RAM-only clipboard", () => {
     render(React.createElement(SelectionAlignBar, { selectedCount: 2, onAlign }));
     fireEvent.click(screen.getByTestId("align-center_h"));
     expect(onAlign).toHaveBeenCalledWith("center_h");
+  });
+
+  it("buildCrossPagePasteOps strips missing parent to null and preserves parent present on targetPage or created in batch (WLP-6D)", () => {
+    const snap = captureClipboardSnapshot(new Set(["subnet_pub", "alb", "rds"]), SAMPLE_PAGE, SAMPLE_LAYOUT);
+    expect(snap).not.toBeNull();
+
+    // Target page has vpc_1 (so rds keeps vpc_1), but does NOT have subnet_pub's parent if missing,
+    // and test when targetPage is empty -> subnet_pub strips vpc_1 to null while alb keeps remapped subnet_pub_p2!
+    const emptyTargetPage: ArchitecturePage = {
+      id: "page_2",
+      name: "Async Tier",
+      topology: { containers: [], nodes: [], edges: [] }
+    };
+    const planEmpty = buildCrossPagePasteOps(
+      snap!,
+      emptyTargetPage,
+      4,
+      "sha256:full-p2",
+      { subnet_pub: "subnet_pub_p2", alb: "alb_p2", rds: "rds_p2" },
+      { targetTopoFp: "sha256:topo-p2" }
+    );
+    expect(planEmpty.topologyOperations).toEqual([
+      expect.objectContaining({
+        op: "add_container",
+        container: expect.objectContaining({ id: "subnet_pub_p2", parent: null })
+      }),
+      expect.objectContaining({
+        op: "add_node",
+        node: expect.objectContaining({ id: "alb_p2", parent: "subnet_pub_p2" })
+      }),
+      expect.objectContaining({
+        op: "add_node",
+        node: expect.objectContaining({ id: "rds_p2", parent: null })
+      })
+    ]);
+    expect(planEmpty.topologyPatch.expected_document_revision).toBe(4);
+    expect(planEmpty.topologyPatch.patch.target_page_id).toBe("page_2");
+    expect(planEmpty.pinPatch?.patch.base_full_fingerprint).toBe("sha256:full-p2");
+
+    // Target page HAS vpc_1 -> rds and subnet_pub preserve parent: "vpc_1".
+    const targetWithVpc: ArchitecturePage = {
+      id: "page_3",
+      name: "Shared VPC",
+      topology: { containers: [{ id: "vpc_1", kind: "vpc", label: "Main VPC" }], nodes: [], edges: [] }
+    };
+    const planWithVpc = buildCrossPagePasteOps(snap!, targetWithVpc, 5, "sha256:full-p3");
+    expect(planWithVpc.topologyOperations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          op: "add_container",
+          container: expect.objectContaining({ id: "subnet_pub_copy", parent: "vpc_1" })
+        }),
+        expect.objectContaining({
+          op: "add_node",
+          node: expect.objectContaining({ id: "rds_copy", parent: "vpc_1" })
+        })
+      ])
+    );
   });
 });

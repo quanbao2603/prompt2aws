@@ -1,5 +1,5 @@
 import React from "react";
-import { ChevronDown, History, KeyRound, Monitor, Moon, Settings2, Sun } from "lucide-react";
+import { ChevronDown, History, Keyboard, KeyRound, Monitor, Moon, Settings2, Sun } from "lucide-react";
 
 import type { ThemePreset } from "../../api/types";
 
@@ -13,6 +13,7 @@ interface SettingsMenuProps {
   onThemeChange: (theme: ThemePreset) => void;
   onOpenVersions: () => void;
   onToggleAiDrawer: () => void;
+  onOpenShortcuts?: () => void;
 }
 
 const THEME_OPTIONS = [
@@ -30,7 +31,8 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
   onClose,
   onThemeChange,
   onOpenVersions,
-  onToggleAiDrawer
+  onToggleAiDrawer,
+  onOpenShortcuts
 }) => (
   <div className="relative shrink-0">
     <button
@@ -101,6 +103,25 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
           <KeyRound className="h-3.5 w-3.5 text-[var(--p2a-text-muted)]" />
           Toggle AI / BYOK Panel
         </button>
+        {onOpenShortcuts ? (
+          <button
+            type="button"
+            data-testid="settings-shortcuts-btn"
+            onClick={() => {
+              onClose();
+              onOpenShortcuts();
+            }}
+            className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs font-medium text-[var(--p2a-text)] hover:bg-[var(--p2a-accent-bg)]"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Keyboard className="h-3.5 w-3.5 text-[var(--p2a-text-muted)]" />
+              Keyboard Shortcuts
+            </span>
+            <kbd className="rounded bg-[var(--p2a-surface-chip)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--p2a-text-secondary)]">
+              ?
+            </kbd>
+          </button>
+        ) : null}
       </div>
     ) : null}
   </div>

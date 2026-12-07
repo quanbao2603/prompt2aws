@@ -1,4 +1,4 @@
-import React, { useContext, useRef, useState } from "react";
+import React, { Suspense, useContext, useRef, useState } from "react";
 import {
   Handle,
   Position,
@@ -16,6 +16,7 @@ import {
 import { useAwsIcon } from "../../hooks/useAwsIcon";
 import {
   CanvasIconContext,
+  CanvasInlineRenameContext,
   CanvasQuickConnectContext,
   CanvasServiceMetadataContext,
   CanvasThemeContext,
@@ -23,6 +24,10 @@ import {
   PREVIEW_BADGE_LABEL,
   PREVIEW_RING
 } from "./canvasContext";
+
+const InlineRenameInput = React.lazy(() =>
+  import("./InlineRenameInput").then((m) => ({ default: m.InlineRenameInput }))
+);
 
 const QUICK_CONNECT_DIRS: ReadonlyArray<{
   dir: QuickConnectDirection;
@@ -49,8 +54,11 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const { resolvedTheme } = useContext(CanvasThemeContext);
   const quickConnect = useContext(CanvasQuickConnectContext);
   const serviceMetadataIndex = useContext(CanvasServiceMetadataContext);
+  const inlineRename = useContext(CanvasInlineRenameContext);
   const iconUrl = useAwsIcon(iconLoader, d.iconAsset);
   const [hovered, setHovered] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const canRename = Boolean(inlineRename && !inlineRename.disabled);
   const handleDownPosRef = useRef<{ x: number; y: number } | null>(null);
 
   const selfNode = useInternalNode(id);
@@ -198,12 +206,38 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       ) : null}
 
       <div className="pointer-events-none absolute top-full left-1/2 mt-2 flex w-max max-w-[140px] -translate-x-1/2 flex-col items-center text-center">
-        <span
-          className="w-full truncate text-[11px] font-semibold leading-tight text-[var(--p2a-text)]"
-          style={{ textShadow: "var(--p2a-node-label-shadow)" }}
-        >
-          {d.label}
-        </span>
+        {editing && canRename ? (
+          <Suspense fallback={null}>
+            <InlineRenameInput
+              initialValue={d.label}
+              ariaLabel={`Rename ${d.label}`}
+              testId={`node-rename-input-${id}`}
+              className="pointer-events-auto w-32 text-center"
+              onCommit={(next) => {
+                setEditing(false);
+                inlineRename?.onRenameNode(id, next);
+              }}
+              onCancel={() => setEditing(false)}
+            />
+          </Suspense>
+        ) : (
+          <span
+            data-testid={`node-label-${id}`}
+            onDoubleClick={
+              canRename
+                ? (e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    setEditing(true);
+                  }
+                : undefined
+            }
+            className={`${canRename ? "pointer-events-auto cursor-text " : ""}w-full truncate text-[11px] font-semibold leading-tight text-[var(--p2a-text)]`}
+            style={{ textShadow: "var(--p2a-node-label-shadow)" }}
+          >
+            {d.label}
+          </span>
+        )}
         {d.subtitle ? (
           <span
             className="w-full truncate text-[9px] font-medium leading-tight text-[var(--p2a-text-secondary)]"

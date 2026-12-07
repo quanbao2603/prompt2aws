@@ -7,7 +7,7 @@
  * waypoint handles emitting a single `SetEdgeRoute` on `pointerup` (double-click clears).
  */
 
-import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+import React, { Suspense, createContext, useContext, useEffect, useRef, useState } from "react";
 import {
   BaseEdge,
   EdgeLabelRenderer,
@@ -34,7 +34,11 @@ import {
   type EdgeWaypointHandle,
   type OrthogonalRustEdgeData
 } from "../../canvas/layoutAdapter";
-import { CanvasThemeContext } from "./canvasContext";
+import { CanvasInlineRenameContext, CanvasThemeContext } from "./canvasContext";
+
+const InlineRenameInput = React.lazy(() =>
+  import("./InlineRenameInput").then((m) => ({ default: m.InlineRenameInput }))
+);
 
 export const CanvasEdgeRouteContext = createContext<
   ((edgeId: string, waypoints: IntPoint[]) => void) | null
@@ -88,8 +92,11 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
   const tgtNode = useInternalNode(target);
   const { resolvedTheme } = useContext(CanvasThemeContext);
   const onSetEdgeWaypoints = useContext(CanvasEdgeRouteContext);
+  const inlineRename = useContext(CanvasInlineRenameContext);
   const { screenToFlowPosition } = useReactFlow();
   const isDark = resolvedTheme === "dark";
+  const [editing, setEditing] = useState(false);
+  const canRename = Boolean(inlineRename && !inlineRename.disabled);
 
   const [dragPreview, setDragPreview] = useState<DragPreviewState | null>(null);
   const cleanupDragRef = useRef<(() => void) | null>(null);
@@ -264,6 +271,21 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
           opacity: styleObj?.emphasis === "muted" ? 0.65 : undefined
         }}
       />
+      {canRename ? (
+        <path
+          d={edgePath}
+          fill="none"
+          stroke="transparent"
+          strokeWidth={12}
+          data-testid={`edge-rename-hit-${id}`}
+          style={{ pointerEvents: "stroke", cursor: "pointer" }}
+          onDoubleClick={(ev) => {
+            ev.stopPropagation();
+            ev.preventDefault();
+            setEditing(true);
+          }}
+        />
+      ) : null}
       {[
         showEndArrow ? (["end", endArrow] as const) : null,
         showStartArrow ? (["start", startArrow] as const) : null
@@ -303,20 +325,50 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
           />
         );
       })}
-      {d.label ? (
+      {d.label || (editing && canRename) ? (
         <EdgeLabelRenderer>
           <div
-            data-edge-label={id}
-            data-label-x={labelX}
-            data-label-y={labelY}
             style={{
               position: "absolute",
               transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
               pointerEvents: "none"
             }}
-            className="p2a-drawer rounded-md border px-1.5 py-0.5 text-[10px] font-medium shadow-xs"
           >
-            {d.label}
+            {editing && canRename ? (
+              <Suspense fallback={null}>
+                <InlineRenameInput
+                  initialValue={d.label ?? ""}
+                  ariaLabel={`Rename edge ${id}`}
+                  testId={`edge-rename-input-${id}`}
+                  className="w-28 text-center text-[10px]"
+                  style={{ pointerEvents: "auto" }}
+                  onCommit={(next) => {
+                    setEditing(false);
+                    inlineRename?.onRenameEdge(id, next);
+                  }}
+                  onCancel={() => setEditing(false)}
+                />
+              </Suspense>
+            ) : (
+              <div
+                data-edge-label={id}
+                data-label-x={labelX}
+                data-label-y={labelY}
+                onDoubleClick={
+                  canRename
+                    ? (ev) => {
+                        ev.stopPropagation();
+                        ev.preventDefault();
+                        setEditing(true);
+                      }
+                    : undefined
+                }
+                style={{ pointerEvents: canRename ? "auto" : "none" }}
+                className={`p2a-drawer rounded-md border px-1.5 py-0.5 text-[10px] font-medium shadow-xs ${canRename ? "cursor-text" : ""}`}
+              >
+                {d.label}
+              </div>
+            )}
           </div>
         </EdgeLabelRenderer>
       ) : null}

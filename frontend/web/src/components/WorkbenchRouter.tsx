@@ -1,7 +1,12 @@
 import React, { Suspense, lazy } from "react";
 
 import type { DocumentApiPort, GovernanceApiPort, WorkbenchApiPort } from "../api/client";
-import type { ArchitectureDocument, FindingAutoFixPreview, WorkbenchTab } from "../api/types";
+import type {
+  ArchitectureDocument,
+  DiscoveryPreviewResponse,
+  FindingAutoFixPreview,
+  WorkbenchTab
+} from "../api/types";
 
 const TerraformView = lazy(() => import("./workbench/TerraformView"));
 const PricingView = lazy(() => import("./workbench/PricingView"));
@@ -22,7 +27,8 @@ interface WorkbenchRouterProps {
   onJumpToCanvas: () => void;
   onSelectPage?: (pageId: string) => void;
   onDocMutated?: () => Promise<void> | void;
-  onApproveDiscoveredDoc: (doc: ArchitectureDocument) => Promise<void>;
+  onApproveDiscoveredDoc: (doc: ArchitectureDocument) => Promise<boolean | void>;
+  onPreviewDiscovery?: (preview: DiscoveryPreviewResponse) => void;
   onPreviewAutofix?: (preview: FindingAutoFixPreview) => void;
 }
 
@@ -39,6 +45,7 @@ export const WorkbenchRouter: React.FC<WorkbenchRouterProps> = ({
   onSelectPage,
   onDocMutated,
   onApproveDiscoveredDoc,
+  onPreviewDiscovery,
   onPreviewAutofix
 }) => (
   <Suspense
@@ -88,6 +95,7 @@ export const WorkbenchRouter: React.FC<WorkbenchRouterProps> = ({
         api={api}
         activeDocId={activeDocId}
         onApproveDiscoveredDoc={onApproveDiscoveredDoc}
+        onPreviewOnCanvas={onPreviewDiscovery}
       />
     )}
   </Suspense>

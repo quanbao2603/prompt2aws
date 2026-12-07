@@ -1,13 +1,11 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 
 import { LocalCanvasApiClient, type LocalCanvasApiPort } from "./api/client";
-import type { FindingAutoFixPreview } from "./api/types";
-import type { PreviewDiffSets } from "./canvas/layoutAdapter";
-import { ApiClientError, isAlreadyDecidedProposalError } from "./api/client";
 import { ArchitectureCanvas } from "./components/canvas/ArchitectureCanvas";
 import { CanvasToolDock } from "./components/canvas/CanvasToolDock";
 import { TopToolbar } from "./components/toolbar/TopToolbar";
 import { WorkspaceBanners } from "./components/WorkspaceBanners";
+import { usePreviewCoordinator } from "./hooks/usePreviewCoordinator";
 import { useWorkbenchState } from "./hooks/useWorkbenchState";
 import { isExampleDocument, isExampleDocumentId } from "./hooks/useWorkspaceDocs";
 
@@ -21,6 +19,7 @@ const QuickSearchModal = lazy(() => import("./components/canvas/QuickSearchModal
 const McpApprovalInboxModal = lazy(() => import("./components/ai/McpApprovalInboxModal").then((m) => ({ default: m.McpApprovalInboxModal })));
 const IacImportPreviewModal = lazy(() => import("./components/IacImportPreviewModal").then((m) => ({ default: m.IacImportPreviewModal })));
 const ConflictResolutionModal = lazy(() => import("./components/ConflictResolutionModal").then((m) => ({ default: m.ConflictResolutionModal })));
+const ShortcutsModal = lazy(() => import("./components/ShortcutsModal").then((m) => ({ default: m.ShortcutsModal })));
 
 interface AppProps {
   client?: LocalCanvasApiPort;
@@ -32,12 +31,26 @@ export const App: React.FC<AppProps> = ({ client }) => {
   const viewportCenterRef = useRef<(() => { x: number; y: number }) | null>(null);
   const viewportFocusRef = useRef<((x: number, y: number) => void) | null>(null);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setQuickSearchOpen((v) => !v);
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const inField = Boolean(
+        target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable)
+      );
+      if (!inField && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -59,6 +72,8 @@ export const App: React.FC<AppProps> = ({ client }) => {
     setLeftPanel,
     showMiniMap,
     setShowMiniMap,
+    snapToGrid,
+    setSnapToGrid,
     ws,
     models,
     ai,
@@ -71,106 +86,15 @@ export const App: React.FC<AppProps> = ({ client }) => {
     previewOverlay
   } = useWorkbenchState(api, viewportCenterRef);
 
-  const [autofixState, setAutofixState] = useState<{
-    preview: FindingAutoFixPreview;
-    diff: PreviewDiffSets;
-    summary: string;
-  } | null>(null);
-  const { clearMcpPreview } = mcpInbox;
-
-  useEffect(() => {
-    setAutofixState(null);
-  }, [ws.activeDocId]);
-
-  useEffect(() => {
-    if (ai.isVisualPreview) {
-      setAutofixState(null);
-      clearMcpPreview();
-    }
-  }, [ai.isVisualPreview, clearMcpPreview]);
-
-  useEffect(() => {
-    if (mcpInbox.mcpPreview) setAutofixState(null);
-  }, [mcpInbox.mcpPreview]);
-
-  const { clearProposal } = ai;
-  const {
-    activeDocId: wsDocId,
-    revision: wsRevision,
-    topoFp: wsTopoFp,
-    setBusy: wsSetBusy,
-    setRedoStack: wsSetRedoStack,
-    refreshAll: wsRefreshAll,
-    triggerFit: wsTriggerFit,
-    showInfo: wsShowInfo,
-    showError: wsShowError
-  } = ws;
-
-  const handlePreviewAutofix = useCallback(
-    async (preview: FindingAutoFixPreview) => {
-      clearProposal();
-      clearMcpPreview();
-      const { buildAutofixDiff, formatAutofixDelta } = await import("./canvas/autofixPreview");
-      setAutofixState({
-        preview,
-        diff: buildAutofixDiff(preview),
-        summary: `${formatAutofixDelta(preview.guardrail_preview?.cost_delta?.delta_monthly_usd ?? 0)} · ${preview.auto_fix.summary}`
-      });
-      setActiveTab("canvas");
-      wsTriggerFit();
-    },
-    [clearProposal, clearMcpPreview, setActiveTab, wsTriggerFit]
-  );
-
-  const handleApproveAutofix = useCallback(async () => {
-    if (!autofixState) return;
-    wsSetBusy(true);
-    try {
-      const { toAutofixCommitProposal } = await import("./canvas/autofixPreview");
-      const dto = toAutofixCommitProposal(autofixState.preview, wsDocId, wsRevision, wsTopoFp);
-      const res = await api.commitAiProposal(dto.document_id ?? dto.provenance.document_id ?? wsDocId, dto);
-      setAutofixState(null);
-      wsSetRedoStack([]);
-      await wsRefreshAll(res.document.meta.id);
-      wsShowInfo(`Committed fix to "${res.document.meta.title}" (rev ${res.document.document_revision}).`);
-    } catch (err) {
-      const handled = conflictRecovery.captureConflict(err, {
-        source: "ai_commit",
-        docId: wsDocId,
-        expectedRevision: wsRevision
-      });
-      if (!handled) {
-        wsShowError(
-          isAlreadyDecidedProposalError(err)
-            ? new ApiClientError(err.status, err.code, "Proposal was already committed/decided.")
-            : err
-        );
-      }
-    } finally {
-      wsSetBusy(false);
-    }
-  }, [api, autofixState, conflictRecovery, wsDocId, wsRevision, wsTopoFp, wsSetBusy, wsSetRedoStack, wsRefreshAll, wsShowInfo, wsShowError]);
-
-  const autofixPreview = autofixState?.preview ?? null;
-  const autofixLayout = autofixPreview?.after_layout?.layouts?.[0] ?? ws.layout;
-  const autofixActive = Boolean(
-    !ai.isVisualPreview && autofixPreview && autofixLayout && autofixPreview.proposed_document
-  );
-  const autofixDiff = autofixActive ? autofixState?.diff : undefined;
-  const mcpPreviewActive = Boolean(!ai.isVisualPreview && !autofixActive && mcpInbox.mcpPreviewOverlay);
-  const activePreviewOverlay = ai.isVisualPreview
-    ? previewOverlay
-    : autofixActive && autofixState
-      ? {
-          active: true,
-          summary: autofixState.summary,
-          busy: ws.busy,
-          onApprove: () => void handleApproveAutofix(),
-          onDiscard: () => setAutofixState(null)
-        }
-      : mcpPreviewActive
-        ? mcpInbox.mcpPreviewOverlay
-        : undefined;
+  const previews = usePreviewCoordinator({
+    api,
+    ws,
+    ai,
+    mcpInbox,
+    conflictRecovery,
+    previewOverlay,
+    setActiveTab
+  });
 
   return (
     <div
@@ -222,6 +146,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
         onExportBundle={(fmt, scale) => void ws.handleExportBundle(fmt, scale)}
         onOpenVersions={() => history.setVersionsOpen(true)}
         onToggleAiDrawer={toggleAiDrawer}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         mcpPendingCount={mcpInbox.pendingCount}
         onOpenMcpInbox={() => mcpInbox.setInboxOpen(true)}
       />
@@ -248,24 +173,8 @@ export const App: React.FC<AppProps> = ({ client }) => {
               <div className="relative min-h-0 flex-1 overflow-hidden">
                 <ArchitectureCanvas
                   api={api}
-                  document={
-                    ai.isVisualPreview
-                      ? ai.proposal!.proposed_document!
-                      : autofixActive
-                        ? autofixPreview!.proposed_document
-                        : mcpPreviewActive
-                          ? mcpInbox.mcpPreview!.proposed_document
-                          : ws.activeDoc
-                  }
-                  layout={
-                    ai.isVisualPreview
-                      ? ai.previewLayout
-                      : autofixActive
-                        ? autofixLayout
-                        : mcpPreviewActive
-                          ? mcpInbox.mcpPreviewLayout
-                          : ws.layout
-                  }
+                  document={previews.previewDocument}
+                  layout={previews.previewLayout}
                   theme={theme}
                   resolvedTheme={resolvedTheme}
                   selected={selected}
@@ -275,17 +184,11 @@ export const App: React.FC<AppProps> = ({ client }) => {
                   catalogMetadata={ws.catalogMetadata}
                   fitSignal={ws.fitSignal}
                   showMiniMap={showMiniMap}
+                  snapToGrid={snapToGrid}
+                  busy={ws.busy}
                   topologyFingerprint={ws.topoFp}
-                  previewDiff={
-                    ai.isVisualPreview
-                      ? ai.previewDiff
-                      : autofixActive
-                        ? autofixDiff
-                        : mcpPreviewActive
-                          ? mcpInbox.mcpPreviewDiff
-                          : undefined
-                  }
-                  previewOverlay={activePreviewOverlay}
+                  previewDiff={previews.previewDiff}
+                  previewOverlay={previews.activePreviewOverlay}
                   viewportCenterRef={viewportCenterRef}
                   viewportFocusRef={viewportFocusRef}
                   onSelect={setSelected}
@@ -299,6 +202,9 @@ export const App: React.FC<AppProps> = ({ client }) => {
                   onDuplicateSelected={mutations.handleDuplicateSelected}
                   onQuickConnectService={mutations.handleQuickConnectService}
                   onConnectNodes={mutations.handleConnectNodes}
+                  onRenameNode={(nid, label) => void mutations.handleUpdateNode(nid, { label })}
+                  onRenameContainer={(cid, label) => void mutations.handleUpdateContainer(cid, { label })}
+                  onRenameEdge={(eid, label) => void mutations.handleUpdateEdge(eid, { label })}
                   onLoadSample={() => void ws.handleCreateSample("aws_workload_discovery")}
                   onImportFile={() => fileInputRef.current?.click()}
                   onOpenAiGenerate={openAiGenerate}
@@ -307,6 +213,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 <CanvasToolDock
                   leftPanel={leftPanel}
                   showMiniMap={showMiniMap}
+                  snapToGrid={snapToGrid}
                   hasSelection={Boolean(selected)}
                   hasActiveDoc={Boolean(ws.activeDocId)}
                   canUndo={history.canUndo}
@@ -319,7 +226,9 @@ export const App: React.FC<AppProps> = ({ client }) => {
                     if (selected) mutations.handleDeleteElement(selected.type, selected.id);
                   }}
                   onAutoLayout={mutations.handleAutoLayout}
+                  onClearPinsAutoLayout={mutations.handleClearPinsAutoLayout}
                   onFitView={ws.triggerFit}
+                  onToggleSnapToGrid={() => setSnapToGrid((v) => !v)}
                   onToggleMiniMap={() => setShowMiniMap((v) => !v)}
                   onToggleInspector={() => {
                     if (selected) setSelected(null);
@@ -345,7 +254,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 ) : null}
               </div>
 
-              {ws.activeDoc && !ai.isVisualPreview && !autofixActive && !mcpPreviewActive ? (
+              {ws.activeDoc && !previews.isPreviewActive ? (
                 <Suspense fallback={null}>
                   <PageTabsBar
                     pages={ws.activeDoc.pages}
@@ -374,7 +283,8 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 onSelectPage={(pid) => void ws.handleSwitchPage(pid)}
                 onDocMutated={() => ws.refreshAll(ws.activeDocId || undefined)}
                 onApproveDiscoveredDoc={ws.handleApproveDiscoveredDoc}
-                onPreviewAutofix={(p) => void handlePreviewAutofix(p)}
+                onPreviewDiscovery={previews.handlePreviewDiscovery}
+                onPreviewAutofix={(p) => void previews.handlePreviewAutofix(p)}
               />
             </Suspense>
           )}
@@ -474,14 +384,20 @@ export const App: React.FC<AppProps> = ({ client }) => {
             busy={ws.busy || conflictRecovery.resolving}
             onReloadLatest={async () => {
               await conflictRecovery.reloadLatest();
-              setAutofixState(null);
+              previews.clearNonAiMcp();
             }}
             onReloadAndRerunAi={async () => {
-              setAutofixState(null);
+              previews.clearNonAiMcp();
               await conflictRecovery.reloadAndRerunAi();
             }}
             onDismiss={conflictRecovery.clearConflict}
           />
+        </Suspense>
+      ) : null}
+
+      {shortcutsOpen ? (
+        <Suspense fallback={null}>
+          <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
         </Suspense>
       ) : null}
 

@@ -343,8 +343,9 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
   );
 
   const handleApproveDiscoveredDoc = useCallback(
-    (doc: ArchitectureDocument) =>
-      runBusy(
+    async (doc: ArchitectureDocument): Promise<boolean> => {
+      let ok = false;
+      await runBusy(
         async () => {
           const existing = documents.find((d) => d.id === doc.meta.id);
           const saved = await api.saveDocument(
@@ -357,13 +358,16 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
           showInfo(
             `Saved discovered architecture "${saved.document.title}" (rev ${saved.document.document_revision}).`
           );
+          ok = true;
         },
         () => ({
           source: "page_mutation",
           docId: doc.meta.id,
           expectedRevision: documents.find((d) => d.id === doc.meta.id)?.document_revision
         })
-      ),
+      );
+      return ok;
+    },
     [api, documents, refreshAll, onSwitchTab, runBusy, showInfo]
   );
 

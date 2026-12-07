@@ -1,9 +1,11 @@
 import React from "react";
 import {
+  Grid3X3,
   Layers,
   LayoutGrid,
   Map as MapIcon,
   Maximize2,
+  PinOff,
   Redo2,
   SlidersHorizontal,
   Sparkles,
@@ -17,6 +19,7 @@ export type LeftDockPanel = "ai" | "catalog" | "outline" | null;
 interface CanvasToolDockProps {
   leftPanel: LeftDockPanel;
   showMiniMap: boolean;
+  snapToGrid?: boolean;
   hasSelection: boolean;
   hasActiveDoc: boolean;
   canUndo: boolean;
@@ -27,7 +30,9 @@ interface CanvasToolDockProps {
   onRedo: () => void;
   onDeleteSelected: () => void;
   onAutoLayout: () => void;
+  onClearPinsAutoLayout?: () => void;
   onFitView: () => void;
+  onToggleSnapToGrid?: () => void;
   onToggleMiniMap: () => void;
   onToggleInspector: () => void;
 }
@@ -66,6 +71,7 @@ const DockBtn: React.FC<{
 export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
   leftPanel,
   showMiniMap,
+  snapToGrid = false,
   hasSelection,
   hasActiveDoc,
   canUndo,
@@ -76,7 +82,9 @@ export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
   onRedo,
   onDeleteSelected,
   onAutoLayout,
+  onClearPinsAutoLayout,
   onFitView,
+  onToggleSnapToGrid,
   onToggleMiniMap,
   onToggleInspector
 }) => (
@@ -141,13 +149,24 @@ export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
     <DockBtn
       testId="dock-auto-layout"
       label="Auto layout architecture"
-      title="Auto Layout — Standardize & organize diagram cleanly"
+      title="Adopt Visual Containment + Auto-Layout"
       disabled={!hasActiveDoc || busy}
       onClick={onAutoLayout}
       cls="text-[var(--p2a-success-text)] hover:bg-[var(--p2a-success-bg)]"
     >
       <Wand2 className="h-[17px] w-[17px]" />
     </DockBtn>
+    {onClearPinsAutoLayout ? (
+      <DockBtn
+        testId="clear-pins-btn"
+        label="Clear Pins Only"
+        title="Clear Pins Only — Auto-layout without reparenting"
+        disabled={!hasActiveDoc || busy}
+        onClick={onClearPinsAutoLayout}
+      >
+        <PinOff className="h-[17px] w-[17px]" />
+      </DockBtn>
+    ) : null}
     <DockBtn
       label="Fit architecture to view"
       title="Fit View (Ctrl+0)"
@@ -158,6 +177,19 @@ export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
     </DockBtn>
 
     <div className="my-0.5 h-px w-6 bg-[var(--p2a-border)]" />
+
+    {onToggleSnapToGrid ? (
+      <DockBtn
+        testId="snap-grid-toggle"
+        label="Toggle Snap-to-Grid"
+        title={snapToGrid ? "Snap-to-Grid: ON (20px)" : "Snap-to-Grid: OFF (20px)"}
+        pressed={snapToGrid}
+        onClick={onToggleSnapToGrid}
+        cls={snapToGrid ? activeNeutral : hoverNeutral}
+      >
+        <Grid3X3 className="h-[17px] w-[17px]" />
+      </DockBtn>
+    ) : null}
 
     <DockBtn
       testId="dock-minimap"

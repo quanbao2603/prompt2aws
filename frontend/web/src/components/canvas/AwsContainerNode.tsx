@@ -1,4 +1,4 @@
-import React, { useContext } from "react";
+import React, { Suspense, useContext, useState } from "react";
 import { Handle, NodeResizer, Position, type NodeProps } from "@xyflow/react";
 import { Cloud, Layers, Lock, Network, Shield } from "lucide-react";
 
@@ -6,12 +6,17 @@ import { getContainerStyle, type AwsContainerNodeData } from "../../canvas/layou
 import { useAwsIcon } from "../../hooks/useAwsIcon";
 import {
   CanvasIconContext,
+  CanvasInlineRenameContext,
   CanvasResizeContext,
   CanvasThemeContext,
   PREVIEW_BADGE_BG,
   PREVIEW_BADGE_LABEL,
   PREVIEW_RING
 } from "./canvasContext";
+
+const InlineRenameInput = React.lazy(() =>
+  import("./InlineRenameInput").then((m) => ({ default: m.InlineRenameInput }))
+);
 
 function ContainerFallbackIcon({ kind }: { kind: string }) {
   const k = kind.toLowerCase();
@@ -29,6 +34,9 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
   const spec = getContainerStyle(d.kind, isDark);
   const iconLoader = useContext(CanvasIconContext);
   const onResizeContainer = useContext(CanvasResizeContext);
+  const inlineRename = useContext(CanvasInlineRenameContext);
+  const [editing, setEditing] = useState(false);
+  const canRename = Boolean(inlineRename && !inlineRename.disabled);
   const groupIconUrl = useAwsIcon(iconLoader, d.iconAsset);
 
   const previewRing = (d.previewStatus && PREVIEW_RING[d.previewStatus]) || "";
@@ -65,7 +73,37 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
           ) : (
             <ContainerFallbackIcon kind={d.kind} />
           )}
-          <span className="truncate">{d.label}</span>
+          {editing && canRename ? (
+            <Suspense fallback={null}>
+              <InlineRenameInput
+                initialValue={d.label}
+                ariaLabel={`Rename ${d.label}`}
+                testId={`container-rename-input-${id}`}
+                className="w-36 text-xs"
+                onCommit={(next) => {
+                  setEditing(false);
+                  inlineRename?.onRenameContainer(id, next);
+                }}
+                onCancel={() => setEditing(false)}
+              />
+            </Suspense>
+          ) : (
+            <span
+              data-testid={`container-label-${id}`}
+              onDoubleClick={
+                canRename
+                  ? (e) => {
+                      e.stopPropagation();
+                      e.preventDefault();
+                      setEditing(true);
+                    }
+                  : undefined
+              }
+              className={`truncate ${canRename ? "cursor-text" : ""}`}
+            >
+              {d.label}
+            </span>
+          )}
           {d.subtitle ? (
             <span className="truncate text-[10px] font-normal opacity-80">({d.subtitle})</span>
           ) : null}

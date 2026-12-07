@@ -1,3 +1,4 @@
+import { ApiClientError, isAlreadyDecidedProposalError, type AiApiPort } from "../api/client";
 import type { AiProposalDto, FindingAutoFixPreview } from "../api/types";
 import type { PreviewDiffSets } from "./layoutAdapter";
 
@@ -77,4 +78,22 @@ export function toAutofixCommitProposal(
       model_id: p.auto_fix.rule_id
     }
   };
+}
+
+export async function commitAutofixPreview(
+  api: AiApiPort,
+  preview: FindingAutoFixPreview,
+  docId: string,
+  revision: number,
+  topoFp: string
+) {
+  const dto = toAutofixCommitProposal(preview, docId, revision, topoFp);
+  try {
+    return await api.commitAiProposal(dto.document_id ?? dto.provenance.document_id ?? docId, dto);
+  } catch (err) {
+    if (isAlreadyDecidedProposalError(err)) {
+      throw new ApiClientError(err.status, err.code, "Proposal was already committed/decided.");
+    }
+    throw err;
+  }
 }

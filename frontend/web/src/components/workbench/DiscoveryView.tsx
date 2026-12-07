@@ -14,7 +14,8 @@ import { errMsg, WorkbenchError } from "./WorkbenchShared";
 export interface DiscoveryViewProps {
   api: WorkbenchApiPort;
   activeDocId: string;
-  onApproveDiscoveredDoc: (doc: ArchitectureDocument) => Promise<void>;
+  onApproveDiscoveredDoc: (doc: ArchitectureDocument) => Promise<boolean | void>;
+  onPreviewOnCanvas?: (preview: DiscoveryPreviewResponse) => void;
 }
 
 const mkTarget = (target: string, kind: string, available = true, unavailable_reason?: string): DiscoveryTargetInfo =>
@@ -42,7 +43,8 @@ const formatFailure = (item: { service?: string; message?: string } | string) =>
 export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
   api,
   activeDocId,
-  onApproveDiscoveredDoc
+  onApproveDiscoveredDoc,
+  onPreviewOnCanvas
 }) => {
   const [targetsInfo, setTargetsInfo] = useState<DiscoveryTargetsResponse | null>(null);
   const [targetsError, setTargetsError] = useState<string | null>(null);
@@ -155,15 +157,28 @@ export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
                 scan_id: <strong data-testid="discovery-scan-id">{scanId}</strong> · {preview.provenance.target_kind ?? target} · {preview.provenance.region ?? region} · requires_approval: <strong>{String(preview.requires_approval)}</strong> · caps: {capCount} · truncated: <strong>{String(truncatedAtLimit)}</strong>
               </p>
             </div>
-            <button
-              type="button"
-              data-testid="discovery-approve-btn"
-              disabled={busy || preview.requires_approval !== true}
-              onClick={() => void onApproveDiscoveredDoc(preview.proposed_document)}
-              className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white disabled:opacity-40"
-            >
-              Approve &amp; Save to Workspace
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {onPreviewOnCanvas ? (
+                <button
+                  type="button"
+                  data-testid="discovery-preview-canvas-btn"
+                  disabled={busy}
+                  onClick={() => onPreviewOnCanvas(preview)}
+                  className="p2a-card rounded-lg border px-3 py-2 font-semibold text-[var(--p2a-text)] hover:bg-[var(--p2a-surface-hover)] disabled:opacity-40"
+                >
+                  Preview on Canvas
+                </button>
+              ) : null}
+              <button
+                type="button"
+                data-testid="discovery-approve-btn"
+                disabled={busy || preview.requires_approval !== true}
+                onClick={() => void onApproveDiscoveredDoc(preview.proposed_document)}
+                className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white disabled:opacity-40"
+              >
+                Approve &amp; Save to Workspace
+              </button>
+            </div>
           </div>
           {truncatedAtLimit ? (
             <div data-testid="discovery-truncated-badge" className="p2a-btn-accent flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px]">

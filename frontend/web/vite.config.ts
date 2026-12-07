@@ -71,12 +71,17 @@ export default defineConfig({
             norm.endsWith("/src/hooks/useConflictRecovery.ts") ||
             norm.endsWith("/src/hooks/useVersionHistory.ts") ||
             norm.endsWith("/src/hooks/useDocumentLifecycleActions.ts") ||
+            norm.endsWith("/src/hooks/usePreviewCoordinator.ts") ||
+            norm.endsWith("/src/hooks/useCanvasEdgeMutations.ts") ||
             norm.includes("/src/canvas/")
           ) {
             return "canvas-adapter";
           }
+          if (norm.includes("tauriTransport") || norm.includes("tauriRouteHandlers")) {
+            return "tauri-transport";
+          }
           if (norm.includes("artifactDownload")) return "artifact-download";
-          if (norm.includes("governanceApi")) return "workbench-views";
+          if (norm.includes("governanceApi") || norm.includes("workbenchApi")) return "workbench-views";
           if (norm.includes("/src/api/")) return "api-client";
           if (
             norm.includes("WorkbenchRouter") ||
@@ -93,6 +98,8 @@ export default defineConfig({
           ) {
             return "ai-models";
           }
+          if (norm.includes("CanvasPreviewBanner")) return "preview-banner";
+          if (norm.includes("InlineRenameInput")) return "inline-rename";
           if (norm.includes("McpApprovalInboxModal")) return "mcp-inbox";
           if (norm.includes("IacImportPreviewModal")) return "iac-import";
           if (norm.includes("ConflictResolutionModal")) return "conflict-dialog";

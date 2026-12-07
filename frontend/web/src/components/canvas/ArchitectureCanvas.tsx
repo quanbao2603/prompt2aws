@@ -23,9 +23,11 @@ import {
 import type { SelectedElement } from "../../hooks/useCanvasMutations";
 import {
   CanvasIconContext,
+  CanvasInlineRenameContext,
   CanvasResizeContext,
   CanvasServiceMetadataContext,
-  CanvasThemeContext
+  CanvasThemeContext,
+  type CanvasInlineRenameState
 } from "./CanvasNodes";
 import { CanvasViewport, type CanvasPreviewOverlay } from "./CanvasViewport";
 
@@ -48,6 +50,8 @@ export interface ArchitectureCanvasProps {
   catalogMetadata?: CatalogMetadataResponse | null;
   fitSignal: number;
   showMiniMap?: boolean;
+  snapToGrid?: boolean;
+  busy?: boolean;
   topologyFingerprint?: string;
   previewDiff?: PreviewDiffSets;
   previewOverlay?: CanvasPreviewOverlay;
@@ -72,6 +76,9 @@ export interface ArchitectureCanvasProps {
     entry: CatalogIconEntry
   ) => void;
   onConnectNodes?: (sourceNodeId: string, targetNodeId: string) => void;
+  onRenameNode?: (nodeId: string, label: string) => void;
+  onRenameContainer?: (containerId: string, label: string) => void;
+  onRenameEdge?: (edgeId: string, label: string) => void;
   onLoadSample: () => void;
   onImportFile: () => void;
   onOpenAiGenerate: () => void;
@@ -90,6 +97,8 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   catalogMetadata = null,
   fitSignal,
   showMiniMap = false,
+  snapToGrid = false,
+  busy = false,
   topologyFingerprint,
   previewDiff,
   previewOverlay,
@@ -106,6 +115,9 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   onDuplicateSelected,
   onQuickConnectService,
   onConnectNodes,
+  onRenameNode,
+  onRenameContainer,
+  onRenameEdge,
   onLoadSample,
   onImportFile,
   onOpenAiGenerate
@@ -143,6 +155,17 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
     [catalogMetadata]
   );
 
+  const inlineRenameCtxValue = useMemo<CanvasInlineRenameState | null>(() => {
+    if (!onRenameNode && !onRenameContainer && !onRenameEdge) return null;
+    return {
+      busy,
+      disabled: previewActive || busy,
+      onRenameNode: onRenameNode ?? (() => undefined),
+      onRenameContainer: onRenameContainer ?? (() => undefined),
+      onRenameEdge: onRenameEdge ?? (() => undefined)
+    };
+  }, [busy, previewActive, onRenameNode, onRenameContainer, onRenameEdge]);
+
   if (!document || !layout) {
     return (
       <Suspense fallback={null}>
@@ -160,18 +183,20 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
       <CanvasThemeContext.Provider value={themeCtxValue}>
         <CanvasServiceMetadataContext.Provider value={serviceMetadataIndex}>
           <CanvasResizeContext.Provider value={resizeCtxValue}>
-            <ReactFlowProvider>
-              <CanvasViewport
-                api={api}
-                catalogEntries={catalogEntries}
-                catalogMetadata={catalogMetadata}
-                rfNodes={rfNodes}
-                rfEdges={rfEdges}
-                theme={theme}
-                resolvedTheme={resolvedTheme}
-                fitSignal={fitSignal}
-                showMiniMap={showMiniMap}
-                selectedId={selected?.id ?? null}
+            <CanvasInlineRenameContext.Provider value={inlineRenameCtxValue}>
+              <ReactFlowProvider>
+                <CanvasViewport
+                  api={api}
+                  catalogEntries={catalogEntries}
+                  catalogMetadata={catalogMetadata}
+                  rfNodes={rfNodes}
+                  rfEdges={rfEdges}
+                  theme={theme}
+                  resolvedTheme={resolvedTheme}
+                  fitSignal={fitSignal}
+                  showMiniMap={showMiniMap}
+                  snapToGrid={snapToGrid}
+                  selectedId={selected?.id ?? null}
                 topologyFingerprint={topologyFingerprint ?? layout.topology_fingerprint}
                 previewOverlay={previewOverlay}
                 viewportCenterRef={viewportCenterRef}
@@ -188,7 +213,8 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
                 onQuickConnectService={onQuickConnectService}
                 onConnectNodes={onConnectNodes}
               />
-            </ReactFlowProvider>
+              </ReactFlowProvider>
+            </CanvasInlineRenameContext.Provider>
           </CanvasResizeContext.Provider>
         </CanvasServiceMetadataContext.Provider>
       </CanvasThemeContext.Provider>

@@ -62,6 +62,7 @@ export interface TopToolbarProps {
   onExportBundle?: (format: ExportBundleFormat, scale?: number) => void;
   onOpenVersions: () => void;
   onToggleAiDrawer: () => void;
+  onOpenShortcuts?: () => void;
   mcpPendingCount?: number;
   onOpenMcpInbox?: () => void;
 }
@@ -142,6 +143,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onExportBundle,
   onOpenVersions,
   onToggleAiDrawer,
+  onOpenShortcuts,
   mcpPendingCount = 0,
   onOpenMcpInbox
 }) => {
@@ -345,6 +347,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           onThemeChange={onThemeChange}
           onOpenVersions={onOpenVersions}
           onToggleAiDrawer={onToggleAiDrawer}
+          onOpenShortcuts={onOpenShortcuts}
         />
 
         {onOpenMcpInbox ? (

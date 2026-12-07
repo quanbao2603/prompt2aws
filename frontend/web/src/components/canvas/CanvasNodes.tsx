@@ -7,9 +7,11 @@ export { AwsServiceNode } from "./AwsServiceNode";
 export { OrthogonalRustEdge } from "./OrthogonalRustEdge";
 export {
   CanvasIconContext,
+  CanvasInlineRenameContext,
   CanvasQuickConnectContext,
   CanvasResizeContext,
   CanvasServiceMetadataContext,
   CanvasThemeContext,
+  type CanvasInlineRenameState,
   type CanvasThemeState
 } from "./canvasContext";

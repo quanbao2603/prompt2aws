@@ -18,10 +18,9 @@ import {
   type TransportRequestInit
 } from "./transport";
 import type { SseEnvelope } from "./types";
-import {
-  createWorkbenchApi,
-  type RunDiscoveryPreviewOptions,
-  type WorkbenchApiPort
+import type {
+  RunDiscoveryPreviewOptions,
+  WorkbenchApiPort
 } from "./workbenchApi";
 
 export {
@@ -99,6 +98,23 @@ function createLazyGovernanceApi(t: TransportPort): GovernanceApiPort {
   };
 }
 
+function createLazyWorkbenchApi(t: TransportPort): WorkbenchApiPort {
+  let pending: Promise<WorkbenchApiPort> | null = null;
+  const load = () => (pending ??= import("./workbenchApi").then((m) => m.createWorkbenchApi(t)));
+  return {
+    getIacBundle: (docId, format) => load().then((w) => w.getIacBundle(docId, format)),
+    getTerraformBundle: (docId) => load().then((w) => w.getTerraformBundle(docId)),
+    getPricingReport: (docId, options) => load().then((w) => w.getPricingReport(docId, options)),
+    estimatePricingWhatIf: (docId, payload) => load().then((w) => w.estimatePricingWhatIf(docId, payload)),
+    runSimulation: (docId, config) => load().then((w) => w.runSimulation(docId, config)),
+    getDiscoveryTargets: () => load().then((w) => w.getDiscoveryTargets()),
+    runDiscoveryPreview: (options) => load().then((w) => w.runDiscoveryPreview(options)),
+    listMcpProposals: (docId) => load().then((w) => w.listMcpProposals(docId)),
+    previewMcpProposal: (docId, proposalId) => load().then((w) => w.previewMcpProposal(docId, proposalId)),
+    decideMcpProposal: (docId, proposalId, payload) => load().then((w) => w.decideMcpProposal(docId, proposalId, payload))
+  };
+}
+
 export type LocalCanvasApiPort = DocumentApiPort &
   CatalogApiPort &
   AiApiPort &
@@ -123,7 +139,7 @@ export const LocalCanvasApiClient = function (
     createDocumentApi(t),
     createCatalogApi(t),
     createAiApi(t),
-    createWorkbenchApi(t),
+    createLazyWorkbenchApi(t),
     createLazyGovernanceApi(t),
     {
       subscribeEvents: (onEvent: (envelope: SseEnvelope) => void, options?: SseSubscriptionOptions) =>

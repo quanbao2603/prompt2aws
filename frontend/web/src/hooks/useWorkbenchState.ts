@@ -23,6 +23,7 @@ export function useWorkbenchState(
   const [bottleneckNodeIds, setBottleneckNodeIds] = useState<ReadonlySet<string>>(new Set());
   const [leftPanel, setLeftPanel] = useState<LeftDockPanel>(null);
   const [showMiniMap, setShowMiniMap] = useState(false);
+  const [snapToGrid, setSnapToGrid] = useState(false);
 
   const clearSelection = useCallback(() => setSelected(null), []);
   const clearProposalRef = useRef<() => void>(() => undefined);
@@ -94,6 +95,7 @@ export function useWorkbenchState(
 
   const mutations = useCanvasMutations({
     api,
+    activeDocId: ws.activeDocId,
     selected,
     setSelected,
     latestDocRef: ws.latestDocRef,
@@ -173,6 +175,8 @@ export function useWorkbenchState(
     setLeftPanel,
     showMiniMap,
     setShowMiniMap,
+    snapToGrid,
+    setSnapToGrid,
     ws,
     models,
     ai,

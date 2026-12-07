@@ -43,6 +43,15 @@ export const CanvasQuickConnectContext = createContext<{
   activeNodeId: string | null;
   openPicker: (sourceNodeId: string, direction: QuickConnectDirection, anchorRect: DOMRect) => void;
 } | null>(null);
+export interface CanvasInlineRenameState {
+  busy: boolean;
+  disabled: boolean;
+  onRenameNode: (id: string, label: string) => void;
+  onRenameContainer: (id: string, label: string) => void;
+  onRenameEdge: (id: string, label: string) => void;
+}
+
 export const CanvasServiceMetadataContext = createContext<
   ReadonlyMap<string, CatalogServiceMetadata> | null
 >(null);
+export const CanvasInlineRenameContext = createContext<CanvasInlineRenameState | null>(null);

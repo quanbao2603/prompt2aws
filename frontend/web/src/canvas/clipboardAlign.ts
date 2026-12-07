@@ -39,6 +39,13 @@ export interface DuplicateOpsPlan {
   idMap: Record<string, string>;
 }
 
+export interface CrossPagePastePlan extends DuplicateOpsPlan {
+  topologyPatch: TopologyPatchRequestPayload;
+  pinPatch: LayoutPatchRequestPayload | null;
+}
+
+export type CrossPageNextIds = Record<string, string> | readonly string[];
+
 /**
  * Computes pure `PinNode`/`PinContainer` layout operations aligning `selectedIds`
  * along the combined bounding box edge or centerline. Never mutates topology.
@@ -152,15 +159,16 @@ function sortContainersParentsFirst<T extends { container: TopologyContainer }>(
   return [...items].sort((a, b) => depthOf(a.container) - depthOf(b.container));
 }
 
-/**
- * Generates collision-free stable IDs, remaps `parent` and internal edges, offsets
- * coordinates by `(+40, +40)` (scaled by `pasteCount`), and emits separated
- * `TopologyOperationPayload[]` + `LayoutOperationPayload[]` for 2-step CAS commit.
- */
-export function buildDuplicateTopologyAndPinOps(
+function buildPastePlanInternal(
   snapshot: CanvasClipboardSnapshot,
   targetPage: ArchitecturePage,
-  options?: { offsetX?: number; offsetY?: number; pasteCount?: number }
+  options?: {
+    nextIds?: CrossPageNextIds;
+    explicitNullParent?: boolean;
+    offsetX?: number;
+    offsetY?: number;
+    pasteCount?: number;
+  }
 ): DuplicateOpsPlan {
   const step = Math.max(1, options?.pasteCount ?? 1);
   const dx = Math.round((options?.offsetX ?? 40) * step);
@@ -173,14 +181,31 @@ export function buildDuplicateTopologyAndPinOps(
     ...(targetPage.topology?.edges ?? []).map((e) => e.id)
   ]);
 
+  let nextArrIdx = 0;
+  const nextIds = options?.nextIds;
+  const resolveId = (origId: string): string => {
+    if (Array.isArray(nextIds)) {
+      while (nextArrIdx < nextIds.length) {
+        const candidate = nextIds[nextArrIdx++];
+        if (candidate && !usedIds.has(candidate)) {
+          usedIds.add(candidate);
+          return candidate;
+        }
+      }
+    } else if (nextIds && typeof nextIds === "object") {
+      const mapped = (nextIds as Record<string, string>)[origId];
+      if (mapped && !usedIds.has(mapped)) {
+        usedIds.add(mapped);
+        return mapped;
+      }
+    }
+    return allocateUniqueId(origId, usedIds);
+  };
+
   const idMap: Record<string, string> = {};
   const sortedContainers = sortContainersParentsFirst(snapshot.containers);
-  for (const entry of sortedContainers) {
-    idMap[entry.container.id] = allocateUniqueId(entry.container.id, usedIds);
-  }
-  for (const entry of snapshot.nodes) {
-    idMap[entry.node.id] = allocateUniqueId(entry.node.id, usedIds);
-  }
+  for (const entry of sortedContainers) idMap[entry.container.id] = resolveId(entry.container.id);
+  for (const entry of snapshot.nodes) idMap[entry.node.id] = resolveId(entry.node.id);
 
   const topologyOperations: TopologyOperationPayload[] = [];
   const pinOperations: LayoutOperationPayload[] = [];
@@ -199,7 +224,7 @@ export function buildDuplicateTopologyAndPinOps(
         kind: container.kind,
         label: container.label,
         ...(container.subtitle != null ? { subtitle: container.subtitle } : {}),
-        ...(remappedParent != null ? { parent: remappedParent } : {}),
+        ...(remappedParent != null ? { parent: remappedParent } : options?.explicitNullParent ? { parent: null } : {}),
         ...(container.icon_ref != null ? { icon_ref: container.icon_ref } : {}),
         ...(container.border_style != null ? { border_style: container.border_style } : {}),
         ...(container.metadata && Object.keys(container.metadata).length > 0
@@ -232,7 +257,7 @@ export function buildDuplicateTopologyAndPinOps(
         kind: node.kind,
         label: node.label,
         ...(node.subtitle != null ? { subtitle: node.subtitle } : {}),
-        ...(remappedParent != null ? { parent: remappedParent } : {}),
+        ...(remappedParent != null ? { parent: remappedParent } : options?.explicitNullParent ? { parent: null } : {}),
         ...(node.catalog_ref != null ? { catalog_ref: { ...node.catalog_ref } } : {}),
         ...(node.icon_ref != null ? { icon_ref: { ...node.icon_ref } } : {}),
         ...(node.metadata && Object.keys(node.metadata).length > 0
@@ -255,11 +280,10 @@ export function buildDuplicateTopologyAndPinOps(
     const newFrom = idMap[edge.from];
     const newTo = idMap[edge.to];
     if (!newFrom || !newTo) continue;
-    const newEdgeId = allocateUniqueId(edge.id, usedIds);
     topologyOperations.push({
       op: "add_edge",
       edge: {
-        id: newEdgeId,
+        id: resolveId(edge.id),
         from: newFrom,
         to: newTo,
         ...(edge.label != null ? { label: edge.label } : {}),
@@ -271,6 +295,19 @@ export function buildDuplicateTopologyAndPinOps(
   }
 
   return { topologyOperations, pinOperations, duplicatedIds, idMap };
+}
+
+/**
+ * Generates collision-free stable IDs, remaps `parent` and internal edges, offsets
+ * coordinates by `(+40, +40)` (scaled by `pasteCount`), and emits separated
+ * `TopologyOperationPayload[]` + `LayoutOperationPayload[]` for 2-step CAS commit.
+ */
+export function buildDuplicateTopologyAndPinOps(
+  snapshot: CanvasClipboardSnapshot,
+  targetPage: ArchitecturePage,
+  options?: { offsetX?: number; offsetY?: number; pasteCount?: number }
+): DuplicateOpsPlan {
+  return buildPastePlanInternal(snapshot, targetPage, options);
 }
 
 /** Wraps duplicate topology operations in a canonical `TopologyPatchRequestPayload`. */
@@ -293,6 +330,51 @@ export function buildDuplicateTopologyPatch(
       operations
     }
   };
+}
+
+/**
+ * Cross-page paste builder (`WLP-6D`): strips `parent` to `null` when the container
+ * does not exist on `targetPage` and is not being created in the same paste batch.
+ */
+export function buildCrossPagePasteOps(
+  snapshot: CanvasClipboardSnapshot,
+  targetPage: ArchitecturePage,
+  targetDocRevision: number,
+  targetFullFp: string,
+  nextIds?: CrossPageNextIds,
+  options?: {
+    targetTopoFp?: string;
+    offsetX?: number;
+    offsetY?: number;
+    pasteCount?: number;
+    requestId?: string;
+  }
+): CrossPagePastePlan {
+  const plan = buildPastePlanInternal(snapshot, targetPage, {
+    ...options,
+    nextIds,
+    explicitNullParent: true
+  });
+  const reqId = options?.requestId;
+  const topologyPatch = buildDuplicateTopologyPatch(
+    targetPage.id,
+    targetDocRevision,
+    options?.targetTopoFp ?? targetFullFp,
+    plan.topologyOperations,
+    reqId
+  );
+  const pinPatch =
+    plan.pinOperations.length > 0
+      ? buildDuplicatePinLayoutPatch(
+          targetPage.id,
+          targetDocRevision,
+          targetFullFp,
+          plan.pinOperations,
+          reqId ? `${reqId}-pin` : undefined
+        )
+      : null;
+
+  return { ...plan, topologyPatch, pinPatch };
 }
 
 /** Wraps duplicate pin operations in a canonical `LayoutPatchRequestPayload`. */

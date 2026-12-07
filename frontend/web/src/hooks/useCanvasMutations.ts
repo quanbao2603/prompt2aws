@@ -3,7 +3,7 @@
  * `autoLayoutAtomic`) and targeted pin-only `LayoutPatch` (`P0-8`).
  */
 
-import { useCallback, useRef, type MutableRefObject } from "react";
+import { useCallback, useEffect, useRef, type MutableRefObject } from "react";
 
 import { isRevisionConflictError, type DocumentApiPort } from "../api/client";
 import type { AddElementRequest, CatalogIconEntry, DocumentSummary, LayoutResult, VersionSummary } from "../api/types";
@@ -25,6 +25,7 @@ export type { SelectedElement };
 
 export interface UseCanvasMutationsOptions {
   api: DocumentApiPort;
+  activeDocId?: string;
   selected: SelectedElement | null;
   setSelected: (sel: SelectedElement | null) => void;
   latestDocRef: MutableRefObject<LatestDocSnapshot>;
@@ -58,12 +59,21 @@ function computeViewportPinPosition(getCenter: (() => { x: number; y: number }) 
 
 export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
   const {
-    api, selected, setSelected, latestDocRef, viewportCenterRef, enqueueWrite,
+    api, activeDocId, selected, setSelected, latestDocRef, viewportCenterRef, enqueueWrite,
     commitDocState, setDocuments, setVersions, refreshDocLists, loadDocument,
     setBusy, showInfo, showError, onRevisionConflict
   } = opts;
   const clipboardRef = useRef<CanvasClipboardSnapshot | null>(null);
+  const clipboardMetaRef = useRef<{ docId: string; pageId: string }>({ docId: "", pageId: "" });
   const pasteCountRef = useRef(0);
+
+  useEffect(() => {
+    if (clipboardMetaRef.current.docId && clipboardMetaRef.current.docId !== (activeDocId ?? "")) {
+      clipboardRef.current = null;
+      clipboardMetaRef.current = { docId: "", pageId: "" };
+      pasteCountRef.current = 0;
+    }
+  }, [activeDocId]);
 
   const withBusy = useCallback(
     (fn: () => Promise<void>) =>
@@ -237,6 +247,19 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
     [runDocAtomic, api]
   );
 
+  const handleClearPinsAutoLayout = useCallback(
+    () =>
+      runDocAtomic(
+        (cur) =>
+          api.autoLayoutAtomic(cur.docId, {
+            expected_document_revision: cur.revision, page_id: cur.pageId, adopt_visual_containment: false, request_id: `web-clear-pins-${Date.now()}`
+          }),
+        "Cleared layout pins and re-ran auto-layout.",
+        true
+      ),
+    [runDocAtomic, api]
+  );
+
   const handleUpdateNode = useCallback(
     (id: string, changes: { label?: string; subtitle?: string | null; parent?: string | null }) =>
       void enqueueTopologyMutation((cur) => ({
@@ -318,17 +341,25 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
   );
 
   const duplicateFromSnapshot = useCallback(
-    (snapshot: CanvasClipboardSnapshot, pasteCount: number) =>
+    (snapshot: CanvasClipboardSnapshot, pasteCount: number, crossPage = false) =>
       withBusy(async () => {
         const cur = latestDocRef.current;
         const page = pickPage(cur.doc, cur.pageId);
         if (!cur.docId || !cur.doc || !page) return;
         const {
+          buildCrossPagePasteOps,
           buildDuplicatePinLayoutPatch,
           buildDuplicateTopologyAndPinOps,
           buildDuplicateTopologyPatch
         } = await import("../canvas/clipboardAlign");
-        const plan = buildDuplicateTopologyAndPinOps(snapshot, page, { offsetX: 40, offsetY: 40, pasteCount });
+        const plan = crossPage
+          ? buildCrossPagePasteOps(snapshot, page, cur.revision, cur.fullFp, undefined, {
+              targetTopoFp: cur.topoFp,
+              offsetX: 40,
+              offsetY: 40,
+              pasteCount
+            })
+          : buildDuplicateTopologyAndPinOps(snapshot, page, { offsetX: 40, offsetY: 40, pasteCount });
         if (plan.topologyOperations.length === 0) return;
         try {
           const topoRes = await api.applyTopologyPatch(cur.docId, buildDuplicateTopologyPatch(cur.pageId, cur.revision, cur.topoFp, plan.topologyOperations));
@@ -340,7 +371,7 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
           commitDocState(cur.docId, finalDoc, finalRev, finalTopoFp, finalFullFp, pickLayout(finalLayouts, cur.pageId), { pageId: cur.pageId });
           if (plan.duplicatedIds.length === 1) setSelected(plan.duplicatedIds[0]);
           await refreshDocLists(cur.docId);
-          showInfo(`Duplicated ${plan.duplicatedIds.length} element(s).`);
+          showInfo(crossPage ? `Pasted ${plan.duplicatedIds.length} element(s) to page "${page.name}".` : `Duplicated ${plan.duplicatedIds.length} element(s).`);
         } catch (err) {
           if (!isRevisionConflictError(err)) void loadDocument(cur.docId);
           throw err;
@@ -358,7 +389,9 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
     (selectedIds: string[]) => {
       const snap = captureSnap(selectedIds);
       if (!snap) return;
+      const cur = latestDocRef.current;
       clipboardRef.current = snap;
+      clipboardMetaRef.current = { docId: cur.docId, pageId: cur.pageId };
       pasteCountRef.current = 0;
       showInfo(`Copied ${snap.containers.length + snap.nodes.length} element(s).`);
     },
@@ -367,23 +400,29 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
 
   const handlePasteClipboard = useCallback(() => {
     const snap = clipboardRef.current;
-    if (!snap) return;
+    const cur = latestDocRef.current;
+    if (!snap || (clipboardMetaRef.current.docId && clipboardMetaRef.current.docId !== cur.docId)) {
+      clipboardRef.current = null;
+      return;
+    }
     pasteCountRef.current += 1;
-    void duplicateFromSnapshot(snap, pasteCountRef.current);
-  }, [duplicateFromSnapshot]);
+    const crossPage = Boolean(clipboardMetaRef.current.pageId && clipboardMetaRef.current.pageId !== cur.pageId);
+    void duplicateFromSnapshot(snap, pasteCountRef.current, crossPage);
+  }, [duplicateFromSnapshot, latestDocRef]);
 
   const handleDuplicateSelected = useCallback(
     (selectedIds: string[]) => {
       const snap = captureSnap(selectedIds);
-      if (snap) void duplicateFromSnapshot(snap, 1);
+      if (snap) void duplicateFromSnapshot(snap, 1, false);
     },
     [latestDocRef, duplicateFromSnapshot]
   );
 
   return {
     handlePinElements, handleAddCatalogService, handleQuickConnectService, handleAutoLayout,
-    handleUpdateNode, handleUpdateContainer, handleMoveNodeParent, handleDeleteElement, handleDeleteElements,
-    handleAlignSelected, handleCopySelected, handlePasteClipboard, handleDuplicateSelected,
+    handleClearPinsAutoLayout, handleUpdateNode, handleUpdateContainer, handleMoveNodeParent,
+    handleDeleteElement, handleDeleteElements, handleAlignSelected, handleCopySelected,
+    handlePasteClipboard, handleDuplicateSelected,
     ...edgeMutations
   };
 }
