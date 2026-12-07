@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -11,17 +12,68 @@ const webDir = path.resolve(here, "..");
 const repoRoot = path.resolve(webDir, "..", "..");
 const distDir = path.join(webDir, "dist");
 
+function resolveCargoTargetDir(): string | undefined {
+  const raw = process.env.CARGO_TARGET_DIR?.trim();
+  if (!raw) return undefined;
+  return path.isAbsolute(raw) ? raw : path.resolve(repoRoot, raw);
+}
+
 function resolveBinary(name: string): string {
+  const envVar =
+    name === "prompt2aws-server"
+      ? "P2A_SERVER_BIN"
+      : name === "prompt2aws-mcp"
+        ? "P2A_MCP_BIN"
+        : undefined;
+  const envOverride = envVar ? process.env[envVar]?.trim() : undefined;
+  if (envOverride) {
+    if (!fs.existsSync(envOverride)) {
+      throw new Error(`${name} binary from ${envVar} not found: ${envOverride}`);
+    }
+    console.info(`[e2e] resolved ${name} (${envVar}): ${envOverride}`);
+    return envOverride;
+  }
+
   const ext = process.platform === "win32" ? ".exe" : "";
-  const candidates = [
-    path.join(repoRoot, "target", "debug", `${name}${ext}`),
-    path.join(repoRoot, "target", "release", `${name}${ext}`)
-  ];
+  const cargoTargetDir = resolveCargoTargetDir();
+  const targetRoots = cargoTargetDir
+    ? [cargoTargetDir, path.join(repoRoot, "target")]
+    : [path.join(repoRoot, "target")];
+  const candidates = Array.from(
+    new Set(
+      targetRoots.flatMap((targetRoot) => [
+        path.join(targetRoot, "debug", `${name}${ext}`),
+        path.join(targetRoot, "release", `${name}${ext}`)
+      ])
+    )
+  );
   const found = candidates.find((p) => fs.existsSync(p));
   if (!found) {
     throw new Error(`${name} binary not found. Checked:\n${candidates.join("\n")}`);
   }
+  const source = cargoTargetDir && found.startsWith(cargoTargetDir) ? "CARGO_TARGET_DIR" : "repo-target";
+  console.info(`[e2e] resolved ${name} (${source}): ${found}`);
   return found;
+}
+
+async function allocateFreePort(): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        server.close(() => reject(new Error("Failed to allocate ephemeral port")));
+        return;
+      }
+      const { port } = addr;
+      server.close((err?: Error) => {
+        if (err) reject(err);
+        else resolve(port);
+      });
+    });
+  });
 }
 
 async function waitForHealth(baseUrl: string, timeoutMs = 20_000): Promise<void> {
@@ -272,7 +324,8 @@ test.describe("prompt2aws Web Local P0-P2 E2E Suite (WLP-8)", () => {
     const mcpBin = resolveBinary("prompt2aws-mcp");
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "p2a-wlp3-e2e-"));
     const dbPath = path.join(tmpDir, "wal-sync.sqlite");
-    const port = "47901";
+    const envPort = process.env.P2A_WLP3_PORT?.trim();
+    const port = envPort && envPort.length > 0 ? envPort : String(await allocateFreePort());
     const baseUrl = `http://127.0.0.1:${port}`;
 
     let serverChild: ChildProcess | null = null;
@@ -339,7 +392,7 @@ test.describe("prompt2aws Web Local P0-P2 E2E Suite (WLP-8)", () => {
       await expect(page.locator(".react-flow__node[data-id='mcp_sqs_queue']")).toBeVisible();
       expect(pageErrors).toEqual([]);
     } finally {
-      if (serverChild && !serverChild.killed) {
+      if (serverChild && serverChild.exitCode === null && serverChild.signalCode === null) {
         serverChild.kill();
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, 2_000);
