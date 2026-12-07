@@ -155,7 +155,9 @@ fn expand_and_retain_ancestor_containers(
     }
 }
 
-/// Defangs prompt-injection directives inside untrusted node labels, notes, and metadata fields.
+/// Defangs prompt-injection directives and bounds `"label"`, `"subtitle"`, `"description"`,
+/// `"text"`, and `"notes"` to `<= 512` chars strictly on the outbound `wire_val` JSON projection.
+/// Never mutates canonical `ArchitectureDocument` fields (`DQA-1` §1.3).
 pub(crate) fn sanitize_wire_strings(val: &mut Value) {
     match val {
         Value::Object(map) => {

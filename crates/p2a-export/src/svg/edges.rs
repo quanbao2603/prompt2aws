@@ -7,7 +7,7 @@ use p2a_layout::{EdgeRoute, LayoutResult};
 use p2a_schema::layout::EdgeRoutingStyle;
 use p2a_schema::{Edge, EdgeDirection, EdgeEmphasis};
 
-use crate::svg_sanitize::{escape_attr, is_safe_color};
+use crate::svg_sanitize::{escape_attr, escape_text, is_safe_color};
 use crate::theme::Theme;
 
 use super::{render_lines, SvgExportOptions, TextBlock};
@@ -125,8 +125,16 @@ fn render_edge(
     };
 
     let path = render_edge_path(&pts, options.edge_routing);
-    let mut out = format!(
-        "<g{trace}><path d=\"{path}\" fill=\"none\" stroke=\"{stroke}\" \
+    let mut out = format!("<g{trace}>");
+    if let Some(label) = sem.label.as_deref().filter(|s| !s.trim().is_empty()) {
+        let _ = write!(out, "<title>{}</title>", escape_text(label));
+    }
+    if let Some(desc) = sem.description.as_deref().filter(|s| !s.trim().is_empty()) {
+        let _ = write!(out, "<desc>{}</desc>", escape_text(desc));
+    }
+    let _ = write!(
+        out,
+        "<path d=\"{path}\" fill=\"none\" stroke=\"{stroke}\" \
          stroke-width=\"{width}\"{dash}{marker_start}{marker_end}/>"
     );
 

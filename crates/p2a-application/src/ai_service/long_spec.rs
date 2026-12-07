@@ -183,6 +183,7 @@ pub(super) async fn synthesize_multi_page_preview(
         blueprint: Some(synth.blueprint),
         coverage_report: Some(synth.coverage_report),
         long_spec_provenance: Some(synth.provenance),
+        normalization_report: synth.normalization_report,
         approval_decision,
         requires_approval,
         last_raw_response_redacted: None,

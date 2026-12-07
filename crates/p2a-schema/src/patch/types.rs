@@ -255,6 +255,12 @@ pub struct EdgeChanges {
         skip_serializing_if = "Option::is_none"
     )]
     pub label: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub description: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<EdgeDirection>,
     #[serde(

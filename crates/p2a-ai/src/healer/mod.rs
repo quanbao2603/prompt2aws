@@ -3,6 +3,7 @@
 mod catalog_canonicalize;
 mod egress;
 mod loop_engine;
+pub mod topology_hygiene;
 mod vision_audit;
 mod vision_heuristics;
 mod vision_sanity;
@@ -31,6 +32,12 @@ pub use egress::{
     LongSpecAdmissionPolicy, MonotonicBudgetTracker,
 };
 pub use loop_engine::run_semantic_healing_request;
+pub use topology_hygiene::{
+    extract_source_boundary_evidence, normalize_ai_topology_patch, HygieneChange, HygieneContext,
+    HygieneDiagnostic, HygieneError, HygieneMode, HygieneRule, NormalizationReport,
+    SourceBoundaryEvidence, HYGIENE_RULE_VERSION, MAX_EDGE_LABEL_SCALARS, MAX_HYGIENE_APPLIED,
+    MAX_HYGIENE_DIAGNOSTICS, MAX_HYGIENE_TEXT_SCALARS,
+};
 pub use vision_heuristics::{
     find_disconnected_component_groups, find_isolated_vision_nodes,
     find_suspicious_aws_edge_anomalies, DisconnectedComponentGroup,
@@ -123,29 +130,35 @@ pub(crate) struct HealLoopState {
     pub(crate) budget_tracker: MonotonicBudgetTracker,
 }
 
+pub(crate) struct ReadyOutcomeInput<'a> {
+    pub(crate) provider_id: String,
+    pub(crate) request_id: &'a str,
+    pub(crate) rounds_used: u8,
+    pub(crate) document: ArchitectureDocument,
+    pub(crate) patch: TopologyPatch,
+    pub(crate) validation: ValidationReport,
+    pub(crate) normalization_report: Option<NormalizationReport>,
+}
+
 impl HealLoopState {
     pub(crate) fn take_ready_outcome(
         &mut self,
-        provider_id: String,
-        request_id: &str,
-        rounds_used: u8,
-        document: ArchitectureDocument,
-        patch: TopologyPatch,
-        validation: ValidationReport,
+        input: ReadyOutcomeInput<'_>,
     ) -> SemanticHealOutcome {
         SemanticHealOutcome {
             status: SemanticHealStatus::ReadyForApproval,
-            provider_id,
+            provider_id: input.provider_id,
             model_id: self.last_model_id.clone(),
-            request_id: request_id.to_string(),
-            rounds_used,
+            request_id: input.request_id.to_string(),
+            rounds_used: input.rounds_used,
             cumulative_tokens: self.cumulative_tokens,
             traces: std::mem::take(&mut self.traces),
-            proposed_document: Some(document),
+            proposed_document: Some(input.document),
             pass1_document: None,
-            applied_patch: Some(patch),
+            applied_patch: Some(input.patch),
             conflicts: Vec::new(),
-            validation,
+            validation: input.validation,
+            normalization_report: input.normalization_report,
             last_raw_response_redacted: self.last_raw_redacted.take(),
             prompt_redactions: self.prompt_redactions,
         }
@@ -160,6 +173,7 @@ pub(crate) struct Pass1Candidate {
     pub(crate) candidate: ArchitectureDocument,
     pub(crate) patch: TopologyPatch,
     pub(crate) val_report: ValidationReport,
+    pub(crate) norm_report: NormalizationReport,
 }
 
 #[derive(Clone)]
@@ -208,6 +222,8 @@ pub struct SemanticHealConfig {
     pub admission_policy: LongSpecAdmissionPolicy,
     pub deadline_ms: Option<u64>,
     pub clock: Option<MonotonicClock>,
+    pub peer_supports_edge_description: bool,
+    pub source_evidence: Option<SourceBoundaryEvidence>,
 }
 
 impl Default for SemanticHealConfig {
@@ -224,6 +240,8 @@ impl Default for SemanticHealConfig {
             admission_policy: LongSpecAdmissionPolicy::default(),
             deadline_ms: None,
             clock: None,
+            peer_supports_edge_description: true,
+            source_evidence: None,
         }
     }
 }
@@ -268,6 +286,7 @@ pub struct SemanticHealOutcome {
     pub applied_patch: Option<TopologyPatch>,
     pub conflicts: Vec<PatchConflict>,
     pub validation: ValidationReport,
+    pub normalization_report: Option<NormalizationReport>,
     pub last_raw_response_redacted: Option<String>,
     pub prompt_redactions: usize,
 }

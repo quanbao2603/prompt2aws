@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::error::{error_codes, ValidationIssue, ValidationReport};
 use crate::layout::{EdgeLayoutOverride, LayoutOverrides};
+use crate::migration::limits::MAX_EDGE_DESCRIPTION_BYTES;
 use crate::model::ArchitecturePage;
 use crate::projection::DrawioCompression;
 use crate::validation::rules::{
@@ -231,6 +232,21 @@ fn validate_edges<'a>(
                     edge.id, edge.to
                 ),
             ));
+        }
+
+        if let Some(desc) = &edge.description {
+            if desc.len() > MAX_EDGE_DESCRIPTION_BYTES {
+                report.push(ValidationIssue::error(
+                    error_codes::EDGE_DESCRIPTION_TOO_LARGE,
+                    format!("{path}.description"),
+                    format!(
+                        "edge '{}' description ({} bytes) exceeds max limit {} bytes",
+                        edge.id,
+                        desc.len(),
+                        MAX_EDGE_DESCRIPTION_BYTES
+                    ),
+                ));
+            }
         }
     }
 }

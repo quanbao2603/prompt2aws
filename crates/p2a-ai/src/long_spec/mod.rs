@@ -40,7 +40,9 @@ pub use phrase_matcher::{
     extract_ngrams, fold_vietnamese_accents, match_bilingual_aws_services, normalize_for_matching,
     select_section_spread_hints, tokenize_unicode_words, CatalogMatchHit, SectionKeywordBucket,
 };
-pub use planner::{synthesize_blueprint_pages, PlannerInput};
+pub use planner::{
+    synthesize_blueprint_pages, synthesize_blueprint_pages_with_report, PlannerInput,
+};
 
 fn emit_stage(req: &LongSpecSynthesisRequest<'_>, stage: AiProgressStage, msg: impl Into<String>) {
     req.progress.on_progress(AiProgressEvent::new(
@@ -108,7 +110,7 @@ pub async fn run_long_spec_synthesis(
     })
     .await?;
 
-    let (document, warnings) = synthesize_blueprint_pages(PlannerInput {
+    let (document, warnings, norm_report) = synthesize_blueprint_pages_with_report(PlannerInput {
         provider: req.provider,
         registry: req.registry,
         document_id: req.document_id,
@@ -174,6 +176,7 @@ pub async fn run_long_spec_synthesis(
             cumulative_tokens,
         },
         coverage_report,
+        normalization_report: Some(norm_report),
         warnings,
     })
 }

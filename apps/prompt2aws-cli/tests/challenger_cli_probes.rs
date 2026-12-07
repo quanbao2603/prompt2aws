@@ -493,6 +493,7 @@ fn challenger_long_spec_preview_starter_rev0_conflict_on_existing_doc() {
         blueprint: None,
         coverage_report: None,
         long_spec_provenance: None,
+        normalization_report: None,
         approval_decision: ApprovalDecision::RequiresApproval {
             reason: "human review".to_string(),
             summary: "human review".to_string(),

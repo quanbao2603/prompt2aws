@@ -496,6 +496,7 @@ fn benchmark_suite_has_10_cases_valid_few_shot_and_large_topology_summarization(
         from: "worker_005".to_string(),
         to: "worker_006".to_string(),
         label: Some("invoke".to_string()),
+        description: None,
         direction: p2a_schema::EdgeDirection::OneWay,
         relation: None,
         style: None,
@@ -2236,8 +2237,8 @@ fn wave_b3_4b_seeds_96_non_aws_canonicalize_and_prompt_v4_work() {
         _ => unreachable!(),
     }
 
-    // 3. SYSTEM_PROMPT_VERSION bumped to p2a-ai-prompt/5 and vision rules + conciseness preserved.
-    assert_eq!(SYSTEM_PROMPT_VERSION, "p2a-ai-prompt/5");
+    // 3. SYSTEM_PROMPT_VERSION bumped to p2a-ai-prompt/6 and vision rules + conciseness preserved.
+    assert_eq!(SYSTEM_PROMPT_VERSION, "p2a-ai-prompt/6");
     let valid_img = AiImageAttachment {
         mime_type: "image/png".to_string(),
         base64_data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_string(),
@@ -3253,6 +3254,7 @@ fn wire_parser_normalizes_enum_aliases_and_preserves_strict_rejections() {
         from: "cloudfront".to_string(),
         to: "db_main".to_string(),
         label: Some("Sync".to_string()),
+        description: None,
         direction: EdgeDirection::Bidirectional,
         relation: None,
         style: None,

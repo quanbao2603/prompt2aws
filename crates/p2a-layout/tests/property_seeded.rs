@@ -130,6 +130,7 @@ fn generate_random_compound_doc(
                 } else {
                     None
                 },
+                description: None,
                 direction: EdgeDirection::OneWay,
                 relation: None,
                 style: None,

@@ -1,0 +1,783 @@
+use std::collections::BTreeMap;
+
+use p2a_catalog::{CatalogAssetMode, CatalogRegistry};
+use p2a_schema::catalog::CatalogIconEntry;
+use p2a_schema::layout::LayoutOverrides;
+use p2a_schema::{
+    parse_yaml, Annotation, AnnotationKind, ArchitectureDocument, ArchitecturePage, AwsRefSource,
+    AwsResourceRef, AwsScope, CatalogEntryKind, CatalogRef, Container, ContainerKind, DocumentMeta,
+    Edge, EdgeDirection, FlowDirection, Node, NodeKind, Severity, Topology, CURRENT_SCHEMA_VERSION,
+    CURRENT_SPEC_REVISION, MAX_AI_PAGE_DESCRIPTION_BYTES, MAX_EDGE_DESCRIPTION_BYTES,
+};
+use p2a_validator::context::PageContext;
+use p2a_validator::{quality_targets, validator_codes, ArchitectureValidator, ValidatorOptions};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn base_doc(profiles: Vec<String>, topology: Topology) -> ArchitectureDocument {
+    ArchitectureDocument {
+        schema_version: CURRENT_SCHEMA_VERSION,
+        spec_revision: CURRENT_SPEC_REVISION.to_string(),
+        document_revision: 0,
+        meta: DocumentMeta {
+            id: "dqa2_test_doc".to_string(),
+            title: "DQA-2 Test".to_string(),
+            description: None,
+            default_region: Some("us-east-1".to_string()),
+            aws_account_alias: None,
+            catalog_ref: None,
+            tags: Vec::new(),
+        },
+        pages: vec![ArchitecturePage {
+            id: "page_main".to_string(),
+            name: "Main".to_string(),
+            direction: FlowDirection::Lr,
+            profiles,
+            topology,
+            layout_overrides: LayoutOverrides::default(),
+            projections: Default::default(),
+        }],
+        profiles: Default::default(),
+        extensions: BTreeMap::new(),
+    }
+}
+
+fn make_container(id: &str, kind: ContainerKind, label: &str, parent: Option<&str>) -> Container {
+    Container {
+        id: id.to_string(),
+        kind,
+        label: label.to_string(),
+        subtitle: None,
+        parent: parent.map(str::to_string),
+        icon_ref: None,
+        border_style: None,
+        metadata: BTreeMap::new(),
+        iac: None,
+        aws_ref: None,
+    }
+}
+
+fn make_node(
+    id: &str,
+    kind: NodeKind,
+    label: &str,
+    parent: Option<&str>,
+    catalog_ref: Option<CatalogRef>,
+) -> Node {
+    Node {
+        id: id.to_string(),
+        kind,
+        label: label.to_string(),
+        subtitle: None,
+        parent: parent.map(str::to_string),
+        catalog_ref,
+        icon_ref: None,
+        metadata: BTreeMap::new(),
+        iac: None,
+        pricing: None,
+        simulation: None,
+        aws_ref: None,
+        custom_data: BTreeMap::new(),
+    }
+}
+
+fn aws_service_ref(category: &str, slug: &str) -> CatalogRef {
+    CatalogRef {
+        catalog_id: "aws-icons".to_string(),
+        entry_id: format!("service:{category}:{slug}"),
+        kind: CatalogEntryKind::Service,
+        category: Some(category.to_string()),
+        slug: slug.to_string(),
+        asset: None,
+        service_entry_id: None,
+        aliases: Vec::new(),
+        catalog_content_hash: None,
+    }
+}
+
+#[test]
+fn empty_container_warns_only_when_truly_empty_and_never_mutates() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
+    let validator = ArchitectureValidator::new(&registry);
+
+    let doc = base_doc(
+        vec!["logical".to_string()],
+        Topology {
+            containers: vec![
+                make_container(
+                    "c_empty",
+                    ContainerKind::ComponentGroup,
+                    "Empty Group",
+                    None,
+                ),
+                make_container(
+                    "c_has_node",
+                    ContainerKind::ComponentGroup,
+                    "Has Node",
+                    None,
+                ),
+                make_container(
+                    "c_has_ann_parent",
+                    ContainerKind::ComponentGroup,
+                    "Has Ann Parent",
+                    None,
+                ),
+                make_container(
+                    "c_has_ann_attach",
+                    ContainerKind::ComponentGroup,
+                    "Has Ann Attach",
+                    None,
+                ),
+                make_container(
+                    "c_has_edge_ref",
+                    ContainerKind::ComponentGroup,
+                    "Has Edge Ref",
+                    None,
+                ),
+                make_container(
+                    "c_has_child_container",
+                    ContainerKind::ComponentGroup,
+                    "Has Child Container",
+                    None,
+                ),
+                make_container(
+                    "c_nested_empty",
+                    ContainerKind::ComponentGroup,
+                    "Nested Empty",
+                    Some("c_has_child_container"),
+                ),
+            ],
+            nodes: vec![make_node(
+                "n_worker",
+                NodeKind::System,
+                "Worker",
+                Some("c_has_node"),
+                None,
+            )],
+            edges: vec![Edge {
+                id: "e_to_container".to_string(),
+                from: "n_worker".to_string(),
+                to: "c_has_edge_ref".to_string(),
+                label: Some("Dispatch".to_string()),
+                description: None,
+                direction: EdgeDirection::OneWay,
+                relation: None,
+                style: None,
+                iac_dependency: None,
+                simulation_action: None,
+            }],
+            annotations: vec![
+                Annotation {
+                    id: "ann_parent".to_string(),
+                    kind: AnnotationKind::Note,
+                    text: "Owned note".to_string(),
+                    attach_to: None,
+                    parent: Some("c_has_ann_parent".to_string()),
+                },
+                Annotation {
+                    id: "ann_attach".to_string(),
+                    kind: AnnotationKind::Callout,
+                    text: "Attached callout".to_string(),
+                    attach_to: Some("c_has_ann_attach".to_string()),
+                    parent: None,
+                },
+            ],
+        },
+    );
+
+    let snapshot = doc.clone();
+    let report = validator.validate(&doc, ValidatorOptions::default());
+
+    assert_eq!(
+        doc, snapshot,
+        "validator must never delete or mutate empty containers"
+    );
+    assert!(
+        !report.has_errors(),
+        "empty container warning must not block: {:?}",
+        report.issues
+    );
+
+    let empty_warnings: Vec<_> = report
+        .warnings()
+        .filter(|w| w.code == validator_codes::BP_EMPTY_CONTAINER)
+        .collect();
+    assert_eq!(empty_warnings.len(), 2, "got: {empty_warnings:?}");
+    assert!(empty_warnings
+        .iter()
+        .any(|w| w.path == "pages[0].topology.containers[0]"));
+    assert!(empty_warnings
+        .iter()
+        .any(|w| w.path == "pages[0].topology.containers[6]"));
+    Ok(())
+}
+
+#[test]
+fn orphan_aws_node_targets_only_curated_regional_nodes_at_root() -> TestResult {
+    let base = CatalogRegistry::from_embedded()?;
+    let mut catalog = base.catalog().clone();
+    catalog.icons.push(CatalogIconEntry {
+        id: "service:compute:aws-brand-new-uncurated".to_string(),
+        kind: CatalogEntryKind::Service,
+        name: "AWS Brand New Uncurated".to_string(),
+        full_name: None,
+        slug: "aws-brand-new-uncurated".to_string(),
+        category: Some("compute".to_string()),
+        service_entry_id: None,
+        aka: None,
+        asset: "icons/services/compute/aws-brand-new-uncurated.svg".to_string(),
+        asset_dark: None,
+    });
+    let registry = CatalogRegistry::from_parts(
+        catalog,
+        base.rules().clone(),
+        CatalogAssetMode::MetadataOnly,
+    )?;
+    let validator = ArchitectureValidator::new(&registry);
+
+    let doc = base_doc(
+        vec!["aws".to_string()],
+        Topology {
+            containers: vec![
+                make_container("aws_cloud", ContainerKind::AwsCloud, "AWS Cloud", None),
+                make_container(
+                    "reg_east",
+                    ContainerKind::Region,
+                    "US East 1",
+                    Some("aws_cloud"),
+                ),
+            ],
+            nodes: vec![
+                // 0: Curated Regional node at root -> MUST warn BP_ORPHAN_AWS_NODE
+                make_node(
+                    "lambda_root",
+                    NodeKind::Service,
+                    "Orphan Lambda",
+                    None,
+                    Some(aws_service_ref("compute", "aws-lambda")),
+                ),
+                // 1: Curated Regional node properly inside region -> MUST NOT warn
+                make_node(
+                    "lambda_in_reg",
+                    NodeKind::Service,
+                    "Scoped Lambda",
+                    Some("reg_east"),
+                    Some(aws_service_ref("compute", "aws-lambda")),
+                ),
+                // 2: Global IAM at root -> MUST NOT warn BP_ORPHAN_AWS_NODE
+                make_node(
+                    "iam_root",
+                    NodeKind::Service,
+                    "IAM Role",
+                    None,
+                    Some(aws_service_ref(
+                        "security-identity",
+                        "aws-identity-and-access-management",
+                    )),
+                ),
+                // 3: Global Route53 at root -> MUST NOT warn BP_ORPHAN_AWS_NODE
+                make_node(
+                    "r53_root",
+                    NodeKind::Service,
+                    "Route 53",
+                    None,
+                    Some(aws_service_ref(
+                        "networking-content-delivery",
+                        "amazon-route-53",
+                    )),
+                ),
+                // 4: Global CloudFront at root -> MUST NOT warn BP_ORPHAN_AWS_NODE
+                make_node(
+                    "cf_root",
+                    NodeKind::Service,
+                    "CloudFront",
+                    None,
+                    Some(aws_service_ref(
+                        "networking-content-delivery",
+                        "amazon-cloudfront",
+                    )),
+                ),
+                // 5: External actor (no catalog_ref) -> MUST NOT warn BP_ORPHAN_AWS_NODE
+                make_node("dev_actor", NodeKind::Actor, "Developer", None, None),
+                // 6: External system -> MUST NOT warn BP_ORPHAN_AWS_NODE
+                make_node("github", NodeKind::ExternalSystem, "GitHub", None, None),
+                // 7: general-icons -> MUST NOT warn BP_ORPHAN_AWS_NODE
+                make_node(
+                    "users_icon",
+                    NodeKind::Resource,
+                    "End Users",
+                    None,
+                    Some(CatalogRef {
+                        catalog_id: "aws-icons".to_string(),
+                        entry_id: "resource:general-icons:users".to_string(),
+                        kind: CatalogEntryKind::Resource,
+                        category: Some("general-icons".to_string()),
+                        slug: "users".to_string(),
+                        asset: None,
+                        service_entry_id: None,
+                        aliases: Vec::new(),
+                        catalog_content_hash: None,
+                    }),
+                ),
+                // 8: Uncurated fallback entry -> MUST NOT warn BP_ORPHAN_AWS_NODE
+                make_node(
+                    "fallback_svc",
+                    NodeKind::Service,
+                    "New Uncurated",
+                    None,
+                    Some(aws_service_ref("compute", "aws-brand-new-uncurated")),
+                ),
+                // 9: Unknown slug -> MUST NOT warn BP_ORPHAN_AWS_NODE
+                make_node(
+                    "unknown_svc",
+                    NodeKind::Service,
+                    "Unknown Service",
+                    None,
+                    Some(aws_service_ref("compute", "aws-does-not-exist-xyz")),
+                ),
+            ],
+            edges: Vec::new(),
+            annotations: Vec::new(),
+        },
+    );
+
+    let report = validator.validate(&doc, ValidatorOptions::default());
+    let orphan_warnings: Vec<_> = report
+        .warnings()
+        .filter(|w| w.code == validator_codes::BP_ORPHAN_AWS_NODE)
+        .collect();
+    assert_eq!(orphan_warnings.len(), 1, "got: {orphan_warnings:?}");
+    assert_eq!(orphan_warnings[0].path, "pages[0].topology.nodes[0].parent");
+
+    // Also verify root curated Regional node with 0 containers under AWS profile still warns.
+    let no_container_doc = base_doc(
+        vec!["aws".to_string()],
+        Topology {
+            containers: Vec::new(),
+            nodes: vec![make_node(
+                "lambda_alone",
+                NodeKind::Service,
+                "Lambda Alone",
+                None,
+                Some(aws_service_ref("compute", "aws-lambda")),
+            )],
+            edges: Vec::new(),
+            annotations: Vec::new(),
+        },
+    );
+    let no_container_report = validator.validate(&no_container_doc, ValidatorOptions::default());
+    assert!(no_container_report
+        .warnings()
+        .any(|w| w.code == validator_codes::BP_ORPHAN_AWS_NODE));
+    Ok(())
+}
+
+#[test]
+fn ambiguous_boundary_warns_without_guessing_on_multiple_regions_or_conflicting_refs() -> TestResult
+{
+    let registry = CatalogRegistry::from_embedded()?;
+    let validator = ArchitectureValidator::new(&registry);
+
+    let mut reg_east = make_container("reg_east", ContainerKind::Region, "US East", None);
+    reg_east.aws_ref = Some(AwsResourceRef {
+        arn: None,
+        resource_id: None,
+        region: Some("us-east-1".to_string()),
+        source: AwsRefSource::Manual,
+    });
+    let mut reg_west = make_container("reg_west", ContainerKind::Region, "US West", None);
+    reg_west.aws_ref = Some(AwsResourceRef {
+        arn: None,
+        resource_id: None,
+        region: Some("us-west-2".to_string()),
+        source: AwsRefSource::Manual,
+    });
+
+    let mut lambda_untagged = make_node(
+        "lambda_untagged",
+        NodeKind::Service,
+        "Untagged Lambda",
+        None,
+        Some(aws_service_ref("compute", "aws-lambda")),
+    );
+    lambda_untagged.aws_ref = None;
+
+    let mut lambda_east_root = make_node(
+        "lambda_east_root",
+        NodeKind::Service,
+        "East Root Lambda",
+        None,
+        Some(aws_service_ref("compute", "aws-lambda")),
+    );
+    lambda_east_root.aws_ref = Some(AwsResourceRef {
+        arn: None,
+        resource_id: None,
+        region: Some("us-east-1".to_string()),
+        source: AwsRefSource::Manual,
+    });
+
+    let mut lambda_mismatch = make_node(
+        "lambda_mismatch",
+        NodeKind::Service,
+        "Mismatched Lambda",
+        Some("reg_east"),
+        Some(aws_service_ref("compute", "aws-lambda")),
+    );
+    lambda_mismatch.aws_ref = Some(AwsResourceRef {
+        arn: None,
+        resource_id: None,
+        region: Some("eu-west-1".to_string()),
+        source: AwsRefSource::Manual,
+    });
+
+    let doc = base_doc(
+        vec!["aws".to_string()],
+        Topology {
+            containers: vec![reg_east, reg_west],
+            nodes: vec![lambda_untagged, lambda_east_root, lambda_mismatch],
+            edges: Vec::new(),
+            annotations: Vec::new(),
+        },
+    );
+
+    let snapshot = doc.clone();
+    let report = validator.validate(&doc, ValidatorOptions::default());
+    assert_eq!(doc, snapshot);
+    assert!(!report.has_errors());
+
+    let ambiguous: Vec<_> = report
+        .warnings()
+        .filter(|w| w.code == validator_codes::AMBIGUOUS_BOUNDARY)
+        .collect();
+    assert_eq!(
+        ambiguous.len(),
+        2,
+        "expected 2 ambiguous warnings: {ambiguous:?}"
+    );
+    assert!(ambiguous.iter().any(|w| w.path.contains("nodes[0]")));
+    assert!(ambiguous.iter().any(|w| w.path.contains("nodes[2]")));
+
+    // lambda_east_root uniquely matches reg_east by aws_ref.region -> BP_ORPHAN_AWS_NODE
+    let orphans: Vec<_> = report
+        .warnings()
+        .filter(|w| w.code == validator_codes::BP_ORPHAN_AWS_NODE)
+        .collect();
+    assert_eq!(orphans.len(), 1, "expected 1 orphan warning: {orphans:?}");
+    assert!(orphans[0].path.contains("nodes[1]"));
+    Ok(())
+}
+
+#[test]
+fn verbose_label_thresholds_use_unicode_scalars_and_never_block_save() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
+    let validator = ArchitectureValidator::new(&registry);
+
+    assert_eq!(quality_targets::NODE_LABEL_MAX_CHARS, 28);
+    assert_eq!(quality_targets::CONTAINER_LABEL_MAX_CHARS, 32);
+    assert_eq!(quality_targets::SUBTITLE_MAX_CHARS, 24);
+    assert_eq!(quality_targets::EDGE_LABEL_MAX_CHARS, 42);
+
+    // Multi-byte UTF-8 Unicode scalars (e.g. Vietnamese 'ế' is 3 UTF-8 bytes, 1 Unicode scalar).
+    let exact_node = "ế".repeat(28);
+    let over_node = "ế".repeat(29);
+    let exact_container = "ơ".repeat(32);
+    let over_container = "ơ".repeat(33);
+    let exact_sub = "ư".repeat(24);
+    let over_sub = "ư".repeat(25);
+    let exact_edge = "ă".repeat(42);
+    let over_edge = "ă".repeat(43);
+
+    let mut c_ok = make_container(
+        "c_ok",
+        ContainerKind::ComponentGroup,
+        &exact_container,
+        None,
+    );
+    c_ok.subtitle = Some(exact_sub);
+    let mut c_over = make_container(
+        "c_over",
+        ContainerKind::ComponentGroup,
+        &over_container,
+        None,
+    );
+    c_over.subtitle = Some(over_sub.clone());
+
+    let mut n_ok = make_node("n_ok", NodeKind::System, &exact_node, Some("c_ok"), None);
+    n_ok.subtitle = Some("ä".repeat(24));
+    let mut n_over = make_node("n_over", NodeKind::System, &over_node, Some("c_over"), None);
+    n_over.subtitle = Some(over_sub);
+
+    let doc = base_doc(
+        vec!["logical".to_string()],
+        Topology {
+            containers: vec![c_ok, c_over],
+            nodes: vec![n_ok, n_over],
+            edges: vec![
+                Edge {
+                    id: "e_ok".to_string(),
+                    from: "n_ok".to_string(),
+                    to: "n_over".to_string(),
+                    label: Some(exact_edge),
+                    description: None,
+                    direction: EdgeDirection::OneWay,
+                    relation: None,
+                    style: None,
+                    iac_dependency: None,
+                    simulation_action: None,
+                },
+                Edge {
+                    id: "e_over".to_string(),
+                    from: "n_over".to_string(),
+                    to: "n_ok".to_string(),
+                    label: Some(over_edge),
+                    description: None,
+                    direction: EdgeDirection::OneWay,
+                    relation: None,
+                    style: None,
+                    iac_dependency: None,
+                    simulation_action: None,
+                },
+            ],
+            annotations: Vec::new(),
+        },
+    );
+
+    let report = validator.validate(&doc, ValidatorOptions::default());
+    assert!(
+        !report.has_errors(),
+        "verbose labels must never block manual save: {:?}",
+        report.issues
+    );
+
+    assert_eq!(
+        report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_VERBOSE_NODE_LABEL)
+            .count(),
+        1
+    );
+    assert_eq!(
+        report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_VERBOSE_CONTAINER_LABEL)
+            .count(),
+        1
+    );
+    assert_eq!(
+        report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_VERBOSE_SUBTITLE)
+            .count(),
+        2
+    );
+    assert_eq!(
+        report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_VERBOSE_EDGE_LABEL)
+            .count(),
+        1
+    );
+    for w in report.warnings() {
+        assert_eq!(w.severity, Severity::Warning);
+    }
+    Ok(())
+}
+
+#[test]
+fn duplicate_actor_label_warns_after_trim_case_fold_without_mutating() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
+    let validator = ArchitectureValidator::new(&registry);
+
+    let mut actor_distinct_sub = make_node("actor_sub", NodeKind::Actor, "Users", None, None);
+    actor_distinct_sub.subtitle = Some("Reviewers".to_string());
+
+    let doc = base_doc(
+        vec!["logical".to_string()],
+        Topology {
+            containers: Vec::new(),
+            nodes: vec![
+                make_node("actor_1", NodeKind::Actor, "Users", None, None),
+                make_node("actor_2", NodeKind::Actor, "  users  ", None, None),
+                actor_distinct_sub,
+                make_node("actor_dev", NodeKind::Actor, "Developer", None, None),
+            ],
+            edges: Vec::new(),
+            annotations: Vec::new(),
+        },
+    );
+
+    let snapshot = doc.clone();
+    let report = validator.validate(&doc, ValidatorOptions::default());
+    assert_eq!(
+        doc, snapshot,
+        "validator must never merge IDs or mutate actor labels"
+    );
+    assert!(!report.has_errors());
+
+    let dup_warnings: Vec<_> = report
+        .warnings()
+        .filter(|w| w.code == validator_codes::BP_DUPLICATE_ACTOR_LABEL)
+        .collect();
+    assert_eq!(
+        dup_warnings.len(),
+        2,
+        "expected warnings on both duplicate actors: {dup_warnings:?}"
+    );
+    assert!(dup_warnings
+        .iter()
+        .any(|w| w.path == "pages[0].topology.nodes[0].label"));
+    assert!(dup_warnings
+        .iter()
+        .any(|w| w.path == "pages[0].topology.nodes[1].label"));
+    Ok(())
+}
+
+#[test]
+fn component_group_transparency_across_ancestor_chain() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
+    let validator = ArchitectureValidator::new(&registry);
+
+    let yaml = r#"
+schema_version: 1
+meta:
+  id: "component_group_transparency"
+  title: "ComponentGroup Transparency"
+pages:
+  - id: "page_main"
+    name: "Main"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - { id: "grp_root", kind: "component_group", label: "Root Group" }
+        - { id: "reg", kind: "region", label: "us-east-1" }
+        - { id: "grp_reg_outer", kind: "component_group", label: "Outer Reg Group", parent: "reg" }
+        - { id: "grp_reg_inner", kind: "component_group", label: "Inner Reg Group", parent: "grp_reg_outer" }
+        - { id: "vpc", kind: "vpc", label: "VPC", parent: "reg" }
+        - { id: "pub", kind: "public_subnet", label: "Public", parent: "vpc" }
+        - { id: "priv", kind: "private_subnet", label: "Private", parent: "vpc" }
+        - { id: "grp_pub", kind: "component_group", label: "Pub Group", parent: "pub" }
+        - { id: "grp_priv", kind: "component_group", label: "Priv Group", parent: "priv" }
+      nodes:
+        - id: "lambda_root_grp"
+          label: "Root Group Lambda"
+          parent: "grp_root"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda" }
+        - id: "lambda_reg_grp"
+          label: "Reg Group Lambda"
+          parent: "grp_reg_inner"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda" }
+        - id: "rds_pub_grp"
+          label: "RDS Pub"
+          parent: "grp_pub"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-rds", kind: "service", category: "databases", slug: "amazon-rds" }
+        - id: "rds_priv_grp"
+          label: "RDS Priv"
+          parent: "grp_priv"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-rds", kind: "service", category: "databases", slug: "amazon-rds" }
+"#;
+    let doc = parse_yaml(yaml)?;
+    let ctx = PageContext::build(&doc.pages[0]);
+
+    // Direct ancestor transparency checks
+    assert_eq!(ctx.effective_parent_kind(Some("grp_root")), "root");
+    assert_eq!(ctx.effective_aws_scope(Some("grp_root")), None);
+    assert_eq!(ctx.effective_parent_kind(Some("grp_reg_inner")), "region");
+    assert_eq!(
+        ctx.effective_aws_scope(Some("grp_reg_inner")),
+        Some(AwsScope::Regional)
+    );
+    assert_eq!(
+        ctx.enclosing_region_container(Some("grp_priv"))
+            .map(|c| c.id.as_str()),
+        Some("reg")
+    );
+    assert_eq!(ctx.enclosing_vpc_id(Some("grp_priv")), Some("vpc"));
+    assert!(ctx.has_ancestor_kind(Some("grp_pub"), &ContainerKind::PublicSubnet));
+
+    let report = validator.validate(&doc, ValidatorOptions::default());
+    assert!(
+        !report.has_errors(),
+        "unexpected errors: {:?}",
+        report.issues
+    );
+
+    // Only lambda_root_grp (inside root ComponentGroup) should trigger BP_ORPHAN_AWS_NODE.
+    let orphans: Vec<_> = report
+        .warnings()
+        .filter(|w| w.code == validator_codes::BP_ORPHAN_AWS_NODE)
+        .collect();
+    assert_eq!(orphans.len(), 1, "got: {orphans:?}");
+    assert_eq!(orphans[0].path, "pages[0].topology.nodes[0].parent");
+
+    // Only rds_pub_grp (inside ComponentGroup inside PublicSubnet) should trigger BP_PUBLIC_DATABASE.
+    let pub_dbs: Vec<_> = report
+        .warnings()
+        .filter(|w| w.code == validator_codes::BP_PUBLIC_DATABASE)
+        .collect();
+    assert_eq!(pub_dbs.len(), 1, "got: {pub_dbs:?}");
+    assert_eq!(pub_dbs[0].path, "pages[0].topology.nodes[2].parent");
+    Ok(())
+}
+
+#[test]
+fn description_preservation_limit_and_typed_codes_are_exposed() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
+    let validator = ArchitectureValidator::new(&registry);
+
+    assert_eq!(
+        validator_codes::AMBIGUOUS_BOUNDARY,
+        "VALIDATOR_AMBIGUOUS_BOUNDARY"
+    );
+    assert_eq!(
+        validator_codes::DESCRIPTION_PRESERVATION_LIMIT,
+        "VALIDATOR_DESCRIPTION_PRESERVATION_LIMIT"
+    );
+    assert_eq!(
+        validator_codes::UNSUPPORTED_QUALITY_REPAIR,
+        "VALIDATOR_UNSUPPORTED_QUALITY_REPAIR"
+    );
+
+    // 17 edges * 16 KiB = 272 KiB > MAX_AI_PAGE_DESCRIPTION_BYTES (256 KiB), still <= 1 MiB doc limit.
+    let chunk = "a".repeat(MAX_EDGE_DESCRIPTION_BYTES);
+    let mut edges = Vec::new();
+    for i in 0..17 {
+        edges.push(Edge {
+            id: format!("e_{i}"),
+            from: "n1".to_string(),
+            to: "n2".to_string(),
+            label: Some("Call".to_string()),
+            description: Some(chunk.clone()),
+            direction: EdgeDirection::OneWay,
+            relation: None,
+            style: None,
+            iac_dependency: None,
+            simulation_action: None,
+        });
+    }
+    let doc = base_doc(
+        vec!["logical".to_string()],
+        Topology {
+            containers: Vec::new(),
+            nodes: vec![
+                make_node("n1", NodeKind::System, "Caller", None, None),
+                make_node("n2", NodeKind::System, "Callee", None, None),
+            ],
+            edges,
+            annotations: Vec::new(),
+        },
+    );
+    let total_bytes: usize = doc.pages[0]
+        .topology
+        .edges
+        .iter()
+        .filter_map(|e| e.description.as_deref())
+        .map(str::len)
+        .sum();
+    assert!(total_bytes > MAX_AI_PAGE_DESCRIPTION_BYTES);
+    let report = validator.validate(&doc, ValidatorOptions::default());
+    assert!(!report.has_errors());
+    assert!(report
+        .warnings()
+        .any(|w| w.code == validator_codes::DESCRIPTION_PRESERVATION_LIMIT));
+    Ok(())
+}

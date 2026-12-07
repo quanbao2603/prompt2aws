@@ -6,6 +6,7 @@ pub mod rules;
 use std::collections::HashSet;
 
 use crate::error::{error_codes, ValidationIssue, ValidationReport};
+use crate::migration::limits::MAX_DOCUMENT_DESCRIPTION_BYTES;
 use crate::model::ArchitectureDocument;
 use crate::CURRENT_SCHEMA_VERSION;
 
@@ -52,6 +53,7 @@ pub fn validate_document(doc: &ArchitectureDocument) -> ValidationReport {
     }
 
     let mut page_ids = HashSet::new();
+    let mut total_edge_description_bytes: usize = 0;
     for (page_idx, page_item) in doc.pages.iter().enumerate() {
         let page_path = format!("pages[{page_idx}]");
         if !is_valid_stable_id(&page_item.id) {
@@ -68,7 +70,23 @@ pub fn validate_document(doc: &ArchitectureDocument) -> ValidationReport {
             ));
         }
 
+        for edge in &page_item.topology.edges {
+            if let Some(desc) = &edge.description {
+                total_edge_description_bytes =
+                    total_edge_description_bytes.saturating_add(desc.len());
+            }
+        }
         page::validate_page(page_item, &page_path, &mut report);
+    }
+
+    if total_edge_description_bytes > MAX_DOCUMENT_DESCRIPTION_BYTES {
+        report.push(ValidationIssue::error(
+            error_codes::DOCUMENT_LIMIT_EXCEEDED,
+            "pages",
+            format!(
+                "total edge description bytes ({total_edge_description_bytes}) exceeds document limit {MAX_DOCUMENT_DESCRIPTION_BYTES}"
+            ),
+        ));
     }
 
     report

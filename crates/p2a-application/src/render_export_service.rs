@@ -338,7 +338,7 @@ fn export_png_output(
 ) -> Result<ExportOutput, ApplicationError> {
     #[cfg(feature = "png")]
     {
-        let svg_output = export_svg(
+        Ok(p2a_export::export_png_output(
             doc,
             layout,
             catalog,
@@ -348,23 +348,11 @@ fn export_png_output(
                 edge_routing: request.edge_routing,
                 include_trace_attributes: false,
             },
-        )?;
-        let svg_text = svg_output.as_str().unwrap_or_default();
-        let png_bytes = p2a_export::export_png(
-            svg_text,
             &p2a_export::PngExportOptions {
                 scale: request.png_scale,
                 ..Default::default()
             },
-        )?;
-        Ok(ExportOutput {
-            format: "png".to_string(),
-            mime_type: "image/png".to_string(),
-            bytes: png_bytes,
-            fidelity: svg_output.fidelity,
-            provenance: svg_output.provenance,
-            warnings: svg_output.warnings,
-        })
+        )?)
     }
     #[cfg(not(feature = "png"))]
     {

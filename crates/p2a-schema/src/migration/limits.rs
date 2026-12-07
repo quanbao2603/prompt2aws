@@ -5,6 +5,13 @@ use serde::{Deserialize, Serialize};
 use crate::error::{error_codes, SchemaError, ValidationIssue, ValidationReport};
 use crate::model::{ArchitectureDocument, ArchitecturePage};
 
+/// Hard UTF-8 byte ceiling per `Edge.description` (`16 KiB`).
+pub const MAX_EDGE_DESCRIPTION_BYTES: usize = 16 * 1024;
+/// AI generation budget ceiling for `Edge.description` bytes per page (`256 KiB`).
+pub const MAX_AI_PAGE_DESCRIPTION_BYTES: usize = 256 * 1024;
+/// Hard UTF-8 byte ceiling for total `Edge.description` bytes across a document (`1 MiB`).
+pub const MAX_DOCUMENT_DESCRIPTION_BYTES: usize = 1024 * 1024;
+
 /// Resource ceilings enforced when parsing/validating untrusted architecture documents (Refactor R3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentLimits {
@@ -64,9 +71,26 @@ pub fn check_document_limits(
         ));
     }
 
+    let mut total_edge_description_bytes: usize = 0;
     for (idx, page) in doc.pages.iter().enumerate() {
         let base = format!("pages[{idx}]");
         check_page_limits(page, &base, limits, &mut report);
+        for edge in &page.topology.edges {
+            if let Some(desc) = &edge.description {
+                total_edge_description_bytes =
+                    total_edge_description_bytes.saturating_add(desc.len());
+            }
+        }
+    }
+
+    if total_edge_description_bytes > MAX_DOCUMENT_DESCRIPTION_BYTES {
+        report.push(ValidationIssue::error(
+            error_codes::DOCUMENT_LIMIT_EXCEEDED,
+            "pages",
+            format!(
+                "total edge description bytes ({total_edge_description_bytes}) exceeds limit {MAX_DOCUMENT_DESCRIPTION_BYTES}"
+            ),
+        ));
     }
 
     if report.has_errors() {
@@ -132,6 +156,22 @@ fn check_page_limits(
                 limits.max_edges_per_page
             ),
         ));
+    }
+
+    for (e_idx, edge) in page.topology.edges.iter().enumerate() {
+        if let Some(desc) = &edge.description {
+            if desc.len() > MAX_EDGE_DESCRIPTION_BYTES {
+                report.push(ValidationIssue::error(
+                    error_codes::EDGE_DESCRIPTION_TOO_LARGE,
+                    format!("{base}.topology.edges[{e_idx}].description"),
+                    format!(
+                        "edge '{}' description ({} bytes) exceeds limit {MAX_EDGE_DESCRIPTION_BYTES} bytes",
+                        edge.id,
+                        desc.len()
+                    ),
+                ));
+            }
+        }
     }
 
     check_container_nesting_depth(page, base, limits.max_nesting_depth, report);

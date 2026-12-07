@@ -67,6 +67,7 @@ pub(crate) fn fix_audit_logging_missing(
                 from: src.id.clone(),
                 to: log_node_id.clone(),
                 label: Some("Audit Logs".to_string()),
+                description: None,
                 direction: EdgeDirection::OneWay,
                 relation: Some(EdgeRelation::Monitoring),
                 style: None,

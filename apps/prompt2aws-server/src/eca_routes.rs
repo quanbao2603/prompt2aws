@@ -208,6 +208,7 @@ fn build_autofix_ai_proposal(
         blueprint: None,
         coverage_report: None,
         long_spec_provenance: None,
+        normalization_report: None,
         approval_decision: ApprovalDecision::RequiresApproval {
             reason: "Well-Architected auto-fix requires user approval".to_string(),
             summary: af_preview.auto_fix.summary.clone(),

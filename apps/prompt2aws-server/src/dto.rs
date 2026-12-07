@@ -13,6 +13,29 @@ pub use crate::dto_workbench::*;
 
 pub const API_CONTRACT_VERSION: &str = "v1";
 
+/// Additive server capabilities advertised by `GET /api/v1/health` (Q2).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthCapabilitiesDto {
+    #[serde(default)]
+    pub edge_description: bool,
+    #[serde(default)]
+    pub max_edge_description_bytes: usize,
+}
+
+/// Typed `GET /api/v1/health` response envelope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthResponseDto {
+    pub api_version: String,
+    pub status: String,
+    pub network_state: p2a_ports::NetworkState,
+    pub catalog_asset_mode: String,
+    pub catalog_total_icons: usize,
+    #[serde(default)]
+    pub catalog_release_date: Option<String>,
+    #[serde(default)]
+    pub capabilities: HealthCapabilitiesDto,
+}
+
 /// Stable machine-readable error envelope returned by all `/api/v1/*` routes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiErrorEnvelope {

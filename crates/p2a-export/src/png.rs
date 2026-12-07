@@ -6,10 +6,16 @@
 
 use std::sync::{Arc, OnceLock};
 
+use p2a_catalog::CatalogRegistry;
+use p2a_layout::LayoutResult;
+use p2a_schema::ArchitectureDocument;
 use resvg::tiny_skia;
 use resvg::usvg;
 
 use crate::error::ExportError;
+use crate::report::{finalize_png_export_output, ExportOutput};
+use crate::svg::{export_svg, SvgExportOptions};
+use crate::IconAssetProvider;
 
 /// Default maximum SVG input size in bytes before parsing into `usvg`.
 pub const DEFAULT_MAX_PNG_SVG_BYTES: usize = 16 * 1024 * 1024;
@@ -98,4 +104,30 @@ pub fn export_png(svg: &str, options: &PngExportOptions) -> Result<Vec<u8>, Expo
         .map_err(|err| ExportError::PngRasterFailed {
             reason: format!("PNG encoding failed: {err}"),
         })
+}
+
+/// Exports one page as a complete PNG [`ExportOutput`], rasterizing pure SVG and
+/// emitting [`crate::report::EXPORT_FIDELITY_EDGE_DESCRIPTION_OMITTED`] (with
+/// `ExportFidelity::Lossy`) whenever any edge carries a non-empty `description`.
+pub fn export_png_output(
+    doc: &ArchitectureDocument,
+    layout: &LayoutResult,
+    registry: &CatalogRegistry,
+    assets: &dyn IconAssetProvider,
+    svg_options: &SvgExportOptions,
+    png_options: &PngExportOptions,
+) -> Result<ExportOutput, ExportError> {
+    let svg_output = export_svg(doc, layout, registry, assets, svg_options)?;
+    let svg_text = svg_output
+        .as_str()
+        .map_err(|err| ExportError::PngRasterFailed {
+            reason: format!("exported SVG is not valid UTF-8: {err}"),
+        })?;
+    let png_bytes = export_png(svg_text, png_options)?;
+    Ok(finalize_png_export_output(
+        svg_output,
+        png_bytes,
+        doc,
+        &layout.page_id,
+    ))
 }

@@ -2,7 +2,7 @@
 
 use p2a_schema::AiSelection;
 
-pub const SYSTEM_PROMPT_VERSION: &str = "p2a-ai-prompt/5";
+pub const SYSTEM_PROMPT_VERSION: &str = "p2a-ai-prompt/6";
 
 /// Stage-1 blueprint decomposition instructions for `Long` and `UltraLong` specifications (`B7-1`).
 pub const BLUEPRINT_DECOMPOSITION_PROMPT: &str = r#"You are prompt2aws Architecture Blueprint Decomposer.
@@ -12,7 +12,7 @@ SCHEMA RULES:
 - `pages`: 1..=4 pages with unique snake_case `page_id` (e.g. `page_network`, `page_data`), `page_name`, `tier_focus`, `section_indices` (0-based valid section indices), `estimated_services` (<= 45), `shared_boundary_refs`.
 - `requirements`: 1..=40 items with unique ID (`REQ-01`, `REQ-02`, ...), `title`, `priority` (`"hard"` or `"soft"`), `section_hint`, `expected_services` (canonical AWS slugs/names), `target_page_id` (must match a `pages[*].page_id`).
 - `cross_page_links`: optional metadata links (`from_page`, `from_service`, `to_page`, `to_service`, `protocol`) between distinct pages; NEVER treat as topology edges.
-- `assumptions`, `ambiguities`, `unknown_services`: list inferred or non-AWS items honestly.
+- `assumptions`, `ambiguities`, `unknown_services`: list inferred or non-AWS items honestly. NEVER invent VPC, NAT, actors, or timelines not supported by source evidence; preserve hard security constraints and capture sequence order only when explicitly specified in the source.
 COMPACT 1-SHOT EXAMPLE:
 {"project_summary":"2-tier web platform","pages":[{"page_id":"page_edge","page_name":"Edge & Ingress","tier_focus":"CDN/WAF/ALB","section_indices":[0],"estimated_services":["amazon-cloudfront","aws-waf"],"shared_boundary_refs":["page_edge->page_data"]},{"page_id":"page_data","page_name":"Core & Data","tier_focus":"ECS/RDS","section_indices":[1],"estimated_services":["amazon-elastic-container-service","amazon-rds"],"shared_boundary_refs":[]}],"requirements":[{"id":"REQ-01","title":"Edge CDN and WAF","priority":"hard","section_hint":0,"expected_services":["amazon-cloudfront","aws-waf"],"target_page_id":"page_edge"},{"id":"REQ-02","title":"Container API and DB","priority":"hard","section_hint":1,"expected_services":["amazon-elastic-container-service","amazon-rds"],"target_page_id":"page_data"}],"cross_page_links":[{"from_page":"page_edge","from_service":"aws-waf","to_page":"page_data","to_service":"amazon-elastic-container-service","protocol":"HTTPS"}],"assumptions":[],"ambiguities":[],"unknown_services":[]}"#;
 
@@ -20,23 +20,24 @@ COMPACT 1-SHOT EXAMPLE:
 pub const SCOPED_PAGE_SYNTHESIS_NOTE: &str = "\n\nSCOPED PAGE SYNTHESIS: Populate `operations` with `add_container`, `add_node` (one node per service in `EXPECTED SERVICES`), and intra-page `add_edge` items for THIS target page.
 1. Copy `target_page_id` and `base_topology_fingerprint` verbatim from `WIRE CONTEXT` (not `\"page_main\"`).
 2. Keep every `container.id`, `node.id`, and `edge.id` unique on the page (never reuse a container ID as a node ID).
-3. Valid container nesting: `aws_cloud` (root) -> `aws_account` -> `region` -> `vpc` -> `availability_zone` -> `public_subnet` / `private_subnet` -> `component_group`. (`aws_account` only goes at root or directly under `aws_cloud`, NEVER inside `region`; `region` goes inside `aws_account`/`aws_cloud`; `availability_zone` goes inside `region`/`vpc`; subnets go inside `vpc`/`availability_zone`.)
-4. Place non-VPC global/regional services (`amazon-cloudfront`, `aws-waf`, `aws-organizations`, `aws-identity-and-access-management`, `aws-iam-identity-center`, `amazon-api-gateway`, `amazon-s3`, `amazon-dynamodb`, `amazon-sqs`, `amazon-sns`, `amazon-eventbridge`, `aws-step-functions`, `aws-cloudtrail`, `amazon-guardduty`, `amazon-cloudwatch`, `aws-codepipeline`, `aws-glue`, `amazon-athena`, `amazon-cognito`, `amazon-kinesis`, `amazon-kinesis-data-firehose`, `aws-iot-core`, `aws-iot-sitewise`, `aws-iot-twinmaker`, `aws-key-management-service`, `aws-secrets-manager`) in `aws_cloud`, `aws_account`, or `region` (NEVER inside `public_subnet` or `private_subnet`), and keep `amazon-virtual-private-cloud` in `vpc`/`region`/`aws_account` (outside subnets).
-5. Include `\"catalog_id\": \"aws-icons\"`, `\"entry_id\"`, `\"kind\": \"service\"`, and `\"slug\"` in `catalog_ref`. Keep edges intra-page only.";
+3. Keep visible labels concise (§1.3): `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42` chars; move rich API, protocol, IAM, and hard security constraint details into `edge.description` (<= 16 KiB/edge, <= 256 KiB/page).
+4. Valid container nesting: `aws_cloud` (root) -> `aws_account` -> `region` -> `vpc` -> `availability_zone` -> `public_subnet` / `private_subnet` -> `component_group`. (`aws_account` only goes at root or directly under `aws_cloud`, NEVER inside `region`; `region` goes inside `aws_account`/`aws_cloud`; `availability_zone` goes inside `region`/`vpc`; subnets go inside `vpc`/`availability_zone`.)
+5. Serverless No-VPC & AWS scopes (ADR-014): place evidence-backed Regional serverless/non-VPC services (`aws-lambda`, `amazon-api-gateway`, `amazon-s3`, `amazon-dynamodb`, `amazon-sqs`, `amazon-sns`, `amazon-eventbridge`, `aws-step-functions`, `amazon-cloudwatch`, `amazon-systems-manager`, `amazon-bedrock`, `aws-key-management-service`, `aws-secrets-manager`) in `region` (NEVER inside `public_subnet`/`private_subnet` without explicit VPC evidence); place Global services (`amazon-cloudfront`, `aws-waf`, `aws-organizations`, `aws-identity-and-access-management`, `aws-iam-identity-center`, `amazon-route-53`) in `aws_cloud`/`aws_account`; keep external actors/systems at root/`external_zone`; keep VPC-only resources in `vpc`/subnets. NEVER invent VPC, NAT, actors, or timelines; add sequence numbers ONLY when source specifies a sequence; separate API calls from IAM permissions when evidence supports both.
+6. Include `\"catalog_id\": \"aws-icons\"`, `\"entry_id\"`, `\"kind\": \"service\"`, and `\"slug\"` in `catalog_ref`. Keep edges intra-page only.";
 
 /// Recovery prompt note appended when a previous response hit `RESPONSE_TRUNCATED` (`B7-1`).
-pub const TRUNCATION_RECOVERY_NOTE: &str = "\n\nTRUNCATION RECOVERY: Your previous JSON output was truncated before closing braces. Keep `summary`, `subtitle`, and `edge.label` very concise, omit redundant descriptions, and emit a COMPLETE, closed JSON object within the output token budget.";
+pub const TRUNCATION_RECOVERY_NOTE: &str = "\n\nTRUNCATION RECOVERY: Your previous JSON output was truncated before closing braces. Keep `summary`, `node.label` (<= 28 chars), `container.label` (<= 32 chars), `subtitle` (<= 24 chars), and `edge.label` (<= 42 chars) concise, PRESERVE all hard security constraints, IAM/API requirements, and critical rules in bounded `edge.description` (<= 16 KiB/edge, <= 256 KiB/page) or `annotation` notes (avoid verbose prose repetition rather than dropping security constraints), and emit a COMPLETE, closed JSON object within the output token budget.";
 
 /// Compact, schema-valid 1-shot `TopologyPatch` v1 example for surgical patches on existing pages.
-pub const FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE: &str = r#"{"patch_kind":"topology","patch_version":1,"target_page_id":"page_main","base_topology_fingerprint":"sha256:COPY_FROM_CONTEXT","summary":"Add S3 static bucket connected from CloudFront","source":{"actor":"ai","request_id":"req-1"},"operations":[{"op":"add_node","node":{"id":"static_assets_s3","kind":"service","label":"Static Assets Bucket","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:storage:amazon-simple-storage-service","kind":"service","slug":"amazon-simple-storage-service"}}},{"op":"add_edge","edge":{"id":"edge_cf_to_s3","from":"cloudfront","to":"static_assets_s3","label":"Origin HTTPS","direction":"one_way"}}]}"#;
+pub const FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE: &str = r#"{"patch_kind":"topology","patch_version":1,"target_page_id":"page_main","base_topology_fingerprint":"sha256:COPY_FROM_CONTEXT","summary":"Add S3 static bucket connected from CloudFront","source":{"actor":"ai","request_id":"req-1"},"operations":[{"op":"add_node","node":{"id":"static_assets_s3","kind":"service","label":"Static Assets Bucket","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:storage:amazon-simple-storage-service","kind":"service","slug":"amazon-simple-storage-service"}}},{"op":"add_edge","edge":{"id":"edge_cf_to_s3","from":"cloudfront","to":"static_assets_s3","label":"Origin HTTPS","description":"HTTPS TLS 1.2+ with OAC; S3 public access blocked","direction":"one_way"}}]}"#;
 
 /// Schema-valid multi-tier AWS `TopologyPatch` v1 few-shot example for generating onto empty pages.
-/// Demonstrates proper nesting (`aws_cloud -> vpc -> public_subnet / private_subnet -> component_group`),
-/// valid AWS scopes, canonical `aws-icons` catalog references, and directional edges.
-pub const FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE: &str = r#"{"patch_kind":"topology","patch_version":1,"target_page_id":"page_main","base_topology_fingerprint":"sha256:COPY_FROM_CONTEXT","summary":"Generate multi-tier HA AWS web architecture","source":{"actor":"ai","request_id":"gen-1"},"operations":[{"op":"add_container","container":{"id":"aws_cloud","kind":"aws_cloud","label":"AWS Cloud"}},{"op":"add_container","container":{"id":"vpc_prod","kind":"vpc","label":"Production VPC","subtitle":"10.0.0.0/16","parent":"aws_cloud"}},{"op":"add_container","container":{"id":"public_subnet","kind":"public_subnet","label":"Public Subnet","subtitle":"10.0.1.0/24","parent":"vpc_prod"}},{"op":"add_container","container":{"id":"private_subnet","kind":"private_subnet","label":"Private Subnet","subtitle":"10.0.10.0/24","parent":"vpc_prod"}},{"op":"add_container","container":{"id":"web_ui_group","kind":"component_group","label":"Web & API Tier","parent":"private_subnet"}},{"op":"add_container","container":{"id":"data_tier_group","kind":"component_group","label":"Data Tier","parent":"private_subnet"}},{"op":"add_node","node":{"id":"cloudfront","kind":"service","label":"Amazon CloudFront","parent":"aws_cloud","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:networking-content-delivery:amazon-cloudfront","kind":"service","category":"networking-content-delivery","slug":"amazon-cloudfront","asset":"icons/services/networking-content-delivery/amazon-cloudfront.svg"}}},{"op":"add_node","node":{"id":"s3_assets","kind":"service","label":"Amazon S3","subtitle":"Static Assets","parent":"aws_cloud","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:storage:amazon-simple-storage-service","kind":"service","category":"storage","slug":"amazon-simple-storage-service","asset":"icons/services/storage/amazon-simple-storage-service.svg"}}},{"op":"add_node","node":{"id":"alb","kind":"service","label":"Application Load Balancer","parent":"public_subnet","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:networking-content-delivery:elastic-load-balancing","kind":"service","category":"networking-content-delivery","slug":"elastic-load-balancing","asset":"icons/services/networking-content-delivery/elastic-load-balancing.svg"}}},{"op":"add_node","node":{"id":"ecs_app","kind":"service","label":"Amazon ECS","subtitle":"Fargate Web App","parent":"web_ui_group","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:containers:amazon-elastic-container-service","kind":"service","category":"containers","slug":"amazon-elastic-container-service","asset":"icons/services/containers/amazon-elastic-container-service.svg"}}},{"op":"add_node","node":{"id":"rds_primary","kind":"service","label":"Amazon RDS","subtitle":"Multi-AZ PostgreSQL","parent":"data_tier_group","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:databases:amazon-rds","kind":"service","category":"databases","slug":"amazon-rds","asset":"icons/services/databases/amazon-rds.svg"}}},{"op":"add_edge","edge":{"id":"edge_cf_s3","from":"cloudfront","to":"s3_assets","label":"Static Origin","direction":"one_way"}},{"op":"add_edge","edge":{"id":"edge_cf_alb","from":"cloudfront","to":"alb","label":"HTTPS","direction":"one_way"}},{"op":"add_edge","edge":{"id":"edge_alb_ecs","from":"alb","to":"ecs_app","label":"HTTP 8080","direction":"one_way"}},{"op":"add_edge","edge":{"id":"edge_ecs_rds","from":"ecs_app","to":"rds_primary","label":"PostgreSQL 5432","direction":"one_way"}}]}"#;
+/// Demonstrates proper nesting (`aws_cloud -> region -> vpc -> public_subnet / private_subnet -> component_group`),
+/// valid AWS scopes, canonical `aws-icons` catalog references, concise labels, and `edge.description`.
+pub const FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE: &str = r#"{"patch_kind":"topology","patch_version":1,"target_page_id":"page_main","base_topology_fingerprint":"sha256:COPY_FROM_CONTEXT","summary":"Multi-tier AWS app","source":{"actor":"ai","request_id":"gen-1"},"operations":[{"op":"add_container","container":{"id":"aws_cloud","kind":"aws_cloud","label":"AWS Cloud"}},{"op":"add_container","container":{"id":"region_primary","kind":"region","label":"Primary Region","subtitle":"us-east-1","parent":"aws_cloud"}},{"op":"add_container","container":{"id":"vpc_prod","kind":"vpc","label":"Production VPC","subtitle":"10.0.0.0/16","parent":"region_primary"}},{"op":"add_container","container":{"id":"public_subnet","kind":"public_subnet","label":"Public Subnet","subtitle":"10.0.1.0/24","parent":"vpc_prod"}},{"op":"add_container","container":{"id":"private_subnet","kind":"private_subnet","label":"Private Subnet","subtitle":"10.0.10.0/24","parent":"vpc_prod"}},{"op":"add_container","container":{"id":"web_ui_group","kind":"component_group","label":"Web & API","parent":"private_subnet"}},{"op":"add_container","container":{"id":"data_tier_group","kind":"component_group","label":"Data Tier","parent":"private_subnet"}},{"op":"add_node","node":{"id":"cloudfront","kind":"service","label":"Amazon CloudFront","parent":"aws_cloud","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:networking-content-delivery:amazon-cloudfront","kind":"service","slug":"amazon-cloudfront"}}},{"op":"add_node","node":{"id":"s3_assets","kind":"service","label":"Amazon S3","subtitle":"Static Assets","parent":"region_primary","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:storage:amazon-simple-storage-service","kind":"service","slug":"amazon-simple-storage-service"}}},{"op":"add_node","node":{"id":"alb","kind":"service","label":"Application Load Balancer","parent":"public_subnet","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:networking-content-delivery:elastic-load-balancing","kind":"service","slug":"elastic-load-balancing"}}},{"op":"add_node","node":{"id":"ecs_app","kind":"service","label":"Amazon ECS","subtitle":"Fargate Web","parent":"web_ui_group","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:containers:amazon-elastic-container-service","kind":"service","slug":"amazon-elastic-container-service"}}},{"op":"add_node","node":{"id":"rds_primary","kind":"service","label":"Amazon RDS","subtitle":"Multi-AZ Postgres","parent":"data_tier_group","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:databases:amazon-rds","kind":"service","slug":"amazon-rds"}}},{"op":"add_edge","edge":{"id":"edge_cf_s3","from":"cloudfront","to":"s3_assets","label":"Static Origin","description":"OAC HTTPS; SSE-S3 & no public access","direction":"one_way"}},{"op":"add_edge","edge":{"id":"edge_cf_alb","from":"cloudfront","to":"alb","label":"HTTPS","description":"TLS 1.2+; WAF origin header","direction":"one_way"}},{"op":"add_edge","edge":{"id":"edge_alb_ecs","from":"alb","to":"ecs_app","label":"HTTP 8080","direction":"one_way"}},{"op":"add_edge","edge":{"id":"edge_ecs_rds","from":"ecs_app","to":"rds_primary","label":"PostgreSQL 5432","description":"TLS + Secrets Manager; ECS SG only","direction":"one_way"}}]}"#;
 
 /// Compact, schema-valid 1-shot `TopologyPatch` v1 example for Pass-2 surgical Visual Edge Audits.
-pub const FEW_SHOT_VISUAL_EDGE_AUDIT_EXAMPLE: &str = r#"{"patch_kind":"topology","patch_version":1,"target_page_id":"page_main","base_topology_fingerprint":"sha256:COPY_FROM_CONTEXT","summary":"Fix misattributed database fan-out edge and add missing ECR pull arrow","source":{"actor":"ai","request_id":"audit-1"},"operations":[{"op":"delete_edge","id":"edge_wrong_db_to_lambda"},{"op":"add_edge","edge":{"id":"edge_appsync_to_lambda","from":"appsync","to":"gremlin_lambda","label":"Invoke","direction":"one_way"}},{"op":"add_edge","edge":{"id":"edge_fargate_to_ecr","from":"fargate","to":"ecr_image","label":"Pull image","direction":"one_way"}}]}"#;
+pub const FEW_SHOT_VISUAL_EDGE_AUDIT_EXAMPLE: &str = r#"{"patch_kind":"topology","patch_version":1,"target_page_id":"page_main","base_topology_fingerprint":"sha256:COPY_FROM_CONTEXT","summary":"Fix misattributed database fan-out edge and add missing ECR pull arrow","source":{"actor":"ai","request_id":"audit-1"},"operations":[{"op":"delete_edge","id":"edge_wrong_db_to_lambda"},{"op":"add_edge","edge":{"id":"edge_appsync_to_lambda","from":"appsync","to":"gremlin_lambda","label":"Invoke","description":"AppSync AWS_LAMBDA resolver invoke (IAM lambda:InvokeFunction)","direction":"one_way"}},{"op":"add_edge","edge":{"id":"edge_fargate_to_ecr","from":"fargate","to":"ecr_image","label":"Pull image","direction":"one_way"}}]}"#;
 
 const VISION_RECONSTRUCTION_PROTOCOL: &str = r#"
 
@@ -44,27 +45,28 @@ VISION / DIAGRAM RECONSTRUCTION — 4-STEP PROTOCOL:
 An architecture diagram image is attached. Faithfully reconstruct the ENTIRE visible architecture into a single valid `TopologyPatch` v1 JSON by following all 4 steps in order:
 
 STEP 1 — EXACT CONTAINER HIERARCHY & EXTERNAL ACTORS:
-- Reconstruct every visible boundary box (`aws_cloud`, `aws_account`, `region`, `vpc`, `availability_zone`, `public_subnet`, `private_subnet`, `security_group`, `auto_scaling_group`) and every dashed/grouped sub-box as `component_group`.
-- Multi-account diagrams: use `ContainerKind::AwsAccount` (`"aws_account"`).
+- Reconstruct every visible boundary box (`aws_cloud`, `aws_account`, `region`, `vpc`, `availability_zone`, `public_subnet`, `private_subnet`, `security_group`, `auto_scaling_group`) and every dashed/grouped sub-box as `component_group`. Preserve intentionally empty boundaries shown in the image.
+- Multi-account diagrams: use `ContainerKind::AwsAccount` (`"aws_account"`). Regional serverless services inside a visible region stay inside `region` — NEVER invent `vpc`/`public_subnet`/`private_subnet`/NAT/actors/timeline not shown in the image.
 - Cross-AZ spanning blocks (`ALB`, `auto_scaling_group`, `ECS`): place shared cross-AZ resources/containers directly under `vpc` (or a `component_group` under `vpc`) — NEVER nest `availability_zone` inside `auto_scaling_group` (as `availability_zone` only allows `region` or `vpc` as parent).
 - Place external actors visible outside `AWS Cloud` (e.g. `Users`, clients) and non-AWS tools/actors (`Git`, `GitHub Actions`, `Packer`, `Email`, `Chats`, `Developer`, `Simulated Car`) at root scope with `"parent": null` and `"kind": "external_system"` or `"kind": "actor"` with `"catalog_ref": null`.
 - Emit parent `add_container` operations BEFORE child `add_container` and `add_node` operations.
 
 STEP 2 — EVERY NODE WITH OFFICIAL SERVICE NAME & SUBTITLE:
 - Emit an `add_node` for EVERY visible AWS service, resource, and actor icon — never omit repeated icons (each S3 bucket, Lambda function, or DynamoDB table gets its own distinct snake_case `id`).
-- Numbered step badges (`1..18`, `1..13`, `1..6`) and tiny error loops (`Er`) belong in `edge.label` (if useful) — NEVER create nodes for them.
+- Keep visible labels concise (§1.3): `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42` chars; move rich callout/API/IAM/security constraint details into `edge.description` (<= 16 KiB/edge, <= 256 KiB/page).
+- Numbered step badges (`1..18`, `1..13`, `1..6`) and tiny error loops (`Er`) belong in `edge.label` ONLY when visible in the diagram — NEVER create nodes for them or invent sequence numbering.
 - Ignore titles, watermarks, and legend boxes (`Asynchronous trigger`, `A typical block`, etc.); preserve distinct `subtitle`s on repeated services.
 - Put the official AWS service/resource name in `label` and the specific instance, bucket, table, or function suffix in `subtitle` (e.g. `"label": "Amazon S3 bucket", "subtitle": "WebUIBucket"`, `"label": "AWS Lambda", "subtitle": "Gremlin Resolver"`).
 - Populate `catalog_ref` with `catalog_id: "aws-icons"` and matching `entry_id`/`slug` from `catalog_hints` (and `"catalog_ref": null` for non-AWS `external_system`/`actor` nodes).
 
 STEP 3 — TRACE EVERY ARROW, BRANCHED BUS / T-JUNCTION, BORDER ARROW & DIRECTION:
-- Trace EVERY connector line and arrowhead in the image from source to target.
+- Trace EVERY connector line and arrowhead in the image from source to target; separate caller->callee API calls from IAM permissions when both are shown.
 - CRITICAL — Branched orthogonal bus lines & T-junctions: a single stem leaving a service (such as AWS AppSync, AWS Fargate, Amazon CloudFront, or AWS Lambda) frequently splits at a T-junction or shared bus into 2–4 targets across different `component_group` boxes. Follow EVERY branch to its endpoint and emit one `add_edge` per branch!
 - Direct border-crossing arrows: when a single line/arrow from an external actor (e.g., `Users` via `"Internet Connection"`) crosses a container border straight to an internal service (e.g., `Amazon EC2`), emit the direct edge `Users -> EC2` (`bidirectional` if `<-->`) rather than splitting it into two edges through the border container. Only connect to a container `id` when an arrow genuinely terminates on a container/group box border with no internal target node.
 - Arrowhead direction (INSPECT BOTH ENDS OF EVERY LINE): whenever arrowheads appear at BOTH ends (`<-->`), such as `Users <-> EC2`, `EC2 <-> S3`, `EC2 <-> RDS`, `Lambda <-> DynamoDB/Neptune/OpenSearch`, `TwinMaker <-> S3/Grafana`, `Amplify <-> S3`, emit `"direction": "bidirectional"`, NEVER `"one_way"`. Emit `"direction": "one_way"` only for single-headed arrows (`-->`).
 
 STEP 4 — MANDATORY PRE-OUTPUT COMPLETENESS & CONNECTIVITY AUDIT:
-- NEVER return `"operations": []` in Pass 1 when reconstructing an image onto an empty page; on dense diagrams keep `summary` and `edge.label` concise so complete JSON fits within output token limits.
+- NEVER return `"operations": []` in Pass 1 when reconstructing an image onto an empty page; on dense diagrams keep `summary` and `edge.label` concise (<= 42 chars) while keeping hard security constraints in bounded `edge.description` so complete JSON fits within output token limits.
 - Before finalizing JSON, inspect EVERY `component_group` and EVERY node against the attached image.
 - If ANY line crosses a container or `component_group` border in the image, that `add_edge` MUST be emitted — NEVER leave a visually connected `component_group` orphaned with zero cross-group edges!
 - NEVER invent coordinates, widths, heights, waypoints, or XML — Rust computes deterministic layout automatically."#;
@@ -88,7 +90,8 @@ HARD RULES:\n\
    - Verify whether branched arrows originate from an API/orchestrator/compute node (e.g. `AppSync`, `API Gateway`, `S3`, `Fargate`, `Lambda`) rather than a database (`DynamoDB`, `RDS`, `Neptune`) or governance/config service (`AWS Config`, `CloudWatch`, `CloudTrail`).\n\
    - Check EVERY isolated node (e.g. `Amazon ECR` / `Container image`, buckets, resolvers) for missed incoming or outgoing arrows.\n\
    - Verify arrowhead directions: `\"direction\": \"bidirectional\"` for `<-->` double-headed arrows and `\"direction\": \"one_way\"` for single-headed arrows.\n\
-5. Return ONLY a surgical `TopologyPatch` operating on edges (`delete_edge` for wrong edges, `add_edge` for missing/corrected edges, `update_edge` for direction/label fixes).\n\
+5. Keep `edge.label` concise (<= 42 chars) and put rich API/protocol/IAM/security constraint details into `edge.description` (<= 16 KiB/edge, <= 256 KiB/page; `update_edge` `changes.description` accepts string or `null` to clear). Separate API calls from IAM permissions; preserve visible sequence numbers only.\n\
+6. Return ONLY a surgical `TopologyPatch` operating on edges (`delete_edge` for wrong edges, `add_edge` for missing/corrected edges, `update_edge` for direction/label/description fixes).\n\
    - Do NOT delete existing containers or nodes.\n\
    - Use ONLY existing node/container IDs from `WIRE CONTEXT` for `from` and `to`.\n\
    - If ALL edges in `WIRE CONTEXT` already match the attached image accurately, return `\"operations\": []`.\n\
@@ -97,34 +100,29 @@ SURGICAL EDGE AUDIT EXAMPLE OUTPUT:\n\
         )
     } else if is_empty_generate {
         format!(
-            "You are prompt2aws AWS Solutions Architect assistant ({SYSTEM_PROMPT_VERSION}).\n\
-The target page is currently empty. Generate a complete, well-structured, multi-tier AWS architecture.\n\
-Return ONLY a single valid JSON object conforming to `TopologyPatch` v1.\n\
-HARD RULES:\n\
-1. NEVER emit coordinates or layout fields (`x`, `y`, `w`, `h`, `width`, `height`, `waypoints`, `source_port`, `target_port`, `layout_overrides`, `raw_xml`, `<mxCell>`).\n\
-2. Use unique snake_case IDs (`[a-z][a-z0-9_-]{{0,63}}`) across containers, nodes, and edges (never give a node the same ID as a container). Emit `add_container` BEFORE any child `add_container` or `add_node`, and emit all nodes BEFORE `add_edge`.\n\
-3. Copy `target_page_id` and `base_topology_fingerprint` verbatim from the wire context.\n\
-4. Build proper nested AWS multi-tier hierarchy when VPC/network tiers apply: `aws_cloud` -> `vpc` -> `public_subnet` / `private_subnet` -> `component_group` (e.g. Web UI component, App/API component, Data component).\n\
-5. Strictly respect AWS scopes:\n\
-   - Global & Regional non-VPC services (CloudFront, Route 53, WAF, S3, DynamoDB, API Gateway, SQS, SNS, EventBridge, Cognito) MUST be placed in `aws_cloud` (or `region`) — NEVER inside `public_subnet` or `private_subnet`.\n\
-   - VPC/Subnet services (ALB/ELB in `public_subnet`; ECS/EKS/EC2/RDS/Aurora/ElastiCache in `private_subnet` or nested `component_group`).\n\
-6. Use canonical `catalog_ref` with `catalog_id: \"aws-icons\"` and matching `entry_id`/`slug` from `catalog_hints`.\n\
-7. Connect services with clean, directional `add_edge` operations with concise protocol/action labels.\n\
-MULTI-TIER GENERATE EXAMPLE OUTPUT:\n\
+            "You are prompt2aws AWS Solutions Architect ({SYSTEM_PROMPT_VERSION}).\n\
+Empty target page: return ONLY valid JSON `TopologyPatch` v1.\n\
+RULES:\n\
+1. NEVER emit layout/XML (`x,y,w,h,width,height,waypoints,source_port,target_port,layout_overrides,raw_xml,<mxCell>`).\n\
+2. Unique snake_case IDs (`add_container` before children, all nodes before `add_edge`); copy `target_page_id` & `base_topology_fingerprint` verbatim.\n\
+3. Labels & descriptions (§1.3): `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42` chars; rich API/protocol/IAM/security details in `edge.description` (<= 16 KiB/edge, <= 256 KiB/page).\n\
+4. ADR-014 & Serverless No-VPC: Regional serverless (Lambda, API Gateway, S3, DynamoDB, SQS, SNS, EventBridge, Step Functions, CloudWatch, SSM, Bedrock, KMS, Secrets Manager) in `region` (`aws_cloud`->`aws_account`->`region`), NEVER subnets without VPC evidence; Global (CloudFront, Route 53, WAF, IAM) in `aws_cloud`/`aws_account`; actors at root/`external_zone`; VPC tiers ONLY when VPC resources require them. NEVER invent `VPC`, `NAT`, `actors`, or `timeline`; leave ambiguous scopes unforced.\n\
+5. `catalog_ref` (`aws-icons`) from `catalog_hints` (`null` for `actor`/`external_system`).\n\
+6. Edges: caller->callee per view; separate API calls from IAM permissions; sequence numbers ONLY when source specifies.\n\
+EXAMPLE:\n\
 {FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE}"
         )
     } else {
         format!(
             "You are prompt2aws semantic architecture assistant ({SYSTEM_PROMPT_VERSION}).\n\
-Return ONLY a single valid JSON object conforming to `TopologyPatch` v1.\n\
+Return ONLY a valid JSON `TopologyPatch` v1.\n\
 HARD RULES:\n\
-1. NEVER emit coordinates or layout fields (`x`, `y`, `w`, `h`, `width`, `height`, `waypoints`, `source_port`, `target_port`, `layout_overrides`, `raw_xml`, `<mxCell>`).\n\
-2. Use stable snake_case IDs (`[a-z][a-z0-9_-]{{0,63}}`). Never reuse existing IDs for new elements.\n\
-3. Copy `target_page_id` and `base_topology_fingerprint` verbatim from the wire context.\n\
-4. Respect AWS scopes: Global/Regional services belong outside VPC/Subnet unless connected via VPC Endpoint; VPC/Subnet resources belong inside valid parent containers.\n\
-5. Prefer `catalog_ref` entries from `catalog_hints` when available.\n\
-6. Keep patches minimal and surgical.\n\
-COMPACT EXAMPLE OUTPUT:\n\
+1. NEVER emit layout/XML (`x`, `y`, `w`, `h`, `width`, `height`, `waypoints`, `source_port`, `target_port`, `layout_overrides`, `raw_xml`, `<mxCell>`).\n\
+2. Unique snake_case IDs; never reuse existing IDs. Copy `target_page_id` and `base_topology_fingerprint` verbatim.\n\
+3. Labels & descriptions (§1.3): `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42` chars; put rich API/protocol/IAM/security details in `edge.description` (`add_edge` optional, `update_edge` `changes.description` string or `null` to clear; <= 16 KiB/edge, <= 256 KiB/page).\n\
+4. Scopes & ADR-014: Regional serverless in `region` (outside subnets), Global in `aws_cloud`/`aws_account`, external actors at root/`external_zone`, VPC resources in valid containers. NEVER invent VPC, NAT, actors, or timelines; sequence numbers ONLY when sourced; separate API calls from IAM permissions.\n\
+5. Prefer `catalog_hints`; keep patches minimal and surgical.\n\
+EXAMPLE:\n\
 {FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE}"
         )
     };
@@ -173,11 +171,11 @@ pub(crate) fn build_vision_note(visual_edge_audit: bool, image_count: usize) -> 
     }
     if visual_edge_audit {
         format!(
-            "\n\nPASS-2 VISUAL EDGE AUDIT ({image_count} image attachment(s)): Inspect `topology.edges` and `validation_errors` in the wire context against the attached image. Emit ONLY surgical `delete_edge` / `add_edge` / `update_edge` fixes (or `operations: []` if all edges are already accurate)."
+            "\n\nPASS-2 VISUAL EDGE AUDIT ({image_count} image attachment(s)): Inspect `topology.edges` and `validation_errors` in the wire context against the attached image. Emit ONLY surgical `delete_edge` / `add_edge` / `update_edge` fixes (keeping `edge.label <= 42` chars and rich API/IAM/security details in bounded `edge.description`, or `operations: []` if all edges are already accurate)."
         )
     } else {
         format!(
-            "\n\nATTACHED DIAGRAM IMAGE(S): {image_count} image attachment(s) provided. Reconstruct the architecture visible in the image(s) according to the user request."
+            "\n\nATTACHED DIAGRAM IMAGE(S): {image_count} image attachment(s) provided. Reconstruct the architecture visible in the image(s) faithfully without inventing VPC/NAT/actors/timeline."
         )
     }
 }
@@ -188,11 +186,11 @@ pub(crate) fn build_heal_note(visual_edge_audit: bool, heal_round: u8, has_image
     }
     if has_images {
         format!(
-            "\n\nSELF-HEALING ROUND {heal_round}: Fix ALL structured `validation_errors` listed in the wire context — including any `AI_VISION_DISCONNECTED_GROUP` findings by carefully re-examining the attached image for missed cross-group arrows, branched T-junctions, or container-border connectors — and return a valid replacement `TopologyPatch` JSON."
+            "\n\nSELF-HEALING ROUND {heal_round}: Fix ALL structured `validation_errors` listed in the wire context — including any `AI_VISION_DISCONNECTED_GROUP` findings by carefully re-examining the attached image for missed cross-group arrows, branched T-junctions, or container-border connectors while preserving hard security constraints in bounded `edge.description` — and return a valid replacement `TopologyPatch` JSON."
         )
     } else {
         format!(
-            "\n\nSELF-HEALING ROUND {heal_round}: Fix ALL structured `validation_errors` listed in the wire context and return a valid replacement `TopologyPatch` JSON."
+            "\n\nSELF-HEALING ROUND {heal_round}: Fix ALL structured `validation_errors` listed in the wire context (preserving hard security constraints in bounded `edge.description` and never inventing VPC/NAT/actors/timeline) and return a valid replacement `TopologyPatch` JSON."
         )
     }
 }

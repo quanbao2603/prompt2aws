@@ -118,6 +118,7 @@ pub(super) fn build_conflict_outcome(
         applied_patch: Some(patch),
         conflicts: vec![conflict],
         validation: ValidationReport::default(),
+        normalization_report: None,
         last_raw_response_redacted: state.last_raw_redacted.take(),
         prompt_redactions: state.prompt_redactions,
     }

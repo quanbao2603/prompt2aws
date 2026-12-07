@@ -79,6 +79,7 @@ pub(crate) fn build_restore_preview(
         }),
         delete_impact: None,
         drift_info: None,
+        normalization_report: None,
     })
 }
 
@@ -141,6 +142,7 @@ pub(crate) fn build_delete_preview(
         restore_info: None,
         delete_impact: Some(delete_impact),
         drift_info: None,
+        normalization_report: None,
     }
 }
 
@@ -244,5 +246,6 @@ pub(crate) fn build_drift_preview(
             hcl_preview,
             topology_patch_summary: patch_summary,
         }),
+        normalization_report: None,
     })
 }

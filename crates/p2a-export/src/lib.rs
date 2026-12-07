@@ -33,9 +33,10 @@ pub use drawio_multipage::export_drawio_multipage;
 pub use error::{export_error_codes, ExportError};
 pub use mermaid::{export_mermaid, MermaidExportOptions};
 #[cfg(feature = "png")]
-pub use png::{export_png, PngExportOptions, DEFAULT_MAX_PNG_SVG_BYTES};
+pub use png::{export_png, export_png_output, PngExportOptions, DEFAULT_MAX_PNG_SVG_BYTES};
 pub use report::{
-    AssetProvenance, ExportOutput, ExportWarning, ImportOutput, ImportSummary, WarningSeverity,
+    finalize_png_export_output, AssetProvenance, ExportOutput, ExportWarning, ImportOutput,
+    ImportSummary, WarningSeverity, EXPORT_FIDELITY_EDGE_DESCRIPTION_OMITTED,
 };
 pub use svg::{export_svg, SvgExportOptions};
 pub use theme::Theme;

@@ -68,7 +68,10 @@ pub use model_profile_service::{
     ModelProfileService, ProbeModelRequest, ResolveAiProviderRequest, ResolvedAiProvider,
     SaveModelProfileRequest,
 };
-pub use p2a_ai::{ArchitectureBlueprint, LongSpecMode, LongSpecProvenance, SpecCoverageReport};
+pub use p2a_ai::{
+    ArchitectureBlueprint, HygieneChange, HygieneDiagnostic, HygieneRule, LongSpecMode,
+    LongSpecProvenance, NormalizationReport, SpecCoverageReport,
+};
 pub use p2a_export::{
     DrawioImportOptions, ExportOutput, IconAssetProvider, ImportOutput, NoIconAssets,
 };

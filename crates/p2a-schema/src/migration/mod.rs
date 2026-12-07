@@ -9,7 +9,10 @@ use crate::error::{error_codes, SchemaError, ValidationReport};
 use crate::model::ArchitectureDocument;
 use crate::validation::validate_document;
 
-pub use limits::{check_document_limits, DocumentLimits};
+pub use limits::{
+    check_document_limits, DocumentLimits, MAX_AI_PAGE_DESCRIPTION_BYTES,
+    MAX_DOCUMENT_DESCRIPTION_BYTES, MAX_EDGE_DESCRIPTION_BYTES,
+};
 
 use limits::enforce_input_size;
 use normalize::{normalize_and_migrate, RawDocumentInput};

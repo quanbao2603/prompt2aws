@@ -280,6 +280,7 @@ fn topology_patch_preserves_layout_overrides_and_layout_patch_does_not_mutate_to
                     from: "lambda_gremlin".to_string(),
                     to: "redis_cache".to_string(),
                     label: None,
+                    description: None,
                     direction: EdgeDirection::Bidirectional,
                     relation: Some(EdgeRelation::DataRead),
                     style: None,

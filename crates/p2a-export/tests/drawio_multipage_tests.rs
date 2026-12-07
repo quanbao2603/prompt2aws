@@ -94,6 +94,7 @@ fn build_multi_page_doc() -> ArchitectureDocument {
                     from: node_id,
                     to: sqs_id,
                     label: Some("send".to_string()),
+                    description: None,
                     direction: EdgeDirection::OneWay,
                     relation: None,
                     style: None,

@@ -9,12 +9,40 @@ use p2a_application::{
     RenderArchitectureRequest, SampleDocumentService,
 };
 use p2a_ports::NeverCancelled;
-use p2a_schema::{parse_yaml, ArchitectureDocument};
+use p2a_schema::{
+    parse_yaml, ArchitectureDocument, CURRENT_SCHEMA_VERSION, CURRENT_SPEC_REVISION,
+    MAX_EDGE_DESCRIPTION_BYTES,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// Strict browser input size ceiling (`1 MiB`) preventing DoS in client-side WASM.
 pub const MAX_WASM_INPUT_BYTES: usize = 1024 * 1024;
 pub const WASM_CONTRACT_VERSION: &str = "p2a-wasm/1";
+
+/// Additive capability advertisement for the WASM core (Q2).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WasmCapabilities {
+    #[serde(default)]
+    pub edge_description: bool,
+    #[serde(default)]
+    pub max_edge_description_bytes: usize,
+}
+
+/// Returns additive contract metadata & capabilities for the pure WASM core.
+pub fn capabilities_json() -> String {
+    json!({
+        "ok": true,
+        "contract_version": WASM_CONTRACT_VERSION,
+        "schema_version": CURRENT_SCHEMA_VERSION,
+        "spec_revision": CURRENT_SPEC_REVISION,
+        "capabilities": WasmCapabilities {
+            edge_description: true,
+            max_edge_description_bytes: MAX_EDGE_DESCRIPTION_BYTES,
+        }
+    })
+    .to_string()
+}
 
 /// Returns one of the built-in Golden AWS `.p2a.yaml` fixtures for offline WASM demos.
 pub fn sample_yaml(sample_id: &str) -> &'static str {
@@ -440,5 +468,30 @@ mod wasm_exports {
     #[wasm_bindgen]
     pub fn wasm_sample_yaml(sample_id: &str) -> String {
         crate::sample_yaml(sample_id).to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capabilities_json_advertises_edge_description_and_backward_compat_defaults() {
+        let raw = capabilities_json();
+        let val: Value = serde_json::from_str(&raw).unwrap_or_else(|_| unreachable!());
+        assert_eq!(val["ok"], true);
+        assert_eq!(val["contract_version"], WASM_CONTRACT_VERSION);
+        assert_eq!(val["schema_version"], CURRENT_SCHEMA_VERSION);
+        assert_eq!(val["spec_revision"], CURRENT_SPEC_REVISION);
+        assert_eq!(val["capabilities"]["edge_description"], true);
+        assert_eq!(
+            val["capabilities"]["max_edge_description_bytes"],
+            MAX_EDGE_DESCRIPTION_BYTES
+        );
+
+        let old_caps: WasmCapabilities =
+            serde_json::from_str("{}").unwrap_or_else(|_| unreachable!());
+        assert!(!old_caps.edge_description);
+        assert_eq!(old_caps.max_edge_description_bytes, 0);
     }
 }

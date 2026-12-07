@@ -309,6 +309,9 @@ pub(crate) fn apply_update_edge(
     if let Some(v) = &changes.label {
         target.label = v.clone();
     }
+    if let Some(v) = &changes.description {
+        target.description = v.clone();
+    }
     if let Some(v) = changes.direction {
         target.direction = v;
     }
@@ -491,5 +494,39 @@ mod tests {
         assert_eq!(page.topology.edges[0].from, "n2");
         assert_eq!(page.topology.edges[0].to, "n1");
         assert!(!page.layout_overrides.edges.contains_key("e1"));
+    }
+
+    #[test]
+    fn apply_update_edge_description_omitted_set_clear_preserves_waypoints() {
+        let mut page = sample_page();
+        let set_desc = EdgeChanges {
+            description: Some(Some("Bedrock Converse API".to_string())),
+            ..Default::default()
+        };
+        assert!(apply_update_edge(&mut page, "e1", &set_desc).is_ok());
+        assert_eq!(
+            page.topology.edges[0].description.as_deref(),
+            Some("Bedrock Converse API")
+        );
+        assert!(page.layout_overrides.edges.contains_key("e1"));
+
+        let omit_desc = EdgeChanges {
+            label: Some(Some("Invoke".to_string())),
+            ..Default::default()
+        };
+        assert!(apply_update_edge(&mut page, "e1", &omit_desc).is_ok());
+        assert_eq!(
+            page.topology.edges[0].description.as_deref(),
+            Some("Bedrock Converse API")
+        );
+        assert!(page.layout_overrides.edges.contains_key("e1"));
+
+        let clear_desc = EdgeChanges {
+            description: Some(None),
+            ..Default::default()
+        };
+        assert!(apply_update_edge(&mut page, "e1", &clear_desc).is_ok());
+        assert_eq!(page.topology.edges[0].description, None);
+        assert!(page.layout_overrides.edges.contains_key("e1"));
     }
 }

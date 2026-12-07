@@ -11,4 +11,29 @@ pub mod validator_codes {
     pub const BP_PUBLIC_DATABASE: &str = "VALIDATOR_BP_PUBLIC_DATABASE";
     pub const BP_MISSING_NAT_OR_ENDPOINT: &str = "VALIDATOR_BP_MISSING_NAT_OR_ENDPOINT";
     pub const BP_ISOLATED_NODE: &str = "VALIDATOR_BP_ISOLATED_NODE";
+    pub const BP_EMPTY_CONTAINER: &str = "VALIDATOR_BP_EMPTY_CONTAINER";
+    pub const BP_ORPHAN_AWS_NODE: &str = "VALIDATOR_BP_ORPHAN_AWS_NODE";
+    pub const BP_VERBOSE_EDGE_LABEL: &str = "VALIDATOR_BP_VERBOSE_EDGE_LABEL";
+    pub const BP_VERBOSE_NODE_LABEL: &str = "VALIDATOR_BP_VERBOSE_NODE_LABEL";
+    pub const BP_VERBOSE_CONTAINER_LABEL: &str = "VALIDATOR_BP_VERBOSE_CONTAINER_LABEL";
+    pub const BP_VERBOSE_SUBTITLE: &str = "VALIDATOR_BP_VERBOSE_SUBTITLE";
+    pub const BP_DUPLICATE_ACTOR_LABEL: &str = "VALIDATOR_BP_DUPLICATE_ACTOR_LABEL";
+    pub const AMBIGUOUS_BOUNDARY: &str = "VALIDATOR_AMBIGUOUS_BOUNDARY";
+    pub const DESCRIPTION_PRESERVATION_LIMIT: &str = "VALIDATOR_DESCRIPTION_PRESERVATION_LIMIT";
+    pub const UNSUPPORTED_QUALITY_REPAIR: &str = "VALIDATOR_UNSUPPORTED_QUALITY_REPAIR";
+    pub const NON_STRING_DESCRIPTION_METADATA: &str = "VALIDATOR_NON_STRING_DESCRIPTION_METADATA";
+}
+
+/// §1.3 AI-quality label target thresholds (Unicode scalar counts via `.chars().count()`).
+///
+/// These thresholds are non-blocking best-practice targets (`Severity::Warning`), never schema errors.
+pub mod quality_targets {
+    /// Target maximum Unicode scalar count for a node label (`<= 28`).
+    pub const NODE_LABEL_MAX_CHARS: usize = 28;
+    /// Target maximum Unicode scalar count for a container label (`<= 32`).
+    pub const CONTAINER_LABEL_MAX_CHARS: usize = 32;
+    /// Target maximum Unicode scalar count for a node or container subtitle (`<= 24`).
+    pub const SUBTITLE_MAX_CHARS: usize = 24;
+    /// Target maximum Unicode scalar count for an edge label (`<= 42`).
+    pub const EDGE_LABEL_MAX_CHARS: usize = 42;
 }

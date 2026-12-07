@@ -1,8 +1,16 @@
 //! Wire-patch pre-normalization and strict `p2a_schema::parse_ai_wire_response` dispatch.
 
-use p2a_schema::{parse_ai_wire_response, TopologyPatch};
+use p2a_schema::{
+    parse_ai_wire_response, TopologyOperation, TopologyPatch, MAX_AI_PAGE_DESCRIPTION_BYTES,
+    MAX_EDGE_DESCRIPTION_BYTES,
+};
+use p2a_security_core::Redactor;
 
 use crate::error::{ai_error_codes, AiError};
+
+/// Typed wire-contract error code emitted when `edge.description` exceeds `16 KiB`/edge
+/// or `256 KiB`/page AI generation budgets (`DQA-1` §1.3).
+pub const AI_DESCRIPTION_BUDGET_EXCEEDED: &str = "AI_DESCRIPTION_BUDGET_EXCEEDED";
 
 use super::aliases::{
     map_actor_alias, map_annotation_kind_alias, map_border_style_alias,
@@ -62,21 +70,30 @@ pub fn extract_and_parse_wire_patch(raw_text: &str) -> Result<TopologyPatch, AiE
             })
         }
         JsonObjectScan::Complete(cleaned) => {
-            if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(cleaned) {
-                normalize_wire_patch_value(&mut value);
-                if let Ok(normalized_json) = serde_json::to_string(&value) {
-                    return parse_ai_wire_response(&normalized_json).map_err(|err| {
-                        AiError::WireContract {
+            let mut patch =
+                if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(cleaned) {
+                    normalize_wire_patch_value(&mut value);
+                    if let Ok(normalized_json) = serde_json::to_string(&value) {
+                        parse_ai_wire_response(&normalized_json).map_err(|err| {
+                            AiError::WireContract {
+                                code: ai_error_codes::WIRE_CONTRACT_VIOLATION,
+                                message: err.to_string(),
+                            }
+                        })?
+                    } else {
+                        parse_ai_wire_response(cleaned).map_err(|err| AiError::WireContract {
                             code: ai_error_codes::WIRE_CONTRACT_VIOLATION,
                             message: err.to_string(),
-                        }
-                    });
-                }
-            }
-            parse_ai_wire_response(cleaned).map_err(|err| AiError::WireContract {
-                code: ai_error_codes::WIRE_CONTRACT_VIOLATION,
-                message: err.to_string(),
-            })
+                        })?
+                    }
+                } else {
+                    parse_ai_wire_response(cleaned).map_err(|err| AiError::WireContract {
+                        code: ai_error_codes::WIRE_CONTRACT_VIOLATION,
+                        message: err.to_string(),
+                    })?
+                };
+            sanitize_and_enforce_description_budgets(&mut patch)?;
+            Ok(patch)
         }
         JsonObjectScan::NoOpenBrace => {
             parse_ai_wire_response(unwrapped).map_err(|err| AiError::WireContract {
@@ -321,4 +338,56 @@ fn infer_container_kind(map: &serde_json::Map<String, serde_json::Value>) -> &'s
         .iter()
         .find(|(keys, _)| keys.iter().any(|k| combined.contains(k)))
         .map_or("component_group", |(_, kind)| *kind)
+}
+
+fn sanitize_and_enforce_description_budgets(patch: &mut TopologyPatch) -> Result<(), AiError> {
+    let redactor = Redactor::new();
+    let mut page_description_bytes: usize = 0;
+
+    for op in &mut patch.operations {
+        match op {
+            TopologyOperation::AddEdge { edge } => {
+                if let Some(desc) = edge.description.as_mut() {
+                    check_edge_description_budget(&edge.id, desc.len())?;
+                    let (clean, _) = redactor.redact_text(desc);
+                    *desc = clean;
+                    check_edge_description_budget(&edge.id, desc.len())?;
+                    page_description_bytes = page_description_bytes.saturating_add(desc.len());
+                }
+            }
+            TopologyOperation::UpdateEdge { id, changes } => {
+                if let Some(Some(desc)) = changes.description.as_mut() {
+                    check_edge_description_budget(id, desc.len())?;
+                    let (clean, _) = redactor.redact_text(desc);
+                    *desc = clean;
+                    check_edge_description_budget(id, desc.len())?;
+                    page_description_bytes = page_description_bytes.saturating_add(desc.len());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if page_description_bytes > MAX_AI_PAGE_DESCRIPTION_BYTES {
+        return Err(AiError::WireContract {
+            code: AI_DESCRIPTION_BUDGET_EXCEEDED,
+            message: format!(
+                "AI page edge description total ({page_description_bytes} bytes) exceeds maximum budget {MAX_AI_PAGE_DESCRIPTION_BYTES} bytes"
+            ),
+        });
+    }
+
+    Ok(())
+}
+
+fn check_edge_description_budget(edge_id: &str, bytes: usize) -> Result<(), AiError> {
+    if bytes > MAX_EDGE_DESCRIPTION_BYTES {
+        return Err(AiError::WireContract {
+            code: AI_DESCRIPTION_BUDGET_EXCEEDED,
+            message: format!(
+                "edge '{edge_id}' description ({bytes} bytes) exceeds maximum {MAX_EDGE_DESCRIPTION_BYTES} bytes"
+            ),
+        });
+    }
+    Ok(())
 }

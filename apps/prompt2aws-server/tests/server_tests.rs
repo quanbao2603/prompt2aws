@@ -5703,6 +5703,7 @@ async fn server_edge_update_cas_reverse_duplicate_guard_waypoint_clear_and_expor
         from: "cloudfront".to_string(),
         to: "users".to_string(),
         label: None,
+        description: None,
         direction: EdgeDirection::OneWay,
         relation: Some(EdgeRelation::Traffic),
         style: None,

@@ -268,7 +268,11 @@ fn handle_control_method(
                     "tools": { "listChanged": false },
                     "resources": { "subscribe": false, "listChanged": false },
                     "prompts": { "listChanged": false },
-                    "logging": {}
+                    "logging": {},
+                    "experimental": {
+                        "edge_description": true,
+                        "max_edge_description_bytes": p2a_schema::MAX_EDGE_DESCRIPTION_BYTES
+                    }
                 }
             });
             Some(match format_rpc_reply_value(req_id, val) {

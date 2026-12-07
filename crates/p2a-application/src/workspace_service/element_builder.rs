@@ -160,6 +160,7 @@ fn build_quick_connect_edge(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string),
+        description: None,
         direction: EdgeDirection::OneWay,
         relation: None,
         style: None,

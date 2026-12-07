@@ -298,6 +298,7 @@ impl CfnImportBuilder {
                             from: src_id.clone(),
                             to: dst_id.clone(),
                             label: Some("DependsOn".to_string()),
+                            description: None,
                             direction: EdgeDirection::OneWay,
                             relation: Some(EdgeRelation::Traffic),
                             style: None,

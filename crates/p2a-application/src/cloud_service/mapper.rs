@@ -308,6 +308,7 @@ fn map_relations_to_edges(
             from: from_id.clone(),
             to: to_id.clone(),
             label: rel.label.clone(),
+            description: None,
             direction: EdgeDirection::OneWay,
             relation: Some(EdgeRelation::Traffic),
             style: None,

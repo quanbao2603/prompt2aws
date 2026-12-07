@@ -34,7 +34,8 @@ pub use error::{error_codes, SchemaError, Severity, ValidationIssue, ValidationR
 pub use migration::{
     check_document_limits, parse_and_validate_json, parse_and_validate_yaml, parse_json,
     parse_json_with_limits, parse_json_with_report, parse_yaml, parse_yaml_with_limits,
-    parse_yaml_with_report, DocumentLimits, MigrationReport,
+    parse_yaml_with_report, DocumentLimits, MigrationReport, MAX_AI_PAGE_DESCRIPTION_BYTES,
+    MAX_DOCUMENT_DESCRIPTION_BYTES, MAX_EDGE_DESCRIPTION_BYTES,
 };
 pub use model::{
     Annotation, AnnotationKind, ArchitectureDocument, ArchitecturePage, AwsRefSource,

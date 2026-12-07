@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use p2a_schema::{is_aws_catalog_id, ArchitecturePage, Container, ContainerKind, Node};
+use p2a_schema::{is_aws_catalog_id, ArchitecturePage, AwsScope, Container, ContainerKind, Node};
 
 /// Pre-indexed read-only view of one `ArchitecturePage` for fast validation lookups.
 #[derive(Debug)]
@@ -99,6 +99,50 @@ impl<'a> PageContext<'a> {
             }
         }
         "root"
+    }
+
+    /// Walks up the parent chain skipping transparent `component_group` and `custom` containers,
+    /// returning the nearest semantic container, or `None` when effectively at root.
+    pub fn effective_parent_container(&self, parent_id: Option<&str>) -> Option<&'a Container> {
+        let mut visited = HashSet::new();
+        let mut current = parent_id;
+        while let Some(cid) = current {
+            if !visited.insert(cid) {
+                break;
+            }
+            let container = self.containers.get(cid)?;
+            match &container.kind {
+                ContainerKind::ComponentGroup | ContainerKind::Custom(_) => {
+                    current = container.parent.as_deref();
+                }
+                _ => return Some(container),
+            }
+        }
+        None
+    }
+
+    /// Resolves the effective AWS scope inherited from the nearest non-transparent ancestor.
+    pub fn effective_aws_scope(&self, parent_id: Option<&str>) -> Option<AwsScope> {
+        self.effective_parent_container(parent_id)
+            .and_then(|c| c.kind.default_aws_scope())
+    }
+
+    /// Returns the nearest enclosing `region` container (skipping transparent containers and
+    /// nested VPC/AZ/subnet boundaries), if any.
+    pub fn enclosing_region_container(&self, parent_id: Option<&str>) -> Option<&'a Container> {
+        let mut visited = HashSet::new();
+        let mut current = parent_id;
+        while let Some(cid) = current {
+            if !visited.insert(cid) {
+                break;
+            }
+            let container = self.containers.get(cid)?;
+            if container.kind == ContainerKind::Region {
+                return Some(container);
+            }
+            current = container.parent.as_deref();
+        }
+        None
     }
 
     /// Returns the ID of the nearest enclosing `vpc` container for a starting parent, if any.

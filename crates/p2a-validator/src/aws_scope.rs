@@ -194,6 +194,77 @@ pub fn validate_aws_scope(
 ) {
     validate_container_hierarchy(ctx, page_path, report);
     validate_node_placement(ctx, page_path, registry, strict_aws, report);
+    validate_region_ref_consistency(ctx, page_path, report);
+}
+
+fn validate_region_ref_consistency(
+    ctx: &PageContext<'_>,
+    page_path: &str,
+    report: &mut ValidationReport,
+) {
+    for (idx, container) in ctx.page.topology.containers.iter().enumerate() {
+        let Some(c_region) = container
+            .aws_ref
+            .as_ref()
+            .and_then(|r| r.region.as_deref())
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+        else {
+            continue;
+        };
+        if let Some(enclosing) = ctx.enclosing_region_container(container.parent.as_deref()) {
+            if let Some(enc_region) = enclosing
+                .aws_ref
+                .as_ref()
+                .and_then(|r| r.region.as_deref())
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+            {
+                if !c_region.eq_ignore_ascii_case(enc_region) {
+                    report.push(ValidationIssue::warning(
+                        validator_codes::AMBIGUOUS_BOUNDARY,
+                        format!("{page_path}.topology.containers[{idx}].aws_ref.region"),
+                        format!(
+                            "container '{}' specifies region '{}' inside region container '{}' ('{}'); leaving boundary unchanged",
+                            container.id, c_region, enclosing.id, enc_region
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    for (idx, node) in ctx.page.topology.nodes.iter().enumerate() {
+        let Some(n_region) = node
+            .aws_ref
+            .as_ref()
+            .and_then(|r| r.region.as_deref())
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+        else {
+            continue;
+        };
+        if let Some(enclosing) = ctx.enclosing_region_container(node.parent.as_deref()) {
+            if let Some(enc_region) = enclosing
+                .aws_ref
+                .as_ref()
+                .and_then(|r| r.region.as_deref())
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+            {
+                if !n_region.eq_ignore_ascii_case(enc_region) {
+                    report.push(ValidationIssue::warning(
+                        validator_codes::AMBIGUOUS_BOUNDARY,
+                        format!("{page_path}.topology.nodes[{idx}].aws_ref.region"),
+                        format!(
+                            "node '{}' specifies region '{}' inside region container '{}' ('{}'); leaving placement unchanged",
+                            node.id, n_region, enclosing.id, enc_region
+                        ),
+                    ));
+                }
+            }
+        }
+    }
 }
 
 fn validate_container_hierarchy(

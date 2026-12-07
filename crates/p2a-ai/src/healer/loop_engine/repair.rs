@@ -7,10 +7,16 @@ use p2a_schema::{
 
 use crate::error::{ai_error_codes, AiError};
 use crate::healer::catalog_canonicalize::canonicalize_patch_catalog_refs;
+use crate::healer::topology_hygiene::{
+    extract_source_boundary_evidence, normalize_ai_topology_patch, HygieneContext, HygieneMode,
+    NormalizationReport,
+};
 use crate::healer::vision_audit::{run_vision_audit_if_needed, VisionAuditResult};
 use crate::healer::{
     usage_token_count, HealLoopState, HealRoundOutcome, HealRoundTrace, HealRunCtx, Pass1Candidate,
+    ReadyOutcomeInput,
 };
+use crate::long_spec::LongSpecMode;
 use crate::parser::extract_and_parse_wire_patch;
 use crate::progress::{complete_structured_with_progress, AiProgressStage};
 use crate::prompt::{build_completion_request, PromptBuildInput};
@@ -67,6 +73,31 @@ pub(super) async fn execute_round(
         }
     };
     canonicalize_patch_catalog_refs(&mut patch, ctx.registry);
+    let hygiene_ctx = build_hygiene_context(ctx);
+    let (patch, norm_report) = match normalize_ai_topology_patch(
+        ctx.base_doc,
+        ctx.page_id,
+        &patch,
+        ctx.registry,
+        &hygiene_ctx,
+    ) {
+        Ok(res) => res,
+        Err(err) => {
+            record_round_error(
+                ctx,
+                state,
+                RoundFailure {
+                    round,
+                    usage: &response.usage,
+                    outcome: HealRoundOutcome::ValidationFailed,
+                    code: "AI_PATCH_APPLY_ERROR",
+                    message: err.to_string(),
+                    progress_prefix: "Patch hygiene error",
+                },
+            );
+            return Ok(RoundOutcome::RetryNextRound);
+        }
+    };
 
     let candidate = match apply_topology_patch(ctx.base_doc, &patch) {
         Ok(PatchApplyOutcome::Applied { document, .. }) => *document,
@@ -96,7 +127,46 @@ pub(super) async fn execute_round(
         }
     };
 
-    validate_and_finalize_round(ctx, state, round, response, patch, candidate).await
+    validate_and_finalize_round(ctx, state, round, response, patch, candidate, norm_report).await
+}
+
+fn build_hygiene_context(ctx: &HealRunCtx<'_>) -> HygieneContext {
+    let base_is_empty = ctx
+        .base_doc
+        .pages
+        .iter()
+        .find(|p| p.id == ctx.page_id)
+        .is_some_and(|p| {
+            p.topology.containers.is_empty()
+                && p.topology.nodes.is_empty()
+                && p.topology.edges.is_empty()
+                && p.topology.annotations.is_empty()
+        });
+    let mode = if ctx.has_images {
+        HygieneMode::VisionPass1
+    } else if !base_is_empty {
+        HygieneMode::PatchEdit
+    } else {
+        match ctx.config.spec_mode {
+            LongSpecMode::Standard => HygieneMode::StandardGenerate,
+            LongSpecMode::Auto => HygieneMode::AutoTier,
+            LongSpecMode::SinglePage => HygieneMode::StagedSinglePage,
+            LongSpecMode::MultiPage => HygieneMode::StagedMultiPage,
+        }
+    };
+    let source_evidence = if mode.allows_boundary_creation() {
+        ctx.config
+            .source_evidence
+            .clone()
+            .or_else(|| extract_source_boundary_evidence(ctx.user_prompt, ctx.base_doc))
+    } else {
+        None
+    };
+    HygieneContext {
+        mode,
+        peer_supports_edge_description: ctx.config.peer_supports_edge_description,
+        source_evidence,
+    }
 }
 
 fn check_round_preconditions(
@@ -216,6 +286,7 @@ async fn validate_and_finalize_round(
     response: AiCompletionResponse,
     patch: TopologyPatch,
     candidate: ArchitectureDocument,
+    norm_report: NormalizationReport,
 ) -> Result<RoundOutcome, AiError> {
     ctx.emit(
         AiProgressStage::Validating,
@@ -269,6 +340,7 @@ async fn validate_and_finalize_round(
         candidate,
         patch,
         val_report,
+        norm_report,
     };
     if ctx.has_images {
         match run_vision_audit_if_needed(ctx, state, pass1).await? {
@@ -291,11 +363,14 @@ async fn validate_and_finalize_round(
         usage: pass1.usage,
     });
     Ok(RoundOutcome::Done(Box::new(state.take_ready_outcome(
-        pass1.provider_id,
-        ctx.request_id,
-        pass1.round,
-        pass1.candidate,
-        pass1.patch,
-        pass1.val_report,
+        ReadyOutcomeInput {
+            provider_id: pass1.provider_id,
+            request_id: ctx.request_id,
+            rounds_used: pass1.round,
+            document: pass1.candidate,
+            patch: pass1.patch,
+            validation: pass1.val_report,
+            normalization_report: Some(pass1.norm_report),
+        },
     ))))
 }

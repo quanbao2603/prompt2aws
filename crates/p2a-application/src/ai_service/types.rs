@@ -1,8 +1,8 @@
 //! DTOs, provenance models, and ID hashing helpers for `AiArchitectureService`.
 
 use p2a_ai::{
-    ArchitectureBlueprint, HealRoundTrace, LongSpecMode, LongSpecProvenance, SemanticHealConfig,
-    SemanticHealStatus, SpecCoverageReport, TopologyDiffSummary,
+    ArchitectureBlueprint, HealRoundTrace, LongSpecMode, LongSpecProvenance, NormalizationReport,
+    SemanticHealConfig, SemanticHealStatus, SpecCoverageReport, TopologyDiffSummary,
 };
 use p2a_layout::{LayoutOptions, LayoutResult};
 use p2a_ports::{
@@ -127,6 +127,8 @@ pub struct AiProposalPreview {
     pub coverage_report: Option<SpecCoverageReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub long_spec_provenance: Option<LongSpecProvenance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalization_report: Option<NormalizationReport>,
     pub approval_decision: ApprovalDecision,
     pub requires_approval: bool,
     pub last_raw_response_redacted: Option<String>,

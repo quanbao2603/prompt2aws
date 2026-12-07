@@ -8,7 +8,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
 use p2a_ports::NetworkState;
 
-use crate::dto::{ApiError, API_CONTRACT_VERSION};
+use crate::dto::{ApiError, HealthCapabilitiesDto, HealthResponseDto, API_CONTRACT_VERSION};
 use crate::middleware::generate_random_nonce;
 use crate::state::ServerState;
 
@@ -193,14 +193,18 @@ pub async fn index_bootstrap_handler(State(state): State<Arc<ServerState>>) -> R
         .into_response()
 }
 
-pub async fn health_handler(State(state): State<Arc<ServerState>>) -> Json<serde_json::Value> {
+pub async fn health_handler(State(state): State<Arc<ServerState>>) -> Json<HealthResponseDto> {
     let catalog = state.services.catalog.snapshot();
-    Json(serde_json::json!({
-        "api_version": API_CONTRACT_VERSION,
-        "status": "ok",
-        "network_state": NetworkState::LocalOnly,
-        "catalog_asset_mode": catalog.asset_mode().as_str(),
-        "catalog_total_icons": catalog.catalog().icons.len(),
-        "catalog_release_date": catalog.catalog().source.release_date,
-    }))
+    Json(HealthResponseDto {
+        api_version: API_CONTRACT_VERSION.to_string(),
+        status: "ok".to_string(),
+        network_state: NetworkState::LocalOnly,
+        catalog_asset_mode: catalog.asset_mode().as_str().to_string(),
+        catalog_total_icons: catalog.catalog().icons.len(),
+        catalog_release_date: catalog.catalog().source.release_date.clone(),
+        capabilities: HealthCapabilitiesDto {
+            edge_description: true,
+            max_edge_description_bytes: p2a_schema::MAX_EDGE_DESCRIPTION_BYTES,
+        },
+    })
 }

@@ -248,6 +248,11 @@ fn emit_edges(cells: &[RawCell], state: &mut AssemblyState) {
             from: from_id,
             to: to_id,
             label: (!cell.value.is_empty()).then(|| cell.value.clone()),
+            description: cell
+                .description
+                .as_ref()
+                .filter(|d| !d.trim().is_empty())
+                .cloned(),
             direction,
             relation: None,
             style: cell.style.contains("dashed=1").then(|| EdgeSemanticStyle {

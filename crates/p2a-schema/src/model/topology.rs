@@ -338,6 +338,9 @@ pub struct Edge {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+
     #[serde(default = "default_edge_direction")]
     pub direction: EdgeDirection,
 

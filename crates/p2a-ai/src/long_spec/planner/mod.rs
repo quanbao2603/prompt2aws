@@ -15,8 +15,9 @@ use p2a_validator::ArchitectureValidator;
 use crate::context::select_catalog_hints_for_request;
 use crate::error::{ai_error_codes, AiError};
 use crate::healer::{
-    canonicalize_patch_catalog_refs, usage_token_count, MonotonicBudgetTracker, MonotonicClock,
-    SemanticHealConfig,
+    canonicalize_patch_catalog_refs, extract_source_boundary_evidence, normalize_ai_topology_patch,
+    usage_token_count, HygieneContext, HygieneMode, MonotonicBudgetTracker, MonotonicClock,
+    NormalizationReport, SemanticHealConfig,
 };
 use crate::long_spec::analyzer::SpecAnalysis;
 use crate::long_spec::blueprint::{ArchitectureBlueprint, PlannedPage};
@@ -26,7 +27,9 @@ use crate::progress::{
 };
 use crate::prompt::{build_completion_request, PromptBuildInput};
 
-use budget::{empty_page_issue, wire_err, PassHistoryRecorder, MAX_PAGE_PASSES};
+use budget::{
+    empty_page_issue, resolve_planner_hygiene_mode, wire_err, PassHistoryRecorder, MAX_PAGE_PASSES,
+};
 use sections::{build_page_pass_prompt, build_scoped_page_prompt, build_scratch_doc};
 
 pub struct PlannerInput<'a> {
@@ -54,11 +57,20 @@ impl std::fmt::Debug for PlannerInput<'_> {
 }
 
 pub async fn synthesize_blueprint_pages(
-    mut input: PlannerInput<'_>,
+    input: PlannerInput<'_>,
 ) -> Result<(ArchitectureDocument, Vec<String>), AiError> {
+    let (doc, warnings, _) = synthesize_blueprint_pages_with_report(input).await?;
+    Ok((doc, warnings))
+}
+
+pub async fn synthesize_blueprint_pages_with_report(
+    mut input: PlannerInput<'_>,
+) -> Result<(ArchitectureDocument, Vec<String>, NormalizationReport), AiError> {
     let total_pages = input.blueprint.pages.len();
     let mut pages = Vec::with_capacity(total_pages);
     let mut warnings = Vec::new();
+    let mode = resolve_planner_hygiene_mode(input.blueprint, input.config);
+    let mut aggregate_report = NormalizationReport::new(mode);
     let provider_id = input.provider.provider_id().to_string();
 
     for (idx, planned) in input.blueprint.pages.iter().enumerate() {
@@ -85,8 +97,10 @@ pub async fn synthesize_blueprint_pages(
             max_num,
             msg,
         ));
-        let (page, page_warnings) = synthesize_single_page(&mut input, planned, idx + 1).await?;
+        let (page, page_warnings, page_report) =
+            synthesize_single_page(&mut input, planned, idx + 1, mode).await?;
         warnings.extend(page_warnings);
+        aggregate_report.merge_from(page_report);
         pages.push(page);
         if input.cancel.is_cancelled() {
             return Err(AiError::Cancelled);
@@ -117,14 +131,15 @@ pub async fn synthesize_blueprint_pages(
         profiles: Default::default(),
         extensions: Default::default(),
     };
-    Ok((doc, warnings))
+    Ok((doc, warnings, aggregate_report))
 }
 
 async fn synthesize_single_page(
     input: &mut PlannerInput<'_>,
     planned: &PlannedPage,
     page_ordinal: usize,
-) -> Result<(ArchitecturePage, Vec<String>), AiError> {
+    hygiene_mode: HygieneMode,
+) -> Result<(ArchitecturePage, Vec<String>, NormalizationReport), AiError> {
     let scoped_prompt = build_scoped_page_prompt(
         input.prompt,
         input.analysis,
@@ -149,9 +164,15 @@ async fn synthesize_single_page(
     let mut truncated_note = false;
     let mut checkpoint_page: Option<ArchitecturePage> = None;
     let mut checkpoint_digest: Option<String> = None;
+    let mut checkpoint_report: Option<NormalizationReport> = None;
     let mut checkpoint_err_count: usize = usize::MAX;
     let mut warnings = Vec::new();
     let mut last_err: Option<AiError> = None;
+    let source_evidence = input
+        .config
+        .source_evidence
+        .clone()
+        .or_else(|| extract_source_boundary_evidence(input.prompt, &scratch_doc));
 
     for pass in 1..=MAX_PAGE_PASSES {
         if input.cancel.is_cancelled() {
@@ -249,6 +270,26 @@ async fn synthesize_single_page(
         }
 
         canonicalize_patch_catalog_refs(&mut patch, input.registry);
+        let hygiene_ctx = HygieneContext {
+            mode: hygiene_mode,
+            peer_supports_edge_description: input.config.peer_supports_edge_description,
+            source_evidence: source_evidence.clone(),
+        };
+        let (patch, norm_report) = match normalize_ai_topology_patch(
+            &scratch_doc,
+            &planned.page_id,
+            &patch,
+            input.registry,
+            &hygiene_ctx,
+        ) {
+            Ok(res) => res,
+            Err(err) => {
+                feedback_errors =
+                    history.push_single(pass, "AI_PATCH_APPLY_ERROR", "$", err.to_string());
+                last_err = Some(wire_err(err.to_string()));
+                continue;
+            }
+        };
         let candidate_doc = match apply_topology_patch(&scratch_doc, &patch) {
             Ok(PatchApplyOutcome::Applied { document, .. }) => *document,
             Ok(PatchApplyOutcome::Conflict { conflict }) => {
@@ -326,7 +367,7 @@ async fn synthesize_single_page(
                         code: ai_error_codes::PAGE_NOT_FOUND,
                         message: format!("missing synthesized page '{}'", planned.page_id),
                     })?;
-            return Ok((page, warnings));
+            return Ok((page, warnings, norm_report));
         }
 
         if errs.len() <= checkpoint_err_count {
@@ -338,6 +379,7 @@ async fn synthesize_single_page(
                 if let Ok(fp) = fingerprint_topology(&candidate_doc) {
                     checkpoint_digest = Some(fp);
                     checkpoint_page = Some(p.clone());
+                    checkpoint_report = Some(norm_report);
                     checkpoint_err_count = errs.len();
                 }
             }
@@ -359,7 +401,11 @@ async fn synthesize_single_page(
             planned.page_id,
             checkpoint_digest.unwrap_or_default()
         ));
-        return Ok((cp, warnings));
+        return Ok((
+            cp,
+            warnings,
+            checkpoint_report.unwrap_or_else(|| NormalizationReport::new(hygiene_mode)),
+        ));
     }
 
     let _ = &mut scratch_doc;

@@ -1,6 +1,6 @@
 use p2a_layout::LayoutResult;
 use p2a_schema::projection::ExportFidelity;
-use p2a_schema::{fingerprint_topology, ArchitectureDocument, Severity};
+use p2a_schema::{fingerprint_topology, ArchitectureDocument, Edge, Severity};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ExportError;
@@ -122,6 +122,75 @@ pub struct ImportOutput {
 impl ImportOutput {
     pub fn has_warning(&self, code: &str) -> bool {
         self.warnings.iter().any(|w| w.code == code)
+    }
+}
+
+/// Warning code emitted when a lossy export format (e.g. Mermaid or PNG) omits
+/// non-empty `Edge.description` metadata.
+pub const EXPORT_FIDELITY_EDGE_DESCRIPTION_OMITTED: &str =
+    "EXPORT_FIDELITY_EDGE_DESCRIPTION_OMITTED";
+
+/// Appends [`EXPORT_FIDELITY_EDGE_DESCRIPTION_OMITTED`] warnings for every edge carrying a
+/// non-empty `description`. Returns `true` if at least one description was omitted.
+pub fn collect_omitted_edge_description_warnings(
+    edges: &[Edge],
+    target_format: &str,
+    warnings: &mut Vec<ExportWarning>,
+) -> bool {
+    let mut omitted = false;
+    for edge in edges {
+        if edge
+            .description
+            .as_deref()
+            .is_some_and(|d| !d.trim().is_empty())
+        {
+            omitted = true;
+            warnings.push(ExportWarning::warning(
+                EXPORT_FIDELITY_EDGE_DESCRIPTION_OMITTED,
+                Some(edge.id.clone()),
+                format!(
+                    "{target_format} export omits structured edge description for '{}'",
+                    edge.id
+                ),
+            ));
+        }
+    }
+    omitted
+}
+
+/// Converts a rendered SVG [`ExportOutput`] and rasterized PNG bytes into a PNG
+/// [`ExportOutput`], downgrading fidelity to [`ExportFidelity::Lossy`] and emitting
+/// [`EXPORT_FIDELITY_EDGE_DESCRIPTION_OMITTED`] when any edge on `page_id` carries a
+/// non-empty `description`.
+pub fn finalize_png_export_output(
+    mut svg_output: ExportOutput,
+    png_bytes: Vec<u8>,
+    doc: &ArchitectureDocument,
+    page_id: &str,
+) -> ExportOutput {
+    let omitted = doc
+        .pages
+        .iter()
+        .find(|p| p.id == page_id)
+        .is_some_and(|page| {
+            collect_omitted_edge_description_warnings(
+                &page.topology.edges,
+                "PNG",
+                &mut svg_output.warnings,
+            )
+        });
+    let fidelity = if omitted {
+        ExportFidelity::Lossy
+    } else {
+        svg_output.fidelity
+    };
+    ExportOutput {
+        format: "png".to_string(),
+        mime_type: "image/png".to_string(),
+        bytes: png_bytes,
+        fidelity,
+        provenance: svg_output.provenance,
+        warnings: svg_output.warnings,
     }
 }
 

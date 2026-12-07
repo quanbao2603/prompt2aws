@@ -74,6 +74,7 @@ pub async fn run_semantic_healing_request(
         applied_patch: None,
         conflicts: Vec::new(),
         validation: state.last_validation,
+        normalization_report: None,
         last_raw_response_redacted: state.last_raw_redacted,
         prompt_redactions: state.prompt_redactions,
     })

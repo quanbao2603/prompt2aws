@@ -11,6 +11,8 @@ pub mod best_practices;
 pub mod catalog_check;
 pub mod codes;
 pub mod context;
+pub mod metadata;
+mod quality_checks;
 
 use p2a_catalog::CatalogRegistry;
 use p2a_schema::{validate_document, ArchitectureDocument, ValidationReport};
@@ -19,7 +21,7 @@ pub use aws_scope::{
     allowed_parent_kinds_for, container_allowed_parent_kinds, resolve_valid_container_parent,
     ContainerParentResolutionError,
 };
-pub use codes::validator_codes;
+pub use codes::{quality_targets, validator_codes};
 
 /// Configuration toggles for `ArchitectureValidator`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +74,8 @@ impl<'a> ArchitectureValidator<'a> {
             let ctx = context::PageContext::build(page);
             let aws_active = ctx.is_aws_profile_active();
 
+            metadata::validate_metadata(&ctx, &page_path, &mut report);
+
             // Layer 2: Catalog resolution (runs for any node with a catalog_ref)
             catalog_check::validate_catalog_refs(
                 &ctx,
@@ -82,7 +86,12 @@ impl<'a> ArchitectureValidator<'a> {
                 &mut report,
             );
 
-            // Layers 3 & 4: AWS scope & best-practice checks (only on AWS-active pages)
+            // Layer 4 (shared): Diagram-quality checks applicable across all profiles
+            if options.include_best_practices {
+                best_practices::validate_shared_best_practices(&ctx, &page_path, &mut report);
+            }
+
+            // Layers 3 & 4 (AWS): AWS scope & AWS best-practice checks (only on AWS-active pages)
             if aws_active {
                 aws_scope::validate_aws_scope(
                     &ctx,

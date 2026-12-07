@@ -1,49 +1,24 @@
-//! Deterministic Draw.io `mxfile` exporter.
-//!
-//! Coordinates from `LayoutResult` are absolute; Draw.io requires child geometry to be
-//! relative to the parent cell, so every element is emitted with `relative_x`/`relative_y`
-//! resolved against its nearest container ancestor. Opaque cells and pages captured by a
-//! previous import are re-inserted verbatim.
+//! Draw.io cell/style serializers and `<object>` wrapper emission for edge descriptions.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use p2a_catalog::CatalogRegistry;
 use p2a_layout::LayoutResult;
-use p2a_schema::projection::{DrawioCompression, DrawioProjection, ExportFidelity};
-use p2a_schema::{ArchitectureDocument, Container, Edge, Node};
+use p2a_schema::projection::DrawioProjection;
+use p2a_schema::{Container, Edge, Node};
 
-use crate::error::ExportError;
-use crate::report::{verify_layout_matches_document, AssetProvenance, ExportOutput, ExportWarning};
+use crate::report::ExportWarning;
 use crate::svg_sanitize::escape_attr;
-use crate::EXPORTER_VERSION;
-
-/// Options for Draw.io export.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DrawioExportOptions {
-    /// Diagram name written into the `<diagram>` element.
-    pub diagram_name: String,
-    /// Emit `plain_xml` (deterministic, diff-friendly). Compressed output is import-only (E3).
-    pub embed_opaque_cells: bool,
-}
-
-impl Default for DrawioExportOptions {
-    fn default() -> Self {
-        Self {
-            diagram_name: "prompt2aws".to_string(),
-            embed_opaque_cells: true,
-        }
-    }
-}
 
 /// Accumulator for one page's Draw.io cells.
-struct Builder<'a> {
-    registry: &'a CatalogRegistry,
-    containers: &'a BTreeMap<String, &'a Container>,
-    nodes: &'a BTreeMap<String, &'a Node>,
-    edges: &'a BTreeMap<String, &'a Edge>,
-    cells: String,
-    warnings: Vec<ExportWarning>,
+pub(super) struct Builder<'a> {
+    pub registry: &'a CatalogRegistry,
+    pub containers: &'a BTreeMap<String, &'a Container>,
+    pub nodes: &'a BTreeMap<String, &'a Node>,
+    pub edges: &'a BTreeMap<String, &'a Edge>,
+    pub cells: String,
+    pub warnings: Vec<ExportWarning>,
 }
 
 impl Builder<'_> {
@@ -69,7 +44,7 @@ impl Builder<'_> {
 }
 
 /// Deterministic stable Draw.io cell id for a canonical element id.
-fn cell_id(id: &str) -> String {
+pub(super) fn cell_id(id: &str) -> String {
     let mut out = String::with_capacity(id.len() + 2);
     out.push_str("c-");
     for ch in id.chars() {
@@ -77,6 +52,27 @@ fn cell_id(id: &str) -> String {
             out.push(ch);
         } else {
             out.push('_');
+        }
+    }
+    out
+}
+
+/// Escapes a value for a Draw.io XML attribute, encoding `\n`/`\r`/`\t` as XML
+/// character references so multi-line descriptions round-trip losslessly.
+fn escape_drawio_attr(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            '\t' => out.push_str("&#9;"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
         }
     }
     out
@@ -172,118 +168,8 @@ fn node_style(registry: &CatalogRegistry, node: &Node, entry_id: &str) -> String
     }
 }
 
-/// Exports one page as Draw.io `mxfile` XML.
-pub fn export_drawio(
-    doc: &ArchitectureDocument,
-    layout: &LayoutResult,
-    registry: &CatalogRegistry,
-    options: &DrawioExportOptions,
-) -> Result<ExportOutput, ExportError> {
-    let page = doc
-        .pages
-        .iter()
-        .find(|p| p.id == layout.page_id)
-        .ok_or_else(|| ExportError::InvalidInput {
-            reason: format!("page '{}' not found in document", layout.page_id),
-        })?;
-
-    verify_layout_matches_document(doc, layout)?;
-
-    let containers: BTreeMap<String, &Container> = page
-        .topology
-        .containers
-        .iter()
-        .map(|c| (c.id.clone(), c))
-        .collect();
-    let nodes: BTreeMap<String, &Node> = page
-        .topology
-        .nodes
-        .iter()
-        .map(|n| (n.id.clone(), n))
-        .collect();
-    let edges: BTreeMap<String, &Edge> = page
-        .topology
-        .edges
-        .iter()
-        .map(|e| (e.id.clone(), e))
-        .collect();
-
-    let mut b = Builder {
-        registry,
-        containers: &containers,
-        nodes: &nodes,
-        edges: &edges,
-        cells: String::new(),
-        warnings: Vec::new(),
-    };
-
-    export_cells(
-        &mut b,
-        layout,
-        page.projections.drawio.as_ref(),
-        options.embed_opaque_cells,
-    );
-
-    let projection = page.projections.drawio.as_ref();
-    let opaque_cells = projection.map(|p| p.opaque_cells.len()).unwrap_or(0);
-    let opaque_pages = projection.map(|p| p.opaque_pages.len()).unwrap_or(0);
-
-    let mut xml = String::new();
-    let _ = writeln!(
-        xml,
-        "<mxfile host=\"prompt2aws\" version=\"1\" exporter=\"{EXPORTER_VERSION}\">"
-    );
-    let _ = writeln!(
-        xml,
-        "  <diagram id=\"{}\" name=\"{}\">",
-        escape_attr(&cell_id(&page.id)),
-        escape_attr(&options.diagram_name)
-    );
-    xml.push_str(
-        "    <mxGraphModel dx=\"800\" dy=\"600\" grid=\"1\" gridSize=\"8\" guides=\"1\" \
-                  tooltips=\"1\" connect=\"1\" arrows=\"1\" fold=\"1\" page=\"1\" pageScale=\"1\" \
-                  math=\"0\" shadow=\"0\">\n",
-    );
-    xml.push_str("      <root>\n");
-    xml.push_str("        <mxCell id=\"0\"/>\n");
-    xml.push_str("        <mxCell id=\"1\" parent=\"0\"/>\n");
-    xml.push_str(&b.cells);
-    xml.push_str("      </root>\n");
-    xml.push_str("    </mxGraphModel>\n");
-    xml.push_str("  </diagram>\n");
-    xml.push_str("</mxfile>\n");
-
-    let fidelity = if opaque_cells > 0 || opaque_pages > 0 {
-        ExportFidelity::OpaquePreserved
-    } else {
-        ExportFidelity::Lossless
-    };
-
-    Ok(ExportOutput {
-        format: "drawio".to_string(),
-        mime_type: "application/vnd.jgraph.mxfile".to_string(),
-        bytes: xml.into_bytes(),
-        fidelity,
-        provenance: AssetProvenance {
-            exporter_version: EXPORTER_VERSION.to_string(),
-            document_id: doc.meta.id.clone(),
-            document_revision: doc.document_revision,
-            page_id: layout.page_id.clone(),
-            topology_fingerprint: layout.topology_fingerprint.clone(),
-            full_fingerprint: layout.full_fingerprint.clone(),
-            layout_version: layout.layout_version,
-            options_hash: layout.options_hash.clone(),
-            catalog_content_hash: Some(registry.catalog().content_hash.clone()),
-            asset_mode: "drawio-plain-xml".to_string(),
-            icons_embedded: 0,
-            icons_fallback: 0,
-        },
-        warnings: b.warnings,
-    })
-}
-
 /// Emits every container, node, edge, then re-inserts preserved opaque cells.
-fn export_cells(
+pub(super) fn export_cells(
     b: &mut Builder<'_>,
     layout: &LayoutResult,
     projection: Option<&DrawioProjection>,
@@ -359,7 +245,7 @@ fn export_cells(
         let Some(sem) = b.edges.get(eid) else {
             continue;
         };
-        write_edge(&mut b.cells, eid, route, sem, layout);
+        write_edge(&mut b.cells, eid, route, sem);
     }
 
     if embed_opaque_cells {
@@ -389,14 +275,9 @@ fn export_cells(
     }
 }
 
-/// Writes an `mxCell` edge with an `<Array as="points">` waypoint list.
-fn write_edge(
-    out: &mut String,
-    edge_id: &str,
-    route: &p2a_layout::EdgeRoute,
-    sem: &Edge,
-    _layout: &LayoutResult,
-) {
+/// Writes an `mxCell` edge with an `<Array as="points">` waypoint list, wrapped in
+/// `<object p2a_description="...">` when `sem.description` is non-empty.
+fn write_edge(out: &mut String, edge_id: &str, route: &p2a_layout::EdgeRoute, sem: &Edge) {
     let base = match sem.style.as_ref().map(|s| s.dashed).unwrap_or(false) {
         true => "edgeStyle=orthogonalEdgeStyle;rounded=0;dashed=1;dashPattern=6 4;html=0;",
         false => "edgeStyle=orthogonalEdgeStyle;rounded=0;html=0;",
@@ -413,15 +294,35 @@ fn write_edge(
     };
     let style = format!("{base}{start_arrow}{end_arrow}");
 
-    let _ = writeln!(
-        out,
-        "        <mxCell id=\"{}\" value=\"{}\" style=\"{}\" edge=\"1\" parent=\"1\" source=\"{}\" target=\"{}\">",
-        escape_attr(&cell_id(edge_id)),
-        escape_attr(sem.label.as_deref().unwrap_or("")),
-        escape_attr(&style),
-        escape_attr(&cell_id(&route.effective_from)),
-        escape_attr(&cell_id(&route.effective_to)),
-    );
+    let desc = sem.description.as_deref().filter(|d| !d.trim().is_empty());
+    let cell_indent = if let Some(desc) = desc {
+        let _ = writeln!(
+            out,
+            "        <object id=\"{}\" label=\"{}\" p2a_description=\"{}\">",
+            escape_attr(&cell_id(edge_id)),
+            escape_attr(sem.label.as_deref().unwrap_or("")),
+            escape_drawio_attr(desc),
+        );
+        let _ = writeln!(
+            out,
+            "          <mxCell style=\"{}\" edge=\"1\" parent=\"1\" source=\"{}\" target=\"{}\">",
+            escape_attr(&style),
+            escape_attr(&cell_id(&route.effective_from)),
+            escape_attr(&cell_id(&route.effective_to)),
+        );
+        "          "
+    } else {
+        let _ = writeln!(
+            out,
+            "        <mxCell id=\"{}\" value=\"{}\" style=\"{}\" edge=\"1\" parent=\"1\" source=\"{}\" target=\"{}\">",
+            escape_attr(&cell_id(edge_id)),
+            escape_attr(sem.label.as_deref().unwrap_or("")),
+            escape_attr(&style),
+            escape_attr(&cell_id(&route.effective_from)),
+            escape_attr(&cell_id(&route.effective_to)),
+        );
+        "        "
+    };
 
     // Interior points only: drop the endpoints that sit on port boundaries.
     let interior: Vec<_> = if route.points.len() > 2 {
@@ -431,22 +332,28 @@ fn write_edge(
     };
 
     if interior.is_empty() {
-        out.push_str("          <mxGeometry relative=\"1\" as=\"geometry\"/>\n");
+        let _ = writeln!(
+            out,
+            "{cell_indent}  <mxGeometry relative=\"1\" as=\"geometry\"/>"
+        );
     } else {
-        out.push_str("          <mxGeometry relative=\"1\" as=\"geometry\">\n");
-        out.push_str("            <Array as=\"points\">\n");
+        let _ = writeln!(
+            out,
+            "{cell_indent}  <mxGeometry relative=\"1\" as=\"geometry\">"
+        );
+        let _ = writeln!(out, "{cell_indent}    <Array as=\"points\">");
         for pt in &interior {
             let _ = writeln!(
                 out,
-                "              <mxPoint x=\"{}\" y=\"{}\"/>",
+                "{cell_indent}      <mxPoint x=\"{}\" y=\"{}\"/>",
                 pt.x, pt.y
             );
         }
-        out.push_str("            </Array>\n");
-        out.push_str("          </mxGeometry>\n");
+        let _ = writeln!(out, "{cell_indent}    </Array>");
+        let _ = writeln!(out, "{cell_indent}  </mxGeometry>");
     }
-    out.push_str("        </mxCell>\n");
+    let _ = writeln!(out, "{cell_indent}</mxCell>");
+    if desc.is_some() {
+        out.push_str("        </object>\n");
+    }
 }
-
-/// Re-exported so callers can assert Draw.io export compression explicitly (E3).
-pub const DRAWIO_EXPORT_COMPRESSION: DrawioCompression = DrawioCompression::PlainXml;

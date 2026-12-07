@@ -251,6 +251,7 @@ impl<'a> AiArchitectureService<'a> {
             blueprint: None,
             coverage_report: None,
             long_spec_provenance: None,
+            normalization_report: heal.normalization_report,
             approval_decision,
             requires_approval,
             last_raw_response_redacted: heal.last_raw_response_redacted,

@@ -5,6 +5,7 @@ use p2a_schema::{ContainerKind, Node, NodeKind, ValidationIssue, ValidationRepor
 
 use crate::codes::validator_codes;
 use crate::context::PageContext;
+use crate::quality_checks;
 
 const FALLBACK_DATABASE_ENTRY_IDS: &[&str] = &[
     "service:databases:amazon-rds",
@@ -20,7 +21,18 @@ const FALLBACK_EGRESS_GATEWAY_ENTRY_IDS: &[&str] = &[
     "resource:networking-content-delivery:amazon-vpc-endpoints",
 ];
 
-/// Layer 4: Emits non-blocking AWS best-practice warnings (never blocking errors)
+/// Layer 4 (shared): Emits non-blocking diagram-quality warnings that apply across both
+/// logical and AWS pages (`VALIDATOR_BP_EMPTY_CONTAINER`, `VALIDATOR_BP_VERBOSE_*`,
+/// `VALIDATOR_BP_DUPLICATE_ACTOR_LABEL`, `VALIDATOR_DESCRIPTION_PRESERVATION_LIMIT`).
+pub fn validate_shared_best_practices(
+    ctx: &PageContext<'_>,
+    page_path: &str,
+    report: &mut ValidationReport,
+) {
+    quality_checks::validate_shared_quality_checks(ctx, page_path, report);
+}
+
+/// Layer 4 (AWS): Emits non-blocking AWS best-practice warnings (never blocking errors)
 /// using static fallback identifiers when no `CatalogRegistry` is supplied.
 pub fn validate_best_practices(
     ctx: &PageContext<'_>,
@@ -30,8 +42,8 @@ pub fn validate_best_practices(
     validate_best_practices_inner(ctx, page_path, None, report);
 }
 
-/// Layer 4: Emits non-blocking AWS best-practice warnings consulting `registry` semantic tags
-/// (`"database"`, `"private-egress"`) as the canonical source of truth.
+/// Layer 4 (AWS): Emits non-blocking AWS best-practice warnings consulting `registry` semantic tags
+/// (`"database"`, `"private-egress"`) and curated `Regional` boundary rules as the canonical source of truth.
 pub fn validate_best_practices_with_registry(
     ctx: &PageContext<'_>,
     page_path: &str,
@@ -50,6 +62,9 @@ fn validate_best_practices_inner(
     check_public_databases(ctx, page_path, registry, report);
     check_private_subnet_egress(ctx, page_path, registry, report);
     check_isolated_nodes(ctx, page_path, report);
+    if let Some(reg) = registry {
+        quality_checks::validate_orphan_aws_nodes(ctx, page_path, reg, report);
+    }
 }
 
 fn is_database_node(node: &Node, registry: Option<&CatalogRegistry>) -> bool {

@@ -325,6 +325,7 @@ impl TfImportBuilder {
                         from: src_id.clone(),
                         to: target_id.clone(),
                         label: None,
+                        description: None,
                         direction: EdgeDirection::OneWay,
                         relation: Some(EdgeRelation::Traffic),
                         style: None,

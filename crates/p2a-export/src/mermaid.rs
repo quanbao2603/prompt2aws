@@ -14,7 +14,10 @@ use p2a_schema::{
 };
 
 use crate::error::ExportError;
-use crate::report::{verify_layout_matches_document, AssetProvenance, ExportOutput, ExportWarning};
+use crate::report::{
+    collect_omitted_edge_description_warnings, verify_layout_matches_document, AssetProvenance,
+    ExportOutput, ExportWarning,
+};
 use crate::EXPORTER_VERSION;
 
 /// Options for Mermaid projection.
@@ -123,7 +126,7 @@ pub fn export_mermaid(
     write_nodes(&mut out, &page.topology.containers, &page.topology.nodes);
     write_edges(&mut out, &page.topology.edges);
 
-    let warnings = collect_mermaid_warnings(&page.topology.annotations);
+    let warnings = collect_mermaid_warnings(&page.topology.annotations, &page.topology.edges);
 
     Ok(ExportOutput {
         format: "mermaid".to_string(),
@@ -223,7 +226,7 @@ fn write_edges(out: &mut String, edges: &[Edge]) {
     }
 }
 
-fn collect_mermaid_warnings(annotations: &[Annotation]) -> Vec<ExportWarning> {
+fn collect_mermaid_warnings(annotations: &[Annotation], edges: &[Edge]) -> Vec<ExportWarning> {
     let mut warnings = Vec::with_capacity(annotations.len() + 1);
     for a in annotations {
         warnings.push(ExportWarning::warning(
@@ -232,6 +235,7 @@ fn collect_mermaid_warnings(annotations: &[Annotation]) -> Vec<ExportWarning> {
             "Mermaid cannot express annotation geometry; note text is omitted".to_string(),
         ));
     }
+    collect_omitted_edge_description_warnings(edges, "Mermaid", &mut warnings);
     warnings.push(ExportWarning::warning(
         "MERMAID_LOSSY_PROJECTION",
         None,

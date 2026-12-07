@@ -139,6 +139,7 @@ fn mk_edge(id: &str, from: &str, to: &str) -> Edge {
         from: from.to_string(),
         to: to.to_string(),
         label: None,
+        description: None,
         direction: EdgeDirection::OneWay,
         relation: None,
         style: None,

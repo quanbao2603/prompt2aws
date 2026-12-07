@@ -8,13 +8,16 @@ use p2a_schema::{
 
 use crate::error::AiError;
 use crate::healer::catalog_canonicalize::canonicalize_patch_catalog_refs;
+use crate::healer::topology_hygiene::{
+    normalize_ai_topology_patch, HygieneContext, HygieneMode, NormalizationReport,
+};
 use crate::healer::vision_heuristics::{
     collect_vision_audit_issues, find_disconnected_component_groups, find_isolated_vision_nodes,
     find_suspicious_aws_edge_anomalies, DisconnectedComponentGroup, AI_VISION_EDGE_AUDIT_CODE,
 };
 use crate::healer::{
     usage_token_count, HealLoopState, HealRoundOutcome, HealRoundTrace, HealRunCtx, Pass1Candidate,
-    SemanticHealOutcome, SemanticHealStatus,
+    ReadyOutcomeInput, SemanticHealOutcome, SemanticHealStatus,
 };
 use crate::parser::extract_and_parse_wire_patch;
 use crate::progress::{complete_structured_with_progress, AiProgressStage};
@@ -258,7 +261,7 @@ fn evaluate_pass2_response(
     );
 
     match apply_pass2_patch(ctx, &pass1.candidate, &pass1.patch, &pass2_resp.content) {
-        Ok((audited_doc, combined_patch)) => {
+        Ok((audited_doc, combined_patch, pass2_norm)) => {
             ctx.emit(
                 AiProgressStage::Validating,
                 round_pass2,
@@ -298,14 +301,17 @@ fn evaluate_pass2_response(
                         warning_count: final_warn_count,
                         usage: pass2_resp.usage,
                     });
-                    let mut outcome = state.take_ready_outcome(
-                        pass2_resp.provider_id,
-                        ctx.request_id,
-                        round_pass2,
-                        audited_doc,
-                        combined_patch,
-                        audited_val,
-                    );
+                    let mut merged_norm = pass1.norm_report.clone();
+                    merged_norm.merge_from(pass2_norm);
+                    let mut outcome = state.take_ready_outcome(ReadyOutcomeInput {
+                        provider_id: pass2_resp.provider_id,
+                        request_id: ctx.request_id,
+                        rounds_used: round_pass2,
+                        document: audited_doc,
+                        patch: combined_patch,
+                        validation: audited_val,
+                        normalization_report: Some(merged_norm),
+                    });
                     outcome.pass1_document = Some(pass1.candidate);
                     return outcome;
                 }
@@ -349,10 +355,18 @@ fn apply_pass2_patch(
     candidate: &ArchitectureDocument,
     pass1_patch: &TopologyPatch,
     raw_content: &str,
-) -> Result<(ArchitectureDocument, TopologyPatch), HealRoundOutcome> {
+) -> Result<(ArchitectureDocument, TopologyPatch, NormalizationReport), HealRoundOutcome> {
     let mut audit_patch =
         extract_and_parse_wire_patch(raw_content).map_err(|_| HealRoundOutcome::WireParseFailed)?;
     canonicalize_patch_catalog_refs(&mut audit_patch, ctx.registry);
+    let p2_ctx = HygieneContext {
+        mode: HygieneMode::VisionPass2,
+        peer_supports_edge_description: ctx.config.peer_supports_edge_description,
+        source_evidence: None,
+    };
+    let (audit_patch, p2_norm) =
+        normalize_ai_topology_patch(candidate, ctx.page_id, &audit_patch, ctx.registry, &p2_ctx)
+            .map_err(|_| HealRoundOutcome::ValidationFailed)?;
 
     match apply_topology_patch(candidate, &audit_patch) {
         Ok(PatchApplyOutcome::Applied { document, .. }) => {
@@ -362,12 +376,9 @@ fn apply_pass2_patch(
                 combined.summary =
                     format!("{} (edge audit: {})", combined.summary, audit_patch.summary);
             }
-            Ok((*document, combined))
+            Ok((*document, combined, p2_norm))
         }
         Ok(PatchApplyOutcome::Conflict { .. }) => {
-            // Compatibility fallback: if provider returned a full replacement patch targeting
-            // `base_doc` instead of a surgical delta on `candidate`, accept it only if it
-            // preserves node count and applies cleanly.
             let pass1_node_count = candidate
                 .pages
                 .iter()
@@ -381,7 +392,7 @@ fn apply_pass2_patch(
                         .find(|p| p.id == ctx.page_id)
                         .is_some_and(|p| p.topology.nodes.len() >= pass1_node_count) =>
                 {
-                    Ok((*document, audit_patch))
+                    Ok((*document, audit_patch, p2_norm))
                 }
                 _ => Err(HealRoundOutcome::EditGateConflict),
             }
@@ -419,6 +430,7 @@ fn build_pass1_fallback_outcome(
         applied_patch: Some(pass1.patch),
         conflicts: Vec::new(),
         validation: pass1.val_report,
+        normalization_report: Some(pass1.norm_report),
         last_raw_response_redacted: state.last_raw_redacted.take(),
         prompt_redactions: state.prompt_redactions,
     }

@@ -368,5 +368,6 @@ pub struct LongSpecSynthesisResult {
     pub blueprint: ArchitectureBlueprint,
     pub coverage_report: SpecCoverageReport,
     pub provenance: LongSpecProvenance,
+    pub normalization_report: Option<crate::healer::NormalizationReport>,
     pub warnings: Vec<String>,
 }

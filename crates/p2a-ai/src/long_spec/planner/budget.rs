@@ -4,8 +4,32 @@ use p2a_schema::{ArchitectureDocument, TopologyPatch, ValidationIssue};
 use p2a_security_core::{sanitize_untrusted_context, Redactor};
 
 use crate::error::{ai_error_codes, AiError};
+use crate::healer::{HygieneMode, SemanticHealConfig};
+use crate::long_spec::analyzer::LongSpecMode;
+use crate::long_spec::blueprint::ArchitectureBlueprint;
 
 pub(super) const MAX_PAGE_PASSES: u8 = 3;
+
+pub(super) fn resolve_planner_hygiene_mode(
+    blueprint: &ArchitectureBlueprint,
+    config: &SemanticHealConfig,
+) -> HygieneMode {
+    if blueprint.assumptions.iter().any(|a| a.contains("Fallback")) {
+        return HygieneMode::FallbackReplacement;
+    }
+    match config.spec_mode {
+        LongSpecMode::SinglePage => HygieneMode::StagedSinglePage,
+        LongSpecMode::MultiPage => HygieneMode::StagedMultiPage,
+        LongSpecMode::Auto => {
+            if blueprint.pages.len() > 1 {
+                HygieneMode::StagedMultiPage
+            } else {
+                HygieneMode::AutoTier
+            }
+        }
+        LongSpecMode::Standard => HygieneMode::StandardGenerate,
+    }
+}
 
 pub(super) fn wire_err(message: String) -> AiError {
     AiError::WireContract {

@@ -1,5 +1,6 @@
 //! Pure 5-kind proposal inbox & discriminated visual preview builders (`WLP-3`, `ADR-013`, WASM-clean).
 
+use p2a_ai::NormalizationReport;
 use p2a_layout::{layout_document, ApproxTextMeasurer, LayoutOptions, LayoutResult};
 use p2a_ports::{
     CancellationCheck, DocumentRepository, NeverCancelled, ProposalQueryFilter, ProposalRecord,
@@ -118,6 +119,8 @@ pub struct McpProposalPreviewBundle {
     pub delete_impact: Option<DeleteImpactPreviewInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drift_info: Option<DriftSyncPreviewInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalization_report: Option<NormalizationReport>,
 }
 
 pub(crate) fn preview_kind_for_run_kind(kind: &str) -> &'static str {
@@ -343,6 +346,11 @@ fn build_topology_candidate_preview(
             code: "CORRUPT_PROPOSAL",
             message: e.to_string(),
         })?;
+    let normalization_report = run
+        .artifact
+        .get("preview")
+        .and_then(|p| p.get("normalization_report"))
+        .and_then(|v| serde_json::from_value::<NormalizationReport>(v.clone()).ok());
     let (validation, page_layouts) = layout_and_validate_doc(catalog, &proposed_document)?;
     Ok(McpProposalPreviewBundle {
         proposal_id: run.run_id,
@@ -365,5 +373,6 @@ fn build_topology_candidate_preview(
         restore_info: None,
         delete_impact: None,
         drift_info: None,
+        normalization_report,
     })
 }

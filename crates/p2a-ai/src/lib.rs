@@ -31,13 +31,16 @@ pub use diff::{summarize_topology_patch, TopologyDiffSummary};
 pub use error::{ai_error_codes, AiError};
 pub use healer::{
     canonicalize_patch_catalog_refs, compute_effective_long_spec_budget,
-    find_disconnected_component_groups, find_isolated_vision_nodes,
-    find_suspicious_aws_edge_anomalies, run_semantic_healing, run_semantic_healing_request,
-    run_semantic_healing_with_progress, AiEgressPolicy, DisconnectedComponentGroup,
-    EffectiveLongSpecBudget, HealRoundOutcome, HealRoundTrace, LongSpecAdmissionPolicy,
-    MonotonicBudgetTracker, SemanticHealConfig, SemanticHealOutcome, SemanticHealRequest,
-    SemanticHealStatus, AI_VISION_DISCONNECTED_GROUP_CODE, AI_VISION_EDGE_AUDIT_CODE,
-    AI_VISION_EDGE_SANITY_CODE, AI_VISION_ISOLATED_NODE_CODE, MAX_ALLOWED_HEAL_ROUNDS,
+    extract_source_boundary_evidence, find_disconnected_component_groups,
+    find_isolated_vision_nodes, find_suspicious_aws_edge_anomalies, normalize_ai_topology_patch,
+    run_semantic_healing, run_semantic_healing_request, run_semantic_healing_with_progress,
+    AiEgressPolicy, DisconnectedComponentGroup, EffectiveLongSpecBudget, HealRoundOutcome,
+    HealRoundTrace, HygieneChange, HygieneContext, HygieneDiagnostic, HygieneError, HygieneMode,
+    HygieneRule, LongSpecAdmissionPolicy, MonotonicBudgetTracker, NormalizationReport,
+    SemanticHealConfig, SemanticHealOutcome, SemanticHealRequest, SemanticHealStatus,
+    SourceBoundaryEvidence, AI_VISION_DISCONNECTED_GROUP_CODE, AI_VISION_EDGE_AUDIT_CODE,
+    AI_VISION_EDGE_SANITY_CODE, AI_VISION_ISOLATED_NODE_CODE, HYGIENE_RULE_VERSION,
+    MAX_ALLOWED_HEAL_ROUNDS, MAX_EDGE_LABEL_SCALARS,
 };
 pub use long_spec::{
     analyze_spec, audit_requirements_coverage, build_blueprint_source_sections,
