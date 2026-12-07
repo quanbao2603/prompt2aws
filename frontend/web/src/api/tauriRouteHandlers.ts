@@ -188,6 +188,13 @@ export async function dispatchTauriDocumentRoute<T>(
           approvalToken: body.approval_token ?? null
         });
       }
+      const versionDiffMatch = sub.match(/^\/versions\/([^/]+)\/diff$/);
+      if (method === "GET" && versionDiffMatch) {
+        return inv("cmd_get_version_diff", {
+          documentId,
+          versionId: decodeURIComponent(versionDiffMatch[1])
+        });
+      }
       const restoreMatch = sub.match(/^\/versions\/([^/]+)\/restore$/);
       if (method === "POST" && restoreMatch) {
         return inv("cmd_restore_version", {

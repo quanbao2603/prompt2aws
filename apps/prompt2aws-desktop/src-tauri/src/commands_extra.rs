@@ -260,3 +260,15 @@ pub(crate) async fn cmd_decide_mcp_proposal(
     })
     .await
 }
+
+#[tauri::command]
+pub(crate) async fn cmd_get_version_diff(
+    state: State<'_, DesktopAppState>,
+    document_id: String,
+    version_id: String,
+) -> Result<DesktopIpcResponse, ()> {
+    ipc(&state, move |b| {
+        b.p2a_get_version_diff(&document_id, &version_id)
+    })
+    .await
+}

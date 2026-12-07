@@ -12,6 +12,7 @@ import type { useWorkspaceDocs } from "./useWorkspaceDocs";
 export interface VersionPreviewSlot {
   versionId: string;
   label: string;
+  summary?: string;
   document: ArchitectureDocument;
   layouts: LayoutResult[];
   diff?: PreviewDiffSets;
@@ -93,6 +94,7 @@ export function usePreviewCoordinator(opts: {
   const verActive = Boolean(!ai.isVisualPreview && !autofixActive && !mcpActive && !discActive && versionPreview);
 
   const aiPages = (ai.proposal?.page_layouts?.length ? ai.proposal.page_layouts.map((l, i) => ({ id: l.page_id, name: ai.proposal?.proposed_document?.pages.find((p) => p.id === l.page_id)?.name || `Page ${i + 1}` })) : (ai.proposal?.proposed_document?.pages ?? []).map((p) => ({ id: p.id, name: p.name })));
+  const verPages = versionPreview ? (versionPreview.layouts.length ? versionPreview.layouts.map((l, i) => ({ id: l.page_id, name: versionPreview.document.pages.find((p) => p.id === l.page_id)?.name || `Page ${i + 1}` })) : versionPreview.document.pages.map((p) => ({ id: p.id, name: p.name }))) : [];
   const discLayouts = discoveryPreview?.layout_preview ? [discoveryPreview.layout_preview] : [];
   const dPage = discoveryPreview?.proposed_document.pages[0];
 
@@ -104,11 +106,11 @@ export function usePreviewCoordinator(opts: {
         : discActive && discoveryPreview
           ? { active: true, title: "Discovery Preview — Not saved yet", summary: `${dPage?.topology?.nodes?.length ?? 0} nodes · ${dPage?.topology?.containers?.length ?? 0} containers · ${discoveryPreview.provenance?.region ?? "us-east-1"}`, approveLabel: "Approve & Save Discovery", busy: ws.busy, onApprove: discoveryPreview.requires_approval ? () => void handleApproveDiscovery() : undefined, onDiscard: () => setDiscoveryPreview(null) }
           : verActive && versionPreview
-            ? { active: true, title: versionPreview.label, approveLabel: "Approve Restore", busy: ws.busy, onApprove: () => void versionPreview.onApprove().then(() => setVersionPreview(null)), onDiscard: () => setVersionPreview(null) }
+            ? { active: true, title: versionPreview.label, summary: versionPreview.summary, approveLabel: "Approve Restore", busy: ws.busy, previewPages: verPages, activePreviewPageId: auxPageId || verPages[0]?.id, onSelectPreviewPage: setAuxPageId, onApprove: () => void versionPreview.onApprove().then(() => setVersionPreview(null)), onDiscard: () => setVersionPreview(null) }
             : undefined;
 
   const previewDocument = ai.isVisualPreview ? ai.proposal!.proposed_document! : autofixActive ? autofixState!.preview.proposed_document : mcpActive ? mcpInbox.mcpPreview!.proposed_document : discActive ? discoveryPreview!.proposed_document : verActive ? versionPreview!.document : ws.activeDoc;
-  const previewLayout = ai.isVisualPreview ? ai.previewLayout : autofixActive ? autofixLayout : mcpActive ? mcpInbox.mcpPreviewLayout : discActive ? (discLayouts[0] ?? ws.layout ?? makeFallbackLayout(discoveryPreview!.proposed_document)) : verActive ? (versionPreview!.layouts.find((l) => l.page_id === auxPageId) ?? versionPreview!.layouts[0] ?? ws.layout) : ws.layout;
+  const previewLayout = ai.isVisualPreview ? ai.previewLayout : autofixActive ? autofixLayout : mcpActive ? mcpInbox.mcpPreviewLayout : discActive ? (discLayouts[0] ?? ws.layout ?? makeFallbackLayout(discoveryPreview!.proposed_document)) : verActive ? (versionPreview!.layouts.find((l) => l.page_id === auxPageId) ?? versionPreview!.layouts[0] ?? ws.layout ?? makeFallbackLayout(versionPreview!.document)) : ws.layout;
   const previewDiff = ai.isVisualPreview ? ai.previewDiff : autofixActive ? autofixState?.diff : mcpActive ? mcpInbox.mcpPreviewDiff : verActive ? versionPreview?.diff : undefined;
 
   return {

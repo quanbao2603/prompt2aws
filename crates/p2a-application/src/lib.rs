@@ -92,6 +92,6 @@ pub use validation_service::ValidationService;
 pub use workspace_service::{
     next_audit_event_id, AddElementRequest, AddElementResult, AddElementType,
     ApplyLayoutCommandResult, ApplyTopologyCommandResult, AutoLayoutRequest, AutoLayoutResult,
-    MoveNodeParentRequest, MoveNodeParentResult, QuickConnectFrom, RestoreVersionResult,
-    WorkspaceDocumentService,
+    MoveNodeParentRequest, MoveNodeParentResult, PageVersionDiff, QuickConnectFrom,
+    RestoreVersionResult, VersionDiffBundle, VersionDiffSummary, WorkspaceDocumentService,
 };

@@ -530,4 +530,50 @@ describe("TauriTransport & lazy LocalCanvasApiClient desktop IPC", () => {
       code: "DESKTOP_IPC_UNSUPPORTED"
     });
   });
+
+  it("maps GET /versions/:vid/diff to cmd_get_version_diff (WLP-7)", async () => {
+    const invokeMock = vi.fn(async (cmd: string) => {
+      if (cmd === "cmd_get_version_diff") {
+        return okEnvelope({
+          api_version: "v1",
+          document_id: "doc_desktop",
+          live_revision: 3,
+          version_id: "ver_2",
+          version_revision: 2,
+          summary: {
+            added_pages: 0,
+            removed_pages: 0,
+            updated_pages: 1,
+            added_nodes: 1,
+            removed_nodes: 0,
+            updated_nodes: 0,
+            added_containers: 0,
+            removed_containers: 0,
+            updated_containers: 0,
+            added_edges: 0,
+            removed_edges: 0,
+            updated_edges: 0,
+            layout_only_nodes: 1,
+            layout_only_containers: 0,
+            layout_only_edges: 0
+          },
+          pages: [],
+          snapshot_document: SAMPLE_DOC,
+          page_layouts: [],
+          layout_unavailable_reason: null
+        });
+      }
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke: invokeMock };
+
+    const client = new LocalCanvasApiClient();
+    const diff = await client.getVersionDiff("doc_desktop", "ver_2");
+    expect(diff.version_id).toBe("ver_2");
+    expect(diff.summary.layout_only_nodes).toBe(1);
+    expect(invokeMock).toHaveBeenCalledWith("cmd_get_version_diff", {
+      documentId: "doc_desktop",
+      versionId: "ver_2"
+    });
+  });
 });

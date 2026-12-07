@@ -30,6 +30,7 @@ interface WorkbenchRouterProps {
   onApproveDiscoveredDoc: (doc: ArchitectureDocument) => Promise<boolean | void>;
   onPreviewDiscovery?: (preview: DiscoveryPreviewResponse) => void;
   onPreviewAutofix?: (preview: FindingAutoFixPreview) => void;
+  onSendFindingToAi?: (prompt: string, affectedIds: string[]) => void;
 }
 
 export const WorkbenchRouter: React.FC<WorkbenchRouterProps> = ({
@@ -46,7 +47,8 @@ export const WorkbenchRouter: React.FC<WorkbenchRouterProps> = ({
   onDocMutated,
   onApproveDiscoveredDoc,
   onPreviewDiscovery,
-  onPreviewAutofix
+  onPreviewAutofix,
+  onSendFindingToAi
 }) => (
   <Suspense
     fallback={
@@ -62,6 +64,7 @@ export const WorkbenchRouter: React.FC<WorkbenchRouterProps> = ({
         onHighlightAffected={onHighlightNodes}
         onJumpToCanvas={onJumpToCanvas}
         onPreviewAutofix={onPreviewAutofix}
+        onSendFindingToAi={onSendFindingToAi}
       />
     ) : activeTab === "drift" ? (
       <DriftView

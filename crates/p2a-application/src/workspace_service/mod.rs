@@ -12,6 +12,8 @@ mod element_builder;
 mod history;
 mod move_parent;
 mod pages;
+mod version_diff;
+mod version_diff_types;
 
 pub use atomic_canvas::{
     AddElementRequest, AddElementResult, AddElementType, AutoLayoutRequest, AutoLayoutResult,
@@ -22,6 +24,7 @@ pub use document_lifecycle::{
 };
 pub use move_parent::{MoveNodeParentRequest, MoveNodeParentResult};
 pub use pages::{delete_page_proposal_id, PageMutationResult};
+pub use version_diff::{PageVersionDiff, VersionDiffBundle, VersionDiffSummary};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

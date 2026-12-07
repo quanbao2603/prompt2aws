@@ -22,9 +22,10 @@ use commands::{
 use commands_extra::{
     cmd_ai_commit, cmd_ai_propose, cmd_clear_chat_messages, cmd_compare_drift,
     cmd_decide_mcp_proposal, cmd_delete_session_model, cmd_estimate_pricing,
-    cmd_generate_terraform, cmd_import_iac_preview, cmd_list_chat_messages, cmd_list_mcp_proposals,
-    cmd_list_session_models, cmd_preview_autofix, cmd_preview_mcp_proposal, cmd_review_document,
-    cmd_save_session_model, cmd_simulate, cmd_validate_iac, cmd_workbench_snapshot,
+    cmd_generate_terraform, cmd_get_version_diff, cmd_import_iac_preview, cmd_list_chat_messages,
+    cmd_list_mcp_proposals, cmd_list_session_models, cmd_preview_autofix, cmd_preview_mcp_proposal,
+    cmd_review_document, cmd_save_session_model, cmd_simulate, cmd_validate_iac,
+    cmd_workbench_snapshot,
 };
 
 fn main() {
@@ -63,6 +64,7 @@ fn main() {
             cmd_add_element_atomic,
             cmd_auto_layout_atomic,
             cmd_list_versions,
+            cmd_get_version_diff,
             cmd_restore_version,
             cmd_export_artifact,
             cmd_export_to_workspace,

@@ -280,4 +280,20 @@ impl DesktopIpcBridge {
             Ok(resp)
         })())
     }
+
+    pub fn p2a_get_version_diff(&self, document_id: &str, version_id: &str) -> DesktopIpcResponse {
+        DesktopIpcResponse::from_res((|| {
+            let diff = self.ws().diff_version_against_live(
+                document_id,
+                version_id,
+                self.services.catalog.as_ref(),
+            )?;
+            let mut val = serde_json::to_value(&diff)
+                .map_err(|e| DesktopIpcResponse::err("SERIALIZE_ERROR", e.to_string()))?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("api_version".to_string(), json!(API_CONTRACT_VERSION));
+            }
+            Ok(val)
+        })())
+    }
 }

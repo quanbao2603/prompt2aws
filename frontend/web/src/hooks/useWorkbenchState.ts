@@ -150,6 +150,16 @@ export function useWorkbenchState(
     setLeftPanel("ai");
   }, [ai]);
 
+  const sendFindingToAi = useCallback(
+    (prompt: string, affectedIds: string[]) => {
+      if (affectedIds.length > 0) setBottleneckNodeIds(new Set(affectedIds));
+      setActiveTab("canvas");
+      ai.prefillPatchPrompt(prompt);
+      setLeftPanel("ai");
+    },
+    [ai]
+  );
+
   const previewOverlay = ai.isVisualPreview
     ? {
         active: true,
@@ -186,6 +196,7 @@ export function useWorkbenchState(
     conflictRecovery,
     toggleAiDrawer,
     openAiGenerate,
+    sendFindingToAi,
     previewOverlay
   };
 }

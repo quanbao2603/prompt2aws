@@ -79,6 +79,8 @@ export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
           onApproveCommit={() => void ai.handleApproveCommit()}
           onDiscardProposal={ai.clearProposal}
           onClose={onClose}
+          prefillPrompt={ai.prefillPrompt}
+          onPrefillConsumed={ai.clearPrefillPrompt}
         />
       ) : (
         <CatalogSidebar

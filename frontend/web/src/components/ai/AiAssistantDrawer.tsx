@@ -51,6 +51,8 @@ export interface AiAssistantDrawerProps {
   onApproveCommit: () => void;
   onDiscardProposal: () => void;
   onClose?: () => void;
+  prefillPrompt?: { nonce: number; text: string } | null;
+  onPrefillConsumed?: () => void;
 }
 
 export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
@@ -80,7 +82,9 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   onClearHistory,
   onApproveCommit,
   onDiscardProposal,
-  onClose
+  onClose,
+  prefillPrompt,
+  onPrefillConsumed
 }) => {
   const [activeView, setActiveView] = useState<"architect" | "models">("architect");
   const [specEditorOpen, setSpecEditorOpen] = useState(false);
@@ -95,6 +99,28 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const lastProposalIdRef = useRef<string | null>(null);
   const prevHasActiveDocRef = useRef<boolean | null>(null);
+  const lastPrefillNonceRef = useRef(0);
+  const pendingFocusRef = useRef(false);
+
+  useEffect(() => {
+    if (!prefillPrompt || prefillPrompt.nonce === lastPrefillNonceRef.current) return;
+    lastPrefillNonceRef.current = prefillPrompt.nonce;
+    setActiveView("architect");
+    setPrompt(prefillPrompt.text);
+    if (promptInputRef.current) {
+      promptInputRef.current.focus();
+    } else {
+      pendingFocusRef.current = true;
+    }
+    onPrefillConsumed?.();
+  }, [prefillPrompt, onPrefillConsumed]);
+
+  useEffect(() => {
+    if (pendingFocusRef.current && activeView === "architect") {
+      pendingFocusRef.current = false;
+      promptInputRef.current?.focus();
+    }
+  }, [activeView]);
 
   const showBuiltinMock = !hiddenBuiltins.includes("builtin:mock");
   const showBuiltinOllama = !hiddenBuiltins.includes("builtin:ollama");

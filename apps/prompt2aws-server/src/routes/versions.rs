@@ -30,6 +30,34 @@ pub async fn list_versions_handler(
     })))
 }
 
+pub async fn version_diff_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath((id, vid)): AxumPath<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let services = Arc::clone(&state.services);
+    let diff = tokio::task::spawn_blocking(move || {
+        services
+            .workspace()
+            .diff_version_against_live(&id, &vid, services.catalog.as_ref())
+    })
+    .await
+    .map_err(server_join_error)?
+    .map_err(ApiError::from_app)?;
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "document_id": diff.document_id,
+        "live_revision": diff.live_revision,
+        "version_id": diff.version_id,
+        "version_revision": diff.version_revision,
+        "summary": diff.summary,
+        "pages": diff.pages,
+        "snapshot_document": diff.snapshot_document,
+        "page_layouts": diff.page_layouts,
+        "layout_unavailable_reason": diff.layout_unavailable_reason
+    })))
+}
+
 fn resolve_restore_approval_token(
     services: &AppServices,
     doc_id: &str,

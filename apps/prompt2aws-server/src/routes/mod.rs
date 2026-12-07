@@ -171,6 +171,10 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
             get(versions::list_versions_handler),
         )
         .route(
+            "/documents/{id}/versions/{vid}/diff",
+            get(versions::version_diff_handler),
+        )
+        .route(
             "/documents/{id}/versions/{vid}/restore",
             post(versions::restore_version_handler),
         )

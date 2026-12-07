@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, Download, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
+import { CheckCircle2, Download, RefreshCw, ShieldAlert, ShieldCheck, Sparkles } from "lucide-react";
 
 import { downloadTextFile } from "../../api/artifactDownload";
 import type { GovernanceApiPort } from "../../api/client";
 import type {
+  ArchitectureFinding,
   ArchitectureReviewBundle,
   FindingAutoFixPreview,
   HclValidationReport
@@ -25,6 +26,20 @@ export interface FindingsViewProps {
   onHighlightAffected: (ids: string[]) => void;
   onJumpToCanvas: () => void;
   onPreviewAutofix?: (preview: FindingAutoFixPreview) => void;
+  onSendFindingToAi?: (prompt: string, affectedIds: string[]) => void;
+}
+
+export function buildFindingAiPatchPrompt(finding: ArchitectureFinding): string {
+  const affected = finding.affected_ids.length > 0 ? finding.affected_ids.join(", ") : "none";
+  const steps = finding.remediation.map((r) => r.step.trim()).filter(Boolean).join("; ");
+  return [
+    `Fix Well-Architected finding [${finding.rule_id}] (${finding.severity.toUpperCase()} / ${finding.pillar}): ${finding.title}.`,
+    `Affected IDs: ${affected}.`,
+    finding.rationale ? `Issue: ${finding.rationale}` : "",
+    steps ? `Remediation: ${steps}` : ""
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 const BUDGET_DEBOUNCE_MS = 300;
@@ -40,7 +55,8 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
   docId,
   onHighlightAffected,
   onJumpToCanvas,
-  onPreviewAutofix
+  onPreviewAutofix,
+  onSendFindingToAi
 }) => {
   const [bundle, setBundle] = useState<ArchitectureReviewBundle | null>(null);
   const [hclReport, setHclReport] = useState<HclValidationReport | null>(null);
@@ -245,7 +261,7 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
             </div>
 
             <div className="space-y-2">
-              {bundle.review.findings.map((f) => (
+              {bundle.review.findings.map((f, idx) => (
                 <div key={f.finding_id} className="p2a-card rounded border p-3 shadow-2xs">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="space-y-1">
@@ -306,6 +322,15 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
                           Highlight ({f.affected_ids.length})
                         </button>
                       ) : null}
+                      <button
+                        type="button"
+                        data-testid={`finding-send-ai-btn-${idx}`}
+                        onClick={() => onSendFindingToAi?.(buildFindingAiPatchPrompt(f), f.affected_ids)}
+                        className="p2a-card inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium hover:border-[#FF9900]"
+                      >
+                        <Sparkles className="h-3 w-3 text-[#FF9900]" />
+                        Send to AI Patch
+                      </button>
                     </div>
                   </div>
                   {f.remediation.length > 0 ? (

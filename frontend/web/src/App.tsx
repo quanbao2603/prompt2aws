@@ -83,6 +83,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
     conflictRecovery,
     toggleAiDrawer,
     openAiGenerate,
+    sendFindingToAi,
     previewOverlay
   } = useWorkbenchState(api, viewportCenterRef);
 
@@ -285,6 +286,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 onApproveDiscoveredDoc={ws.handleApproveDiscoveredDoc}
                 onPreviewDiscovery={previews.handlePreviewDiscovery}
                 onPreviewAutofix={(p) => void previews.handlePreviewAutofix(p)}
+                onSendFindingToAi={sendFindingToAi}
               />
             </Suspense>
           )}
@@ -322,9 +324,14 @@ export const App: React.FC<AppProps> = ({ client }) => {
             currentRevision={ws.revision}
             busy={ws.busy}
             onClose={() => history.setVersionsOpen(false)}
+            onInspectDiff={(vid) => api.getVersionDiff(ws.activeDocId, vid)}
+            onPreviewVersion={(slot) => {
+              history.setVersionsOpen(false);
+              previews.handlePreviewVersion(slot);
+            }}
             onRestore={(vid) => {
               history.setVersionsOpen(false);
-              void history.handleRestoreVersion(vid, false);
+              return history.handleRestoreVersion(vid, false);
             }}
           />
         </Suspense>

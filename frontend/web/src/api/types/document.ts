@@ -171,6 +171,55 @@ export interface VersionSummary {
   created_at_epoch_secs: number;
 }
 
+export interface VersionDiffSummaryDto {
+  added_pages: number;
+  removed_pages: number;
+  updated_pages: number;
+  added_nodes: number;
+  removed_nodes: number;
+  updated_nodes: number;
+  added_containers: number;
+  removed_containers: number;
+  updated_containers: number;
+  added_edges: number;
+  removed_edges: number;
+  updated_edges: number;
+  layout_only_nodes: number;
+  layout_only_containers: number;
+  layout_only_edges: number;
+}
+
+export interface PageVersionDiffDto {
+  page_id: string;
+  page_name: string;
+  status: string;
+  added_node_ids: string[];
+  removed_node_ids: string[];
+  updated_node_ids: string[];
+  added_container_ids: string[];
+  removed_container_ids: string[];
+  updated_container_ids: string[];
+  added_edge_ids: string[];
+  removed_edge_ids: string[];
+  updated_edge_ids: string[];
+  layout_only_node_ids: string[];
+  layout_only_container_ids: string[];
+  layout_only_edge_ids: string[];
+}
+
+export interface VersionDiffResponseDto {
+  api_version: string;
+  document_id: string;
+  live_revision: number;
+  version_id: string;
+  version_revision: number;
+  summary: VersionDiffSummaryDto;
+  pages: PageVersionDiffDto[];
+  snapshot_document: ArchitectureDocument;
+  page_layouts: LayoutResult[];
+  layout_unavailable_reason?: string | null;
+}
+
 export interface HealthResponse {
   api_version: string;
   status: string;

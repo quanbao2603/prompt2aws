@@ -4,7 +4,7 @@ use p2a_ports::{
     DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, PortError,
     VersionRepository,
 };
-use p2a_schema::{parse_json, ArchitectureDocument};
+use p2a_schema::{parse_json, parse_json_with_report, ArchitectureDocument};
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
@@ -163,11 +163,8 @@ impl VersionRepository for SqliteRepository {
 
         match row {
             Some((meta, json)) => {
-                let document = parse_json(&json).map_err(|err| {
-                    PortError::from(PersistenceError::coded(
-                        persistence_error_codes::SERIALIZATION_FAILED,
-                        err.to_string(),
-                    ))
+                let (document, _report) = parse_json_with_report(&json).map_err(|err| {
+                    PortError::not_supported(format!("VERSION_SNAPSHOT_UNSUPPORTED: {err}"))
                 })?;
                 Ok(Some(DocumentVersionSnapshot { meta, document }))
             }

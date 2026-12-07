@@ -73,9 +73,18 @@ export function useAiArchitect({
   const [visualPreviewActive, setVisualPreviewActive] = useState(false);
   const [aiProgressEvents, setAiProgressEvents] = useState<AiProgressEvent[]>([]);
   const [chatHistory, setChatHistory] = useState<ChatEntry[]>([]);
+  const [prefillPrompt, setPrefillPrompt] = useState<{ nonce: number; text: string } | null>(null);
   const aiRequestIdRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const lastRunInputRef = useRef<{ input: RunAiProposalInput; imageLost: boolean } | null>(null);
+  const prefillNonceRef = useRef(0);
+
+  const prefillPatchPrompt = useCallback((text: string) => {
+    setAiMode("patch");
+    prefillNonceRef.current += 1;
+    setPrefillPrompt({ nonce: prefillNonceRef.current, text });
+  }, []);
+  const clearPrefillPrompt = useCallback(() => setPrefillPrompt(null), []);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -392,6 +401,9 @@ export function useAiArchitect({
     previewLayout,
     isVisualPreview,
     canCommitProposal,
-    previewDiff
+    previewDiff,
+    prefillPrompt,
+    prefillPatchPrompt,
+    clearPrefillPrompt
   };
 }

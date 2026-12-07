@@ -29,6 +29,7 @@ import type {
   ThemePreset,
   TopologyPatchRequestPayload,
   ValidationReport,
+  VersionDiffResponseDto,
   VersionSummary
 } from "./types";
 
@@ -113,6 +114,7 @@ export interface DocumentApiPort {
   moveNodeParentAtomic(docId: string, payload: MoveNodeParentRequest): Promise<DocumentMutationResult>;
   autoLayoutAtomic(docId: string, payload: AutoLayoutRequest): Promise<AutoLayoutResponse>;
   listVersions(docId: string): Promise<VersionSummary[]>;
+  getVersionDiff(docId: string, versionId: string): Promise<VersionDiffResponseDto>;
   restoreVersion(
     docId: string,
     versionId: string,
@@ -299,6 +301,12 @@ export function createDocumentApi(transport: TransportPort) {
 
     async listVersions(docId: string): Promise<VersionSummary[]> {
       return (await transport.requestJson<{ versions: VersionSummary[] }>(docPath(docId, "/versions"))).versions;
+    },
+
+    getVersionDiff(docId: string, versionId: string) {
+      return transport.requestJson<VersionDiffResponseDto>(
+        docPath(docId, `/versions/${encodeURIComponent(versionId)}/diff`)
+      );
     },
 
     restoreVersion(docId: string, versionId: string, expectedRevision: number) {
