@@ -1,0 +1,2 @@
+# Preserve LF line endings for long-spec benchmark fixtures so SHA-256 hashes verified by long_spec_benchmark_tests.rs match on Windows (core.autocrlf=true) clones.
+fixtures/long-spec-benchmark/*.md text eol=lf

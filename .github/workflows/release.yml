@@ -85,8 +85,8 @@ jobs:
         run: |
           cargo build --release --target ${{ matrix.target }} -p prompt2aws-cli --features aws-live
           cargo build --release --target ${{ matrix.target }} -p prompt2aws-server --features embed-web,aws-live
-          cargo build --release --target ${{ matrix.target }} -p prompt2aws-mcp
-      - name: Post-build native binary smoke test (Core + ECA + MCP 24 tools)
+          cargo build --release --target ${{ matrix.target }} -p prompt2aws-mcp --features aws-live
+      - name: Post-build native binary smoke test (Core + ECA + MCP 26 tools)
         shell: pwsh
         run: |
           $binDir = "target/${{ matrix.target }}/release"
