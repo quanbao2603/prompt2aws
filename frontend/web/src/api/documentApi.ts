@@ -2,7 +2,7 @@
  * Document, atomic canvas command, layout/topology patch, version history, and export API port.
  */
 
-import type { SseSubscriptionOptions, TransportPort } from "./transport";
+import { ApiClientError, type SseSubscriptionOptions, type TransportPort } from "./transport";
 import type {
   AddElementRequest,
   AddElementResponse,
@@ -15,6 +15,7 @@ import type {
   DocumentLayoutResponse,
   DocumentSummary,
   ExportArtifactResponse,
+  ExportBundleFormat,
   ExportFormat,
   HealthResponse,
   LayoutPatchRequestPayload,
@@ -127,6 +128,15 @@ export interface DocumentApiPort {
       pageId?: string;
     }
   ): Promise<ExportArtifactResponse>;
+  exportBundle(
+    docId: string,
+    options?: {
+      format?: ExportBundleFormat;
+      theme?: ThemePreset | ResolvedTheme;
+      scale?: number;
+      strictAws?: boolean;
+    }
+  ): Promise<Blob>;
   subscribeEvents(
     onEvent: (envelope: SseEnvelope) => void,
     options?: SseSubscriptionOptions
@@ -317,6 +327,35 @@ export function createDocumentApi(transport: TransportPort) {
         strict_aws: options?.strictAws ?? false,
         ...(options?.pageId ? { page_id: options.pageId } : {})
       });
+    },
+
+    async exportBundle(
+      docId: string,
+      options?: {
+        format?: ExportBundleFormat;
+        theme?: ThemePreset | ResolvedTheme;
+        scale?: number;
+        strictAws?: boolean;
+      }
+    ): Promise<Blob> {
+      if (!transport.requestArrayBuffer) {
+        throw new ApiClientError(
+          501,
+          "TRANSPORT_BINARY_UNSUPPORTED",
+          "Transport does not support binary ZIP bundle downloads"
+        );
+      }
+      const backendTheme = options?.theme === "light" ? "aws_official" : "dark";
+      const buffer = await transport.requestArrayBuffer(docPath(docId, "/export-bundle"), {
+        method: "POST",
+        body: JSON.stringify({
+          format: options?.format ?? "svg_zip",
+          theme: backendTheme,
+          scale: options?.scale ?? 1.0,
+          strict_aws: options?.strictAws ?? false
+        })
+      });
+      return new Blob([buffer], { type: "application/zip" });
     }
   };
 }

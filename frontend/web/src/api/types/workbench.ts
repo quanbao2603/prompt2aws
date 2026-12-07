@@ -401,3 +401,36 @@ export interface DriftSyncApplyResponse {
     committed_document?: ArchitectureDocument;
   };
 }
+
+export interface OpaqueIacResourceDto {
+  address?: string;
+  resource_type?: string;
+  raw_summary?: string;
+  [key: string]: unknown;
+}
+
+export interface IacImportWarningDto {
+  code?: string;
+  element_id?: string;
+  message?: string;
+}
+
+export interface IacImportPreviewPayload {
+  source_kind: string;
+  source_id?: string;
+  document: ArchitectureDocument;
+  mapped_count?: number;
+  unknown_resources?: OpaqueIacResourceDto[];
+  unmapped_resources?: OpaqueIacResourceDto[];
+  warnings?: Array<IacImportWarningDto | string>;
+  validation?: ValidationReport | HclValidationReport | null;
+  requires_approval?: boolean;
+}
+
+export interface IacImportPreviewResponse {
+  api_version: string;
+  requires_approval: boolean;
+  preview: IacImportPreviewPayload;
+  page_layouts?: LayoutResult[];
+  layout_unavailable_reason?: string | null;
+}

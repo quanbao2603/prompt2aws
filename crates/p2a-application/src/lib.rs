@@ -9,6 +9,7 @@ pub mod app_services;
 pub mod catalog_metadata;
 pub mod catalog_service;
 pub mod cloud_service;
+pub mod document_export;
 pub mod drift_sync;
 pub mod error;
 pub mod governance_service;
@@ -50,7 +51,8 @@ pub use drift_sync::{
 pub use error::ApplicationError;
 pub use governance_service::{
     parse_guardrail_policy, ArchitectureGovernanceService, ArchitectureReviewBundle,
-    FindingAutoFixPreview, PatchGuardrailPreview, SourceComparisonBundle,
+    FindingAutoFixPreview, IacImportPreviewBundle, PatchGuardrailPreview, SourceComparisonBundle,
+    MAX_IAC_PREVIEW_BYTES,
 };
 pub use iac_service::{IacService, IacTargetFormat, SandboxHclValidationResult};
 pub use model_profile_service::{
@@ -72,9 +74,9 @@ pub use pricing_service::{
     PRICING_ENGINE_VERSION,
 };
 pub use render_export_service::{
-    ExportArchitectureRequest, ExportArchitectureResult, ExportArchitectureService, ExportFormat,
-    ImportArchitectureResult, ImportArchitectureService, LayoutService, RenderArchitectureRequest,
-    RenderArchitectureResult,
+    CanonicalExportFormat, DocumentExportRequest, DocumentExportResult, ExportArchitectureRequest,
+    ExportArchitectureResult, ExportArchitectureService, ExportFormat, ImportArchitectureResult,
+    ImportArchitectureService, LayoutService, RenderArchitectureRequest, RenderArchitectureResult,
 };
 pub use runtime_run_service::{
     CommitHumanApprovedProposalRequest, DecideMcpProposalRequest, McpProposalCommittedOutcome,

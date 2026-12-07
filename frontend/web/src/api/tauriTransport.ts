@@ -153,6 +153,13 @@ export class TauriTransport implements TransportPort {
         pageName: body.page_name ?? null
       });
     }
+    if (method === "POST" && pathname === "/api/v1/import/iac-preview") {
+      return inv("cmd_import_iac_preview", {
+        sourceKind: body.source_kind,
+        sourceId: body.source_id ?? null,
+        content: body.content
+      });
+    }
     if (method === "GET" && pathname === "/api/v1/catalog/search") {
       return inv("cmd_search_catalog", {
         query: sp.get("q") ?? "",
@@ -203,6 +210,15 @@ export class TauriTransport implements TransportPort {
       );
     }
     throw new ApiClientError(404, "TAURI_UNSUPPORTED_ROUTE", `Unsupported desktop IPC route: ${method} ${pathname}`);
+  }
+
+  async requestArrayBuffer(path: string, init?: TransportRequestInit): Promise<ArrayBuffer> {
+    const method = (init?.method ?? "GET").toUpperCase();
+    const { pathname } = new URL(path, "http://tauri.localhost");
+    if (method === "POST" && /^\/api\/v1\/documents\/[^/]+\/export-bundle$/.test(pathname)) {
+      unsupported("ZIP bundle export");
+    }
+    unsupported(`Binary IPC route (${method} ${pathname})`);
   }
 
   async fetchIconDataUrl(assetPath: string): Promise<string | null> {

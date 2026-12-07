@@ -29,7 +29,7 @@ use crate::cloud_service::{CloudDiscoveryService, DiscoveryPreview};
 use crate::drift_sync::{
     DriftComparePathOutcome, DriftComparePathRequest, DriftSyncApplyOutcome, DriftSyncApplyRequest,
 };
-use crate::governance_service::ArchitectureGovernanceService;
+use crate::governance_service::{ArchitectureGovernanceService, IacImportPreviewBundle};
 use crate::iac_service::IacService;
 use crate::model_profile_service::ModelProfileService;
 use crate::pricing_service::PricingService;
@@ -42,9 +42,9 @@ use crate::workspace_service::{
     MoveNodeParentRequest, MoveNodeParentResult, WorkspaceDocumentService,
 };
 use crate::{
-    ApplicationError, ExportArchitectureRequest, ExportArchitectureResult,
-    ExportArchitectureService, ImportArchitectureResult, ImportArchitectureService, LayoutService,
-    RenderArchitectureRequest, RenderArchitectureResult,
+    ApplicationError, DocumentExportRequest, DocumentExportResult, ExportArchitectureRequest,
+    ExportArchitectureResult, ExportArchitectureService, ImportArchitectureResult,
+    ImportArchitectureService, LayoutService, RenderArchitectureRequest, RenderArchitectureResult,
 };
 
 /// Pure, zero-persistence, zero-network application facade for `p2a-wasm` and offline tests.
@@ -106,6 +106,35 @@ impl PureAppServices {
             doc,
             request,
             &NoIconAssets,
+            cancel,
+        )
+    }
+
+    /// Exports `doc` as canonical YAML/JSON or multi-page Draw.io XML (`WLP-4`).
+    pub fn export_document(
+        &self,
+        doc: &ArchitectureDocument,
+        request: &DocumentExportRequest,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<DocumentExportResult, ApplicationError> {
+        let snap = self.catalog.snapshot();
+        ExportArchitectureService::new(&snap).export_document(doc, request, cancel)
+    }
+
+    /// Imports an IaC payload as a preview with best-effort multi-page layout (`WLP-4`).
+    pub fn import_iac_preview_with_layout(
+        &self,
+        source_kind: &str,
+        source_id: &str,
+        content: &str,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<IacImportPreviewBundle, ApplicationError> {
+        let snap = self.catalog.snapshot();
+        self.governance.import_iac_preview_with_layout(
+            &snap,
+            source_kind,
+            source_id,
+            content,
             cancel,
         )
     }
@@ -251,6 +280,35 @@ impl AppServices {
         let snap = self.catalog.snapshot();
         let assets = self.catalog.icon_asset_provider();
         ExportArchitectureService::new(&snap).export_cancellable(doc, request, &assets, cancel)
+    }
+
+    /// Exports `doc` as canonical YAML/JSON or multi-page Draw.io XML (`WLP-4`).
+    pub fn export_document(
+        &self,
+        doc: &ArchitectureDocument,
+        request: &DocumentExportRequest,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<DocumentExportResult, ApplicationError> {
+        let snap = self.catalog.snapshot();
+        ExportArchitectureService::new(&snap).export_document(doc, request, cancel)
+    }
+
+    /// Imports an IaC payload as a preview with best-effort multi-page layout (`WLP-4`).
+    pub fn import_iac_preview_with_layout(
+        &self,
+        source_kind: &str,
+        source_id: &str,
+        content: &str,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<IacImportPreviewBundle, ApplicationError> {
+        let snap = self.catalog.snapshot();
+        self.governance.import_iac_preview_with_layout(
+            &snap,
+            source_kind,
+            source_id,
+            content,
+            cancel,
+        )
     }
 
     /// Imports a Draw.io XML payload as a non-mutating validated canonical preview.

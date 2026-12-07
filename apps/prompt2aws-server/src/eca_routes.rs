@@ -23,10 +23,8 @@ use p2a_ports::{
 use p2a_schema::{fingerprint_full, fingerprint_topology, ArchitectureDocument};
 use serde::Deserialize;
 
-use crate::dto::{
-    ApiError, DriftCompareRequestDto, IacImportPreviewRequestDto, IacValidateRequestDto,
-    API_CONTRACT_VERSION,
-};
+use crate::dto::{ApiError, DriftCompareRequestDto, IacValidateRequestDto, API_CONTRACT_VERSION};
+pub use crate::eca_import::import_iac_preview_handler;
 use crate::middleware::generate_random_nonce;
 use crate::routes::{server_join_error, unix_now_secs, CancelOnDrop};
 use crate::state::ServerState;
@@ -390,33 +388,6 @@ pub async fn drift_compare_handler(
             "document_revision": doc.document_revision,
             "requires_approval": true,
             "comparison": comparison
-        }))
-    })
-    .await
-    .map_err(server_join_error)??;
-
-    Ok(Json(payload))
-}
-
-/// `POST /api/v1/import/iac-preview` — Preview Terraform HCL, `show -json`, or CloudFormation/CDK import.
-pub async fn import_iac_preview_handler(
-    State(state): State<Arc<ServerState>>,
-    Json(req): Json<IacImportPreviewRequestDto>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let payload = tokio::task::spawn_blocking(move || {
-        let source_id = req
-            .source_id
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "iac-preview".to_string());
-        let preview = services
-            .governance
-            .import_iac_preview(&req.source_kind, &source_id, &req.content)
-            .map_err(ApiError::from_app)?;
-        Ok::<_, ApiError>(serde_json::json!({
-            "api_version": API_CONTRACT_VERSION,
-            "requires_approval": true,
-            "preview": preview
         }))
     })
     .await

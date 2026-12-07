@@ -16,12 +16,16 @@ use p2a_iac::{
     import_cloudformation_template, import_terraform_hcl, import_terraform_json,
     validate_hcl_files, HclValidationReport, IacImportPreview,
 };
+use p2a_layout::LayoutResult;
 use p2a_ports::{
     CancellationCheck, IacCliValidationOutcome, IacCliValidationRequest, IacCliValidatorPort,
     NeverCancelled, PortError,
 };
 use p2a_schema::patch::{apply_topology_patch, TopologyPatch};
-use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument};
+use p2a_schema::{
+    canonicalize_document, fingerprint_topology, ArchitectureDocument, ValidationReport,
+};
+use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 use p2a_well_architected::{
     evaluate_guardrails, propose_finding_autofix, render_review_markdown, review_architecture,
     ArchitectureReviewReport, AutoFixPlan, PolicyWaiver, ReviewOptions,
@@ -89,6 +93,18 @@ pub struct SourceComparisonBundle {
     pub drift: DriftReport,
     pub source_to_diagram_proposal: SourceToDiagramProposal,
     pub diagram_to_iac_proposal: DiagramToIacProposal,
+}
+
+/// Maximum IaC preview input or serialized preview payload size (2 MiB, `WLP-4`).
+pub const MAX_IAC_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+
+/// Best-effort IaC import preview bundled with validation and optional page layouts (`WLP-4`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IacImportPreviewBundle {
+    pub preview: IacImportPreview,
+    pub validation: ValidationReport,
+    pub page_layouts: Vec<LayoutResult>,
+    pub layout_unavailable_reason: Option<String>,
 }
 
 /// Stateless pure-core application service orchestrating Well-Architected, IaC, and Drift use cases.
@@ -307,6 +323,63 @@ impl ArchitectureGovernanceService {
                 ),
             }),
         }
+    }
+
+    /// Imports an IaC payload as a non-mutating preview and computes best-effort `page_layouts` (`WLP-4`).
+    ///
+    /// Never fails on layout/validation blocking errors: catches `ValidationBlocked` or layout errors
+    /// and returns `page_layouts: []` with `layout_unavailable_reason = Some(...)`.
+    pub fn import_iac_preview_with_layout(
+        &self,
+        catalog: &CatalogRegistry,
+        source_kind: &str,
+        source_id: &str,
+        content: &str,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<IacImportPreviewBundle, ApplicationError> {
+        if content.len() > MAX_IAC_PREVIEW_BYTES {
+            return Err(ApplicationError::InvalidInput {
+                code: "PREVIEW_SIZE_LIMIT_EXCEEDED",
+                message: format!(
+                    "IaC preview input exceeds {} byte limit",
+                    MAX_IAC_PREVIEW_BYTES
+                ),
+            });
+        }
+        let preview = self.import_iac_preview(source_kind, source_id, content)?;
+        let render = LayoutService::new(catalog).render_architecture_cancellable(
+            &preview.document,
+            &RenderArchitectureRequest::default(),
+            cancel,
+        );
+        let (validation, page_layouts, layout_unavailable_reason) = match render {
+            Ok(res) => (res.validation, res.layouts, None),
+            Err(ApplicationError::ValidationBlocked { report }) => {
+                let err_count = report.errors().count();
+                (
+                    report,
+                    Vec::new(),
+                    Some(format!(
+                        "VALIDATION_BLOCKED: {err_count} blocking validation error(s)"
+                    )),
+                )
+            }
+            Err(err) => {
+                let validation = ArchitectureValidator::new(catalog)
+                    .validate(&preview.document, ValidatorOptions::default());
+                (
+                    validation,
+                    Vec::new(),
+                    Some(format!("{}: {err}", err.error_code())),
+                )
+            }
+        };
+        Ok(IacImportPreviewBundle {
+            preview,
+            validation,
+            page_layouts,
+            layout_unavailable_reason,
+        })
     }
 
     /// Compares a canonical diagram against an external IaC source and returns DriftReport + bidirectional sync proposals.

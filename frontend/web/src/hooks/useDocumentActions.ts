@@ -165,6 +165,7 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
     api,
     resolvedTheme,
     activeDocId,
+    documents,
     latestDocRef,
     enqueueWrite,
     commitDocState,

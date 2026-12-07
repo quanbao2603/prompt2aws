@@ -18,6 +18,10 @@ use p2a_schema::{ArchitectureDocument, ValidationReport};
 use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 use serde::{Deserialize, Serialize};
 
+use crate::document_export::run_document_export;
+pub use crate::document_export::{
+    CanonicalExportFormat, DocumentExportRequest, DocumentExportResult,
+};
 use crate::ApplicationError;
 
 /// Request DTO for the `RenderArchitecture` use case.
@@ -274,6 +278,20 @@ impl<'a> ExportArchitectureService<'a> {
             layout,
             validation,
         })
+    }
+
+    /// Exports a whole document in canonical YAML/JSON or multi-page Draw.io format (`WLP-4`).
+    ///
+    /// Canonical YAML/JSON serializes cleanly on page-less or warning-bearing documents unless
+    /// `req.block_on_errors` or `req.strict_aws` is set; `DrawioMultipage` enforces validation
+    /// and lays out all pages before rendering `<mxfile>`.
+    pub fn export_document(
+        &self,
+        doc: &ArchitectureDocument,
+        req: &DocumentExportRequest,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<DocumentExportResult, ApplicationError> {
+        run_document_export(self.catalog, doc, req, cancel)
     }
 }
 

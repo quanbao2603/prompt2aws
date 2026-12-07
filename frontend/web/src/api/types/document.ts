@@ -23,7 +23,15 @@ export type SampleId =
   | "event_driven_eda"
   | "logical_architecture"
   | "shorthand_single_page";
-export type ExportFormat = "svg" | "png" | "drawio" | "mermaid";
+export type ExportFormat =
+  | "svg"
+  | "png"
+  | "drawio"
+  | "mermaid"
+  | "yaml"
+  | "json"
+  | "drawio_multipage";
+export type ExportBundleFormat = "svg_zip" | "png_zip";
 export type WorkbenchTab =
   | "canvas"
   | "terraform"
@@ -336,6 +344,8 @@ export interface ExportArtifactResponse {
   fidelity: string;
   provenance?: Record<string, unknown>;
   warnings: Array<{ code?: string; message: string } | string>;
+  validation?: ValidationReport;
+  validation_gate?: "warn" | "block" | string;
   content: {
     encoding: "utf-8" | "base64" | string;
     data: string;

@@ -3,23 +3,30 @@
  * file import, and artifact export.
  */
 
-import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useCallback, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
-import { triggerArtifactDownload, type LocalCanvasApiPort } from "../api/client";
+import {
+  downloadBlobArtifact,
+  triggerArtifactDownload,
+  type LocalCanvasApiPort
+} from "../api/client";
 import type {
   ArchitectureDocument,
   DocumentSummary,
+  ExportBundleFormat,
   ExportFormat,
   LayoutResult,
   ResolvedTheme,
   WorkbenchTab
 } from "../api/types";
+import type { IacImportPreviewState } from "../components/IacImportPreviewModal";
 import type { CommitDocOptions, LatestDocSnapshot } from "./useWorkspaceDocs";
 
 export interface UseDocumentLifecycleActionsOptions {
   api: LocalCanvasApiPort;
   resolvedTheme: ResolvedTheme;
   activeDocId: string;
+  documents: DocumentSummary[];
   latestDocRef: MutableRefObject<LatestDocSnapshot>;
   enqueueWrite: (task: () => Promise<void>) => Promise<void>;
   commitDocState: (
@@ -46,6 +53,7 @@ export function useDocumentLifecycleActions({
   api,
   resolvedTheme,
   activeDocId,
+  documents,
   latestDocRef,
   enqueueWrite,
   commitDocState,
@@ -59,6 +67,7 @@ export function useDocumentLifecycleActions({
   runBusy,
   showInfo
 }: UseDocumentLifecycleActionsOptions) {
+  const [iacImportPreview, setIacImportPreview] = useState<IacImportPreviewState | null>(null);
   const handleDuplicateDocument = useCallback(
     (docId: string, title?: string) =>
       docId
@@ -134,31 +143,55 @@ export function useDocumentLifecycleActions({
   const handleFileImport = useCallback(
     (file: File) =>
       runBusy(async () => {
-        const text = await file.text();
-        const lower = file.name.toLowerCase();
-        if (lower.endsWith(".drawio") || lower.endsWith(".xml")) {
-          const preview = await api.importDrawio(text, {
-            documentId: file.name.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_")
-          });
-          const saved = await api.saveDocument(
-            preview.document,
-            null,
-            `Imported ${file.name} (${preview.fidelity})`
-          );
-          await refreshAll(saved.document.id);
-          showInfo(
-            `Imported Draw.io "${file.name}" (${preview.fidelity}, ${preview.warnings.length} warning(s)).`
-          );
-        } else {
-          const fmt = lower.endsWith(".json") ? "json" : "yaml";
-          const res = await api.importYaml(text, { format: fmt, save: true });
-          await refreshAll(res.summary?.id ?? res.document.meta.id);
-          showInfo(`Imported "${file.name}" and validated with Rust schema + AWS rules.`);
-        }
-        onSwitchTab("canvas");
+        const { runFileImportWorkflow } = await import("../canvas/iacImportWorkflow");
+        await runFileImportWorkflow(file, {
+          api,
+          documents,
+          refreshAll,
+          onSwitchTab,
+          showInfo,
+          setIacImportPreview
+        });
       }),
-    [api, refreshAll, onSwitchTab, runBusy, showInfo]
+    [api, documents, refreshAll, onSwitchTab, runBusy, showInfo]
   );
+
+  const handleSelectIacImportKind = useCallback(
+    (kind: string) => {
+      if (!iacImportPreview) return Promise.resolve();
+      const current = iacImportPreview;
+      return runBusy(async () => {
+        const { selectIacImportKindWorkflow } = await import("../canvas/iacImportWorkflow");
+        await selectIacImportKindWorkflow(current, kind, {
+          api,
+          documents,
+          refreshAll,
+          onSwitchTab,
+          showInfo,
+          setIacImportPreview
+        });
+      });
+    },
+    [api, documents, iacImportPreview, onSwitchTab, refreshAll, runBusy, showInfo]
+  );
+
+  const handleApproveIacImport = useCallback(() => {
+    if (!iacImportPreview?.response) return Promise.resolve();
+    const current = iacImportPreview;
+    return runBusy(async () => {
+      const { approveIacImportWorkflow } = await import("../canvas/iacImportWorkflow");
+      await approveIacImportWorkflow(current, {
+        api,
+        documents,
+        refreshAll,
+        onSwitchTab,
+        showInfo,
+        setIacImportPreview
+      });
+    });
+  }, [api, documents, iacImportPreview, onSwitchTab, refreshAll, runBusy, showInfo]);
+
+  const closeIacImportPreview = useCallback(() => setIacImportPreview(null), []);
 
   const handleExport = useCallback(
     (format: ExportFormat, scale = 1.0) =>
@@ -171,17 +204,43 @@ export function useDocumentLifecycleActions({
               ...(pageId ? { pageId } : {})
             });
             triggerArtifactDownload(activeDocId, artifact);
-            showInfo(`Exported ${format.toUpperCase()} (${artifact.fidelity}) — downloaded file.`);
+            const warnCount = artifact.validation?.issues?.length ?? 0;
+            const warnNote = warnCount > 0 ? ` (${warnCount} validation notice(s))` : "";
+            showInfo(
+              `Exported ${format.toUpperCase()} (${artifact.fidelity})${warnNote} — downloaded file.`
+            );
           })
         : Promise.resolve(),
     [api, activeDocId, latestDocRef, resolvedTheme, runBusy, showInfo]
   );
 
+  const handleExportBundle = useCallback(
+    (format: ExportBundleFormat, scale = 1.0) =>
+      activeDocId
+        ? runBusy(async () => {
+            const blob = await api.exportBundle(activeDocId, {
+              format,
+              theme: resolvedTheme,
+              scale
+            });
+            const suffix = format === "png_zip" ? "png-bundle.zip" : "svg-bundle.zip";
+            downloadBlobArtifact(blob, `${activeDocId}-${suffix}`);
+            showInfo(`Exported ${format.toUpperCase()} bundle — downloaded ${activeDocId}-${suffix}.`);
+          })
+        : Promise.resolve(),
+    [api, activeDocId, resolvedTheme, runBusy, showInfo]
+  );
+
   return {
+    iacImportPreview,
     handleDuplicateDocument,
     handleSaveCopy,
     handleDeleteDocument,
     handleFileImport,
-    handleExport
+    handleSelectIacImportKind,
+    handleApproveIacImport,
+    closeIacImportPreview,
+    handleExport,
+    handleExportBundle
   };
 }

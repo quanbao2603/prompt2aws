@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createAiApi } from "./api/aiApi";
+import { triggerArtifactDownload } from "./api/artifactDownload";
 import { ApiClientError, LocalCanvasApiClient } from "./api/client";
 import { createDocumentApi } from "./api/documentApi";
 import { createGovernanceApi } from "./api/governanceApi";
@@ -631,5 +632,112 @@ describe("prompt2aws-web thin client & security invariants", () => {
     ]);
     expect(received[0].data).toEqual({ document_id: "doc_1", revision: 5 });
     expect(received[1].data).toEqual({ document_id: "doc_1", pending_count: 2 });
+  });
+
+  it("exports ZIP bundles via TransportPort.requestArrayBuffer, maps canonical download extensions, and calls importIacPreview (WLP-4)", async () => {
+    const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04]).buffer;
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      arrayBuffer: async () => zipBytes
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const transport = new HttpTransport("http://127.0.0.1:47831", "tok-wlp4");
+    const docApi = createDocumentApi(transport);
+    const blob = await docApi.exportBundle("doc_multi", {
+      format: "svg_zip",
+      theme: "light",
+      scale: 1.0
+    });
+    expect(blob).toBeInstanceOf(Blob);
+    expect(blob.type).toBe("application/zip");
+    expect(blob.size).toBe(4);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:47831/api/v1/documents/doc_multi/export-bundle",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          format: "svg_zip",
+          theme: "aws_official",
+          scale: 1.0,
+          strict_aws: false
+        })
+      })
+    );
+
+    // Non-OK binary response throws typed ApiClientError
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 422,
+        statusText: "Unprocessable Entity",
+        json: async () => ({ code: "VALIDATION_BLOCKED", message: "cannot export zip" })
+      })
+    );
+    await expect(docApi.exportBundle("doc_multi")).rejects.toMatchObject({
+      status: 422,
+      code: "VALIDATION_BLOCKED"
+    });
+
+    // Artifact extension mapping for yaml, json, drawio_multipage
+    const createObjectURL = vi.fn().mockReturnValue("blob:mock-url");
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", { createObjectURL, revokeObjectURL });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    const appendSpy = vi.spyOn(document.body, "appendChild");
+
+    triggerArtifactDownload("my_arch", {
+      api_version: "v1",
+      format: "yaml",
+      mime_type: "application/yaml",
+      fidelity: "canonical",
+      warnings: [],
+      content: { encoding: "utf-8", data: "schema_version: 1\n" }
+    });
+    triggerArtifactDownload("my_arch", {
+      api_version: "v1",
+      format: "json",
+      mime_type: "application/json",
+      fidelity: "canonical",
+      warnings: [],
+      content: { encoding: "utf-8", data: "{}" }
+    });
+    triggerArtifactDownload("my_arch", {
+      api_version: "v1",
+      format: "drawio_multipage",
+      mime_type: "application/xml",
+      fidelity: "lossy",
+      warnings: [],
+      content: { encoding: "utf-8", data: "<mxfile/>" }
+    });
+
+    const downloads = appendSpy.mock.calls.map(([el]) => (el as HTMLAnchorElement).download);
+    expect(downloads).toEqual(["my_arch.p2a.yaml", "my_arch.p2a.json", "my_arch.drawio"]);
+    expect(clickSpy).toHaveBeenCalledTimes(3);
+
+    // Governance importIacPreview
+    const requestJson = vi.fn().mockResolvedValue({
+      api_version: "v1",
+      requires_approval: true,
+      preview: { source_kind: "terraform", document: { meta: { id: "d1", title: "T" }, pages: [] } },
+      page_layouts: [],
+      layout_unavailable_reason: "Validation blocked layout"
+    });
+    const govApi = createGovernanceApi({ requestJson, fetchIconDataUrl: vi.fn() });
+    const iacRes = await govApi.importIacPreview({
+      source_kind: "terraform",
+      source_id: "main",
+      content: 'resource "aws_vpc" "v" {}'
+    });
+    expect(iacRes.layout_unavailable_reason).toBe("Validation blocked layout");
+    expect(requestJson).toHaveBeenCalledWith("/api/v1/import/iac-preview", {
+      method: "POST",
+      body: JSON.stringify({
+        source_kind: "terraform",
+        source_id: "main",
+        content: 'resource "aws_vpc" "v" {}'
+      })
+    });
   });
 });

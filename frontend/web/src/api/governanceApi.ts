@@ -11,6 +11,7 @@ import type {
   DriftSyncApplyResponse,
   FindingAutoFixPreview,
   HclValidationReport,
+  IacImportPreviewResponse,
   WorkspaceIacFileEntry
 } from "./types";
 
@@ -38,6 +39,11 @@ export interface GovernanceApiPort {
     req: { rel_path: string; source_kind?: string; policy?: string }
   ): Promise<DriftCompareResponse>;
   applyDriftSync(docId: string, payload: DriftSyncApplyRequest): Promise<DriftSyncApplyResponse>;
+  importIacPreview(req: {
+    source_kind: string;
+    source_id?: string;
+    content: string;
+  }): Promise<IacImportPreviewResponse>;
 }
 
 export function createGovernanceApi(transport: TransportPort): GovernanceApiPort {
@@ -124,6 +130,13 @@ export function createGovernanceApi(transport: TransportPort): GovernanceApiPort
         `/api/v1/documents/${encodeURIComponent(docId)}/drift/sync-apply`,
         { method: "POST", body: JSON.stringify(payload) }
       );
+    },
+
+    importIacPreview(req) {
+      return transport.requestJson<IacImportPreviewResponse>("/api/v1/import/iac-preview", {
+        method: "POST",
+        body: JSON.stringify(req)
+      });
     }
   };
 }

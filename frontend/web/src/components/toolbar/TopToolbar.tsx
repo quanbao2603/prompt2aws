@@ -19,6 +19,7 @@ import {
 
 import type {
   DocumentSummary,
+  ExportBundleFormat,
   ExportFormat,
   NetworkState,
   SampleId,
@@ -44,6 +45,7 @@ export interface TopToolbarProps {
   canRedo: boolean;
   busy: boolean;
   isExampleDoc?: boolean;
+  pageCount?: number;
   onSelectDocument: (id: string) => void;
   onRenameDocument?: (id: string, title: string) => void;
   onDuplicateDocument?: (id: string) => void;
@@ -57,6 +59,7 @@ export interface TopToolbarProps {
   onThemeChange: (theme: ThemePreset) => void;
   onTabChange: (tab: WorkbenchTab) => void;
   onExport: (format: ExportFormat, scale?: number) => void;
+  onExportBundle?: (format: ExportBundleFormat, scale?: number) => void;
   onOpenVersions: () => void;
   onToggleAiDrawer: () => void;
   mcpPendingCount?: number;
@@ -122,6 +125,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   canRedo,
   busy,
   isExampleDoc = false,
+  pageCount = 1,
   onSelectDocument,
   onRenameDocument,
   onDuplicateDocument,
@@ -135,6 +139,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onThemeChange,
   onTabChange,
   onExport,
+  onExportBundle,
   onOpenVersions,
   onToggleAiDrawer,
   mcpPendingCount = 0,
@@ -313,7 +318,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           type="button"
           disabled={busy}
           onClick={onTriggerImport}
-          title="Import .p2a.yaml, .p2a.json, or .drawio file"
+          title="Import .p2a.yaml, .p2a.json, .drawio, Terraform (.tf/.tf.json), or CloudFormation"
           className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded bg-slate-700 px-2.5 text-xs font-medium text-slate-100 hover:bg-slate-600 disabled:opacity-50"
         >
           <FileUp className="h-3.5 w-3.5 shrink-0" />
@@ -323,9 +328,11 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         <ExportMenu
           disabled={!activeDocId || busy}
           open={openMenu === "export"}
+          pageCount={pageCount}
           onToggle={() => toggleMenu("export")}
           onClose={closeMenus}
           onExport={onExport}
+          onExportBundle={onExportBundle}
         />
 
         <SettingsMenu

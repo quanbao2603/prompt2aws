@@ -1,9 +1,12 @@
 //! In-process MCP proposal inbox, visual preview, and approval decision IPC (`WLP-3`).
 
+use base64::Engine as _;
 use p2a_application::{
-    ApplicationError, DecideMcpProposalRequest, McpProposalDecision, McpProposalDecisionOutcome,
+    ApplicationError, CanonicalExportFormat, DecideMcpProposalRequest, DocumentExportRequest,
+    ExportFormat, McpProposalDecision, McpProposalDecisionOutcome, MAX_IAC_PREVIEW_BYTES,
 };
-use p2a_ports::{ApprovalActor, ApprovalToken};
+use p2a_ports::{ApprovalActor, ApprovalToken, NeverCancelled};
+use p2a_schema::layout::ThemePreset;
 use serde_json::json;
 
 use crate::{
@@ -118,6 +121,163 @@ impl DesktopIpcBridge {
                     "version": committed.version
                 }),
             })
+        })())
+    }
+
+    pub fn p2a_export_artifact(
+        &self,
+        document_id: &str,
+        format: &str,
+        page_id: Option<String>,
+        theme: Option<String>,
+        scale: Option<f32>,
+        strict_aws: bool,
+    ) -> DesktopIpcResponse {
+        match format.trim().to_ascii_lowercase().as_str() {
+            "svg" => self.cmd_export_artifact(
+                document_id,
+                ExportFormat::Svg,
+                page_id,
+                theme,
+                scale,
+                strict_aws,
+            ),
+            "png" => self.cmd_export_artifact(
+                document_id,
+                ExportFormat::Png,
+                page_id,
+                theme,
+                scale,
+                strict_aws,
+            ),
+            "drawio" => self.cmd_export_artifact(
+                document_id,
+                ExportFormat::Drawio,
+                page_id,
+                theme,
+                scale,
+                strict_aws,
+            ),
+            "mermaid" => self.cmd_export_artifact(
+                document_id,
+                ExportFormat::Mermaid,
+                page_id,
+                theme,
+                scale,
+                strict_aws,
+            ),
+            "yaml" => self.run_canonical_export(
+                document_id,
+                CanonicalExportFormat::Yaml,
+                theme.as_deref(),
+                strict_aws,
+            ),
+            "json" => self.run_canonical_export(
+                document_id,
+                CanonicalExportFormat::Json,
+                theme.as_deref(),
+                strict_aws,
+            ),
+            "drawio_multipage" => self.run_canonical_export(
+                document_id,
+                CanonicalExportFormat::DrawioMultipage,
+                theme.as_deref(),
+                strict_aws,
+            ),
+            other => DesktopIpcResponse::err(
+                "INVALID_FORMAT",
+                format!(
+                    "unsupported export format '{other}'; expected svg | png | drawio | mermaid | yaml | json | drawio_multipage"
+                ),
+            ),
+        }
+    }
+
+    fn run_canonical_export(
+        &self,
+        document_id: &str,
+        format: CanonicalExportFormat,
+        theme: Option<&str>,
+        strict_aws: bool,
+    ) -> DesktopIpcResponse {
+        DesktopIpcResponse::from_res((|| {
+            let doc = self.open_doc(document_id)?;
+            let theme_preset = match theme.unwrap_or("aws_official") {
+                "minimal_bw" => ThemePreset::MinimalBw,
+                "dark" => ThemePreset::Dark,
+                _ => ThemePreset::AwsOfficial,
+            };
+            let req = DocumentExportRequest {
+                format,
+                theme: theme_preset,
+                strict_aws,
+                block_on_errors: false,
+            };
+            let res = self.services.export_document(&doc, &req, &NeverCancelled)?;
+            let content = match res.output.as_str() {
+                Ok(text) => json!({ "encoding": "utf-8", "data": text }),
+                Err(_) => json!({
+                    "encoding": "base64",
+                    "data": base64::engine::general_purpose::STANDARD.encode(&res.output.bytes)
+                }),
+            };
+            Ok(json!({
+                "api_version": API_CONTRACT_VERSION,
+                "format": res.output.format,
+                "mime_type": res.output.mime_type,
+                "fidelity": res.output.fidelity,
+                "provenance": res.output.provenance,
+                "warnings": res.output.warnings,
+                "validation": res.validation,
+                "validation_gate": res.validation_gate,
+                "content": content
+            }))
+        })())
+    }
+
+    pub fn p2a_import_iac_preview(
+        &self,
+        source_kind: &str,
+        source_id: Option<&str>,
+        content: &str,
+    ) -> DesktopIpcResponse {
+        if content.len() > MAX_IAC_PREVIEW_BYTES {
+            return DesktopIpcResponse::err(
+                "PREVIEW_SIZE_LIMIT_EXCEEDED",
+                format!(
+                    "IaC preview input exceeds {} byte limit",
+                    MAX_IAC_PREVIEW_BYTES
+                ),
+            );
+        }
+        DesktopIpcResponse::from_res((|| {
+            let src_id = source_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("iac-preview");
+            let bundle = self.services.import_iac_preview_with_layout(
+                source_kind,
+                src_id,
+                content,
+                &NeverCancelled,
+            )?;
+            let mut resp = json!({
+                "api_version": API_CONTRACT_VERSION,
+                "requires_approval": true,
+                "preview": bundle.preview,
+                "validation": bundle.validation,
+                "page_layouts": bundle.page_layouts,
+                "layout_unavailable_reason": bundle.layout_unavailable_reason
+            });
+            if serde_json::to_vec(&resp)
+                .map(|v| v.len())
+                .unwrap_or(usize::MAX)
+                > MAX_IAC_PREVIEW_BYTES
+            {
+                resp["page_layouts"] = json!([]);
+                resp["layout_unavailable_reason"] = json!("PREVIEW_SIZE_LIMIT_EXCEEDED");
+            }
+            Ok(resp)
         })())
     }
 }

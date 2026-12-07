@@ -13,6 +13,8 @@ pub mod catalog;
 pub mod documents;
 pub mod drift_sync;
 pub mod export;
+pub mod export_bundle;
+pub mod export_bundle_zip;
 pub mod pages;
 pub mod versions;
 
@@ -197,6 +199,10 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
         .route(
             "/documents/{id}/export",
             post(export::export_document_handler),
+        )
+        .route(
+            "/documents/{id}/export-bundle",
+            post(export_bundle::export_bundle_handler),
         )
         .route(
             "/documents/{id}/workbench/terraform",

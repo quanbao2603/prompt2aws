@@ -9,11 +9,15 @@ const EXPORT_EXT_MAP: Record<string, string> = {
   svg: "svg",
   png: "png",
   drawio: "drawio",
-  mermaid: "mmd"
+  drawio_multipage: "drawio",
+  mermaid: "mmd",
+  yaml: "p2a.yaml",
+  json: "p2a.json",
+  svg_zip: "zip",
+  png_zip: "zip"
 };
 
-export function downloadBlob(filename: string, data: BlobPart, mimeType: string): void {
-  const blob = new Blob([data], { type: mimeType });
+export function downloadBlobArtifact(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
@@ -22,6 +26,10 @@ export function downloadBlob(filename: string, data: BlobPart, mimeType: string)
   anchor.click();
   anchor.remove();
   URL.revokeObjectURL(url);
+}
+
+export function downloadBlob(filename: string, data: BlobPart, mimeType: string): void {
+  downloadBlobArtifact(new Blob([data], { type: mimeType }), filename);
 }
 
 export function downloadTextFile(

@@ -15,27 +15,14 @@ import { useWorkbenchState } from "./hooks/useWorkbenchState";
 import { isExampleDocument, isExampleDocumentId } from "./hooks/useWorkspaceDocs";
 
 const ToastStack = lazy(() => import("./components/ToastStack").then((m) => ({ default: m.ToastStack })));
-
-const LeftPanelDrawer = lazy(() =>
-  import("./components/LeftPanelDrawer").then((m) => ({ default: m.LeftPanelDrawer }))
-);
-const WorkbenchRouter = lazy(() =>
-  import("./components/WorkbenchRouter").then((m) => ({ default: m.WorkbenchRouter }))
-);
-
-const PropertiesPanel = lazy(() =>
-  import("./components/PropertiesPanel").then((m) => ({ default: m.PropertiesPanel }))
-);
-const VersionHistoryModal = lazy(() =>
-  import("./components/VersionHistoryModal").then((m) => ({ default: m.VersionHistoryModal }))
-);
+const LeftPanelDrawer = lazy(() => import("./components/LeftPanelDrawer").then((m) => ({ default: m.LeftPanelDrawer })));
+const WorkbenchRouter = lazy(() => import("./components/WorkbenchRouter").then((m) => ({ default: m.WorkbenchRouter })));
+const PropertiesPanel = lazy(() => import("./components/PropertiesPanel").then((m) => ({ default: m.PropertiesPanel })));
+const VersionHistoryModal = lazy(() => import("./components/VersionHistoryModal").then((m) => ({ default: m.VersionHistoryModal })));
 const PageTabsBar = lazy(() => import("./components/canvas/PageTabsBar"));
 const QuickSearchModal = lazy(() => import("./components/canvas/QuickSearchModal"));
-const McpApprovalInboxModal = lazy(() =>
-  import("./components/ai/McpApprovalInboxModal").then((m) => ({
-    default: m.McpApprovalInboxModal
-  }))
-);
+const McpApprovalInboxModal = lazy(() => import("./components/ai/McpApprovalInboxModal").then((m) => ({ default: m.McpApprovalInboxModal })));
+const IacImportPreviewModal = lazy(() => import("./components/IacImportPreviewModal").then((m) => ({ default: m.IacImportPreviewModal })));
 
 interface AppProps {
   client?: LocalCanvasApiPort;
@@ -175,7 +162,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".yaml,.yml,.json,.drawio,.xml"
+        accept=".yaml,.yml,.json,.drawio,.xml,.tf,.tf.json,.template,.hcl"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -197,6 +184,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
         canRedo={history.canRedo}
         busy={ws.busy}
         isExampleDoc={isExampleDocument(ws.activeDoc)}
+        pageCount={ws.activeDoc?.pages.length ?? 1}
         onSelectDocument={(id) => void ws.loadDocument(id)}
         onRenameDocument={(id, title) => void ws.handleRenameDocument(id, title)}
         onDuplicateDocument={(id) => void ws.handleDuplicateDocument(id)}
@@ -213,6 +201,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
           if (tab !== "canvas") setLeftPanel(null);
         }}
         onExport={(fmt, scale) => void ws.handleExport(fmt, scale)}
+        onExportBundle={(fmt, scale) => void ws.handleExportBundle(fmt, scale)}
         onOpenVersions={() => history.setVersionsOpen(true)}
         onToggleAiDrawer={toggleAiDrawer}
         mcpPendingCount={mcpInbox.pendingCount}
@@ -444,6 +433,18 @@ export const App: React.FC<AppProps> = ({ client }) => {
             onPreview={(pid) => void mcpInbox.previewProposal(pid)}
             onApprove={(pid) => void mcpInbox.approveProposal(pid)}
             onReject={(pid) => void mcpInbox.rejectProposal(pid)}
+          />
+        </Suspense>
+      ) : null}
+
+      {ws.iacImportPreview ? (
+        <Suspense fallback={null}>
+          <IacImportPreviewModal
+            state={ws.iacImportPreview}
+            busy={ws.busy}
+            onSelectKind={(k) => void ws.handleSelectIacImportKind(k)}
+            onApprove={() => void ws.handleApproveIacImport()}
+            onClose={ws.closeIacImportPreview}
           />
         </Suspense>
       ) : null}

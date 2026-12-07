@@ -36,6 +36,7 @@ export interface SseSubscriptionOptions {
 
 export interface TransportPort {
   requestJson<T>(path: string, init?: TransportRequestInit): Promise<T>;
+  requestArrayBuffer?(path: string, init?: TransportRequestInit): Promise<ArrayBuffer>;
   fetchIconDataUrl(assetPath: string): Promise<string | null>;
   invalidateIcons?(): void;
   subscribeEvents?(

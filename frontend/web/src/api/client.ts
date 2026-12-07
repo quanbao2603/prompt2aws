@@ -5,7 +5,12 @@
  */
 
 import { createAiApi, type AiApiPort } from "./aiApi";
-import { downloadBlob, downloadTextFile, triggerArtifactDownload } from "./artifactDownload";
+import {
+  downloadBlob,
+  downloadBlobArtifact,
+  downloadTextFile,
+  triggerArtifactDownload
+} from "./artifactDownload";
 import { createCatalogApi, type CatalogApiPort, type IconLoaderPort } from "./catalogApi";
 import { createDocumentApi, type DocumentApiPort } from "./documentApi";
 import { createGovernanceApi, type GovernanceApiPort } from "./governanceApi";
@@ -23,7 +28,14 @@ import {
   type WorkbenchApiPort
 } from "./workbenchApi";
 
-export { ApiClientError, downloadBlob, downloadTextFile, isTauriRuntime, triggerArtifactDownload };
+export {
+  ApiClientError,
+  downloadBlob,
+  downloadBlobArtifact,
+  downloadTextFile,
+  isTauriRuntime,
+  triggerArtifactDownload
+};
 export type {
   AiApiPort,
   CatalogApiPort,
@@ -44,6 +56,18 @@ function createLazyTauriTransport(): TransportPort {
   return {
     requestJson<T>(path: string, init?: TransportRequestInit): Promise<T> {
       return load().then((t) => t.requestJson<T>(path, init));
+    },
+    requestArrayBuffer(path: string, init?: TransportRequestInit): Promise<ArrayBuffer> {
+      return load().then((t) => {
+        if (!t.requestArrayBuffer) {
+          throw new ApiClientError(
+            501,
+            "DESKTOP_IPC_UNSUPPORTED",
+            "Binary IPC transport is not available"
+          );
+        }
+        return t.requestArrayBuffer(path, init);
+      });
     },
     fetchIconDataUrl(assetPath: string): Promise<string | null> {
       return load().then((t) => t.fetchIconDataUrl(assetPath));

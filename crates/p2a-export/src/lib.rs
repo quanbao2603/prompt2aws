@@ -14,6 +14,7 @@
 
 pub mod drawio_export;
 pub mod drawio_import;
+pub mod drawio_multipage;
 pub mod error;
 pub mod mermaid;
 #[cfg(feature = "png")]
@@ -28,6 +29,7 @@ pub const EXPORTER_VERSION: &str = "p2a-export/1";
 
 pub use drawio_export::{export_drawio, DrawioExportOptions};
 pub use drawio_import::{import_drawio, DrawioImportOptions, DEFAULT_MAX_DRAWIO_CELLS};
+pub use drawio_multipage::export_drawio_multipage;
 pub use error::{export_error_codes, ExportError};
 pub use mermaid::{export_mermaid, MermaidExportOptions};
 #[cfg(feature = "png")]

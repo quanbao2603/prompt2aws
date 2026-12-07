@@ -1,30 +1,30 @@
-import React from "react";
+import React, { Suspense, lazy } from "react";
 import { ChevronDown, Download } from "lucide-react";
 
-import type { ExportFormat } from "../../api/types";
+import type { ExportBundleFormat, ExportFormat } from "../../api/types";
+
+const ExportDropdown = lazy(() =>
+  import("./ExportDropdown").then((m) => ({ default: m.ExportDropdown }))
+);
 
 interface ExportMenuProps {
   disabled: boolean;
   open: boolean;
+  pageCount?: number;
   onToggle: () => void;
   onClose: () => void;
   onExport: (format: ExportFormat, scale?: number) => void;
+  onExportBundle?: (format: ExportBundleFormat, scale?: number) => void;
 }
-
-const EXPORT_ITEMS: ReadonlyArray<{ label: string; format: ExportFormat; scale?: number }> = [
-  { label: "Download SVG", format: "svg" },
-  { label: "Download PNG (1x)", format: "png", scale: 1.0 },
-  { label: "Download PNG (2x HD)", format: "png", scale: 2.0 },
-  { label: "Download Draw.io (.drawio)", format: "drawio" },
-  { label: "Download Mermaid (.mmd)", format: "mermaid" }
-];
 
 export const ExportMenu: React.FC<ExportMenuProps> = ({
   disabled,
   open,
+  pageCount = 1,
   onToggle,
   onClose,
-  onExport
+  onExport,
+  onExportBundle
 }) => (
   <div className="relative shrink-0">
     <button
@@ -38,21 +38,14 @@ export const ExportMenu: React.FC<ExportMenuProps> = ({
       <ChevronDown className="h-3 w-3 shrink-0" />
     </button>
     {open ? (
-      <div className="p2a-panel absolute right-0 z-50 mt-1 w-48 rounded-lg border py-1 shadow-lg">
-        {EXPORT_ITEMS.map((item) => (
-          <button
-            key={item.label}
-            type="button"
-            onClick={() => {
-              onClose();
-              onExport(item.format, item.scale);
-            }}
-            className="block w-full px-3 py-1.5 text-left text-xs text-[var(--p2a-text)] hover:bg-[var(--p2a-accent-bg)]"
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
+      <Suspense fallback={null}>
+        <ExportDropdown
+          pageCount={pageCount}
+          onClose={onClose}
+          onExport={onExport}
+          onExportBundle={onExportBundle}
+        />
+      </Suspense>
     ) : null}
   </div>
 );

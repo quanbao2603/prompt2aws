@@ -192,3 +192,15 @@ pub struct IacImportPreviewRequestDto {
     pub source_id: Option<String>,
     pub content: String,
 }
+
+/// Request body for `POST /api/v1/documents/{id}/export-bundle` (`WLP-4`).
+#[derive(Debug, Deserialize)]
+pub struct ExportBundleRequestDto {
+    pub format: String,
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub scale: Option<f32>,
+    #[serde(default)]
+    pub strict_aws: bool,
+}

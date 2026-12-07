@@ -54,6 +54,13 @@ export default defineConfig({
             return "canvas-panels";
           }
           if (
+            norm.includes("importClassifier") ||
+            norm.includes("iacImportWorkflow") ||
+            norm.includes("IacImportPreviewModal")
+          ) {
+            return "iac-import";
+          }
+          if (
             norm.endsWith("/src/hooks/useAwsIcon.ts") ||
             norm.endsWith("/src/hooks/useOutsideClick.ts") ||
             norm.endsWith("/src/hooks/useSessionModels.ts") ||

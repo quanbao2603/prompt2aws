@@ -10,6 +10,7 @@
 pub mod dto;
 pub mod dto_docs;
 pub mod dto_workbench;
+pub mod eca_import;
 pub mod eca_routes;
 pub mod middleware;
 pub mod routes;

@@ -237,6 +237,8 @@ pub struct ExportRequestDto {
     pub scale: Option<f32>,
     #[serde(default)]
     pub strict_aws: bool,
+    #[serde(default)]
+    pub block_on_errors: bool,
 }
 
 #[derive(Debug, Deserialize)]

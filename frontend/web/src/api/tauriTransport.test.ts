@@ -469,4 +469,65 @@ describe("TauriTransport & lazy LocalCanvasApiClient desktop IPC", () => {
       approvalToken: null
     });
   });
+
+  it("maps POST /import/iac-preview, canonical export formats, and returns 501 DESKTOP_IPC_UNSUPPORTED for exportBundle (WLP-4)", async () => {
+    const invokeMock = vi.fn(async (cmd: string) => {
+      switch (cmd) {
+        case "cmd_import_iac_preview":
+          return okEnvelope({
+            api_version: "v1",
+            requires_approval: true,
+            preview: {
+              source_kind: "terraform",
+              source_id: "main",
+              document: SAMPLE_DOC,
+              mapped_count: 1,
+              unknown_resources: [],
+              warnings: []
+            },
+            page_layouts: [],
+            layout_unavailable_reason: null
+          });
+        case "cmd_export_artifact":
+          return okEnvelope({
+            api_version: "v1",
+            format: "yaml",
+            mime_type: "application/yaml",
+            fidelity: "canonical",
+            warnings: [],
+            content: { encoding: "utf-8", data: "schema_version: 1\n" }
+          });
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke: invokeMock };
+
+    const client = new LocalCanvasApiClient();
+    const previewRes = await client.importIacPreview({
+      source_kind: "terraform",
+      source_id: "main",
+      content: 'resource "aws_vpc" "v" {}'
+    });
+    expect(previewRes.preview.source_kind).toBe("terraform");
+    expect(invokeMock).toHaveBeenCalledWith("cmd_import_iac_preview", {
+      sourceKind: "terraform",
+      sourceId: "main",
+      content: 'resource "aws_vpc" "v" {}'
+    });
+
+    const yamlExport = await client.exportArtifact("doc_desktop", "yaml");
+    expect(yamlExport.format).toBe("yaml");
+    expect(invokeMock).toHaveBeenCalledWith(
+      "cmd_export_artifact",
+      expect.objectContaining({ documentId: "doc_desktop", format: "yaml" })
+    );
+
+    await expect(
+      client.exportBundle("doc_desktop", { format: "svg_zip" })
+    ).rejects.toMatchObject({
+      status: 501,
+      code: "DESKTOP_IPC_UNSUPPORTED"
+    });
+  });
 });

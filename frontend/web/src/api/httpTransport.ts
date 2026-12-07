@@ -122,17 +122,21 @@ export class HttpTransport implements TransportPort {
     }
   }
 
+  private async throwForHttpError(res: Response): Promise<never> {
+    const err = (await res.json().catch(() => ({
+      code: `HTTP_${res.status}`,
+      message: res.statusText || "Request failed"
+    }))) as { code?: string; message?: string };
+    throw new ApiClientError(
+      res.status,
+      err.code ?? `HTTP_${res.status}`,
+      err.message ?? res.statusText
+    );
+  }
+
   async parseOrThrow<T>(res: Response): Promise<T> {
     if (!res.ok) {
-      const err = (await res.json().catch(() => ({
-        code: `HTTP_${res.status}`,
-        message: res.statusText || "Request failed"
-      }))) as { code?: string; message?: string };
-      throw new ApiClientError(
-        res.status,
-        err.code ?? `HTTP_${res.status}`,
-        err.message ?? res.statusText
-      );
+      await this.throwForHttpError(res);
     }
     return (await res.json()) as T;
   }
@@ -141,6 +145,21 @@ export class HttpTransport implements TransportPort {
     const res = await this.fetchWithTimeout(path, init);
     try {
       return await this.parseOrThrow<T>(res);
+    } catch (err) {
+      if (init?.signal?.aborted && !(err instanceof ApiClientError)) {
+        throw new ApiClientError(499, "REQUEST_CANCELLED", "Request cancelled by user");
+      }
+      throw err;
+    }
+  }
+
+  async requestArrayBuffer(path: string, init?: TransportRequestInit): Promise<ArrayBuffer> {
+    const res = await this.fetchWithTimeout(path, init);
+    try {
+      if (!res.ok) {
+        await this.throwForHttpError(res);
+      }
+      return await res.arrayBuffer();
     } catch (err) {
       if (init?.signal?.aborted && !(err instanceof ApiClientError)) {
         throw new ApiClientError(499, "REQUEST_CANCELLED", "Request cancelled by user");

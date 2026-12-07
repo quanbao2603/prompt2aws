@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod commands_extra;
 
 use std::sync::Arc;
 
@@ -11,17 +12,19 @@ use p2a_infrastructure::{log_redacted_stderr, AppContainer, AppContainerConfig, 
 use prompt2aws_desktop::DesktopIpcBridge;
 
 use commands::{
-    cmd_add_element_atomic, cmd_ai_commit, cmd_ai_propose, cmd_apply_layout_patch,
-    cmd_apply_topology_patch, cmd_auto_layout_atomic, cmd_clear_chat_messages, cmd_compare_drift,
-    cmd_create_from_sample, cmd_decide_mcp_proposal, cmd_delete_document, cmd_delete_session_model,
-    cmd_estimate_pricing, cmd_export_artifact, cmd_export_to_workspace, cmd_generate_terraform,
-    cmd_get_catalog_icon, cmd_get_catalog_metadata, cmd_get_document, cmd_health, cmd_import_drawio,
-    cmd_import_yaml, cmd_layout_document, cmd_list_chat_messages, cmd_list_documents,
-    cmd_list_mcp_proposals, cmd_list_session_models, cmd_list_versions, cmd_preview_autofix,
-    cmd_preview_mcp_proposal, cmd_request_delete_approval, cmd_reset_sample, cmd_restore_version,
-    cmd_review_document, cmd_save_copy, cmd_save_document, cmd_save_session_model,
-    cmd_search_catalog, cmd_simulate, cmd_sync_catalog, cmd_validate_iac, cmd_workbench_snapshot,
-    DesktopAppState,
+    cmd_add_element_atomic, cmd_apply_layout_patch, cmd_apply_topology_patch,
+    cmd_auto_layout_atomic, cmd_create_from_sample, cmd_delete_document, cmd_export_artifact,
+    cmd_export_to_workspace, cmd_get_catalog_icon, cmd_get_catalog_metadata, cmd_get_document,
+    cmd_health, cmd_import_drawio, cmd_import_yaml, cmd_layout_document, cmd_list_documents,
+    cmd_list_versions, cmd_request_delete_approval, cmd_reset_sample, cmd_restore_version,
+    cmd_save_copy, cmd_save_document, cmd_search_catalog, cmd_sync_catalog, DesktopAppState,
+};
+use commands_extra::{
+    cmd_ai_commit, cmd_ai_propose, cmd_clear_chat_messages, cmd_compare_drift,
+    cmd_decide_mcp_proposal, cmd_delete_session_model, cmd_estimate_pricing,
+    cmd_generate_terraform, cmd_import_iac_preview, cmd_list_chat_messages, cmd_list_mcp_proposals,
+    cmd_list_session_models, cmd_preview_autofix, cmd_preview_mcp_proposal, cmd_review_document,
+    cmd_save_session_model, cmd_simulate, cmd_validate_iac, cmd_workbench_snapshot,
 };
 
 fn main() {
@@ -75,6 +78,7 @@ fn main() {
             cmd_preview_autofix,
             cmd_validate_iac,
             cmd_compare_drift,
+            cmd_import_iac_preview,
             cmd_list_chat_messages,
             cmd_clear_chat_messages,
             cmd_list_session_models,
