@@ -7,6 +7,7 @@ mod atomic_canvas;
 mod auto_layout;
 mod commands;
 mod container_builder;
+mod document_lifecycle;
 mod element_builder;
 mod history;
 mod move_parent;
@@ -15,6 +16,9 @@ mod pages;
 pub use atomic_canvas::{
     AddElementRequest, AddElementResult, AddElementType, AutoLayoutRequest, AutoLayoutResult,
     QuickConnectFrom,
+};
+pub use document_lifecycle::{
+    delete_document_fingerprint, delete_document_proposal_id, DeleteDocumentApprovalChallenge,
 };
 pub use move_parent::{MoveNodeParentRequest, MoveNodeParentResult};
 pub use pages::{delete_page_proposal_id, PageMutationResult};
@@ -179,7 +183,9 @@ impl<'a> WorkspaceDocumentService<'a> {
         })
     }
 
-    /// Deletes a document using optimistic concurrency (`expected_revision`) and records an audit entry.
+    /// Legacy un-gated delete helper retained strictly for internal/test usage.
+    /// Production callers MUST use [`Self::delete_document_approved`].
+    #[doc(hidden)]
     pub fn delete_document(
         &self,
         expected_revision: u64,

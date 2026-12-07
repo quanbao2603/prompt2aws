@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Check, FilePlus2, Pencil, X } from "lucide-react";
+import { Check, Copy, FilePlus2, Pencil, Trash2, X } from "lucide-react";
 
 import type { DocumentSummary, SampleId } from "../../api/types";
 
@@ -13,6 +13,8 @@ interface DocumentDropdownProps {
   onClose: () => void;
   onSelectDocument: (id: string) => void;
   onRenameDocument?: (id: string, title: string) => void;
+  onDuplicateDocument?: (id: string) => void;
+  onDeleteDocument?: (id: string, expectedRevision: number) => void;
   onCreateSample: (sampleId: SampleId, title?: string) => void;
   onSaveCopy?: () => void;
 }
@@ -27,11 +29,14 @@ export const DocumentDropdown: React.FC<DocumentDropdownProps> = ({
   onClose,
   onSelectDocument,
   onRenameDocument,
+  onDuplicateDocument,
+  onDeleteDocument,
   onCreateSample,
   onSaveCopy
 }) => {
   const [newCanvasName, setNewCanvasName] = useState("");
   const [editingTitle, setEditingTitle] = useState("");
+  const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
 
   const submitNewBlankCanvas = (e: React.FormEvent) => {
     e.preventDefault();
@@ -103,6 +108,42 @@ export const DocumentDropdown: React.FC<DocumentDropdownProps> = ({
                 </form>
               );
             }
+            if (confirmDeleteDocId === doc.id) {
+              return (
+                <div
+                  key={doc.id}
+                  role="group"
+                  aria-label={`Confirm delete ${doc.title}`}
+                  className="my-0.5 flex items-center justify-between gap-1.5 rounded-md border border-[var(--p2a-danger-border)] bg-[var(--p2a-danger-bg)] px-2 py-1 text-xs"
+                >
+                  <span className="min-w-0 truncate text-[11px] font-medium text-[var(--p2a-danger-text)]">
+                    Delete &ldquo;{doc.title}&rdquo;?
+                  </span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setConfirmDeleteDocId(null);
+                        onClose();
+                        onDeleteDocument?.(doc.id, doc.document_revision);
+                      }}
+                      className="inline-flex h-6 items-center rounded bg-rose-600 px-2 text-[11px] font-semibold text-white hover:bg-rose-500 disabled:opacity-40"
+                    >
+                      Confirm Delete
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setConfirmDeleteDocId(null)}
+                      className="inline-flex h-6 items-center rounded px-1.5 text-[11px] text-[var(--p2a-text-secondary)] hover:bg-[var(--p2a-surface-active)]"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              );
+            }
             return (
               <div
                 key={doc.id}
@@ -138,12 +179,46 @@ export const DocumentDropdown: React.FC<DocumentDropdownProps> = ({
                     disabled={busy}
                     onClick={(e) => {
                       e.stopPropagation();
+                      setConfirmDeleteDocId(null);
                       onEditingDocIdChange(doc.id);
                       setEditingTitle(doc.title);
                     }}
                     className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--p2a-text-muted)] hover:bg-[var(--p2a-surface-active)] hover:text-[var(--p2a-text)] disabled:opacity-40"
                   >
                     <Pencil className="h-3 w-3" />
+                  </button>
+                ) : null}
+                {onDuplicateDocument ? (
+                  <button
+                    type="button"
+                    aria-label={`Duplicate ${doc.title}`}
+                    title="Duplicate canvas"
+                    disabled={busy}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setConfirmDeleteDocId(null);
+                      onClose();
+                      onDuplicateDocument(doc.id);
+                    }}
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--p2a-text-muted)] hover:bg-[var(--p2a-surface-active)] hover:text-[var(--p2a-text)] disabled:opacity-40"
+                  >
+                    <Copy className="h-3 w-3" />
+                  </button>
+                ) : null}
+                {onDeleteDocument ? (
+                  <button
+                    type="button"
+                    aria-label={`Delete ${doc.title}`}
+                    title="Delete canvas"
+                    disabled={busy}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onEditingDocIdChange(null);
+                      setConfirmDeleteDocId(doc.id);
+                    }}
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--p2a-text-muted)] hover:bg-[var(--p2a-danger-bg)] hover:text-[var(--p2a-danger-text)] disabled:opacity-40"
+                  >
+                    <Trash2 className="h-3 w-3" />
                   </button>
                 ) : null}
               </div>

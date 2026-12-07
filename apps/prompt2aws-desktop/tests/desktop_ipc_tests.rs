@@ -160,7 +160,7 @@ fn desktop_ipc_samples_import_canvas_and_catalog_roundtrips() {
         .to_string();
     assert!(!doc_id.is_empty());
 
-    let copy = bridge.cmd_save_copy(&doc_id);
+    let copy = bridge.cmd_save_copy(&doc_id, None);
     assert!(copy.ok);
     assert!(bridge.cmd_reset_sample(&doc_id).ok);
 

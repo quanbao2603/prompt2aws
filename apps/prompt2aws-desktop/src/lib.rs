@@ -23,13 +23,14 @@ use p2a_application::{
     WorkspaceDocumentService,
 };
 use p2a_infrastructure::AppContainer;
-use p2a_ports::{ApprovalActor, ApprovalToken, NetworkState, PortError};
+use p2a_ports::{ApprovalActor, NetworkState, PortError};
 use p2a_schema::AiSelection;
 use p2a_security_core::ApprovalTokenGuard;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub use commands_workbench::DesktopSaveSessionModelRequest;
+pub use p2a_ports::ApprovalToken;
 
 pub const DESKTOP_IPC_VERSION: &str = "v1";
 pub const API_CONTRACT_VERSION: &str = "v1";

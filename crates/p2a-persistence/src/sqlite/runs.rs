@@ -42,24 +42,44 @@ impl RuntimeRunRepository for SqliteRepository {
             ))
         })?;
         let guard = self.lock_conn().map_err(PortError::from)?;
-        guard
-            .execute(
-                "INSERT OR REPLACE INTO runtime_runs
-                 (run_id, document_id, kind, document_revision, fingerprint, engine_version, status, artifact_json, created_at, expires_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    &run.run_id,
-                    &run.document_id,
-                    &run.kind,
-                    run.document_revision as i64,
-                    &run.fingerprint,
-                    &run.engine_version,
-                    &run.status,
-                    &artifact_json,
-                    run.created_at_epoch_secs as i64,
-                    run.expires_at_epoch_secs.map(|v| v as i64),
-                ],
-            )
+        // `long_spec_preview` runs stage a multi-page draft before the target document row exists
+        // in `documents` (committed later via `commit_long_spec_preview`). Keep FK enforcement ON
+        // for all other run kinds and unconditionally restore `PRAGMA foreign_keys = ON` afterwards.
+        let allow_pre_doc_draft = run.kind == "long_spec_preview"
+            && !guard
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM documents WHERE id = ?1)",
+                    params![&run.document_id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap_or(false);
+        if allow_pre_doc_draft {
+            guard
+                .execute_batch("PRAGMA foreign_keys = OFF;")
+                .map_err(PersistenceError::from)
+                .map_err(PortError::from)?;
+        }
+        let exec_res = guard.execute(
+            "INSERT OR REPLACE INTO runtime_runs
+             (run_id, document_id, kind, document_revision, fingerprint, engine_version, status, artifact_json, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                &run.run_id,
+                &run.document_id,
+                &run.kind,
+                run.document_revision as i64,
+                &run.fingerprint,
+                &run.engine_version,
+                &run.status,
+                &artifact_json,
+                run.created_at_epoch_secs as i64,
+                run.expires_at_epoch_secs.map(|v| v as i64),
+            ],
+        );
+        if allow_pre_doc_draft {
+            let _ = guard.execute_batch("PRAGMA foreign_keys = ON;");
+        }
+        exec_res
             .map_err(PersistenceError::from)
             .map_err(PortError::from)?;
         Ok(())

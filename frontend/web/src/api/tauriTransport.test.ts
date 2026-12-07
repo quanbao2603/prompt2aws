@@ -326,4 +326,94 @@ describe("TauriTransport & lazy LocalCanvasApiClient desktop IPC", () => {
       code: "DOC_NOT_FOUND"
     } satisfies Partial<ApiClientError>);
   });
+
+  it("maps delete-approval, DELETE /documents/:id, and save-copy with optional title (WLP-2)", async () => {
+    const token = {
+      token_id: "tok_1",
+      proposal_id: "delete_doc:doc_desktop:r3",
+      action: "delete_document",
+      actor: { kind: "web_user" },
+      document_id: "doc_desktop",
+      expected_revision: 3,
+      topology_fingerprint: "sha256:t3",
+      expires_at_epoch_secs: 1700000300,
+      nonce: "n_1",
+      signature: "sig_1"
+    };
+    const invokeMock = vi.fn(async (cmd: string) => {
+      switch (cmd) {
+        case "cmd_save_copy":
+          return okEnvelope({
+            api_version: "v1",
+            document: SAMPLE_DOC,
+            topology_fingerprint: "sha256:t1",
+            full_fingerprint: "sha256:f1",
+            summary: {
+              id: "doc_desktop_copy",
+              title: "Custom Copy Title",
+              document_revision: 1,
+              topology_fingerprint: "sha256:t1",
+              full_fingerprint: "sha256:f1"
+            },
+            version: {
+              version_id: "v1",
+              document_revision: 1,
+              actor: "web-user",
+              summary: "Saved copy",
+              created_at_epoch_secs: 1700000000
+            },
+            validation: { issues: [] },
+            layouts: []
+          });
+        case "cmd_request_delete_approval":
+          return okEnvelope({
+            api_version: "v1",
+            proposal_id: token.proposal_id,
+            approval_token: token,
+            topology_fingerprint: "sha256:t3",
+            expires_at_epoch_secs: 1700000300
+          });
+        case "cmd_delete_document":
+          return okEnvelope({
+            api_version: "v1",
+            deleted: {
+              id: "doc_desktop",
+              title: "Desktop Architecture",
+              document_revision: 3,
+              topology_fingerprint: "sha256:t3",
+              full_fingerprint: "sha256:f3"
+            }
+          });
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+      invoke: invokeMock
+    };
+
+    const client = new LocalCanvasApiClient();
+    const copy = await client.saveCopy("doc_desktop", "Custom Copy Title");
+    expect(copy.summary.id).toBe("doc_desktop_copy");
+    expect(invokeMock).toHaveBeenCalledWith("cmd_save_copy", {
+      documentId: "doc_desktop",
+      title: "Custom Copy Title"
+    });
+
+    const approval = await client.requestDeleteApproval("doc_desktop", 3);
+    expect(approval.proposal_id).toBe("delete_doc:doc_desktop:r3");
+    expect(invokeMock).toHaveBeenCalledWith("cmd_request_delete_approval", {
+      documentId: "doc_desktop",
+      expectedDocumentRevision: 3
+    });
+
+    const deleted = await client.deleteDocument("doc_desktop", 3, approval.approval_token);
+    expect(deleted.deleted.id).toBe("doc_desktop");
+    expect(invokeMock).toHaveBeenCalledWith("cmd_delete_document", {
+      documentId: "doc_desktop",
+      expectedDocumentRevision: 3,
+      approvalToken: token
+    });
+  });
 });

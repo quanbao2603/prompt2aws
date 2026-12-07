@@ -93,16 +93,74 @@ impl DesktopIpcBridge {
         })())
     }
 
-    pub fn cmd_save_copy(&self, document_id: &str) -> DesktopIpcResponse {
+    pub fn cmd_save_copy(&self, document_id: &str, title: Option<String>) -> DesktopIpcResponse {
         DesktopIpcResponse::from_res((|| {
             let ws = self.ws();
             let out = self.services.samples.save_document_copy(
                 &ws,
                 document_id,
+                title.as_deref(),
                 &ApprovalActor::WebUser,
                 unix_now(),
             )?;
             Ok(sample_outcome_value(out, false))
+        })())
+    }
+
+    pub fn p2a_save_copy(&self, document_id: &str, title: Option<String>) -> DesktopIpcResponse {
+        self.cmd_save_copy(document_id, title)
+    }
+
+    pub fn p2a_request_delete_approval(
+        &self,
+        document_id: &str,
+        expected_document_revision: u64,
+    ) -> DesktopIpcResponse {
+        DesktopIpcResponse::from_res((|| {
+            let nonce = next_random_nonce()?;
+            let challenge = self.ws().request_delete_document_approval(
+                document_id,
+                expected_document_revision,
+                ApprovalActor::WebUser,
+                nonce,
+                self.services.approval_verifier.as_ref(),
+                unix_now(),
+            )?;
+            Ok(json!({
+                "api_version": API_CONTRACT_VERSION,
+                "proposal_id": challenge.proposal_id,
+                "approval_token": challenge.approval_token,
+                "topology_fingerprint": challenge.topology_fingerprint,
+                "expires_at_epoch_secs": challenge.expires_at_epoch_secs
+            }))
+        })())
+    }
+
+    pub fn p2a_delete_document(
+        &self,
+        document_id: &str,
+        expected_document_revision: u64,
+        approval_token: Option<&ApprovalToken>,
+    ) -> DesktopIpcResponse {
+        if approval_token.is_none() {
+            return DesktopIpcResponse::err(
+                "APP_APPROVAL_REQUIRED",
+                "explicit approval token is required to delete document",
+            );
+        }
+        DesktopIpcResponse::from_res((|| {
+            let deleted = self.ws().delete_document_approved(
+                expected_document_revision,
+                document_id,
+                &ApprovalActor::WebUser,
+                approval_token,
+                self.services.approval_verifier.as_ref(),
+                unix_now(),
+            )?;
+            Ok(json!({
+                "api_version": API_CONTRACT_VERSION,
+                "deleted": deleted
+            }))
         })())
     }
 

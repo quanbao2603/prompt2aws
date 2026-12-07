@@ -72,6 +72,11 @@ impl PolicyPort for DefaultApprovalPolicy {
                 reason: "restoring a historical snapshot replaces current topology".to_string(),
                 summary: format!("restore '{document_id}' to version {target_version}"),
             },
+            ProposedAction::DeleteDocument { document_id } => ApprovalDecision::RequiresApproval {
+                reason: "deleting a persisted document removes its topology and version history"
+                    .to_string(),
+                summary: format!("delete document '{document_id}'"),
+            },
             ProposedAction::CloudDeploy { target } => match actor {
                 ApprovalActor::McpAgent { .. } => ApprovalDecision::Denied {
                     reason: "MCP agents cannot execute cloud deploy directly".to_string(),
@@ -149,6 +154,17 @@ mod tests {
                     summary: "remove subnet".to_string(),
                 },
             )
+            .requires_approval());
+        let delete_action = ProposedAction::DeleteDocument {
+            document_id: "doc_del".to_string(),
+        };
+        assert_eq!(
+            delete_action.approval_action(),
+            p2a_ports::ApprovalAction::DeleteDocument
+        );
+        assert_eq!(delete_action.action_name(), "delete_document");
+        assert!(policy
+            .evaluate_approval(&ApprovalActor::WebUser, &delete_action)
             .requires_approval());
     }
 }

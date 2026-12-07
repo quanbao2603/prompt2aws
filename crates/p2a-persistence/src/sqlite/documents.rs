@@ -149,20 +149,51 @@ impl DocumentRepository for SqliteRepository {
     }
 
     fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        let affected = guard
-            .execute(
+        self.with_immediate_tx(|conn| {
+            let existing_rev: Option<i64> = conn
+                .query_row(
+                    "SELECT document_revision FROM documents WHERE id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
+            match existing_rev {
+                None => {
+                    return Err(PersistenceError::coded(
+                        persistence_error_codes::NOT_FOUND,
+                        format!("document '{id}' not found"),
+                    ));
+                }
+                Some(actual) if actual as u64 != expected_revision => {
+                    return Err(PersistenceError::coded(
+                        persistence_error_codes::CONFLICT,
+                        format!(
+                            "optimistic concurrency conflict deleting '{id}': expected revision {expected_revision}, actual {actual}"
+                        ),
+                    ));
+                }
+                Some(_) => {}
+            }
+
+            let affected = conn.execute(
                 "DELETE FROM documents WHERE id = ?1 AND document_revision = ?2",
                 params![id, expected_revision as i64],
-            )
-            .map_err(PersistenceError::from)
-            .map_err(PortError::from)?;
-        if affected == 0 {
-            return Err(PortError::conflict(format!(
-                "document '{id}' missing or revision != {expected_revision}"
-            )));
-        }
-        Ok(())
+            )?;
+            if affected == 0 {
+                return Err(PersistenceError::coded(
+                    persistence_error_codes::CONFLICT,
+                    format!("document '{id}' revision changed concurrently during delete"),
+                ));
+            }
+
+            // Idempotent cleanup of runtime_runs (audit_events intentionally retained).
+            conn.execute(
+                "DELETE FROM runtime_runs WHERE document_id = ?1",
+                params![id],
+            )?;
+            Ok(())
+        })
     }
 }
 

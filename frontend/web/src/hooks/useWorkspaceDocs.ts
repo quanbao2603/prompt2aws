@@ -206,10 +206,14 @@ export function useWorkspaceDocs({
       onClearProposal();
       if (!docId) {
         syncLatestDocState("", null, 0, "", "", null);
+        setActiveDocId("");
         setActivePageId("page_main");
         setActiveDoc(null);
+        setRevision(0);
+        setTopoFp("");
         setLayout(null);
         setVersions([]);
+        onClearSelection();
         writeDocIdToHash("");
         return;
       }
@@ -257,7 +261,7 @@ export function useWorkspaceDocs({
       );
       setVersions(vers);
     },
-    [api, onClearProposal, syncLatestDocState, commitDocState, refreshDocLists, showInfo]
+    [api, onClearProposal, onClearSelection, syncLatestDocState, commitDocState, refreshDocLists, showInfo]
   );
 
   const handleSwitchPage = useCallback(
@@ -388,6 +392,7 @@ export function useWorkspaceDocs({
     setTopoFp,
     setCatalogMode,
     setCatalogRevision,
+    loadDocument,
     refreshDocLists,
     refreshAll,
     onSwitchTab,

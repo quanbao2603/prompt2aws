@@ -2,13 +2,15 @@
 
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
+use axum::http::StatusCode;
 use axum::Json;
 use p2a_application::CreateFromSampleRequest;
 use p2a_ports::ApprovalActor;
 use p2a_schema::{fingerprint_full, fingerprint_topology};
 
-use crate::dto::{ApiError, CreateFromSampleRequestDto, API_CONTRACT_VERSION};
+use crate::dto::{ApiError, CreateFromSampleRequestDto, SaveCopyRequestDto, API_CONTRACT_VERSION};
 use crate::routes::{server_join_error, unix_now_secs};
 use crate::state::ServerState;
 
@@ -94,14 +96,31 @@ pub async fn reset_sample_handler(
 pub async fn save_copy_handler(
     State(state): State<Arc<ServerState>>,
     AxumPath(doc_id): AxumPath<String>,
+    body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let req: SaveCopyRequestDto = if body.iter().all(|b| b.is_ascii_whitespace()) {
+        SaveCopyRequestDto::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|err| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "INVALID_INPUT",
+                format!("invalid save-copy request JSON: {err}"),
+                false,
+            )
+        })?
+    };
     let services = Arc::clone(&state.services);
     let now = unix_now_secs();
     let outcome = tokio::task::spawn_blocking(move || {
         let ws = services.workspace();
-        services
-            .samples
-            .save_document_copy(&ws, &doc_id, &ApprovalActor::WebUser, now)
+        services.samples.save_document_copy(
+            &ws,
+            &doc_id,
+            req.title.as_deref(),
+            &ApprovalActor::WebUser,
+            now,
+        )
     })
     .await
     .map_err(server_join_error)?

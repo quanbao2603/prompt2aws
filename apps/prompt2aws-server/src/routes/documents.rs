@@ -3,8 +3,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use p2a_application::{
     AppServices, ApplicationError, RenderArchitectureRequest, WorkspaceDocumentService,
@@ -16,8 +17,9 @@ use p2a_schema::{
 };
 
 use crate::dto::{
-    ApiError, ApplyLayoutPatchRequestDto, ApplyTopologyPatchRequestDto, SaveDocumentRequestDto,
-    API_CONTRACT_VERSION,
+    resolve_delete_document_inputs, ApiError, ApplyLayoutPatchRequestDto,
+    ApplyTopologyPatchRequestDto, DeleteApprovalRequestDto, DeleteApprovalResponseDto,
+    DeleteDocumentQuery, SaveDocumentRequestDto, API_CONTRACT_VERSION,
 };
 use crate::middleware::generate_random_nonce;
 use crate::routes::{doc_not_found_error, server_join_error, unix_now_secs};
@@ -52,6 +54,92 @@ pub async fn get_document_handler(
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
         "document": doc
+    })))
+}
+
+/// `POST /api/v1/documents/{id}/delete-approval` — Mints a one-time HMAC `ApprovalToken` for deleting `{id}` at `expected_document_revision`.
+pub async fn request_delete_approval_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<DeleteApprovalRequestDto>,
+) -> Result<Json<DeleteApprovalResponseDto>, ApiError> {
+    let nonce = generate_random_nonce().map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SECURITY_RNG_ERROR",
+            err,
+            false,
+        )
+    })?;
+    let services = Arc::clone(&state.services);
+    let now = unix_now_secs();
+    let challenge = tokio::task::spawn_blocking(move || {
+        services.workspace().request_delete_document_approval(
+            &id,
+            req.expected_document_revision,
+            ApprovalActor::WebUser,
+            nonce,
+            services.approval_verifier.as_ref(),
+            now,
+        )
+    })
+    .await
+    .map_err(server_join_error)?
+    .map_err(ApiError::from_app)?;
+
+    Ok(Json(DeleteApprovalResponseDto {
+        api_version: API_CONTRACT_VERSION.to_string(),
+        proposal_id: challenge.proposal_id,
+        approval_token: challenge.approval_token,
+        topology_fingerprint: challenge.topology_fingerprint,
+        expires_at_epoch_secs: challenge.expires_at_epoch_secs,
+    }))
+}
+
+/// `DELETE /api/v1/documents/{id}` — Deletes a persisted document atomically after CAS + HMAC approval token verification.
+pub async fn delete_document_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<DeleteDocumentQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (expected_revision, approval_token) = resolve_delete_document_inputs(q, &headers, &body)?;
+    let Some(token) = approval_token else {
+        return Err(ApiError::new(
+            StatusCode::PRECONDITION_REQUIRED,
+            "APP_APPROVAL_REQUIRED",
+            "explicit approval token is required to delete document",
+            false,
+        ));
+    };
+
+    let services = Arc::clone(&state.services);
+    let now = unix_now_secs();
+    let deleted = tokio::task::spawn_blocking(move || {
+        services.workspace().delete_document_approved(
+            expected_revision,
+            &id,
+            &ApprovalActor::WebUser,
+            Some(&token),
+            services.approval_verifier.as_ref(),
+            now,
+        )
+    })
+    .await
+    .map_err(server_join_error)?
+    .map_err(ApiError::from_app)?;
+
+    state.emit_event(
+        "document_deleted",
+        serde_json::json!({
+            "document_id": deleted.id,
+            "revision": deleted.document_revision
+        }),
+    );
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "deleted": deleted
     })))
 }
 

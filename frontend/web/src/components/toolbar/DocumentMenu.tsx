@@ -19,6 +19,8 @@ interface DocumentMenuProps {
   onClose: () => void;
   onSelectDocument: (id: string) => void;
   onRenameDocument?: (id: string, title: string) => void;
+  onDuplicateDocument?: (id: string) => void;
+  onDeleteDocument?: (id: string, expectedRevision: number) => void;
   onCreateSample: (sampleId: SampleId, title?: string) => void;
   onSaveCopy?: () => void;
   editingDocId: string | null;
@@ -37,6 +39,8 @@ export const DocumentMenu: React.FC<DocumentMenuProps> = ({
   onClose,
   onSelectDocument,
   onRenameDocument,
+  onDuplicateDocument,
+  onDeleteDocument,
   onCreateSample,
   onSaveCopy,
   editingDocId,
@@ -85,6 +89,8 @@ export const DocumentMenu: React.FC<DocumentMenuProps> = ({
             onClose={onClose}
             onSelectDocument={onSelectDocument}
             onRenameDocument={onRenameDocument}
+            onDuplicateDocument={onDuplicateDocument}
+            onDeleteDocument={onDeleteDocument}
             onCreateSample={onCreateSample}
             onSaveCopy={onSaveCopy}
           />

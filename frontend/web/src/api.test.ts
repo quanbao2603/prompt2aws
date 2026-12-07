@@ -504,4 +504,66 @@ describe("prompt2aws-web thin client & security invariants", () => {
     expect(formatProgressText({ ...base, stage: "auditing_coverage" })).toContain("coverage");
     expect(formatProgressText({ ...base, stage: "synthesizing_page", message: "Synthesizing page 2/3" })).toBe("Synthesizing page 2/3");
   });
+
+  it("calls delete-approval, DELETE /documents/:id, and save-copy with optional title (WLP-2)", async () => {
+    const token = {
+      token_id: "tok_http_1",
+      proposal_id: "delete_doc:doc_1:r4",
+      action: "delete_document",
+      actor: { kind: "web_user" },
+      document_id: "doc_1",
+      expected_revision: 4,
+      topology_fingerprint: "sha256:fp4",
+      expires_at_epoch_secs: 1700000999,
+      nonce: "nonce_1",
+      signature: "sig_1"
+    };
+    const requestJson = vi
+      .fn()
+      .mockResolvedValueOnce({ summary: { id: "doc_1_copy", title: "Copy Title" } })
+      .mockResolvedValueOnce({
+        api_version: "v1",
+        proposal_id: token.proposal_id,
+        approval_token: token,
+        topology_fingerprint: "sha256:fp4",
+        expires_at_epoch_secs: 1700000999
+      })
+      .mockResolvedValueOnce({
+        api_version: "v1",
+        deleted: {
+          id: "doc_1",
+          title: "Doc 1",
+          document_revision: 4,
+          topology_fingerprint: "sha256:fp4",
+          full_fingerprint: "sha256:full4"
+        }
+      });
+
+    const docApi = createDocumentApi({
+      requestJson,
+      fetchIconDataUrl: vi.fn().mockResolvedValue(null)
+    });
+
+    await docApi.saveCopy("doc_1", "Copy Title");
+    expect(requestJson).toHaveBeenNthCalledWith(1, "/api/v1/documents/doc_1/save-copy", {
+      method: "POST",
+      body: JSON.stringify({ title: "Copy Title" })
+    });
+
+    const approval = await docApi.requestDeleteApproval("doc_1", 4);
+    expect(requestJson).toHaveBeenNthCalledWith(2, "/api/v1/documents/doc_1/delete-approval", {
+      method: "POST",
+      body: JSON.stringify({ expected_document_revision: 4 })
+    });
+
+    const delRes = await docApi.deleteDocument("doc_1", 4, approval.approval_token);
+    expect(delRes.deleted.id).toBe("doc_1");
+    expect(requestJson).toHaveBeenNthCalledWith(3, "/api/v1/documents/doc_1", {
+      method: "DELETE",
+      body: JSON.stringify({
+        expected_document_revision: 4,
+        approval_token: token
+      })
+    });
+  });
 });

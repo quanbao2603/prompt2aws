@@ -123,7 +123,14 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
         )
         .route("/documents/import-yaml", post(import_yaml_handler))
         .route("/documents/from-sample", post(create_from_sample_handler))
-        .route("/documents/{id}", get(documents::get_document_handler))
+        .route(
+            "/documents/{id}",
+            get(documents::get_document_handler).delete(documents::delete_document_handler),
+        )
+        .route(
+            "/documents/{id}/delete-approval",
+            post(documents::request_delete_approval_handler),
+        )
         .route("/documents/{id}/pages", post(pages::add_page_handler))
         .route(
             "/documents/{id}/pages/{page_id}",

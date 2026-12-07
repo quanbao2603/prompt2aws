@@ -2816,4 +2816,148 @@ describe("App Workbench UI (Sprint 1)", () => {
     fireEvent.click(within(summary).getByTestId("preview-page-btn-page_2"));
     expect(await screen.findByText("Orders Aurora")).toBeTruthy();
   });
+
+  it("duplicates a user canvas from My Canvases dropdown and shows toast notification (WLP-2)", async () => {
+    const client = createStubClient(true);
+    const copyDoc: ArchitectureDocument = {
+      ...MOCK_DOC,
+      document_revision: 1,
+      meta: { id: "aws_sample_copy", title: "AWS Sample Architecture (My Copy)" }
+    };
+    const saveCopySpy = vi.spyOn(client, "saveCopy").mockResolvedValue({
+      document: copyDoc,
+      topology_fingerprint: "sha256:topo-1",
+      full_fingerprint: "sha256:full-1",
+      summary: {
+        id: "aws_sample_copy",
+        title: "AWS Sample Architecture (My Copy)",
+        document_revision: 1,
+        topology_fingerprint: "sha256:topo-1",
+        full_fingerprint: "sha256:full-1"
+      },
+      version: {
+        version_id: "ver_copy",
+        document_revision: 1,
+        actor: "web-user",
+        summary: "Saved persistent copy",
+        created_at_epoch_secs: 1700000500
+      },
+      validation: { issues: [] },
+      layouts: [MOCK_LAYOUT]
+    });
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    fireEvent.click(screen.getByRole("button", { name: /Active architecture document/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Duplicate AWS Sample Architecture" }));
+
+    await waitFor(() => expect(saveCopySpy).toHaveBeenCalledWith("aws_sample", undefined));
+    const toasts = await screen.findAllByTestId("toast-item");
+    expect(toasts.some((el) => el.textContent?.includes("AWS Sample Architecture (My Copy)"))).toBe(true);
+  });
+
+  it("deletes active canvas via inline confirmation (no window.confirm), switches to next user canvas, and clears to empty state when last deleted (WLP-2)", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockImplementation(() => {
+      throw new Error("window.confirm must never be called");
+    });
+
+    const docTwo: ArchitectureDocument = {
+      ...MOCK_DOC,
+      document_revision: 2,
+      meta: { id: "doc_second", title: "Second Architecture" }
+    };
+    const client = createStubClient(false);
+    let currentDocs = [
+      {
+        id: "aws_sample",
+        title: "AWS Sample Architecture",
+        document_revision: 1,
+        topology_fingerprint: "sha256:topo-1",
+        full_fingerprint: "sha256:full-1"
+      },
+      {
+        id: "doc_second",
+        title: "Second Architecture",
+        document_revision: 2,
+        topology_fingerprint: "sha256:topo-2",
+        full_fingerprint: "sha256:full-2"
+      }
+    ];
+    vi.spyOn(client, "listDocuments").mockImplementation(async () => currentDocs);
+    vi.spyOn(client, "getLayout").mockImplementation(async (docId) => ({
+      api_version: "1",
+      document_revision: docId === "doc_second" ? 2 : 1,
+      topology_fingerprint: docId === "doc_second" ? "sha256:topo-2" : "sha256:topo-1",
+      full_fingerprint: docId === "doc_second" ? "sha256:full-2" : "sha256:full-1",
+      document: docId === "doc_second" ? docTwo : MOCK_DOC,
+      validation: { issues: [] },
+      layouts: [MOCK_LAYOUT]
+    }));
+
+    const approvalSpy = vi.spyOn(client, "requestDeleteApproval").mockImplementation(async (docId, rev) => ({
+      api_version: "v1",
+      proposal_id: `delete_doc:${docId}:r${rev}`,
+      approval_token: {
+        token_id: `tok_${docId}`,
+        proposal_id: `delete_doc:${docId}:r${rev}`,
+        action: "delete_document",
+        actor: { kind: "web_user" },
+        document_id: docId,
+        expected_revision: rev,
+        topology_fingerprint: "sha256:topo-1",
+        expires_at_epoch_secs: 1700009999,
+        nonce: `nonce_${docId}`,
+        signature: "sig"
+      },
+      topology_fingerprint: "sha256:topo-1",
+      expires_at_epoch_secs: 1700009999
+    }));
+    const deleteSpy = vi.spyOn(client, "deleteDocument").mockImplementation(async (docId, rev) => {
+      const removed = currentDocs.find((d) => d.id === docId)!;
+      currentDocs = currentDocs.filter((d) => d.id !== docId);
+      return {
+        api_version: "v1",
+        deleted: { ...removed, document_revision: rev }
+      };
+    });
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    // Open My Canvases, click Delete on active doc -> Cancel does NOT delete.
+    fireEvent.click(screen.getByRole("button", { name: /Active architecture document/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete AWS Sample Architecture" }));
+    expect(screen.getByRole("button", { name: "Confirm Delete" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(approvalSpy).not.toHaveBeenCalled();
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    // Click Delete again -> Confirm Delete calls delete-approval then DELETE, switches to Second Architecture.
+    fireEvent.click(screen.getByRole("button", { name: "Delete AWS Sample Architecture" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Delete" }));
+
+    await waitFor(() => expect(approvalSpy).toHaveBeenCalledWith("aws_sample", 1));
+    await waitFor(() =>
+      expect(deleteSpy).toHaveBeenCalledWith(
+        "aws_sample",
+        1,
+        expect.objectContaining({ proposal_id: "delete_doc:aws_sample:r1" })
+      )
+    );
+    expect(await screen.findByText(/Second Architecture \(r2\)/i)).toBeTruthy();
+    const firstToastSet = await screen.findAllByTestId("toast-item");
+    expect(firstToastSet.some((el) => el.textContent?.includes('Deleted canvas "AWS Sample Architecture"'))).toBe(
+      true
+    );
+
+    // Delete the final remaining user doc -> switches cleanly to Welcome Empty State.
+    fireEvent.click(screen.getByRole("button", { name: /Active architecture document/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Second Architecture" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Delete" }));
+
+    await waitFor(() => expect(approvalSpy).toHaveBeenCalledWith("doc_second", 2));
+    expect(await screen.findByTestId("welcome-empty-state")).toBeTruthy();
+    expect(confirmSpy).not.toHaveBeenCalled();
+  });
 });

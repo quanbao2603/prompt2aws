@@ -1,99 +1,32 @@
 /**
- * Workspace document actions: sample creation, save copy, rename, file import,
- * artifact export, catalog sync, and discovery approval.
+ * Workspace document actions: sample creation, rename, page management,
+ * catalog sync, discovery approval, and lifecycle delegation.
  */
 
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
-import { triggerArtifactDownload, type LocalCanvasApiPort } from "../api/client";
+import type { LocalCanvasApiPort } from "../api/client";
 import type {
   ArchitectureDocument,
-  CatalogIconEntry,
   DocumentSummary,
-  ExportFormat,
   LayoutResult,
   ResolvedTheme,
   SampleId,
   VersionSummary,
   WorkbenchTab
 } from "../api/types";
+import { isExampleDocumentId } from "../canvas/docHelpers";
+import { useDocumentLifecycleActions } from "./useDocumentLifecycleActions";
 import type { CommitDocOptions, LatestDocSnapshot } from "./useWorkspaceDocs";
 
-const EXAMPLE_DOC_PREFIXES = [
-  "golden_aws_workload_discovery",
-  "golden_logical_architecture",
-  "golden_logical_order_platform",
-  "golden_shorthand",
-  "shorthand_serverless_api",
-  "sample_ha_three_tier",
-  "sample_event_driven_eda"
-];
-
-export function isExampleDocumentId(id: string): boolean {
-  return EXAMPLE_DOC_PREFIXES.some((p) => id.startsWith(p));
-}
-
-export function isExampleDocument(doc: ArchitectureDocument | null): boolean {
-  if (!doc) return false;
-  const tags = doc.meta.tags ?? [];
-  if (tags.includes("user-project")) return false;
-  if (tags.some((t) => t === "p2a-example" || t.startsWith("sample:"))) return true;
-  return isExampleDocumentId(doc.meta.id);
-}
-
-export function readDocIdFromHash(): string {
-  if (typeof window === "undefined") return "";
-  const match = window.location.hash.match(/(?:^#|&)doc=([^&]+)/);
-  if (!match) return "";
-  try {
-    return decodeURIComponent(match[1]);
-  } catch {
-    return "";
-  }
-}
-
-export function readPageIdFromHash(): string {
-  if (typeof window === "undefined") return "";
-  const match = window.location.hash.match(/(?:^#|&)page=([^&]+)/);
-  if (!match) return "";
-  try {
-    return decodeURIComponent(match[1]);
-  } catch {
-    return "";
-  }
-}
-
-export function writeDocIdToHash(docId: string, pageId?: string): void {
-  if (typeof window === "undefined") return;
-  const target = docId
-    ? pageId
-      ? `#doc=${encodeURIComponent(docId)}&page=${encodeURIComponent(pageId)}`
-      : `#doc=${encodeURIComponent(docId)}`
-    : "";
-  if (window.location.hash !== target) {
-    try {
-      window.history.replaceState(
-        null,
-        "",
-        `${window.location.pathname}${window.location.search}${target}`
-      );
-    } catch {
-      // Ignore history errors in restricted sandboxes.
-    }
-  }
-}
-
-export function buildIconAssetIndex(entries: CatalogIconEntry[]): Record<string, string> {
-  const map: Record<string, string> = {};
-  for (const item of entries) {
-    if (!item.asset) continue;
-    map[item.slug.toLowerCase()] = item.asset;
-    map[item.id.toLowerCase()] = item.asset;
-    if (item.name) map[item.name.toLowerCase()] = item.asset;
-    if (item.aka) map[item.aka.toLowerCase()] = item.asset;
-  }
-  return map;
-}
+export {
+  buildIconAssetIndex,
+  isExampleDocument,
+  isExampleDocumentId,
+  readDocIdFromHash,
+  readPageIdFromHash,
+  writeDocIdToHash
+} from "../canvas/docHelpers";
 
 export interface UseDocumentActionsOptions {
   api: LocalCanvasApiPort;
@@ -127,6 +60,7 @@ export interface UseDocumentActionsOptions {
   setTopoFp: Dispatch<SetStateAction<string>>;
   setCatalogMode: Dispatch<SetStateAction<string>>;
   setCatalogRevision: Dispatch<SetStateAction<number>>;
+  loadDocument: (docId: string) => Promise<void>;
   refreshDocLists: (docId: string) => Promise<void>;
   refreshAll: (preferredDocId?: string) => Promise<void>;
   onSwitchTab: (tab: WorkbenchTab) => void;
@@ -153,6 +87,7 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
     setTopoFp,
     setCatalogMode,
     setCatalogRevision,
+    loadDocument,
     refreshDocLists,
     refreshAll,
     onSwitchTab,
@@ -226,27 +161,23 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
     [api, documents, commitDocState, onSwitchTab, refreshDocLists, runBusy, showInfo]
   );
 
-  const handleSaveCopy = useCallback(
-    () =>
-      activeDocId
-        ? runBusy(async () => {
-            const res = await api.saveCopy(activeDocId);
-            commitDocState(
-              res.summary.id,
-              res.document,
-              res.summary.document_revision,
-              res.topology_fingerprint,
-              res.full_fingerprint,
-              res.layouts[0] ?? null,
-              { selectDoc: true, clearSelection: true, fit: true }
-            );
-            onSwitchTab("canvas");
-            await refreshDocLists(res.summary.id);
-            showInfo(`Saved persistent copy "${res.summary.title}" — all edits survive reload.`);
-          })
-        : Promise.resolve(),
-    [api, activeDocId, commitDocState, onSwitchTab, refreshDocLists, runBusy, showInfo]
-  );
+  const lifecycle = useDocumentLifecycleActions({
+    api,
+    resolvedTheme,
+    activeDocId,
+    latestDocRef,
+    enqueueWrite,
+    commitDocState,
+    setDocuments,
+    setRedoStack,
+    loadDocument,
+    refreshDocLists,
+    refreshAll,
+    onSwitchTab,
+    isExampleId: isExampleDocumentId,
+    runBusy,
+    showInfo
+  });
 
   const handleRenameDocument = useCallback(
     (docId: string, nextTitle: string) => {
@@ -306,52 +237,6 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
       runBusy,
       showInfo
     ]
-  );
-
-  const handleFileImport = useCallback(
-    (file: File) =>
-      runBusy(async () => {
-        const text = await file.text();
-        const lower = file.name.toLowerCase();
-        if (lower.endsWith(".drawio") || lower.endsWith(".xml")) {
-          const preview = await api.importDrawio(text, {
-            documentId: file.name.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_")
-          });
-          const saved = await api.saveDocument(
-            preview.document,
-            null,
-            `Imported ${file.name} (${preview.fidelity})`
-          );
-          await refreshAll(saved.document.id);
-          showInfo(
-            `Imported Draw.io "${file.name}" (${preview.fidelity}, ${preview.warnings.length} warning(s)).`
-          );
-        } else {
-          const fmt = lower.endsWith(".json") ? "json" : "yaml";
-          const res = await api.importYaml(text, { format: fmt, save: true });
-          await refreshAll(res.summary?.id ?? res.document.meta.id);
-          showInfo(`Imported "${file.name}" and validated with Rust schema + AWS rules.`);
-        }
-        onSwitchTab("canvas");
-      }),
-    [api, refreshAll, onSwitchTab, runBusy, showInfo]
-  );
-
-  const handleExport = useCallback(
-    (format: ExportFormat, scale = 1.0) =>
-      activeDocId
-        ? runBusy(async () => {
-            const pageId = latestDocRef.current.pageId;
-            const artifact = await api.exportArtifact(activeDocId, format, {
-              theme: resolvedTheme,
-              scale,
-              ...(pageId ? { pageId } : {})
-            });
-            triggerArtifactDownload(activeDocId, artifact);
-            showInfo(`Exported ${format.toUpperCase()} (${artifact.fidelity}) — downloaded file.`);
-          })
-        : Promise.resolve(),
-    [api, activeDocId, latestDocRef, resolvedTheme, runBusy, showInfo]
   );
 
   const handleAddPage = useCallback(
@@ -452,13 +337,11 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
   return {
     handleSyncCatalog,
     handleCreateSample,
-    handleSaveCopy,
     handleRenameDocument,
-    handleFileImport,
-    handleExport,
     handleApproveDiscoveredDoc,
     handleAddPage,
     handleRenamePage,
-    handleDeletePage
+    handleDeletePage,
+    ...lifecycle
   };
 }

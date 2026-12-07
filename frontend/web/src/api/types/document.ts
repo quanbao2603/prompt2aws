@@ -125,6 +125,36 @@ export interface DocumentSummary {
   full_fingerprint: string;
 }
 
+export interface ApprovalTokenDto {
+  token_id: string;
+  proposal_id: string;
+  action: string;
+  actor: { kind: string; client?: string; [key: string]: unknown };
+  document_id: string;
+  expected_revision: number;
+  topology_fingerprint: string;
+  expires_at_epoch_secs: number;
+  nonce: string;
+  signature?: string | null;
+}
+
+export interface DeleteApprovalResponseDto {
+  api_version: string;
+  proposal_id: string;
+  approval_token: ApprovalTokenDto;
+  topology_fingerprint: string;
+  expires_at_epoch_secs: number;
+}
+
+export interface DeleteDocumentResponseDto {
+  api_version: string;
+  deleted: DocumentSummary;
+}
+
+export interface SaveCopyRequestDto {
+  title?: string;
+}
+
 export interface VersionSummary {
   version_id: string;
   document_revision: number;

@@ -45,6 +45,8 @@ export interface TopToolbarProps {
   isExampleDoc?: boolean;
   onSelectDocument: (id: string) => void;
   onRenameDocument?: (id: string, title: string) => void;
+  onDuplicateDocument?: (id: string) => void;
+  onDeleteDocument?: (id: string, expectedRevision: number) => void;
   onCreateSample: (sampleId: SampleId, title?: string) => void;
   onSaveCopy?: () => void;
   onTriggerImport: () => void;
@@ -119,6 +121,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   isExampleDoc = false,
   onSelectDocument,
   onRenameDocument,
+  onDuplicateDocument,
+  onDeleteDocument,
   onCreateSample,
   onSaveCopy,
   onTriggerImport,
@@ -175,6 +179,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           onClose={closeMenus}
           onSelectDocument={onSelectDocument}
           onRenameDocument={onRenameDocument}
+          onDuplicateDocument={onDuplicateDocument}
+          onDeleteDocument={onDeleteDocument}
           onCreateSample={onCreateSample}
           onSaveCopy={onSaveCopy}
           editingDocId={editingDocId}

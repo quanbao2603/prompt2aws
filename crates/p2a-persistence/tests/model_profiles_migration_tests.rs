@@ -57,11 +57,18 @@ fn migration_v3_to_v4_creates_backup_zero_secret_columns_and_rejects_future_vers
     let repo = SqliteRepository::open(&db_path)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 4);
-    assert_eq!(repo.migration_version().ok(), Some(4));
+    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 5);
+    assert_eq!(
+        repo.migration_version().ok(),
+        Some(CURRENT_DB_MIGRATION_VERSION)
+    );
 
-    let backup_path = db_path.with_extension("sqlite.bak-pre-v4");
-    assert!(backup_path.exists(), "must write .sqlite.bak-pre-v4 backup");
+    let backup_path =
+        db_path.with_extension(format!("sqlite.bak-pre-v{CURRENT_DB_MIGRATION_VERSION}"));
+    assert!(
+        backup_path.exists(),
+        "must write .sqlite.bak-pre-v{CURRENT_DB_MIGRATION_VERSION} backup"
+    );
 
     // Verify backup contains the v3 seeded document & lacks model_profiles table
     {
@@ -175,15 +182,15 @@ fn migration_v3_to_v4_creates_backup_zero_secret_columns_and_rejects_future_vers
 
     drop(repo);
 
-    // Future migration version > 4 MUST be rejected with FUTURE_MIGRATION
+    // Future migration version > CURRENT_DB_MIGRATION_VERSION MUST be rejected with FUTURE_MIGRATION
     {
         let conn = rusqlite::Connection::open(&db_path)
             .ok()
             .unwrap_or_else(|| unreachable!());
         assert!(conn
             .execute(
-                "INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (5, 'future', 9999)",
-                [],
+                "INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (?1, 'future', 9999)",
+                rusqlite::params![CURRENT_DB_MIGRATION_VERSION + 1],
             )
             .is_ok());
     }

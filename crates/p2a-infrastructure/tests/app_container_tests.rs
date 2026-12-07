@@ -112,6 +112,7 @@ async fn app_container_in_memory_executes_all_application_services_end_to_end() 
     let copied = services.samples.save_document_copy(
         &ws,
         &created.document.meta.id,
+        None,
         &ApprovalActor::WebUser,
         1_700_000_005,
     )?;

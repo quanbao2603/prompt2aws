@@ -6,9 +6,12 @@ import type { SseSubscriptionOptions, TransportPort } from "./transport";
 import type {
   AddElementRequest,
   AddElementResponse,
+  ApprovalTokenDto,
   ArchitectureDocument,
   AutoLayoutRequest,
   AutoLayoutResponse,
+  DeleteApprovalResponseDto,
+  DeleteDocumentResponseDto,
   DocumentLayoutResponse,
   DocumentSummary,
   ExportArtifactResponse,
@@ -20,6 +23,7 @@ import type {
   PageMutationResponse,
   ResolvedTheme,
   SampleId,
+  SaveCopyRequestDto,
   SseEnvelope,
   ThemePreset,
   TopologyPatchRequestPayload,
@@ -51,7 +55,13 @@ export interface DocumentApiPort {
     options?: { documentId?: string; title?: string }
   ): Promise<DocumentMutationResult>;
   resetSample(docId: string): Promise<DocumentMutationResult & { reset: boolean }>;
-  saveCopy(docId: string): Promise<DocumentMutationResult>;
+  saveCopy(docId: string, title?: string): Promise<DocumentMutationResult>;
+  requestDeleteApproval(docId: string, expectedRevision: number): Promise<DeleteApprovalResponseDto>;
+  deleteDocument(
+    docId: string,
+    expectedRevision: number,
+    approvalToken: ApprovalTokenDto | null
+  ): Promise<DeleteDocumentResponseDto>;
   importYaml(
     content: string,
     options?: { format?: "yaml" | "json"; save?: boolean; documentIdOverride?: string }
@@ -166,8 +176,27 @@ export function createDocumentApi(transport: TransportPort) {
       return reqJson<DocumentMutationResult & { reset: boolean }>(docPath(docId, "/reset-sample"), "POST");
     },
 
-    saveCopy(docId: string) {
-      return reqJson<DocumentMutationResult>(docPath(docId, "/save-copy"), "POST");
+    saveCopy(docId: string, title?: string) {
+      const trimmed = title?.trim();
+      const body: SaveCopyRequestDto | undefined = trimmed ? { title: trimmed } : undefined;
+      return reqJson<DocumentMutationResult>(docPath(docId, "/save-copy"), "POST", body);
+    },
+
+    requestDeleteApproval(docId: string, expectedRevision: number) {
+      return reqJson<DeleteApprovalResponseDto>(docPath(docId, "/delete-approval"), "POST", {
+        expected_document_revision: expectedRevision
+      });
+    },
+
+    deleteDocument(
+      docId: string,
+      expectedRevision: number,
+      approvalToken: ApprovalTokenDto | null
+    ) {
+      return reqJson<DeleteDocumentResponseDto>(docPath(docId), "DELETE", {
+        expected_document_revision: expectedRevision,
+        approval_token: approvalToken
+      });
     },
 
     importYaml(

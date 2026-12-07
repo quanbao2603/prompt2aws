@@ -69,6 +69,9 @@ pub enum ProposedAction {
         document_id: String,
         target_version: u64,
     },
+    DeleteDocument {
+        document_id: String,
+    },
     CloudDeploy {
         target: String,
     },
@@ -95,6 +98,7 @@ pub enum ApprovalAction {
     OverwriteFile,
     SyncCatalog,
     RestoreVersion,
+    DeleteDocument,
     CloudDeploy,
     CloudDestroy,
     ExternalWrite,
@@ -111,6 +115,7 @@ impl ApprovalAction {
             Self::OverwriteFile => "overwrite_file",
             Self::SyncCatalog => "sync_catalog",
             Self::RestoreVersion => "restore_version",
+            Self::DeleteDocument => "delete_document",
             Self::CloudDeploy => "cloud_deploy",
             Self::CloudDestroy => "cloud_destroy",
             Self::ExternalWrite => "external_write",
@@ -129,6 +134,7 @@ impl ProposedAction {
             Self::OverwriteFile { .. } => ApprovalAction::OverwriteFile,
             Self::SyncCatalog { .. } => ApprovalAction::SyncCatalog,
             Self::RestoreVersion { .. } => ApprovalAction::RestoreVersion,
+            Self::DeleteDocument { .. } => ApprovalAction::DeleteDocument,
             Self::CloudDeploy { .. } => ApprovalAction::CloudDeploy,
             Self::CloudDestroy { .. } => ApprovalAction::CloudDestroy,
             Self::ExternalWrite { .. } => ApprovalAction::ExternalWrite,

@@ -149,11 +149,20 @@ impl DocumentRepository for InMemoryWorkspaceRepo {
         Ok(Vec::new())
     }
 
-    fn delete_document(&self, _expected_revision: u64, id: &str) -> Result<(), PortError> {
+    fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError> {
         let mut guard = self
             .docs
             .lock()
             .map_err(|_| PortError::conflict("lock poisoned"))?;
+        let Some(existing) = guard.get(id) else {
+            return Err(PortError::not_found(format!("document '{id}' not found")));
+        };
+        if existing.document_revision != expected_revision {
+            return Err(PortError::conflict(format!(
+                "expected revision {expected_revision}, got {}",
+                existing.document_revision
+            )));
+        }
         guard.remove(id);
         Ok(())
     }
@@ -887,5 +896,136 @@ fn apply_topology_command_guards_destructive_deletes_with_crypto_approval() -> T
         .iter()
         .any(|c| c.id == "vpc_1"));
 
+    Ok(())
+}
+
+#[test]
+fn delete_document_approved_enforces_cas_policy_hmac_replay_and_cross_doc_rejection() -> TestResult
+{
+    let repo = InMemoryWorkspaceRepo::new();
+    let policy = RecordingPolicy::new();
+    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy);
+    let real_guard = ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
+    let attacker_guard = ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
+
+    let mut doc_a = sample_aws_doc()?;
+    doc_a.meta.id = "doc_del_a".to_string();
+    ws.save_document(None, &doc_a, &ApprovalActor::WebUser, "init a", 3_000)?;
+
+    let mut doc_b = sample_aws_doc()?;
+    doc_b.meta.id = "doc_del_b".to_string();
+    ws.save_document(None, &doc_b, &ApprovalActor::WebUser, "init b", 3_000)?;
+
+    // Missing token MUST be rejected.
+    let missing = ws.delete_document_approved(
+        0,
+        "doc_del_a",
+        &ApprovalActor::WebUser,
+        None,
+        &real_guard,
+        3_010,
+    );
+    assert_eq!(
+        missing.err().map(|e| e.error_code()),
+        Some("APP_APPROVAL_REJECTED")
+    );
+
+    // Challenge for doc_del_a at rev 0.
+    let challenge_a = ws.request_delete_document_approval(
+        "doc_del_a",
+        0,
+        ApprovalActor::WebUser,
+        "nonce_del_a".to_string(),
+        &real_guard,
+        3_020,
+    )?;
+
+    // Cross-document token usage (doc_a token applied to doc_b) MUST be rejected.
+    let cross_doc = ws.delete_document_approved(
+        0,
+        "doc_del_b",
+        &ApprovalActor::WebUser,
+        Some(&challenge_a.approval_token),
+        &real_guard,
+        3_025,
+    );
+    assert_eq!(
+        cross_doc.err().map(|e| e.error_code()),
+        Some("APP_APPROVAL_REJECTED")
+    );
+
+    // Forged token signed by attacker key MUST be rejected.
+    let forged_challenge = ws.request_delete_document_approval(
+        "doc_del_a",
+        0,
+        ApprovalActor::WebUser,
+        "nonce_forged_del".to_string(),
+        &attacker_guard,
+        3_026,
+    )?;
+    let forged = ws.delete_document_approved(
+        0,
+        "doc_del_a",
+        &ApprovalActor::WebUser,
+        Some(&forged_challenge.approval_token),
+        &real_guard,
+        3_027,
+    );
+    assert_eq!(
+        forged.err().map(|e| e.error_code()),
+        Some("APP_APPROVAL_REJECTED")
+    );
+
+    // Stale revision returns EditGateConflict without consuming token.
+    let stale = ws.delete_document_approved(
+        99,
+        "doc_del_a",
+        &ApprovalActor::WebUser,
+        Some(&challenge_a.approval_token),
+        &real_guard,
+        3_028,
+    );
+    assert_eq!(
+        stale.err().map(|e| e.error_code()),
+        Some("APP_EDIT_GATE_CONFLICT")
+    );
+
+    // Valid token succeeds once and records audit + ProposedAction::DeleteDocument.
+    let deleted = ws.delete_document_approved(
+        0,
+        "doc_del_a",
+        &ApprovalActor::WebUser,
+        Some(&challenge_a.approval_token),
+        &real_guard,
+        3_030,
+    )?;
+    assert_eq!(deleted.id, "doc_del_a");
+    assert_eq!(deleted.document_revision, 0);
+    assert!(ws.open_document("doc_del_a")?.is_none());
+    assert!(policy.actions().iter().any(|a| matches!(
+        a,
+        ProposedAction::DeleteDocument { document_id } if document_id == "doc_del_a"
+    )));
+    assert!(repo
+        .audit_events()
+        .iter()
+        .any(|e| e.action == "delete_document"
+            && e.status == "succeeded"
+            && e.document_id.as_deref() == Some("doc_del_a")));
+
+    // Re-saving doc_del_a and replaying the exact same token MUST be rejected!
+    ws.save_document(None, &doc_a, &ApprovalActor::WebUser, "recreate", 3_040)?;
+    let replay = ws.delete_document_approved(
+        0,
+        "doc_del_a",
+        &ApprovalActor::WebUser,
+        Some(&challenge_a.approval_token),
+        &real_guard,
+        3_045,
+    );
+    assert_eq!(
+        replay.err().map(|e| e.error_code()),
+        Some("APP_APPROVAL_REJECTED")
+    );
     Ok(())
 }

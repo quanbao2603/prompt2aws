@@ -998,9 +998,13 @@ fn ai_chat_history_v3_redacts_secrets_prunes_100_fifo_clears_and_cascades() {
     let repo = SqliteRepository::open(&db_path)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(repo.migration_version().ok(), Some(4));
-    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 4);
-    let expected_backup = db_path.with_extension("sqlite.bak-pre-v4");
+    assert_eq!(
+        repo.migration_version().ok(),
+        Some(CURRENT_DB_MIGRATION_VERSION)
+    );
+    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 5);
+    let expected_backup =
+        db_path.with_extension(format!("sqlite.bak-pre-v{CURRENT_DB_MIGRATION_VERSION}"));
     assert!(
         expected_backup.exists(),
         "pre-migration v4 backup must be created before applying pending migrations"

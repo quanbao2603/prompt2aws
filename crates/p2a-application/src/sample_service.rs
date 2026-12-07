@@ -230,9 +230,35 @@ impl SampleDocumentService {
         &self,
         ws: &WorkspaceDocumentService<'_>,
         document_id: &str,
+        title: Option<&str>,
         actor: &ApprovalActor,
         now_epoch_secs: u64,
     ) -> Result<SampleDocumentOutcome, ApplicationError> {
+        let resolved_title = match title {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(ApplicationError::InvalidInput {
+                        code: "INVALID_TITLE",
+                        message: "copy title must not be empty".to_string(),
+                    });
+                }
+                if trimmed.chars().count() > 160 {
+                    return Err(ApplicationError::InvalidInput {
+                        code: "INVALID_TITLE",
+                        message: "copy title must be at most 160 characters".to_string(),
+                    });
+                }
+                if trimmed.chars().any(|c| c.is_control()) {
+                    return Err(ApplicationError::InvalidInput {
+                        code: "INVALID_TITLE",
+                        message: "copy title must not contain control characters".to_string(),
+                    });
+                }
+                Some(trimmed.to_string())
+            }
+            None => None,
+        };
         let Some(existing) = ws.open_document(document_id)? else {
             return Err(ApplicationError::NotFound {
                 code: "DOC_NOT_FOUND",
@@ -252,7 +278,8 @@ impl SampleDocumentService {
             suffix = suffix.saturating_add(1);
         }
         copy.meta.id = candidate;
-        copy.meta.title = format!("{} (My Copy)", existing.meta.title);
+        copy.meta.title =
+            resolved_title.unwrap_or_else(|| format!("{} (My Copy)", existing.meta.title));
         copy.meta
             .tags
             .retain(|t| t != "p2a-example" && !t.starts_with("sample:"));
