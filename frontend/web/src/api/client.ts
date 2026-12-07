@@ -5,18 +5,14 @@
  */
 
 import { createAiApi, type AiApiPort } from "./aiApi";
-import {
-  downloadBlob,
-  downloadBlobArtifact,
-  downloadTextFile,
-  triggerArtifactDownload
-} from "./artifactDownload";
 import { createCatalogApi, type CatalogApiPort, type IconLoaderPort } from "./catalogApi";
 import { createDocumentApi, type DocumentApiPort } from "./documentApi";
-import { createGovernanceApi, type GovernanceApiPort } from "./governanceApi";
+import type { GovernanceApiPort } from "./governanceApi";
 import { ApiClientError, HttpTransport } from "./httpTransport";
 import { subscribeSseEvents, type SseSubscriptionOptions } from "./sseClient";
 import {
+  isAlreadyDecidedProposalError,
+  isRevisionConflictError,
   isTauriRuntime,
   type TransportPort,
   type TransportRequestInit
@@ -30,11 +26,9 @@ import {
 
 export {
   ApiClientError,
-  downloadBlob,
-  downloadBlobArtifact,
-  downloadTextFile,
-  isTauriRuntime,
-  triggerArtifactDownload
+  isAlreadyDecidedProposalError,
+  isRevisionConflictError,
+  isTauriRuntime
 };
 export type {
   AiApiPort,
@@ -89,6 +83,22 @@ function createLazyTauriTransport(): TransportPort {
   };
 }
 
+function createLazyGovernanceApi(t: TransportPort): GovernanceApiPort {
+  let pending: Promise<GovernanceApiPort> | null = null;
+  const load = () => (pending ??= import("./governanceApi").then((m) => m.createGovernanceApi(t)));
+  return {
+    getReview: (docId, options) => load().then((g) => g.getReview(docId, options)),
+    previewFindingAutofix: (docId, findingId, options) =>
+      load().then((g) => g.previewFindingAutofix(docId, findingId, options)),
+    validateIac: (docId, files) => load().then((g) => g.validateIac(docId, files)),
+    compareDrift: (docId, req) => load().then((g) => g.compareDrift(docId, req)),
+    listWorkspaceIacFiles: () => load().then((g) => g.listWorkspaceIacFiles()),
+    compareDriftPath: (docId, req) => load().then((g) => g.compareDriftPath(docId, req)),
+    applyDriftSync: (docId, payload) => load().then((g) => g.applyDriftSync(docId, payload)),
+    importIacPreview: (req) => load().then((g) => g.importIacPreview(req))
+  };
+}
+
 export type LocalCanvasApiPort = DocumentApiPort &
   CatalogApiPort &
   AiApiPort &
@@ -114,7 +124,7 @@ export const LocalCanvasApiClient = function (
     createCatalogApi(t),
     createAiApi(t),
     createWorkbenchApi(t),
-    createGovernanceApi(t),
+    createLazyGovernanceApi(t),
     {
       subscribeEvents: (onEvent: (envelope: SseEnvelope) => void, options?: SseSubscriptionOptions) =>
         subscribeSseEvents(t, onEvent, options)

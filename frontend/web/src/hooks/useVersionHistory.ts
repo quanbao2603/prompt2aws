@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState, type MutableRefObject } from "react";
 
 import type { DocumentApiPort } from "../api/client";
 import type { VersionSummary } from "../api/types";
+import type { CaptureConflictFn } from "./useConflictRecovery";
 import type { LatestDocSnapshot } from "./useWorkspaceDocs";
 
 export interface UseVersionHistoryOptions {
@@ -20,6 +21,7 @@ export interface UseVersionHistoryOptions {
   setBusy: (busy: boolean) => void;
   showInfo: (msg: string) => void;
   showError: (err: unknown) => void;
+  onRevisionConflict?: CaptureConflictFn;
 }
 
 export function useVersionHistory({
@@ -33,7 +35,8 @@ export function useVersionHistory({
   triggerFit,
   setBusy,
   showInfo,
-  showError
+  showError,
+  onRevisionConflict
 }: UseVersionHistoryOptions) {
   const [versionsOpen, setVersionsOpen] = useState(false);
 
@@ -52,12 +55,14 @@ export function useVersionHistory({
           await refreshAll(cur.docId);
           showInfo(`Restored snapshot ${versionId} as a new non-destructive revision.`);
         } catch (err) {
-          showError(err);
+          if (!onRevisionConflict?.(err, { source: "version_restore", docId: cur.docId, expectedRevision: cur.revision })) {
+            showError(err);
+          }
         } finally {
           setBusy(false);
         }
       }),
-    [api, enqueueWrite, latestDocRef, versions, setRedoStack, refreshAll, setBusy, showInfo, showError]
+    [api, enqueueWrite, latestDocRef, versions, setRedoStack, refreshAll, setBusy, showInfo, showError, onRevisionConflict]
   );
 
   const canUndo = versions.length >= 2;

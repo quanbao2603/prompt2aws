@@ -23,6 +23,36 @@ export class ApiClientError extends Error {
   }
 }
 
+export const REVISION_CONFLICT_CODES: ReadonlySet<string> = new Set([
+  "APP_REVISION_CONFLICT",
+  "APP_EDIT_GATE_CONFLICT",
+  "EDIT_GATE_CONFLICT",
+  "PERSISTENCE_CONFLICT",
+  "PORT_CONFLICT",
+  "PROPOSAL_STALE",
+  "CONFLICT"
+]);
+
+export const ALREADY_DECIDED_PROPOSAL_CODES: ReadonlySet<string> = new Set([
+  "PROPOSAL_ALREADY_COMMITTED",
+  "PROPOSAL_ALREADY_DECIDED"
+]);
+
+function isApiErrorLike(err: unknown): err is ApiClientError {
+  if (err instanceof ApiClientError) return true;
+  if (typeof err !== "object" || err === null) return false;
+  const candidate = err as { status?: unknown; code?: unknown };
+  return typeof candidate.status === "number" && typeof candidate.code === "string";
+}
+
+export function isRevisionConflictError(err: unknown): err is ApiClientError {
+  return isApiErrorLike(err) && REVISION_CONFLICT_CODES.has(err.code);
+}
+
+export function isAlreadyDecidedProposalError(err: unknown): err is ApiClientError {
+  return isApiErrorLike(err) && ALREADY_DECIDED_PROPOSAL_CODES.has(err.code);
+}
+
 export interface TransportRequestInit extends RequestInit {
   timeoutMs?: number;
   includeJsonContentType?: boolean;

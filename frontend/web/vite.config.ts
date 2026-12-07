@@ -60,16 +60,23 @@ export default defineConfig({
           ) {
             return "iac-import";
           }
+          if (norm.includes("autofixPreview")) return "workbench-views";
+          if (norm.includes("clipboardAlign")) return "clipboard-ops";
           if (
             norm.endsWith("/src/hooks/useAwsIcon.ts") ||
             norm.endsWith("/src/hooks/useOutsideClick.ts") ||
             norm.endsWith("/src/hooks/useSessionModels.ts") ||
             norm.endsWith("/src/hooks/useToastQueue.ts") ||
             norm.endsWith("/src/hooks/useMcpInbox.ts") ||
+            norm.endsWith("/src/hooks/useConflictRecovery.ts") ||
+            norm.endsWith("/src/hooks/useVersionHistory.ts") ||
+            norm.endsWith("/src/hooks/useDocumentLifecycleActions.ts") ||
             norm.includes("/src/canvas/")
           ) {
             return "canvas-adapter";
           }
+          if (norm.includes("artifactDownload")) return "artifact-download";
+          if (norm.includes("governanceApi")) return "workbench-views";
           if (norm.includes("/src/api/")) return "api-client";
           if (
             norm.includes("WorkbenchRouter") ||

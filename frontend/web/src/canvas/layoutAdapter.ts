@@ -9,5 +9,6 @@ export * from "./pinPatchBuilder";
 export * from "./topologyPatchBuilder";
 export * from "./containerPresentation";
 export * from "./edgeWaypointBuilder";
-export * from "./clipboardAlign";
+export * from "./clipboardSnapshot";
+export type { AlignMode } from "./clipboardAlign";
 export type { EdgeChangesPayload, EdgeSemanticStylePayload } from "../api/types";

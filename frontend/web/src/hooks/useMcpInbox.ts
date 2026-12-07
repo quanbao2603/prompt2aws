@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { LocalCanvasApiPort } from "../api/client";
+import { ApiClientError, isAlreadyDecidedProposalError, type LocalCanvasApiPort } from "../api/client";
 import type { LayoutResult, McpProposalDiffDto, McpProposalPreviewDto, McpProposalSummaryDto, SseEnvelope, WorkbenchTab } from "../api/types";
 import type { PreviewDiffSets } from "../canvas/layoutAdapter";
+import type { CaptureConflictFn } from "./useConflictRecovery";
 import type { LatestDocSnapshot } from "./useWorkspaceDocs";
 
 export interface ExternalUpdateNotice {
@@ -26,6 +27,7 @@ export interface UseMcpInboxOptions {
   showInfo: (msg: string) => void;
   showError: (err: unknown) => void;
   onClearOtherPreviews: () => void;
+  onRevisionConflict?: CaptureConflictFn;
 }
 
 function toPreviewDiffSets(diff?: McpProposalDiffDto | null): PreviewDiffSets | undefined {
@@ -45,7 +47,7 @@ function toPreviewDiffSets(diff?: McpProposalDiffDto | null): PreviewDiffSets | 
 }
 
 export function useMcpInbox(opts: UseMcpInboxOptions) {
-  const { api, activeDocId, activePageId, fallbackLayout, busy, latestDocRef, setRedoStack, refreshAll, triggerFit, setActiveTab, setBusy, showInfo, showError, onClearOtherPreviews } = opts;
+  const { api, activeDocId, activePageId, fallbackLayout, busy, latestDocRef, setRedoStack, refreshAll, triggerFit, setActiveTab, setBusy, showInfo, showError, onClearOtherPreviews, onRevisionConflict } = opts;
   const [inboxOpen, setInboxOpen] = useState(false);
   const [proposals, setProposals] = useState<McpProposalSummaryDto[]>([]);
   const [mcpPreview, setMcpPreview] = useState<McpProposalPreviewDto | null>(null);
@@ -123,9 +125,9 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
     const docId = activeDocIdRef.current;
     if (!docId) return;
     const status = proposals.find((p) => p.proposal_id === proposalId)?.status ?? (mcpPreview?.proposal_id === proposalId ? mcpPreview.status : undefined);
+    const expectedRev = latestDocRef.current.revision;
     setBusy(true);
     try {
-      const expectedRev = latestDocRef.current.revision;
       if (status !== "approved_by_human") {
         await api.decideMcpProposal(docId, proposalId, { decision: "mark_approved", expected_document_revision: expectedRev });
       }
@@ -136,20 +138,29 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
       await refreshProposals(targetId);
       setActiveTab("canvas");
       showInfo(`Approved & committed MCP proposal "${proposalId}".`);
-    } catch (err) { showError(err); } finally { setBusy(false); }
-  }, [api, latestDocRef, mcpPreview, proposals, refreshAll, refreshProposals, setActiveTab, setBusy, setRedoStack, showError, showInfo]);
+    } catch (err) {
+      if (!onRevisionConflict?.(err, { source: "mcp_commit", docId, expectedRevision: expectedRev })) {
+        showError(isAlreadyDecidedProposalError(err) ? new ApiClientError(err.status, err.code, "Proposal was already committed/decided.") : err);
+      }
+    } finally { setBusy(false); }
+  }, [api, latestDocRef, mcpPreview, onRevisionConflict, proposals, refreshAll, refreshProposals, setActiveTab, setBusy, setRedoStack, showError, showInfo]);
 
   const rejectProposal = useCallback(async (proposalId: string) => {
     const docId = activeDocIdRef.current;
     if (!docId) return;
+    const expectedRev = latestDocRef.current.revision;
     setBusy(true);
     try {
-      await api.decideMcpProposal(docId, proposalId, { decision: "reject", expected_document_revision: latestDocRef.current.revision });
+      await api.decideMcpProposal(docId, proposalId, { decision: "reject", expected_document_revision: expectedRev });
       setMcpPreview((prev) => (prev?.proposal_id === proposalId ? null : prev));
       await refreshProposals(docId);
       showInfo(`Rejected MCP proposal "${proposalId}".`);
-    } catch (err) { showError(err); } finally { setBusy(false); }
-  }, [api, latestDocRef, refreshProposals, setBusy, showError, showInfo]);
+    } catch (err) {
+      if (!onRevisionConflict?.(err, { source: "mcp_commit", docId, expectedRevision: expectedRev })) {
+        showError(isAlreadyDecidedProposalError(err) ? new ApiClientError(err.status, err.code, "Proposal was already committed/decided.") : err);
+      }
+    } finally { setBusy(false); }
+  }, [api, latestDocRef, onRevisionConflict, refreshProposals, setBusy, showError, showInfo]);
 
   const dismissExternalUpdate = useCallback(() => setExternalUpdate(null), []);
   const reloadExternalUpdate = useCallback(async () => {

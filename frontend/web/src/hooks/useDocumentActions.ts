@@ -16,6 +16,7 @@ import type {
   WorkbenchTab
 } from "../api/types";
 import { isExampleDocumentId } from "../canvas/docHelpers";
+import type { CaptureConflictFn, ConflictSource } from "./useConflictRecovery";
 import { useDocumentLifecycleActions } from "./useDocumentLifecycleActions";
 import type { CommitDocOptions, LatestDocSnapshot } from "./useWorkspaceDocs";
 
@@ -67,6 +68,7 @@ export interface UseDocumentActionsOptions {
   setBusy: (busy: boolean) => void;
   showInfo: (msg: string) => void;
   showError: (err: unknown) => void;
+  onRevisionConflict?: CaptureConflictFn;
 }
 
 export function useDocumentActions(opts: UseDocumentActionsOptions) {
@@ -93,21 +95,28 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
     onSwitchTab,
     setBusy,
     showInfo,
-    showError
+    showError,
+    onRevisionConflict
   } = opts;
 
   const runBusy = useCallback(
-    async (fn: () => Promise<void>) => {
+    async (
+      fn: () => Promise<void>,
+      getConflictCtx?: () => { source: ConflictSource; docId: string; expectedRevision?: number }
+    ) => {
       setBusy(true);
       try {
         await fn();
       } catch (err) {
-        showError(err);
+        const ctx = getConflictCtx?.();
+        if (!ctx || !onRevisionConflict?.(err, ctx)) {
+          showError(err);
+        }
       } finally {
         setBusy(false);
       }
     },
-    [setBusy, showError]
+    [setBusy, onRevisionConflict, showError]
   );
 
   const handleSyncCatalog = useCallback(async () => {
@@ -185,43 +194,50 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
       const trimmed = nextTitle.trim();
       if (!docId || !trimmed) return;
       return enqueueWrite(() =>
-        runBusy(async () => {
-          const cur = latestDocRef.current;
-          const isCurrent = cur.docId === docId && cur.doc !== null;
-          const sourceDoc = isCurrent && cur.doc ? cur.doc : await api.getDocument(docId);
-          if (sourceDoc.meta.title.trim() === trimmed) return;
-          const expectedRev = isCurrent ? cur.revision : sourceDoc.document_revision;
-          const updatedDoc: ArchitectureDocument = {
-            ...sourceDoc,
-            document_revision: expectedRev + 1,
-            meta: { ...sourceDoc.meta, title: trimmed }
-          };
-          const saved = await api.saveDocument(
-            updatedDoc,
-            expectedRev,
-            `Renamed canvas to "${trimmed}"`
-          );
-          setDocuments((prev) =>
-            prev.map((d) => (d.id === saved.document.id ? saved.document : d))
-          );
-          if (isCurrent) {
-            const committedDoc = { ...updatedDoc, document_revision: saved.document.document_revision };
-            syncLatestDocState(
-              docId,
-              committedDoc,
-              saved.document.document_revision,
-              saved.document.topology_fingerprint,
-              saved.document.full_fingerprint,
-              null
+        runBusy(
+          async () => {
+            const cur = latestDocRef.current;
+            const isCurrent = cur.docId === docId && cur.doc !== null;
+            const sourceDoc = isCurrent && cur.doc ? cur.doc : await api.getDocument(docId);
+            if (sourceDoc.meta.title.trim() === trimmed) return;
+            const expectedRev = isCurrent ? cur.revision : sourceDoc.document_revision;
+            const updatedDoc: ArchitectureDocument = {
+              ...sourceDoc,
+              document_revision: expectedRev + 1,
+              meta: { ...sourceDoc.meta, title: trimmed }
+            };
+            const saved = await api.saveDocument(
+              updatedDoc,
+              expectedRev,
+              `Renamed canvas to "${trimmed}"`
             );
-            setRedoStack([]);
-            setActiveDoc(committedDoc);
-            setRevision(saved.document.document_revision);
-            setTopoFp(saved.document.topology_fingerprint);
-            setVersions(await api.listVersions(docId));
-          }
-          showInfo(`Renamed canvas to "${saved.document.title}".`);
-        })
+            setDocuments((prev) =>
+              prev.map((d) => (d.id === saved.document.id ? saved.document : d))
+            );
+            if (isCurrent) {
+              const committedDoc = { ...updatedDoc, document_revision: saved.document.document_revision };
+              syncLatestDocState(
+                docId,
+                committedDoc,
+                saved.document.document_revision,
+                saved.document.topology_fingerprint,
+                saved.document.full_fingerprint,
+                null
+              );
+              setRedoStack([]);
+              setActiveDoc(committedDoc);
+              setRevision(saved.document.document_revision);
+              setTopoFp(saved.document.topology_fingerprint);
+              setVersions(await api.listVersions(docId));
+            }
+            showInfo(`Renamed canvas to "${saved.document.title}".`);
+          },
+          () => ({
+            source: "page_mutation",
+            docId,
+            expectedRevision: latestDocRef.current.docId === docId ? latestDocRef.current.revision : undefined
+          })
+        )
       );
     },
     [
@@ -245,21 +261,24 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
       enqueueWrite(() => {
         const cur = latestDocRef.current;
         if (!cur.docId || !name.trim()) return Promise.resolve();
-        return runBusy(async () => {
-          const res = await api.addPage(cur.docId, cur.revision, name.trim(), direction);
-          const nextLayout = res.layouts.find((l) => l.page_id === res.page_id) ?? res.layouts[0] ?? null;
-          commitDocState(
-            cur.docId,
-            res.document,
-            res.document_revision,
-            res.topology_fingerprint,
-            res.full_fingerprint,
-            nextLayout,
-            { pageId: res.page_id, clearSelection: true, fit: true }
-          );
-          await refreshDocLists(cur.docId);
-          showInfo(`Added page "${name.trim()}".`);
-        });
+        return runBusy(
+          async () => {
+            const res = await api.addPage(cur.docId, cur.revision, name.trim(), direction);
+            const nextLayout = res.layouts.find((l) => l.page_id === res.page_id) ?? res.layouts[0] ?? null;
+            commitDocState(
+              cur.docId,
+              res.document,
+              res.document_revision,
+              res.topology_fingerprint,
+              res.full_fingerprint,
+              nextLayout,
+              { pageId: res.page_id, clearSelection: true, fit: true }
+            );
+            await refreshDocLists(cur.docId);
+            showInfo(`Added page "${name.trim()}".`);
+          },
+          () => ({ source: "page_mutation", docId: cur.docId, expectedRevision: cur.revision })
+        );
       }),
     [api, enqueueWrite, latestDocRef, commitDocState, refreshDocLists, runBusy, showInfo]
   );
@@ -269,22 +288,25 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
       enqueueWrite(() => {
         const cur = latestDocRef.current;
         if (!cur.docId || !name.trim()) return Promise.resolve();
-        return runBusy(async () => {
-          const res = await api.renamePage(cur.docId, pageId, cur.revision, name.trim());
-          const keepId = cur.pageId || pageId;
-          const nextLayout = res.layouts.find((l) => l.page_id === keepId) ?? res.layouts[0] ?? null;
-          commitDocState(
-            cur.docId,
-            res.document,
-            res.document_revision,
-            res.topology_fingerprint,
-            res.full_fingerprint,
-            nextLayout,
-            { pageId: keepId }
-          );
-          await refreshDocLists(cur.docId);
-          showInfo(`Renamed page to "${name.trim()}".`);
-        });
+        return runBusy(
+          async () => {
+            const res = await api.renamePage(cur.docId, pageId, cur.revision, name.trim());
+            const keepId = cur.pageId || pageId;
+            const nextLayout = res.layouts.find((l) => l.page_id === keepId) ?? res.layouts[0] ?? null;
+            commitDocState(
+              cur.docId,
+              res.document,
+              res.document_revision,
+              res.topology_fingerprint,
+              res.full_fingerprint,
+              nextLayout,
+              { pageId: keepId }
+            );
+            await refreshDocLists(cur.docId);
+            showInfo(`Renamed page to "${name.trim()}".`);
+          },
+          () => ({ source: "page_mutation", docId: cur.docId, expectedRevision: cur.revision })
+        );
       }),
     [api, enqueueWrite, latestDocRef, commitDocState, refreshDocLists, runBusy, showInfo]
   );
@@ -294,44 +316,54 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
       enqueueWrite(() => {
         const cur = latestDocRef.current;
         if (!cur.docId) return Promise.resolve();
-        return runBusy(async () => {
-          const res = await api.deletePage(cur.docId, pageId, cur.revision, approved);
-          const nextPageId =
-            cur.pageId === pageId
-              ? res.document.pages[0]?.id ?? "page_main"
-              : cur.pageId || res.document.pages[0]?.id || "page_main";
-          const nextLayout = res.layouts.find((l) => l.page_id === nextPageId) ?? res.layouts[0] ?? null;
-          commitDocState(
-            cur.docId,
-            res.document,
-            res.document_revision,
-            res.topology_fingerprint,
-            res.full_fingerprint,
-            nextLayout,
-            { pageId: nextPageId, clearSelection: cur.pageId === pageId, fit: cur.pageId === pageId }
-          );
-          await refreshDocLists(cur.docId);
-          showInfo("Deleted page.");
-        });
+        return runBusy(
+          async () => {
+            const res = await api.deletePage(cur.docId, pageId, cur.revision, approved);
+            const nextPageId =
+              cur.pageId === pageId
+                ? res.document.pages[0]?.id ?? "page_main"
+                : cur.pageId || res.document.pages[0]?.id || "page_main";
+            const nextLayout = res.layouts.find((l) => l.page_id === nextPageId) ?? res.layouts[0] ?? null;
+            commitDocState(
+              cur.docId,
+              res.document,
+              res.document_revision,
+              res.topology_fingerprint,
+              res.full_fingerprint,
+              nextLayout,
+              { pageId: nextPageId, clearSelection: cur.pageId === pageId, fit: cur.pageId === pageId }
+            );
+            await refreshDocLists(cur.docId);
+            showInfo("Deleted page.");
+          },
+          () => ({ source: "page_mutation", docId: cur.docId, expectedRevision: cur.revision })
+        );
       }),
     [api, enqueueWrite, latestDocRef, commitDocState, refreshDocLists, runBusy, showInfo]
   );
 
   const handleApproveDiscoveredDoc = useCallback(
     (doc: ArchitectureDocument) =>
-      runBusy(async () => {
-        const existing = documents.find((d) => d.id === doc.meta.id);
-        const saved = await api.saveDocument(
-          doc,
-          existing ? existing.document_revision : null,
-          "Approved AWS discovery preview"
-        );
-        await refreshAll(saved.document.id);
-        onSwitchTab("canvas");
-        showInfo(
-          `Saved discovered architecture "${saved.document.title}" (rev ${saved.document.document_revision}).`
-        );
-      }),
+      runBusy(
+        async () => {
+          const existing = documents.find((d) => d.id === doc.meta.id);
+          const saved = await api.saveDocument(
+            doc,
+            existing ? existing.document_revision : null,
+            "Approved AWS discovery preview"
+          );
+          await refreshAll(saved.document.id);
+          onSwitchTab("canvas");
+          showInfo(
+            `Saved discovered architecture "${saved.document.title}" (rev ${saved.document.document_revision}).`
+          );
+        },
+        () => ({
+          source: "page_mutation",
+          docId: doc.meta.id,
+          expectedRevision: documents.find((d) => d.id === doc.meta.id)?.document_revision
+        })
+      ),
     [api, documents, refreshAll, onSwitchTab, runBusy, showInfo]
   );
 

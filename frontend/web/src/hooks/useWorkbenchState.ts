@@ -6,6 +6,7 @@ import type { SelectedElement } from "../components/canvas/ArchitectureCanvas";
 import type { LeftDockPanel } from "../components/canvas/CanvasToolDock";
 import { useAiArchitect } from "./useAiArchitect";
 import { useCanvasMutations } from "./useCanvasMutations";
+import { useConflictRecovery, type CaptureConflictFn } from "./useConflictRecovery";
 import { useMcpInbox } from "./useMcpInbox";
 import { useSessionModels } from "./useSessionModels";
 import { useTheme } from "./useTheme";
@@ -25,10 +26,16 @@ export function useWorkbenchState(
 
   const clearSelection = useCallback(() => setSelected(null), []);
   const clearProposalRef = useRef<() => void>(() => undefined);
+  const clearMcpPreviewRef = useRef<() => void>(() => undefined);
   const aiProgressRef = useRef<(ev: AiProgressEvent) => void>(() => undefined);
   const sseEventRef = useRef<(ev: SseEnvelope) => void>(() => undefined);
   const sseStatusRef = useRef<(ok: boolean) => void>(() => undefined);
   const setModelsRef = useRef<(m: SessionModelProfile[]) => void>(() => undefined);
+  const captureConflictRef = useRef<CaptureConflictFn>(() => false);
+  const onRevisionConflict = useCallback<CaptureConflictFn>(
+    (err, ctx) => captureConflictRef.current(err, ctx),
+    []
+  );
 
   const ws = useWorkspaceDocs({
     api,
@@ -39,7 +46,8 @@ export function useWorkbenchState(
     onSseStatusChange: useCallback((ok: boolean) => sseStatusRef.current(ok), []),
     onClearProposal: useCallback(() => clearProposalRef.current(), []),
     onClearSelection: clearSelection,
-    onSwitchTab: setActiveTab
+    onSwitchTab: setActiveTab,
+    onRevisionConflict
   });
 
   const models = useSessionModels(api, ws.showInfo);
@@ -57,7 +65,8 @@ export function useWorkbenchState(
     setActiveTab,
     setBusy: ws.setBusy,
     showInfo: ws.showInfo,
-    showError: ws.showError
+    showError: ws.showError,
+    onRevisionConflict
   });
   clearProposalRef.current = ai.clearProposal;
   aiProgressRef.current = ai.handleSseAiProgress;
@@ -76,8 +85,10 @@ export function useWorkbenchState(
     setBusy: ws.setBusy,
     showInfo: ws.showInfo,
     showError: ws.showError,
-    onClearOtherPreviews: ai.clearProposal
+    onClearOtherPreviews: ai.clearProposal,
+    onRevisionConflict
   });
+  clearMcpPreviewRef.current = mcpInbox.clearMcpPreview;
   sseEventRef.current = mcpInbox.handleSseEvent;
   sseStatusRef.current = mcpInbox.handleSseStatusChange;
 
@@ -95,7 +106,8 @@ export function useWorkbenchState(
     loadDocument: ws.loadDocument,
     setBusy: ws.setBusy,
     showInfo: ws.showInfo,
-    showError: ws.showError
+    showError: ws.showError,
+    onRevisionConflict
   });
 
   const history = useVersionHistory({
@@ -109,8 +121,21 @@ export function useWorkbenchState(
     triggerFit: ws.triggerFit,
     setBusy: ws.setBusy,
     showInfo: ws.showInfo,
-    showError: ws.showError
+    showError: ws.showError,
+    onRevisionConflict
   });
+
+  const clearStalePreviews = useCallback(() => {
+    clearProposalRef.current();
+    clearMcpPreviewRef.current();
+  }, []);
+
+  const conflictRecovery = useConflictRecovery({
+    refreshAll: ws.refreshAll,
+    clearStalePreviews,
+    rerunAiProposal: ai.handleRunAiProposal
+  });
+  captureConflictRef.current = conflictRecovery.captureConflict;
 
   const toggleAiDrawer = useCallback(() => {
     setActiveTab("canvas");
@@ -154,6 +179,7 @@ export function useWorkbenchState(
     mcpInbox,
     mutations,
     history,
+    conflictRecovery,
     toggleAiDrawer,
     openAiGenerate,
     previewOverlay

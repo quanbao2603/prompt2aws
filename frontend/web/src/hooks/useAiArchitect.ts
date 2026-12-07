@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiClientError, type AiApiPort } from "../api/client";
+import { ApiClientError, isAlreadyDecidedProposalError, type AiApiPort } from "../api/client";
 import type {
   AiImageAttachment,
   AiProgressEvent,
@@ -18,6 +18,7 @@ import type {
 } from "../api/types";
 import type { PreviewDiffSets } from "../canvas/layoutAdapter";
 import type { SelectedElement } from "./useCanvasMutations";
+import type { CaptureConflictFn } from "./useConflictRecovery";
 
 export type AiMode = "ask" | "patch" | "generate";
 
@@ -48,6 +49,7 @@ export interface UseAiArchitectOptions {
   setBusy: (busy: boolean) => void;
   showInfo: (msg: string) => void;
   showError: (err: unknown) => void;
+  onRevisionConflict?: CaptureConflictFn;
 }
 
 export function useAiArchitect({
@@ -62,7 +64,8 @@ export function useAiArchitect({
   setActiveTab,
   setBusy,
   showInfo,
-  showError
+  showError,
+  onRevisionConflict
 }: UseAiArchitectOptions) {
   const [aiMode, setAiMode] = useState<AiMode>("patch");
   const [proposal, setProposal] = useState<AiProposalDto | null>(null);
@@ -72,6 +75,7 @@ export function useAiArchitect({
   const [chatHistory, setChatHistory] = useState<ChatEntry[]>([]);
   const aiRequestIdRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const lastRunInputRef = useRef<{ input: RunAiProposalInput; imageLost: boolean } | null>(null);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -125,6 +129,7 @@ export function useAiArchitect({
     setVisualPreviewActive(false);
     setAiProgressEvents([]);
     aiRequestIdRef.current = null;
+    lastRunInputRef.current = null;
   }, []);
 
   const cancelActiveRequest = useCallback(() => {
@@ -203,6 +208,24 @@ export function useAiArchitect({
           });
           return;
         }
+        const hasValidImg = Boolean(opts.image?.mime_type && opts.image?.base64_data);
+        lastRunInputRef.current = {
+          imageLost: Boolean(opts.image && !hasValidImg),
+          input: {
+            mode: opts.mode,
+            prompt: opts.prompt,
+            provider: resolvedProvider,
+            ...(resolvedModel !== undefined ? { model: resolvedModel } : {}),
+            ...(resolvedProfileId !== undefined ? { modelProfileId: resolvedProfileId } : {}),
+            ...(opts.pageId !== undefined ? { pageId: opts.pageId } : {}),
+            ...(opts.title !== undefined ? { title: opts.title } : {}),
+            ...(opts.specMode !== undefined ? { specMode: opts.specMode } : {}),
+            ...(opts.maxPages !== undefined ? { maxPages: opts.maxPages } : {}),
+            image: hasValidImg
+              ? { mime_type: opts.image!.mime_type, base64_data: opts.image!.base64_data }
+              : null
+          }
+        };
         const res =
           opts.mode === "generate" || !activeDocId
             ? await api.generateAiArchitecture(opts.prompt, {
@@ -284,7 +307,22 @@ export function useAiArchitect({
         `Approved & committed AI proposal to "${res.document.meta.title}" (rev ${res.document.document_revision}).`
       );
     } catch (err) {
-      showError(err);
+      const handled = onRevisionConflict?.(err, {
+        source: "ai_commit",
+        docId: proposal.document_id ?? proposal.provenance?.document_id ?? activeDocId,
+        expectedRevision: proposal.provenance?.base_document_revision,
+        retryAiInput: lastRunInputRef.current?.input,
+        imageLostOnRetry: lastRunInputRef.current?.imageLost
+      });
+      if (!handled) {
+        if (isAlreadyDecidedProposalError(err)) {
+          showError(
+            new ApiClientError(err.status, err.code, "Proposal was already committed/decided.")
+          );
+        } else {
+          showError(err);
+        }
+      }
     } finally {
       setBusy(false);
     }
@@ -299,7 +337,8 @@ export function useAiArchitect({
     setActiveTab,
     setBusy,
     showInfo,
-    showError
+    showError,
+    onRevisionConflict
   ]);
 
   const pageLayouts = proposal?.page_layouts ?? [];

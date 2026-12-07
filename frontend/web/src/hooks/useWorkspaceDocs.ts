@@ -20,6 +20,7 @@ import type {
   VersionSummary,
   WorkbenchTab
 } from "../api/types";
+import type { CaptureConflictFn } from "./useConflictRecovery";
 import {
   buildIconAssetIndex,
   isExampleDocument,
@@ -61,6 +62,7 @@ export interface UseWorkspaceDocsOptions {
   onClearProposal: () => void;
   onClearSelection: () => void;
   onSwitchTab: (tab: WorkbenchTab) => void;
+  onRevisionConflict?: CaptureConflictFn;
 }
 
 export function useWorkspaceDocs({
@@ -72,7 +74,8 @@ export function useWorkspaceDocs({
   onSseStatusChange,
   onClearProposal,
   onClearSelection,
-  onSwitchTab
+  onSwitchTab,
+  onRevisionConflict
 }: UseWorkspaceDocsOptions) {
   const [networkState, setNetworkState] = useState<NetworkState>("local-only");
   const [catalogMode, setCatalogMode] = useState("metadata-only");
@@ -411,7 +414,8 @@ export function useWorkspaceDocs({
     onSwitchTab,
     setBusy,
     showInfo,
-    showError
+    showError,
+    onRevisionConflict
   });
 
   return {

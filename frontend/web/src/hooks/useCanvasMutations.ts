@@ -5,12 +5,11 @@
 
 import { useCallback, useRef, type MutableRefObject } from "react";
 
-import type { DocumentApiPort } from "../api/client";
+import { isRevisionConflictError, type DocumentApiPort } from "../api/client";
 import type { AddElementRequest, CatalogIconEntry, DocumentSummary, LayoutResult, VersionSummary } from "../api/types";
 import {
-  buildAlignLayoutPatch, buildBatchDeleteElementsTopologyPatch, buildBatchPinLayoutPatch,
-  buildDuplicatePinLayoutPatch, buildDuplicateTopologyAndPinOps,
-  buildDuplicateTopologyPatch, buildUpdateContainerTopologyPatch, buildUpdateNodeTopologyPatch,
+  buildBatchDeleteElementsTopologyPatch, buildBatchPinLayoutPatch,
+  buildUpdateContainerTopologyPatch, buildUpdateNodeTopologyPatch,
   captureClipboardSnapshot, computeDirectionalPosition,
   type AlignMode, type CanvasClipboardSnapshot, type DeleteElementTarget,
   type PinElementTarget, type QuickConnectDirection
@@ -19,6 +18,7 @@ import {
   pickPage, useCanvasEdgeMutations,
   type EnqueueLayoutMutation, type EnqueueTopologyMutation, type SelectedElement
 } from "./useCanvasEdgeMutations";
+import type { CaptureConflictFn } from "./useConflictRecovery";
 import type { CommitDocOptions, LatestDocSnapshot } from "./useWorkspaceDocs";
 
 export type { SelectedElement };
@@ -38,6 +38,7 @@ export interface UseCanvasMutationsOptions {
   setBusy: (busy: boolean) => void;
   showInfo: (msg: string) => void;
   showError: (err: unknown) => void;
+  onRevisionConflict?: CaptureConflictFn;
 }
 
 const pickLayout = (layouts: LayoutResult[], pageId: string): LayoutResult | null =>
@@ -59,7 +60,7 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
   const {
     api, selected, setSelected, latestDocRef, viewportCenterRef, enqueueWrite,
     commitDocState, setDocuments, setVersions, refreshDocLists, loadDocument,
-    setBusy, showInfo, showError
+    setBusy, showInfo, showError, onRevisionConflict
   } = opts;
   const clipboardRef = useRef<CanvasClipboardSnapshot | null>(null);
   const pasteCountRef = useRef(0);
@@ -71,12 +72,18 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
         try {
           await fn();
         } catch (err) {
-          showError(err);
+          const cur = latestDocRef.current;
+          const handled = onRevisionConflict?.(err, {
+            source: "canvas_mutation",
+            docId: cur.docId,
+            expectedRevision: cur.revision
+          });
+          if (!handled) showError(err);
         } finally {
           setBusy(false);
         }
       }),
-    [enqueueWrite, setBusy, showError]
+    [enqueueWrite, latestDocRef, onRevisionConflict, setBusy, showError]
   );
 
   const applyCommit = useCallback(
@@ -108,7 +115,7 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
         try {
           await applyCommit(cur, await api.applyLayoutPatch(cur.docId, built.payload), built.successMsg, { refresh: false });
         } catch (err) {
-          void loadDocument(cur.docId);
+          if (!isRevisionConflictError(err)) void loadDocument(cur.docId);
           throw err;
         }
       }),
@@ -210,7 +217,7 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
         try {
           await applyCommit(cur, await exec(cur), msg, { fit });
         } catch (err) {
-          void loadDocument(cur.docId);
+          if (!isRevisionConflictError(err)) void loadDocument(cur.docId);
           throw err;
         }
       }),
@@ -294,12 +301,20 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
 
   const handleAlignSelected = useCallback(
     (selectedIds: string[], mode: AlignMode) =>
-      enqueueLayoutMutation((cur) => {
-        if (!cur.layout) return null;
+      withBusy(async () => {
+        const cur = latestDocRef.current;
+        if (!cur.docId || !cur.layout) return;
+        const { buildAlignLayoutPatch } = await import("../canvas/clipboardAlign");
         const payload = buildAlignLayoutPatch(cur.pageId, cur.revision, cur.fullFp, selectedIds, cur.layout, mode);
-        return payload ? { payload, successMsg: `Aligned ${payload.patch.operations.length} elements (${mode}).` } : null;
+        if (!payload) return;
+        try {
+          await applyCommit(cur, await api.applyLayoutPatch(cur.docId, payload), `Aligned ${payload.patch.operations.length} elements (${mode}).`, { refresh: false });
+        } catch (err) {
+          if (!isRevisionConflictError(err)) void loadDocument(cur.docId);
+          throw err;
+        }
       }),
-    [enqueueLayoutMutation]
+    [withBusy, latestDocRef, applyCommit, api, loadDocument]
   );
 
   const duplicateFromSnapshot = useCallback(
@@ -308,6 +323,11 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
         const cur = latestDocRef.current;
         const page = pickPage(cur.doc, cur.pageId);
         if (!cur.docId || !cur.doc || !page) return;
+        const {
+          buildDuplicatePinLayoutPatch,
+          buildDuplicateTopologyAndPinOps,
+          buildDuplicateTopologyPatch
+        } = await import("../canvas/clipboardAlign");
         const plan = buildDuplicateTopologyAndPinOps(snapshot, page, { offsetX: 40, offsetY: 40, pasteCount });
         if (plan.topologyOperations.length === 0) return;
         try {
@@ -322,7 +342,7 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
           await refreshDocLists(cur.docId);
           showInfo(`Duplicated ${plan.duplicatedIds.length} element(s).`);
         } catch (err) {
-          void loadDocument(cur.docId);
+          if (!isRevisionConflictError(err)) void loadDocument(cur.docId);
           throw err;
         }
       }),

@@ -5,11 +5,7 @@
 
 import { useCallback, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
-import {
-  downloadBlobArtifact,
-  triggerArtifactDownload,
-  type LocalCanvasApiPort
-} from "../api/client";
+import type { LocalCanvasApiPort } from "../api/client";
 import type {
   ArchitectureDocument,
   DocumentSummary,
@@ -20,7 +16,13 @@ import type {
   WorkbenchTab
 } from "../api/types";
 import type { IacImportPreviewState } from "../components/IacImportPreviewModal";
+import type { ConflictSource } from "./useConflictRecovery";
 import type { CommitDocOptions, LatestDocSnapshot } from "./useWorkspaceDocs";
+
+export type RunBusyFn = (
+  fn: () => Promise<void>,
+  getConflictCtx?: () => { source: ConflictSource; docId: string; expectedRevision?: number }
+) => Promise<void>;
 
 export interface UseDocumentLifecycleActionsOptions {
   api: LocalCanvasApiPort;
@@ -45,7 +47,7 @@ export interface UseDocumentLifecycleActionsOptions {
   refreshAll: (preferredDocId?: string) => Promise<void>;
   onSwitchTab: (tab: WorkbenchTab) => void;
   isExampleId: (id: string) => boolean;
-  runBusy: (fn: () => Promise<void>) => Promise<void>;
+  runBusy: RunBusyFn;
   showInfo: (msg: string) => void;
 }
 
@@ -99,30 +101,33 @@ export function useDocumentLifecycleActions({
     (docId: string, expectedRevision: number) => {
       if (!docId) return Promise.resolve();
       return enqueueWrite(() =>
-        runBusy(async () => {
-          const approval = await api.requestDeleteApproval(docId, expectedRevision);
-          const deletedRes = await api.deleteDocument(
-            docId,
-            expectedRevision,
-            approval.approval_token
-          );
-          const nextDocs = await api.listDocuments();
-          setDocuments(nextDocs);
+        runBusy(
+          async () => {
+            const approval = await api.requestDeleteApproval(docId, expectedRevision);
+            const deletedRes = await api.deleteDocument(
+              docId,
+              expectedRevision,
+              approval.approval_token
+            );
+            const nextDocs = await api.listDocuments();
+            setDocuments(nextDocs);
 
-          const isDeletingActive =
-            docId === activeDocId || docId === latestDocRef.current.docId;
-          if (isDeletingActive) {
-            setRedoStack([]);
-            const nextUserDoc = nextDocs.find((d) => !isExampleId(d.id));
-            if (nextUserDoc) {
-              await loadDocument(nextUserDoc.id);
-            } else {
-              await loadDocument("");
-              onSwitchTab("canvas");
+            const isDeletingActive =
+              docId === activeDocId || docId === latestDocRef.current.docId;
+            if (isDeletingActive) {
+              setRedoStack([]);
+              const nextUserDoc = nextDocs.find((d) => !isExampleId(d.id));
+              if (nextUserDoc) {
+                await loadDocument(nextUserDoc.id);
+              } else {
+                await loadDocument("");
+                onSwitchTab("canvas");
+              }
             }
-          }
-          showInfo(`Deleted canvas "${deletedRes.deleted.title}".`);
-        })
+            showInfo(`Deleted canvas "${deletedRes.deleted.title}".`);
+          },
+          () => ({ source: "page_mutation", docId, expectedRevision })
+        )
       );
     },
     [
@@ -198,11 +203,14 @@ export function useDocumentLifecycleActions({
       activeDocId
         ? runBusy(async () => {
             const pageId = latestDocRef.current.pageId;
-            const artifact = await api.exportArtifact(activeDocId, format, {
-              theme: resolvedTheme,
-              scale,
-              ...(pageId ? { pageId } : {})
-            });
+            const [artifact, { triggerArtifactDownload }] = await Promise.all([
+              api.exportArtifact(activeDocId, format, {
+                theme: resolvedTheme,
+                scale,
+                ...(pageId ? { pageId } : {})
+              }),
+              import("../api/artifactDownload")
+            ]);
             triggerArtifactDownload(activeDocId, artifact);
             const warnCount = artifact.validation?.issues?.length ?? 0;
             const warnNote = warnCount > 0 ? ` (${warnCount} validation notice(s))` : "";
@@ -218,11 +226,14 @@ export function useDocumentLifecycleActions({
     (format: ExportBundleFormat, scale = 1.0) =>
       activeDocId
         ? runBusy(async () => {
-            const blob = await api.exportBundle(activeDocId, {
-              format,
-              theme: resolvedTheme,
-              scale
-            });
+            const [blob, { downloadBlobArtifact }] = await Promise.all([
+              api.exportBundle(activeDocId, {
+                format,
+                theme: resolvedTheme,
+                scale
+              }),
+              import("../api/artifactDownload")
+            ]);
             const suffix = format === "png_zip" ? "png-bundle.zip" : "svg-bundle.zip";
             downloadBlobArtifact(blob, `${activeDocId}-${suffix}`);
             showInfo(`Exported ${format.toUpperCase()} bundle — downloaded ${activeDocId}-${suffix}.`);
