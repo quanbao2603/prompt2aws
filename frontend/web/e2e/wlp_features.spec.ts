@@ -331,7 +331,7 @@ test.describe("prompt2aws Web Local P0-P2 E2E Suite (WLP-8)", () => {
 
       await previewBanner.getByRole("button", { name: /Approve & Commit/i }).click();
       await expect(previewBanner).toHaveCount(0);
-      await expect(page.getByTestId("status-banner")).toContainText(`Approved & committed MCP proposal "${proposalId}"`);
+      await expect(page.getByTestId("status-banner")).toContainText(`Approved & committed proposal "${proposalId}"`);
 
       // 5. Verify revision incremented and new SQS node persists on canvas.
       const revAfter = Number(await main.getAttribute("data-document-revision"));

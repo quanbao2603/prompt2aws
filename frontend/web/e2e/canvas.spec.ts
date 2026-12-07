@@ -8,10 +8,10 @@ const repoRoot = path.resolve(here, "..", "..", "..");
 const sampleYamlFixture = path.join(repoRoot, "fixtures", "schema", "shorthand-single-page.p2a.yaml");
 
 test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
-  test("empty DB bootstrap -> sample -> drag pin preserves topology -> reload -> YAML import -> AI mock -> exports -> A11y", async ({
+  test("empty DB bootstrap -> blank canvas resize -> appearance switcher -> example auto-reset -> drag pin & subtitle persistence", async ({
     page
   }) => {
-    const pageErrors = [];
+    const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
     // 1. Open server on fresh empty DB.
@@ -190,6 +190,29 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     await expect(page.locator(`.react-flow__node[data-id='${draggedNodeId}']`)).toBeVisible();
     await page.locator(`.react-flow__node[data-id='${draggedNodeId}']`).click({ force: true });
     await expect(page.getByLabel("Subtitle")).toHaveValue("");
+    expect(pageErrors).toEqual([]);
+
+    const finalStorage = await page.evaluate(() => ({
+      local: window.localStorage.length,
+      session: window.sessionStorage.length
+    }));
+    expect(finalStorage).toEqual({ local: 0, session: 0 });
+  });
+
+  test("catalog groups & services -> quick-connect & drag-connect -> auto-layout -> atomic undo/pin -> delete persists across reload", async ({
+    page
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await openSavedAwsExample(page);
+    const main = page.locator("main[aria-label='Architecture Workspace']");
+    const awsNodes = page.locator(".react-flow__node-awsService");
+    await expect(awsNodes.first()).toBeVisible();
+    const draggedNodeId = await awsNodes.first().getAttribute("data-id");
+    const secondNodeId = await awsNodes.nth(1).getAttribute("data-id");
+    expect(draggedNodeId).toBeTruthy();
+    expect(secondNodeId).toBeTruthy();
 
     // 4b. Open floating AWS Catalog via compact left dock, switch to Groups filter, and add Public Subnet (`op: add_container`).
     const containerCountBefore = await page.locator(".react-flow__node-awsContainer").count();
@@ -373,6 +396,16 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     await expect(page.locator(".react-flow__node-awsService").first()).toBeVisible();
     await expect(page.locator(`.react-flow__node[data-id='${secondNodeId}']`)).toHaveCount(0);
     await expect(page.locator(".react-flow__node-awsContainer")).toHaveCount(containerCountBefore + 1);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("AI Architect drawer -> models CRUD -> patch preview/commit -> vision generate/discard -> exports -> YAML import -> lazy workbench tabs -> A11y", async ({
+    page
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await openSavedAwsExample(page);
 
     // 4f. Verify standalone dock-models button is gone; open AI Architect in the LEFT floating drawer,
     // manage AI Models directly inside it (add Anthropic Compatible model -> Back -> verify selected -> delete cleanly).
@@ -483,7 +516,8 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     await expect(page.locator("[data-preview-badge='added']").first()).toBeVisible();
     await previewBanner.getByRole("button", { name: /^Discard$/i }).click();
     await expect(previewBanner).toHaveCount(0);
-    await page.getByRole("button", { name: /Close AI Architect panel/i }).click();
+    await aiDrawer.getByRole("button", { name: /Close AI Architect panel/i }).click();
+    await expect(aiDrawer).toHaveCount(0);
 
     // 6. Export SVG and Draw.io and assert real downloaded files contain valid content.
     await page.getByRole("button", { name: /Export/i }).click();

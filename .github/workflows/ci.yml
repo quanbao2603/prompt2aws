@@ -103,9 +103,9 @@ jobs:
         run: npm run build
       - name: Verify single-binary embed-web feature compiles with built dist/
         run: cargo check -p prompt2aws-server --features embed-web
-      - name: Build prompt2aws-server for browser E2E
-        run: cargo build -p prompt2aws-server
-      - name: Install Playwright Chromium & run browser E2E (Canvas + Findings + Drift)
+      - name: Build prompt2aws-server and prompt2aws-mcp for browser E2E
+        run: cargo build -p prompt2aws-server -p prompt2aws-mcp
+      - name: Install Playwright Chromium & run browser E2E (Canvas + Findings + Drift + WLP)
         working-directory: frontend/web
         run: |
           npx playwright install --with-deps chromium
