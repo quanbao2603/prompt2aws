@@ -3,6 +3,7 @@ import { AlertTriangle, Check, GitCompareArrows, Upload } from "lucide-react";
 
 import type { GovernanceApiPort } from "../../api/client";
 import type { ArchitectureDocument, DriftCompareResponse, WorkspaceIacFileEntry } from "../../api/types";
+import { EmptyWorkbenchNotice, errMsg, WorkbenchError } from "../workbench/WorkbenchShared";
 
 const CLS_CTL = "p2a-input h-7 rounded border px-2 text-xs";
 const CLS_BADGE = "rounded border px-2 py-0.5 font-semibold";
@@ -62,7 +63,7 @@ export const DriftWorkbenchView: React.FC<DriftViewProps> = ({
     setLoading(true);
     setError(null);
     setNotice(null);
-    try { await fn(); } catch (err) { setError(err instanceof Error ? err.message : String(err)); } finally { setLoading(false); }
+    try { await fn(); } catch (err) { setError(errMsg(err)); } finally { setLoading(false); }
   };
 
   const handleCompare = () =>
@@ -122,11 +123,7 @@ export const DriftWorkbenchView: React.FC<DriftViewProps> = ({
   };
 
   if (!docId) {
-    return (
-      <div className="flex h-full items-center justify-center text-sm text-[var(--p2a-text-muted)]">
-        Load or create a diagram to compare against Terraform, State JSON, or CloudFormation/CDK.
-      </div>
-    );
+    return <EmptyWorkbenchNotice title="Drift Detection & Bi-Directional Sync" />;
   }
 
   const result = compareResp?.comparison ?? null;
@@ -180,7 +177,7 @@ export const DriftWorkbenchView: React.FC<DriftViewProps> = ({
             {result ? <span className={`p2a-btn-accent ${CLS_BADGE} text-[10px]`}>requires_approval=true</span> : null}
           </div>
 
-          {error ? <div className="p2a-badge-danger m-3 rounded border px-3 py-2 text-xs">{error}</div> : null}
+          {error ? <WorkbenchError message={error} /> : null}
           {notice ? <div className="p2a-badge-success m-3 rounded border px-3 py-2 text-xs">{notice}</div> : null}
 
           <div className="flex-1 overflow-y-auto p-3 text-xs">

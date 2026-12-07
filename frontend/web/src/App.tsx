@@ -5,12 +5,17 @@ import type { AiProposalDto, FindingAutoFixPreview } from "./api/types";
 import type { PreviewDiffSets } from "./canvas/layoutAdapter";
 import { ArchitectureCanvas } from "./components/canvas/ArchitectureCanvas";
 import { CanvasToolDock } from "./components/canvas/CanvasToolDock";
-import { LeftPanelDrawer } from "./components/LeftPanelDrawer";
 import { TopToolbar } from "./components/toolbar/TopToolbar";
-import { WorkbenchRouter } from "./components/WorkbenchRouter";
 import { WorkspaceBanners } from "./components/WorkspaceBanners";
 import { useWorkbenchState } from "./hooks/useWorkbenchState";
 import { isExampleDocument, isExampleDocumentId } from "./hooks/useWorkspaceDocs";
+
+const LeftPanelDrawer = lazy(() =>
+  import("./components/LeftPanelDrawer").then((m) => ({ default: m.LeftPanelDrawer }))
+);
+const WorkbenchRouter = lazy(() =>
+  import("./components/WorkbenchRouter").then((m) => ({ default: m.WorkbenchRouter }))
+);
 
 const PropertiesPanel = lazy(() =>
   import("./components/PropertiesPanel").then((m) => ({ default: m.PropertiesPanel }))
@@ -320,19 +325,21 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 />
 
                 {leftPanel ? (
-                  <LeftPanelDrawer
-                    api={api}
-                    leftPanel={leftPanel}
-                    resolvedTheme={resolvedTheme}
-                    selected={selected}
-                    ws={ws}
-                    ai={ai}
-                    models={models}
-                    mutations={mutations}
-                    onSelect={setSelected}
-                    onTabChange={setLeftPanel}
-                    onClose={() => setLeftPanel(null)}
-                  />
+                  <Suspense fallback={null}>
+                    <LeftPanelDrawer
+                      api={api}
+                      leftPanel={leftPanel}
+                      resolvedTheme={resolvedTheme}
+                      selected={selected}
+                      ws={ws}
+                      ai={ai}
+                      models={models}
+                      mutations={mutations}
+                      onSelect={setSelected}
+                      onTabChange={setLeftPanel}
+                      onClose={() => setLeftPanel(null)}
+                    />
+                  </Suspense>
                 ) : null}
               </div>
 
@@ -351,21 +358,23 @@ export const App: React.FC<AppProps> = ({ client }) => {
               ) : null}
             </>
           ) : (
-            <WorkbenchRouter
-              api={api}
-              activeTab={activeTab}
-              activeDocId={ws.activeDocId}
-              activePageId={ws.activePageId}
-              document={ws.activeDoc}
-              topologyFingerprint={ws.topoFp}
-              bottleneckNodeIds={bottleneckNodeIds}
-              onHighlightNodes={(ids) => setBottleneckNodeIds(new Set(ids))}
-              onJumpToCanvas={() => setActiveTab("canvas")}
-              onSelectPage={(pid) => void ws.handleSwitchPage(pid)}
-              onDocMutated={() => ws.refreshAll(ws.activeDocId || undefined)}
-              onApproveDiscoveredDoc={ws.handleApproveDiscoveredDoc}
-              onPreviewAutofix={handlePreviewAutofix}
-            />
+            <Suspense fallback={null}>
+              <WorkbenchRouter
+                api={api}
+                activeTab={activeTab}
+                activeDocId={ws.activeDocId}
+                activePageId={ws.activePageId}
+                document={ws.activeDoc}
+                topologyFingerprint={ws.topoFp}
+                bottleneckNodeIds={bottleneckNodeIds}
+                onHighlightNodes={(ids) => setBottleneckNodeIds(new Set(ids))}
+                onJumpToCanvas={() => setActiveTab("canvas")}
+                onSelectPage={(pid) => void ws.handleSwitchPage(pid)}
+                onDocMutated={() => ws.refreshAll(ws.activeDocId || undefined)}
+                onApproveDiscoveredDoc={ws.handleApproveDiscoveredDoc}
+                onPreviewAutofix={handlePreviewAutofix}
+              />
+            </Suspense>
           )}
         </main>
 

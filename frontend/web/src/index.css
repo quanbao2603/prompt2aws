@@ -1,4 +1,6 @@
 @import "tailwindcss";
+@source not "./**/*.test.*";
+@source not "../e2e/**";
 @import "@xyflow/react/dist/style.css";
 
 @layer base {

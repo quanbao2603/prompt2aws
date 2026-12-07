@@ -8,6 +8,16 @@ import type {
   FindingAutoFixPreview,
   HclValidationReport
 } from "../../api/types";
+import { EmptyWorkbenchNotice, errMsg, WorkbenchError } from "../workbench/WorkbenchShared";
+
+const StatCard: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
+  <div className="p2a-card rounded border p-2.5">
+    <div className="text-[10px] font-semibold uppercase text-[var(--p2a-text-muted)]">{label}</div>
+    {children}
+  </div>
+);
+
+const DL_CLS = "p2a-card inline-flex h-7 items-center gap-1 rounded border px-2 text-xs hover:bg-[var(--p2a-surface-hover)]";
 
 export interface FindingsViewProps {
   api: GovernanceApiPort;
@@ -62,7 +72,7 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
         setBundle(revRes.bundle);
         setHclReport(valRes.report);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errMsg(err));
       } finally {
         setLoading(false);
       }
@@ -92,18 +102,14 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
       setAutofixDeltas((prev) => ({ ...prev, [findingId]: delta }));
       onPreviewAutofix?.(preview);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errMsg(err));
     } finally {
       setAutofixBusyId(null);
     }
   };
 
   if (!docId) {
-    return (
-      <div className="flex h-full items-center justify-center text-sm text-[var(--p2a-text-muted)]">
-        Load or create a diagram to run AWS Well-Architected &amp; Guardrails review.
-      </div>
-    );
+    return <EmptyWorkbenchNotice title="AWS Well-Architected & Guardrails review" />;
   }
 
   return (
@@ -161,7 +167,7 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
                     "text/markdown;charset=utf-8"
                   )
                 }
-                className="p2a-card inline-flex h-7 items-center gap-1 rounded border px-2 text-xs hover:bg-[var(--p2a-surface-hover)]"
+                className={DL_CLS}
               >
                 <Download className="h-3.5 w-3.5" />
                 Markdown
@@ -175,7 +181,7 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
                     "application/json"
                   )
                 }
-                className="p2a-card inline-flex h-7 items-center gap-1 rounded border px-2 text-xs hover:bg-[var(--p2a-surface-hover)]"
+                className={DL_CLS}
               >
                 <Download className="h-3.5 w-3.5" />
                 JSON
@@ -185,18 +191,13 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
         </div>
       </div>
 
-      {error ? (
-        <div className="p2a-badge-danger m-4 rounded border px-3 py-2 text-xs">{error}</div>
-      ) : null}
+      {error ? <WorkbenchError message={error} /> : null}
 
       <div className="flex-1 space-y-3 overflow-y-auto p-4">
         {bundle ? (
           <>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-              <div className="p2a-card rounded border p-2.5">
-                <div className="text-[10px] font-semibold uppercase text-[var(--p2a-text-muted)]">
-                  Guardrail Gate
-                </div>
+              <StatCard label="Guardrail Gate">
                 <div
                   className={`mt-1 inline-flex items-center gap-1 text-sm font-bold ${
                     bundle.review.guardrail_passed
@@ -211,35 +212,23 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
                   )}
                   {bundle.review.guardrail_passed ? "PASS" : "BLOCKED"}
                 </div>
-              </div>
-              <div className="p2a-card rounded border p-2.5">
-                <div className="text-[10px] font-semibold uppercase text-[var(--p2a-text-muted)]">
-                  Open
-                </div>
+              </StatCard>
+              <StatCard label="Open">
                 <div className="mt-1 text-lg font-bold text-[var(--p2a-accent-text)]">
                   {bundle.review.summary.open_count}
                 </div>
-              </div>
-              <div className="p2a-card rounded border p-2.5">
-                <div className="text-[10px] font-semibold uppercase text-[var(--p2a-text-muted)]">
-                  Unknown (Missing Meta)
-                </div>
+              </StatCard>
+              <StatCard label="Unknown (Missing Meta)">
                 <div className="mt-1 text-lg font-bold text-[var(--p2a-text-secondary)]">
                   {bundle.review.summary.unknown_count}
                 </div>
-              </div>
-              <div className="p2a-card rounded border p-2.5">
-                <div className="text-[10px] font-semibold uppercase text-[var(--p2a-text-muted)]">
-                  Blocking
-                </div>
+              </StatCard>
+              <StatCard label="Blocking">
                 <div className="mt-1 text-lg font-bold text-[var(--p2a-danger-text)]">
                   {bundle.review.summary.blocking_guardrails}
                 </div>
-              </div>
-              <div className="p2a-card rounded border p-2.5">
-                <div className="text-[10px] font-semibold uppercase text-[var(--p2a-text-muted)]">
-                  Offline HCL Check
-                </div>
+              </StatCard>
+              <StatCard label="Offline HCL Check">
                 <div
                   className={`mt-1 inline-flex items-center gap-1 text-sm font-bold ${
                     hclReport?.valid
@@ -252,7 +241,7 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
                     ? `${hclReport.valid ? "PASS" : "FAIL"} (${hclReport.resource_addresses.length} res)`
                     : "..."}
                 </div>
-              </div>
+              </StatCard>
             </div>
 
             <div className="space-y-2">

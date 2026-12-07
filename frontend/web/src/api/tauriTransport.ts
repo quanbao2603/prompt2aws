@@ -111,6 +111,14 @@ function buildAiProposeArgs(documentId: string | null, isGenerate: boolean, body
   };
 }
 
+function unsupported(feature: string): never {
+  throw new ApiClientError(
+    501,
+    "DESKTOP_IPC_UNSUPPORTED",
+    `${feature} is not available in offline desktop IPC mode`
+  );
+}
+
 export class TauriTransport implements TransportPort {
   private readonly iconCache = new Map<string, string>();
   private readonly inFlightIcons = new Map<string, Promise<string | null>>();
@@ -121,18 +129,17 @@ export class TauriTransport implements TransportPort {
   }
 
   async requestJson<T>(path: string, init?: TransportRequestInit): Promise<T> {
+    const inv = <R = T>(cmd: string, args?: Record<string, unknown>) => this.invokeCmd<R>(cmd, args);
     const method = (init?.method ?? "GET").toUpperCase();
     const url = new URL(path, "http://tauri.localhost");
     const { pathname, searchParams: sp } = url;
     const body = parseJsonBody(init);
 
-    if (method === "GET" && pathname === "/api/v1/health") {
-      return this.invokeCmd<T>("cmd_health");
-    }
+    if (method === "GET" && pathname === "/api/v1/health") return inv("cmd_health");
     if (pathname === "/api/v1/documents") {
-      if (method === "GET") return this.invokeCmd<T>("cmd_list_documents");
+      if (method === "GET") return inv("cmd_list_documents");
       if (method === "POST") {
-        return this.invokeCmd<T>("cmd_save_document", {
+        return inv("cmd_save_document", {
           expectedRevision: body.expected_document_revision ?? null,
           document: body.document,
           summary: (body.summary as string | undefined) ?? "Saved from desktop canvas"
@@ -140,14 +147,14 @@ export class TauriTransport implements TransportPort {
       }
     }
     if (method === "POST" && pathname === "/api/v1/documents/from-sample") {
-      return this.invokeCmd<T>("cmd_create_from_sample", {
+      return inv("cmd_create_from_sample", {
         sampleId: body.sample_id,
         documentId: body.document_id ?? null,
         title: body.title ?? null
       });
     }
     if (method === "POST" && pathname === "/api/v1/documents/import-yaml") {
-      return this.invokeCmd<T>("cmd_import_yaml", {
+      return inv("cmd_import_yaml", {
         content: body.content,
         format: body.format ?? "yaml",
         save: body.save ?? true,
@@ -155,33 +162,31 @@ export class TauriTransport implements TransportPort {
       });
     }
     if (method === "POST" && pathname === "/api/v1/documents/generate") {
-      return this.invokeCmd<T>("cmd_ai_propose", buildAiProposeArgs((body.document_id as string) ?? null, true, body));
+      return inv("cmd_ai_propose", buildAiProposeArgs((body.document_id as string) ?? null, true, body));
     }
     if (method === "POST" && pathname === "/api/v1/import/drawio") {
-      return this.invokeCmd<T>("cmd_import_drawio", {
+      return inv("cmd_import_drawio", {
         xml: body.xml,
         documentId: body.document_id ?? null,
         pageName: body.page_name ?? null
       });
     }
     if (method === "GET" && pathname === "/api/v1/catalog/search") {
-      return this.invokeCmd<T>("cmd_search_catalog", {
+      return inv("cmd_search_catalog", {
         query: sp.get("q") ?? "",
         limit: Number(sp.get("limit") ?? 30)
       });
     }
-    if (method === "GET" && pathname === "/api/v1/catalog/metadata") {
-      return this.invokeCmd<T>("cmd_get_catalog_metadata");
-    }
+    if (method === "GET" && pathname === "/api/v1/catalog/metadata") return inv("cmd_get_catalog_metadata");
     if (method === "POST" && pathname === "/api/v1/catalog/sync") {
-      const res = await this.invokeCmd<T>("cmd_sync_catalog");
+      const res = await inv("cmd_sync_catalog");
       this.invalidateIcons();
       return res;
     }
     if (pathname === "/api/v1/session/models") {
-      if (method === "GET") return this.invokeCmd<T>("cmd_list_session_models");
+      if (method === "GET") return inv("cmd_list_session_models");
       if (method === "POST") {
-        return this.invokeCmd<T>("cmd_save_session_model", {
+        return inv("cmd_save_session_model", {
           request: {
             id: body.id ?? null,
             provider_preset: body.provider_preset,
@@ -194,22 +199,14 @@ export class TauriTransport implements TransportPort {
       }
     }
     if (method === "POST" && pathname === "/api/v1/session/models/test") {
-      throw new ApiClientError(
-        501,
-        "DESKTOP_IPC_UNSUPPORTED",
-        "Session model connectivity probing is not available in offline desktop IPC mode"
-      );
+      unsupported("Session model connectivity probing");
     }
     const modelDeleteMatch = pathname.match(/^\/api\/v1\/session\/models\/([^/]+)$/);
     if (method === "DELETE" && modelDeleteMatch) {
-      return this.invokeCmd<T>("cmd_delete_session_model", { id: decodeURIComponent(modelDeleteMatch[1]) });
+      return inv("cmd_delete_session_model", { id: decodeURIComponent(modelDeleteMatch[1]) });
     }
     if (method === "POST" && pathname === "/api/v1/discovery/preview") {
-      throw new ApiClientError(
-        501,
-        "DESKTOP_IPC_UNSUPPORTED",
-        "Cloud discovery preview is not available in offline desktop IPC mode"
-      );
+      unsupported("Cloud discovery preview");
     }
 
     const docMatch = pathname.match(/^\/api\/v1\/documents\/([^/]+)(\/.*)?$/);
@@ -226,18 +223,19 @@ export class TauriTransport implements TransportPort {
     sp: URLSearchParams,
     body: Record<string, unknown>
   ): Promise<T> {
+    const inv = <R = T>(cmd: string, args?: Record<string, unknown>) => this.invokeCmd<R>(cmd, args);
     const key = `${method} ${sub}`;
     switch (key) {
       case "GET ":
-        return this.invokeCmd<T>("cmd_get_document", { documentId });
+        return inv("cmd_get_document", { documentId });
       case "POST /reset-sample":
-        return this.invokeCmd<T>("cmd_reset_sample", { documentId });
+        return inv("cmd_reset_sample", { documentId });
       case "POST /save-copy":
-        return this.invokeCmd<T>("cmd_save_copy", { documentId });
+        return inv("cmd_save_copy", { documentId });
       case "GET /layout": {
-        const layoutData = await this.invokeCmd<Record<string, unknown>>("cmd_layout_document", { documentId });
+        const layoutData = await inv<Record<string, unknown>>("cmd_layout_document", { documentId });
         if (layoutData.document) return layoutData as T;
-        const docData = await this.invokeCmd<{ document?: unknown }>("cmd_get_document", { documentId });
+        const docData = await inv<{ document?: unknown }>("cmd_get_document", { documentId });
         return {
           api_version: "v1",
           topology_fingerprint: "",
@@ -247,26 +245,26 @@ export class TauriTransport implements TransportPort {
         } as T;
       }
       case "POST /layout-patch":
-        return this.invokeCmd<T>("cmd_apply_layout_patch", {
+        return inv("cmd_apply_layout_patch", {
           documentId,
           expectedRevision: body.expected_document_revision,
           patch: body.patch
         });
       case "POST /topology-patch":
-        return this.invokeCmd<T>("cmd_apply_topology_patch", {
+        return inv("cmd_apply_topology_patch", {
           documentId,
           expectedRevision: body.expected_document_revision,
           patch: body.patch,
           approveDestructive: Boolean(body.approve_destructive)
         });
       case "POST /commands/add-element":
-        return this.invokeCmd<T>("cmd_add_element_atomic", { documentId, request: body });
+        return inv("cmd_add_element_atomic", { documentId, request: body });
       case "POST /commands/auto-layout":
-        return this.invokeCmd<T>("cmd_auto_layout_atomic", { documentId, request: body });
+        return inv("cmd_auto_layout_atomic", { documentId, request: body });
       case "GET /versions":
-        return this.invokeCmd<T>("cmd_list_versions", { documentId });
+        return inv("cmd_list_versions", { documentId });
       case "POST /export":
-        return this.invokeCmd<T>("cmd_export_artifact", {
+        return inv("cmd_export_artifact", {
           documentId,
           format: body.format,
           theme: body.theme ?? "aws_official",
@@ -275,17 +273,17 @@ export class TauriTransport implements TransportPort {
           pageId: body.page_id ?? null
         });
       case "GET /workbench/terraform":
-        return this.invokeCmd<T>("cmd_generate_terraform", {
+        return inv("cmd_generate_terraform", {
           documentId,
           format: sp.get("format") ?? "terraform",
           pageId: sp.get("page_id") ?? null
         });
       case "GET /workbench/pricing": {
-        const data = await this.invokeCmd<Record<string, unknown>>("cmd_estimate_pricing", { documentId });
+        const data = await inv<Record<string, unknown>>("cmd_estimate_pricing", { documentId });
         return ("pricing" in data ? data : { pricing: data }) as T;
       }
       case "POST /workbench/simulate": {
-        const data = await this.invokeCmd<Record<string, unknown>>("cmd_simulate", {
+        const data = await inv<Record<string, unknown>>("cmd_simulate", {
           documentId,
           seed: body.seed ?? 42
         });
@@ -294,7 +292,7 @@ export class TauriTransport implements TransportPort {
       case "GET /review": {
         const raw = sp.get("budget");
         const budget = raw !== null && raw !== "" ? Number(raw) : null;
-        return this.invokeCmd<T>("cmd_review_document", {
+        return inv("cmd_review_document", {
           documentId,
           budget: Number.isFinite(budget) ? budget : null,
           strict: sp.get("strict") === "true",
@@ -302,20 +300,20 @@ export class TauriTransport implements TransportPort {
         });
       }
       case "POST /review/autofix-preview":
-        return this.invokeCmd<T>("cmd_preview_autofix", {
+        return inv("cmd_preview_autofix", {
           documentId,
           findingId: body.finding_id,
           monthlyBudgetUsd: body.monthly_budget_usd ?? null,
           pageId: body.page_id ?? null
         });
       case "POST /iac/validate":
-        return this.invokeCmd<T>("cmd_validate_iac", {
+        return inv("cmd_validate_iac", {
           documentId,
           files: body.files ?? null,
           pageId: body.page_id ?? null
         });
       case "POST /drift/compare":
-        return this.invokeCmd<T>("cmd_compare_drift", {
+        return inv("cmd_compare_drift", {
           documentId,
           sourceKind: body.source_kind,
           sourceId: body.source_id ?? null,
@@ -325,18 +323,18 @@ export class TauriTransport implements TransportPort {
       case "GET /ai/messages": {
         const raw = sp.get("limit");
         const limit = raw ? Number(raw) : 100;
-        const data = await this.invokeCmd<unknown>("cmd_list_chat_messages", {
+        const data = await inv<unknown>("cmd_list_chat_messages", {
           documentId,
           limit: Number.isFinite(limit) ? limit : 100
         });
         return (Array.isArray(data) ? { document_id: documentId, messages: data } : data) as T;
       }
       case "DELETE /ai/messages":
-        return this.invokeCmd<T>("cmd_clear_chat_messages", { documentId });
+        return inv("cmd_clear_chat_messages", { documentId });
       case "POST /ai/propose":
-        return this.invokeCmd<T>("cmd_ai_propose", buildAiProposeArgs(documentId, false, body));
+        return inv("cmd_ai_propose", buildAiProposeArgs(documentId, false, body));
       case "POST /ai/commit":
-        return this.invokeCmd<T>("cmd_ai_commit", {
+        return inv("cmd_ai_commit", {
           documentId,
           proposalId: body.proposal_id,
           expectedDocumentRevision: body.expected_document_revision,
@@ -346,7 +344,7 @@ export class TauriTransport implements TransportPort {
       default: {
         const restoreMatch = sub.match(/^\/versions\/([^/]+)\/restore$/);
         if (method === "POST" && restoreMatch) {
-          return this.invokeCmd<T>("cmd_restore_version", {
+          return inv("cmd_restore_version", {
             documentId,
             versionId: decodeURIComponent(restoreMatch[1]),
             expectedRevision: body.expected_document_revision,

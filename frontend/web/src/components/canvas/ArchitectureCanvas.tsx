@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo } from "react";
+import React, { Suspense, lazy, useCallback, useMemo } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 
 import type { CatalogApiPort } from "../../api/client";
@@ -28,7 +28,10 @@ import {
   CanvasThemeContext
 } from "./CanvasNodes";
 import { CanvasViewport, type CanvasPreviewOverlay } from "./CanvasViewport";
-import { WelcomeEmptyState } from "./WelcomeEmptyState";
+
+const WelcomeEmptyState = lazy(() =>
+  import("./WelcomeEmptyState").then((m) => ({ default: m.WelcomeEmptyState }))
+);
 
 export type { CanvasPreviewOverlay, SelectedElement };
 
@@ -142,11 +145,13 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
 
   if (!document || !layout) {
     return (
-      <WelcomeEmptyState
-        onLoadSample={onLoadSample}
-        onImportFile={onImportFile}
-        onOpenAiGenerate={onOpenAiGenerate}
-      />
+      <Suspense fallback={null}>
+        <WelcomeEmptyState
+          onLoadSample={onLoadSample}
+          onImportFile={onImportFile}
+          onOpenAiGenerate={onOpenAiGenerate}
+        />
+      </Suspense>
     );
   }
 

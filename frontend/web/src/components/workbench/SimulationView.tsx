@@ -4,7 +4,7 @@ import { Activity, AlertTriangle, Download, Play } from "lucide-react";
 import { downloadTextFile } from "../../api/artifactDownload";
 import type { WorkbenchApiPort } from "../../api/client";
 import type { SimulationRun } from "../../api/types";
-import { EmptyWorkbenchNotice, MetricCard, WorkbenchError } from "./WorkbenchShared";
+import { EmptyWorkbenchNotice, errMsg, MetricCard, WorkbenchError } from "./WorkbenchShared";
 
 export interface SimulationViewProps {
   api: WorkbenchApiPort;
@@ -41,7 +41,7 @@ export const SimulationWorkbenchView: React.FC<SimulationViewProps> = ({
       });
       setRun(res);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errMsg(err));
     } finally {
       setRunning(false);
     }

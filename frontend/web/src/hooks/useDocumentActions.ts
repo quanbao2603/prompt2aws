@@ -161,6 +161,20 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
     showError
   } = opts;
 
+  const runBusy = useCallback(
+    async (fn: () => Promise<void>) => {
+      setBusy(true);
+      try {
+        await fn();
+      } catch (err) {
+        showError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [setBusy, showError]
+  );
+
   const handleSyncCatalog = useCallback(async () => {
     try {
       const res = await api.syncCatalog();
@@ -176,9 +190,8 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
   }, [api, setCatalogMode, setCatalogRevision, refreshAll, showError, showInfo]);
 
   const handleCreateSample = useCallback(
-    async (sampleId: SampleId, customTitle?: string) => {
-      setBusy(true);
-      try {
+    (sampleId: SampleId, customTitle?: string) =>
+      runBusy(async () => {
         let resolvedTitle = customTitle?.trim() || undefined;
         if (sampleId === "blank" && !resolvedTitle) {
           const existingTitles = new Set(documents.map((d) => d.title.trim().toLowerCase()));
@@ -209,46 +222,38 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
             ? `Created blank project "${res.summary.title}" — all edits are saved across reload.`
             : `Loaded AWS example "${res.summary.title}" (auto-resets on reload; click Save Copy to keep edits).`
         );
-      } catch (err) {
-        showError(err);
-      } finally {
-        setBusy(false);
-      }
-    },
-    [api, documents, commitDocState, onSwitchTab, refreshDocLists, setBusy, showInfo, showError]
+      }),
+    [api, documents, commitDocState, onSwitchTab, refreshDocLists, runBusy, showInfo]
   );
 
-  const handleSaveCopy = useCallback(async () => {
-    if (!activeDocId) return;
-    setBusy(true);
-    try {
-      const res = await api.saveCopy(activeDocId);
-      commitDocState(
-        res.summary.id,
-        res.document,
-        res.summary.document_revision,
-        res.topology_fingerprint,
-        res.full_fingerprint,
-        res.layouts[0] ?? null,
-        { selectDoc: true, clearSelection: true, fit: true }
-      );
-      onSwitchTab("canvas");
-      await refreshDocLists(res.summary.id);
-      showInfo(`Saved persistent copy "${res.summary.title}" — all edits survive reload.`);
-    } catch (err) {
-      showError(err);
-    } finally {
-      setBusy(false);
-    }
-  }, [api, activeDocId, commitDocState, onSwitchTab, refreshDocLists, setBusy, showInfo, showError]);
+  const handleSaveCopy = useCallback(
+    () =>
+      activeDocId
+        ? runBusy(async () => {
+            const res = await api.saveCopy(activeDocId);
+            commitDocState(
+              res.summary.id,
+              res.document,
+              res.summary.document_revision,
+              res.topology_fingerprint,
+              res.full_fingerprint,
+              res.layouts[0] ?? null,
+              { selectDoc: true, clearSelection: true, fit: true }
+            );
+            onSwitchTab("canvas");
+            await refreshDocLists(res.summary.id);
+            showInfo(`Saved persistent copy "${res.summary.title}" — all edits survive reload.`);
+          })
+        : Promise.resolve(),
+    [api, activeDocId, commitDocState, onSwitchTab, refreshDocLists, runBusy, showInfo]
+  );
 
   const handleRenameDocument = useCallback(
     (docId: string, nextTitle: string) => {
       const trimmed = nextTitle.trim();
       if (!docId || !trimmed) return;
-      return enqueueWrite(async () => {
-        setBusy(true);
-        try {
+      return enqueueWrite(() =>
+        runBusy(async () => {
           const cur = latestDocRef.current;
           const isCurrent = cur.docId === docId && cur.doc !== null;
           const sourceDoc = isCurrent && cur.doc ? cur.doc : await api.getDocument(docId);
@@ -284,12 +289,8 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
             setVersions(await api.listVersions(docId));
           }
           showInfo(`Renamed canvas to "${saved.document.title}".`);
-        } catch (err) {
-          showError(err);
-        } finally {
-          setBusy(false);
-        }
-      });
+        })
+      );
     },
     [
       api,
@@ -302,16 +303,14 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
       setRevision,
       setTopoFp,
       setVersions,
-      setBusy,
-      showInfo,
-      showError
+      runBusy,
+      showInfo
     ]
   );
 
   const handleFileImport = useCallback(
-    async (file: File) => {
-      setBusy(true);
-      try {
+    (file: File) =>
+      runBusy(async () => {
         const text = await file.text();
         const lower = file.name.toLowerCase();
         if (lower.endsWith(".drawio") || lower.endsWith(".xml")) {
@@ -334,44 +333,33 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
           showInfo(`Imported "${file.name}" and validated with Rust schema + AWS rules.`);
         }
         onSwitchTab("canvas");
-      } catch (err) {
-        showError(err);
-      } finally {
-        setBusy(false);
-      }
-    },
-    [api, refreshAll, onSwitchTab, setBusy, showInfo, showError]
+      }),
+    [api, refreshAll, onSwitchTab, runBusy, showInfo]
   );
 
   const handleExport = useCallback(
-    async (format: ExportFormat, scale = 1.0) => {
-      if (!activeDocId) return;
-      setBusy(true);
-      try {
-        const pageId = latestDocRef.current.pageId;
-        const artifact = await api.exportArtifact(activeDocId, format, {
-          theme: resolvedTheme,
-          scale,
-          ...(pageId ? { pageId } : {})
-        });
-        triggerArtifactDownload(activeDocId, artifact);
-        showInfo(`Exported ${format.toUpperCase()} (${artifact.fidelity}) — downloaded file.`);
-      } catch (err) {
-        showError(err);
-      } finally {
-        setBusy(false);
-      }
-    },
-    [api, activeDocId, latestDocRef, resolvedTheme, setBusy, showInfo, showError]
+    (format: ExportFormat, scale = 1.0) =>
+      activeDocId
+        ? runBusy(async () => {
+            const pageId = latestDocRef.current.pageId;
+            const artifact = await api.exportArtifact(activeDocId, format, {
+              theme: resolvedTheme,
+              scale,
+              ...(pageId ? { pageId } : {})
+            });
+            triggerArtifactDownload(activeDocId, artifact);
+            showInfo(`Exported ${format.toUpperCase()} (${artifact.fidelity}) — downloaded file.`);
+          })
+        : Promise.resolve(),
+    [api, activeDocId, latestDocRef, resolvedTheme, runBusy, showInfo]
   );
 
   const handleAddPage = useCallback(
     (name: string, direction?: string) =>
-      enqueueWrite(async () => {
+      enqueueWrite(() => {
         const cur = latestDocRef.current;
-        if (!cur.docId || !name.trim()) return;
-        setBusy(true);
-        try {
+        if (!cur.docId || !name.trim()) return Promise.resolve();
+        return runBusy(async () => {
           const res = await api.addPage(cur.docId, cur.revision, name.trim(), direction);
           const nextLayout = res.layouts.find((l) => l.page_id === res.page_id) ?? res.layouts[0] ?? null;
           commitDocState(
@@ -385,22 +373,17 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
           );
           await refreshDocLists(cur.docId);
           showInfo(`Added page "${name.trim()}".`);
-        } catch (err) {
-          showError(err);
-        } finally {
-          setBusy(false);
-        }
+        });
       }),
-    [api, enqueueWrite, latestDocRef, commitDocState, refreshDocLists, setBusy, showInfo, showError]
+    [api, enqueueWrite, latestDocRef, commitDocState, refreshDocLists, runBusy, showInfo]
   );
 
   const handleRenamePage = useCallback(
     (pageId: string, name: string) =>
-      enqueueWrite(async () => {
+      enqueueWrite(() => {
         const cur = latestDocRef.current;
-        if (!cur.docId || !name.trim()) return;
-        setBusy(true);
-        try {
+        if (!cur.docId || !name.trim()) return Promise.resolve();
+        return runBusy(async () => {
           const res = await api.renamePage(cur.docId, pageId, cur.revision, name.trim());
           const keepId = cur.pageId || pageId;
           const nextLayout = res.layouts.find((l) => l.page_id === keepId) ?? res.layouts[0] ?? null;
@@ -415,22 +398,17 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
           );
           await refreshDocLists(cur.docId);
           showInfo(`Renamed page to "${name.trim()}".`);
-        } catch (err) {
-          showError(err);
-        } finally {
-          setBusy(false);
-        }
+        });
       }),
-    [api, enqueueWrite, latestDocRef, commitDocState, refreshDocLists, setBusy, showInfo, showError]
+    [api, enqueueWrite, latestDocRef, commitDocState, refreshDocLists, runBusy, showInfo]
   );
 
   const handleDeletePage = useCallback(
     (pageId: string, approved: boolean) =>
-      enqueueWrite(async () => {
+      enqueueWrite(() => {
         const cur = latestDocRef.current;
-        if (!cur.docId) return;
-        setBusy(true);
-        try {
+        if (!cur.docId) return Promise.resolve();
+        return runBusy(async () => {
           const res = await api.deletePage(cur.docId, pageId, cur.revision, approved);
           const nextPageId =
             cur.pageId === pageId
@@ -448,19 +426,14 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
           );
           await refreshDocLists(cur.docId);
           showInfo("Deleted page.");
-        } catch (err) {
-          showError(err);
-        } finally {
-          setBusy(false);
-        }
+        });
       }),
-    [api, enqueueWrite, latestDocRef, commitDocState, refreshDocLists, setBusy, showInfo, showError]
+    [api, enqueueWrite, latestDocRef, commitDocState, refreshDocLists, runBusy, showInfo]
   );
 
   const handleApproveDiscoveredDoc = useCallback(
-    async (doc: ArchitectureDocument) => {
-      setBusy(true);
-      try {
+    (doc: ArchitectureDocument) =>
+      runBusy(async () => {
         const existing = documents.find((d) => d.id === doc.meta.id);
         const saved = await api.saveDocument(
           doc,
@@ -472,13 +445,8 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
         showInfo(
           `Saved discovered architecture "${saved.document.title}" (rev ${saved.document.document_revision}).`
         );
-      } catch (err) {
-        showError(err);
-      } finally {
-        setBusy(false);
-      }
-    },
-    [api, documents, refreshAll, onSwitchTab, setBusy, showInfo, showError]
+      }),
+    [api, documents, refreshAll, onSwitchTab, runBusy, showInfo]
   );
 
   return {

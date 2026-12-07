@@ -9,7 +9,7 @@ import type {
   DiscoveryTargetName,
   DiscoveryTargetsResponse
 } from "../../api/types";
-import { WorkbenchError } from "./WorkbenchShared";
+import { errMsg, WorkbenchError } from "./WorkbenchShared";
 
 export interface DiscoveryViewProps {
   api: WorkbenchApiPort;
@@ -67,7 +67,7 @@ export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
         setTargetsError(null);
         if (res.aws_profiles?.length) setProfile((p) => (p && res.aws_profiles.includes(p) ? p : res.aws_profiles[0]));
       })
-      .catch((err: unknown) => active && setTargetsError(err instanceof Error ? err.message : String(err)));
+      .catch((err: unknown) => active && setTargetsError(errMsg(err)));
     return () => { active = false; };
   }, [api]);
 
@@ -92,7 +92,7 @@ export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
         })
       );
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errMsg(err));
     } finally {
       setBusy(false);
     }

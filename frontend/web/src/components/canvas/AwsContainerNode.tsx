@@ -7,26 +7,11 @@ import { useAwsIcon } from "../../hooks/useAwsIcon";
 import {
   CanvasIconContext,
   CanvasResizeContext,
-  CanvasThemeContext
+  CanvasThemeContext,
+  PREVIEW_BADGE_BG,
+  PREVIEW_BADGE_LABEL,
+  PREVIEW_RING
 } from "./canvasContext";
-
-const PREVIEW_BADGE_BG: Record<string, string> = {
-  added: "bg-emerald-500",
-  updated: "bg-amber-500",
-  deleted: "bg-rose-600"
-};
-
-const PREVIEW_BADGE_LABEL: Record<string, string> = {
-  added: "+ NEW",
-  updated: "MOD",
-  deleted: "DEL"
-};
-
-const PREVIEW_RING: Record<string, string> = {
-  added: "ring-2 ring-emerald-400",
-  updated: "ring-2 ring-amber-400",
-  deleted: "ring-2 ring-rose-500/70 opacity-50"
-};
 
 function ContainerFallbackIcon({ kind }: { kind: string }) {
   const k = kind.toLowerCase();

@@ -4,7 +4,7 @@ import { DollarSign, Download, Save } from "lucide-react";
 import { downloadTextFile } from "../../api/artifactDownload";
 import type { DocumentApiPort, WorkbenchApiPort } from "../../api/client";
 import type { ArchitectureDocument, PricingReport, PricingWhatIfOverride } from "../../api/types";
-import { EmptyWorkbenchNotice, WorkbenchError } from "./WorkbenchShared";
+import { EmptyWorkbenchNotice, errMsg, WorkbenchError } from "./WorkbenchShared";
 
 const REGIONS = ["us-east-1", "us-west-2", "eu-west-1", "ap-southeast-1", "ap-northeast-1"] as const;
 const CLS_SEL = "p2a-input h-7 rounded border px-2 text-xs";
@@ -59,7 +59,7 @@ export const PricingWorkbenchView: React.FC<PricingViewProps> = ({
         setDrafts({});
         setWhatIfActive(false);
       },
-      (err: unknown) => active && setError(err instanceof Error ? err.message : String(err))
+      (err: unknown) => active && setError(errMsg(err))
     );
     return () => { active = false; };
   }, [api, docId, effectivePageId]);
@@ -78,7 +78,7 @@ export const PricingWorkbenchView: React.FC<PricingViewProps> = ({
     setBusy(true);
     setError(null);
     setNotice(null);
-    try { await fn(); } catch (err) { setError(err instanceof Error ? err.message : String(err)); } finally { setBusy(false); }
+    try { await fn(); } catch (err) { setError(errMsg(err)); } finally { setBusy(false); }
   };
 
   const handleRecalculateWhatIf = () => {

@@ -4,7 +4,7 @@ import { Check, Code2, Copy, Download, ShieldAlert } from "lucide-react";
 import { downloadTextFile } from "../../api/artifactDownload";
 import type { WorkbenchApiPort } from "../../api/client";
 import type { IacTargetFormat, TerraformBundle } from "../../api/types";
-import { EmptyWorkbenchNotice, WorkbenchError } from "./WorkbenchShared";
+import { EmptyWorkbenchNotice, errMsg, WorkbenchError } from "./WorkbenchShared";
 
 export interface TerraformViewProps {
   api: WorkbenchApiPort;
@@ -50,7 +50,7 @@ export const TerraformWorkbenchView: React.FC<TerraformViewProps> = ({ api, docI
         setActiveFile((prev) => pickDefaultFile(names, b.files, prev));
       })
       .catch((err: unknown) => {
-        if (active) setError(err instanceof Error ? err.message : String(err));
+        if (active) setError(errMsg(err));
       })
       .finally(() => {
         if (active) setLoading(false);

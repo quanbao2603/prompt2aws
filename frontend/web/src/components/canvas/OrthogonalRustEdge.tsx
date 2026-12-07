@@ -264,22 +264,20 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
           opacity: styleObj?.emphasis === "muted" ? 0.65 : undefined
         }}
       />
-      {showEndArrow ? (
-        <polygon
-          data-arrow="end"
-          points="0,0 -9,-4.2 -7,0 -9,4.2"
-          fill={strokeColor}
-          transform={`translate(${endArrow.x},${endArrow.y}) rotate(${endArrow.angleDeg})`}
-        />
-      ) : null}
-      {showStartArrow ? (
-        <polygon
-          data-arrow="start"
-          points="0,0 -9,-4.2 -7,0 -9,4.2"
-          fill={strokeColor}
-          transform={`translate(${startArrow.x},${startArrow.y}) rotate(${startArrow.angleDeg})`}
-        />
-      ) : null}
+      {[
+        showEndArrow ? (["end", endArrow] as const) : null,
+        showStartArrow ? (["start", startArrow] as const) : null
+      ].map((arrow) =>
+        arrow ? (
+          <polygon
+            key={arrow[0]}
+            data-arrow={arrow[0]}
+            points="0,0 -9,-4.2 -7,0 -9,4.2"
+            fill={strokeColor}
+            transform={`translate(${arrow[1].x},${arrow[1].y}) rotate(${arrow[1].angleDeg})`}
+          />
+        ) : null
+      )}
       {handles.map((h, idx) => {
         const pos = dragPreview?.handleKey === h.key ? dragPreview.handlePos : h;
         return (

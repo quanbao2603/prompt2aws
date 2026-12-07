@@ -8,9 +8,23 @@ export default defineConfig({
   build: {
     target: "es2022",
     modulePreload: false,
+    manifest: true,
     rollupOptions: {
+      treeshake: {
+        propertyReadSideEffects: false,
+        tryCatchDeoptimization: false,
+        unknownGlobalSideEffects: false
+      },
       output: {
         compact: true,
+        hoistTransitiveImports: false,
+        generatedCode: {
+          preset: "es2015",
+          symbols: false,
+          arrowFunctions: true,
+          constBindings: true,
+          objectShorthand: true
+        },
         manualChunks(id) {
           const norm = id.replace(/\\/g, "/");
           if (norm.includes("@xyflow/react")) return "react-flow";
@@ -30,20 +44,43 @@ export default defineConfig({
             norm.includes("PropertiesPanel") ||
             norm.includes("EdgePropertiesForm") ||
             norm.includes("VersionHistoryModal") ||
-            norm.includes("CatalogSidebar")
+            norm.includes("CatalogSidebar") ||
+            norm.includes("LeftPanelDrawer") ||
+            norm.includes("WelcomeEmptyState") ||
+            norm.includes("DocumentDropdown") ||
+            norm.includes("SampleDropdown") ||
+            norm.includes("SpecEditorModal")
           ) {
             return "canvas-panels";
           }
-          if (norm.includes("/src/canvas/")) return "canvas-adapter";
+          if (
+            norm.endsWith("/src/hooks/useAwsIcon.ts") ||
+            norm.endsWith("/src/hooks/useOutsideClick.ts") ||
+            norm.endsWith("/src/hooks/useSessionModels.ts") ||
+            norm.includes("/src/canvas/")
+          ) {
+            return "canvas-adapter";
+          }
           if (norm.includes("/src/api/")) return "api-client";
           if (
+            norm.includes("WorkbenchRouter") ||
             norm.includes("/src/components/workbench/") ||
             norm.includes("/src/components/governance/")
           ) {
             return "workbench-views";
           }
-          if (norm.includes("SpecEditorModal")) return "spec-editor";
-          if (norm.includes("SpecCoverageSummary")) return "spec-coverage";
+          if (
+            norm.includes("AiModelsSidebar") ||
+            norm.includes("AddModelForm") ||
+            norm.includes("ModelCard") ||
+            norm.includes("ProviderPresetPicker")
+          ) {
+            return "ai-models";
+          }
+          if (norm.includes("McpApprovalInboxModal")) return "mcp-inbox";
+          if (norm.includes("IacImportPreviewModal")) return "iac-import";
+          if (norm.includes("ConflictResolutionModal")) return "conflict-dialog";
+          if (norm.includes("ShortcutsModal")) return "shortcuts-modal";
           if (norm.includes("/src/components/ai/")) return "ai-drawer";
           return undefined;
         }

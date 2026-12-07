@@ -124,19 +124,22 @@ export interface DocumentApiPort {
 }
 
 export function createDocumentApi(transport: TransportPort) {
+  const docPath = (docId: string, sub = "") => `/api/v1/documents/${encodeURIComponent(docId)}${sub}`;
+  const reqJson = <T>(path: string, method: string, body?: unknown) =>
+    transport.requestJson<T>(path, {
+      method,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {})
+    });
+
   return {
     getHealth: () => transport.requestJson<HealthResponse>("/api/v1/health"),
 
     async listDocuments(): Promise<DocumentSummary[]> {
-      const body = await transport.requestJson<{ documents: DocumentSummary[] }>("/api/v1/documents");
-      return body.documents;
+      return (await transport.requestJson<{ documents: DocumentSummary[] }>("/api/v1/documents")).documents;
     },
 
     async getDocument(docId: string): Promise<ArchitectureDocument> {
-      const body = await transport.requestJson<{ document: ArchitectureDocument }>(
-        `/api/v1/documents/${encodeURIComponent(docId)}`
-      );
-      return body.document;
+      return (await transport.requestJson<{ document: ArchitectureDocument }>(docPath(docId))).document;
     },
 
     saveDocument(
@@ -144,174 +147,126 @@ export function createDocumentApi(transport: TransportPort) {
       expectedDocumentRevision: number | null,
       summary?: string
     ) {
-      return transport.requestJson<{ document: DocumentSummary; version: VersionSummary }>(
+      return reqJson<{ document: DocumentSummary; version: VersionSummary }>(
         "/api/v1/documents",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            expected_document_revision: expectedDocumentRevision,
-            document,
-            summary
-          })
-        }
+        "POST",
+        { expected_document_revision: expectedDocumentRevision, document, summary }
       );
     },
 
     createFromSample(sampleId: SampleId, options?: { documentId?: string; title?: string }) {
-      return transport.requestJson<DocumentMutationResult>("/api/v1/documents/from-sample", {
-        method: "POST",
-        body: JSON.stringify({
-          sample_id: sampleId,
-          document_id: options?.documentId,
-          title: options?.title
-        })
+      return reqJson<DocumentMutationResult>("/api/v1/documents/from-sample", "POST", {
+        sample_id: sampleId,
+        document_id: options?.documentId,
+        title: options?.title
       });
     },
 
     resetSample(docId: string) {
-      return transport.requestJson<DocumentMutationResult & { reset: boolean }>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/reset-sample`,
-        { method: "POST" }
-      );
+      return reqJson<DocumentMutationResult & { reset: boolean }>(docPath(docId, "/reset-sample"), "POST");
     },
 
     saveCopy(docId: string) {
-      return transport.requestJson<DocumentMutationResult>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/save-copy`,
-        { method: "POST" }
-      );
+      return reqJson<DocumentMutationResult>(docPath(docId, "/save-copy"), "POST");
     },
 
     importYaml(
       content: string,
       options?: { format?: "yaml" | "json"; save?: boolean; documentIdOverride?: string }
     ) {
-      return transport.requestJson<{
+      return reqJson<{
         document: ArchitectureDocument;
         validation: ValidationReport;
         summary?: DocumentSummary | null;
         saved: boolean;
-      }>("/api/v1/documents/import-yaml", {
-        method: "POST",
-        body: JSON.stringify({
-          content,
-          format: options?.format ?? "yaml",
-          save: options?.save ?? true,
-          document_id_override: options?.documentIdOverride
-        })
+      }>("/api/v1/documents/import-yaml", "POST", {
+        content,
+        format: options?.format ?? "yaml",
+        save: options?.save ?? true,
+        document_id_override: options?.documentIdOverride
       });
     },
 
     importDrawio(xml: string, options?: { documentId?: string; pageName?: string }) {
-      return transport.requestJson<{
+      return reqJson<{
         requires_approval: boolean;
         fidelity: string;
         warnings: Array<{ code?: string; message: string } | string>;
         validation: ValidationReport;
         document: ArchitectureDocument;
-      }>("/api/v1/import/drawio", {
-        method: "POST",
-        body: JSON.stringify({
-          xml,
-          document_id: options?.documentId,
-          page_name: options?.pageName
-        })
+      }>("/api/v1/import/drawio", "POST", {
+        xml,
+        document_id: options?.documentId,
+        page_name: options?.pageName
       });
     },
 
     getLayout(docId: string, pageId?: string) {
       const qs = pageId ? `?page_id=${encodeURIComponent(pageId)}` : "";
-      return transport.requestJson<DocumentLayoutResponse>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/layout${qs}`
-      );
+      return transport.requestJson<DocumentLayoutResponse>(docPath(docId, `/layout${qs}`));
     },
 
     addPage(docId: string, expectedRevision: number, name: string, direction?: string) {
-      return transport.requestJson<PageMutationResponse>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/pages`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            expected_document_revision: expectedRevision,
-            name,
-            ...(direction ? { direction } : {})
-          })
-        }
-      );
+      return reqJson<PageMutationResponse>(docPath(docId, "/pages"), "POST", {
+        expected_document_revision: expectedRevision,
+        name,
+        ...(direction ? { direction } : {})
+      });
     },
 
     renamePage(docId: string, pageId: string, expectedRevision: number, name: string) {
-      return transport.requestJson<PageMutationResponse>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/pages/${encodeURIComponent(pageId)}`,
-        {
-          method: "PATCH",
-          body: JSON.stringify({ expected_document_revision: expectedRevision, name })
-        }
+      return reqJson<PageMutationResponse>(
+        docPath(docId, `/pages/${encodeURIComponent(pageId)}`),
+        "PATCH",
+        { expected_document_revision: expectedRevision, name }
       );
     },
 
     deletePage(docId: string, pageId: string, expectedRevision: number, approved = false) {
-      return transport.requestJson<PageMutationResponse>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/pages/${encodeURIComponent(pageId)}`,
-        {
-          method: "DELETE",
-          body: JSON.stringify({ expected_document_revision: expectedRevision, approved })
-        }
+      return reqJson<PageMutationResponse>(
+        docPath(docId, `/pages/${encodeURIComponent(pageId)}`),
+        "DELETE",
+        { expected_document_revision: expectedRevision, approved }
       );
     },
 
     applyLayoutPatch(docId: string, payload: LayoutPatchRequestPayload) {
-      return transport.requestJson<Omit<DocumentMutationResult, "validation">>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/layout-patch`,
-        { method: "POST", body: JSON.stringify(payload) }
+      return reqJson<Omit<DocumentMutationResult, "validation">>(
+        docPath(docId, "/layout-patch"),
+        "POST",
+        payload
       );
     },
 
     applyTopologyPatch(docId: string, payload: TopologyPatchRequestPayload) {
-      return transport.requestJson<DocumentMutationResult>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/topology-patch`,
-        { method: "POST", body: JSON.stringify(payload) }
-      );
+      return reqJson<DocumentMutationResult>(docPath(docId, "/topology-patch"), "POST", payload);
     },
 
     addElementAtomic(docId: string, payload: AddElementRequest) {
-      return transport.requestJson<AddElementResponse>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/commands/add-element`,
-        { method: "POST", body: JSON.stringify(payload) }
-      );
+      return reqJson<AddElementResponse>(docPath(docId, "/commands/add-element"), "POST", payload);
     },
 
     moveNodeParentAtomic(docId: string, payload: MoveNodeParentRequest) {
-      return transport.requestJson<DocumentMutationResult>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/commands/move-node-parent`,
-        { method: "POST", body: JSON.stringify(payload) }
+      return reqJson<DocumentMutationResult>(
+        docPath(docId, "/commands/move-node-parent"),
+        "POST",
+        payload
       );
     },
 
     autoLayoutAtomic(docId: string, payload: AutoLayoutRequest) {
-      return transport.requestJson<AutoLayoutResponse>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/commands/auto-layout`,
-        { method: "POST", body: JSON.stringify(payload) }
-      );
+      return reqJson<AutoLayoutResponse>(docPath(docId, "/commands/auto-layout"), "POST", payload);
     },
 
     async listVersions(docId: string): Promise<VersionSummary[]> {
-      const body = await transport.requestJson<{ versions: VersionSummary[] }>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/versions`
-      );
-      return body.versions;
+      return (await transport.requestJson<{ versions: VersionSummary[] }>(docPath(docId, "/versions"))).versions;
     },
 
     restoreVersion(docId: string, versionId: string, expectedRevision: number) {
-      return transport.requestJson<{ document: ArchitectureDocument; version: VersionSummary }>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/versions/${encodeURIComponent(versionId)}/restore`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            expected_document_revision: expectedRevision,
-            approved: true
-          })
-        }
+      return reqJson<{ document: ArchitectureDocument; version: VersionSummary }>(
+        docPath(docId, `/versions/${encodeURIComponent(versionId)}/restore`),
+        "POST",
+        { expected_document_revision: expectedRevision, approved: true }
       );
     },
 
@@ -326,19 +281,13 @@ export function createDocumentApi(transport: TransportPort) {
       }
     ) {
       const backendTheme = options?.theme === "light" ? "aws_official" : "dark";
-      return transport.requestJson<ExportArtifactResponse>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/export`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            format,
-            theme: backendTheme,
-            scale: options?.scale ?? 1.0,
-            strict_aws: options?.strictAws ?? false,
-            ...(options?.pageId ? { page_id: options.pageId } : {})
-          })
-        }
-      );
+      return reqJson<ExportArtifactResponse>(docPath(docId, "/export"), "POST", {
+        format,
+        theme: backendTheme,
+        scale: options?.scale ?? 1.0,
+        strict_aws: options?.strictAws ?? false,
+        ...(options?.pageId ? { page_id: options.pageId } : {})
+      });
     }
   };
 }

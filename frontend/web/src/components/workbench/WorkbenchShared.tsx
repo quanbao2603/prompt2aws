@@ -1,5 +1,7 @@
 import React from "react";
 
+export const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
 export const MetricCard: React.FC<{ label: string; value: string }> = ({ label, value }) => (
   <div className="p2a-card rounded-xl border p-3.5 shadow-xs">
     <div className="text-[11px] font-medium text-[var(--p2a-text-muted)]">{label}</div>
