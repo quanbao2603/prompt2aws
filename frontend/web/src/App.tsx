@@ -10,6 +10,8 @@ import { WorkspaceBanners } from "./components/WorkspaceBanners";
 import { useWorkbenchState } from "./hooks/useWorkbenchState";
 import { isExampleDocument, isExampleDocumentId } from "./hooks/useWorkspaceDocs";
 
+const ToastStack = lazy(() => import("./components/ToastStack").then((m) => ({ default: m.ToastStack })));
+
 const LeftPanelDrawer = lazy(() =>
   import("./components/LeftPanelDrawer").then((m) => ({ default: m.LeftPanelDrawer }))
 );
@@ -432,6 +434,17 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 setTimeout(() => viewportFocusRef.current?.(center.x, center.y), 0);
               }
             }}
+          />
+        </Suspense>
+      ) : null}
+
+      {ws.toasts.length > 0 ? (
+        <Suspense fallback={null}>
+          <ToastStack
+            toasts={ws.toasts}
+            onDismiss={ws.dismissToast}
+            onPause={ws.pauseToast}
+            onResume={ws.resumeToast}
           />
         </Suspense>
       ) : null}

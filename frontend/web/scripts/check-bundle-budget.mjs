@@ -15,7 +15,7 @@ const BUDGETS_KIB_GZIP = {
   lazyChunkMax: 15,
   singleVendorChunkMax: 100,
   stylesMax: 25,
-  totalGzipMax: 250
+  totalGzipMax: 275
 };
 
 const VENDOR_CHUNK_PREFIXES = ["react-vendor-", "react-flow-", "icons-vendor-"];

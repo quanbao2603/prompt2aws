@@ -483,7 +483,7 @@ describe("App Workbench UI (Sprint 1)", () => {
     window.history.replaceState(null, "", "/#doc=sample_ha_three_tier");
     render(<App client={client} />);
     await waitFor(() => expect(resetSpy).toHaveBeenCalledWith("sample_ha_three_tier"));
-    expect(await screen.findByText(/Reset AWS example/i)).toBeTruthy();
+    expect((await screen.findAllByText(/Reset AWS example/i)).length).toBeGreaterThanOrEqual(1);
     expect(await screen.findByRole("button", { name: /Save Copy/i })).toBeTruthy();
   });
 
@@ -1723,7 +1723,7 @@ describe("App Workbench UI (Sprint 1)", () => {
 
     fireEvent.click(cancelBtn);
 
-    await waitFor(() => expect(screen.getByText(/AI request cancelled\./)).toBeTruthy());
+    await waitFor(() => expect(screen.getAllByText(/AI request cancelled\./).length).toBeGreaterThanOrEqual(1));
     expect(capturedSignal?.aborted).toBe(true);
     expect(commitSpy).not.toHaveBeenCalled();
     expect(screen.queryByTestId("ai-proposal-card")).toBeNull();

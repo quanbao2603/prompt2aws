@@ -28,6 +28,7 @@ import {
   useDocumentActions,
   writeDocIdToHash
 } from "./useDocumentActions";
+import { useToastQueue } from "./useToastQueue";
 
 export { isExampleDocument, isExampleDocumentId };
 
@@ -89,8 +90,15 @@ export function useWorkspaceDocs({
     typeof navigator !== "undefined" ? !navigator.onLine : false
   );
   const [banner, setBanner] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+  const { toasts, pushToast, dismissToast, pauseToast, resumeToast } = useToastQueue();
 
-  const showInfo = useCallback((text: string) => setBanner({ kind: "info", text }), []);
+  const showInfo = useCallback(
+    (text: string) => {
+      setBanner({ kind: "info", text });
+      pushToast("info", text);
+    },
+    [pushToast]
+  );
   const showError = useCallback(
     (err: unknown) =>
       setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) }),
@@ -414,6 +422,11 @@ export function useWorkspaceDocs({
     browserOffline,
     banner,
     setBanner,
+    toasts,
+    pushToast,
+    dismissToast,
+    pauseToast,
+    resumeToast,
     showInfo,
     showError,
     latestDocRef,
