@@ -17,10 +17,11 @@ pub async fn import_yaml_handler(
     Json(req): Json<ImportYamlRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let outcome = tokio::task::spawn_blocking(move || {
         let ws = services.workspace();
-        services.samples.import_yaml_or_json(
+        let outcome = services.samples.import_yaml_or_json(
             Some(&ws),
             ImportYamlOrJsonRequest {
                 content: req.content,
@@ -30,14 +31,17 @@ pub async fn import_yaml_handler(
             },
             &ApprovalActor::WebUser,
             now,
-        )
+        )?;
+        if let Some(ref sum) = outcome.summary {
+            state_blocking.record_internal_doc_revision(&sum.id, sum.document_revision);
+        }
+        Ok::<_, p2a_application::ApplicationError>(outcome)
     })
     .await
     .map_err(server_join_error)?
     .map_err(ApiError::from_app)?;
 
     if let Some(ref sum) = outcome.summary {
-        state.record_internal_doc_revision(&sum.id, sum.document_revision);
         state.emit_event(
             "document_imported",
             serde_json::json!({ "document_id": sum.id, "revision": sum.document_revision }),

@@ -112,13 +112,14 @@ pub async fn drift_sync_apply_handler(
     Json(req): Json<DriftSyncApplyRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let request_id = req
         .request_id
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("srv-drift-{now}"));
     let outcome = tokio::task::spawn_blocking(move || {
-        services
+        let outcome = services
             .apply_drift_sync(&DriftSyncApplyRequest {
                 document_id: doc_id,
                 direction: req.direction,
@@ -131,13 +132,17 @@ pub async fn drift_sync_apply_handler(
                 target_rel_path: req.target_rel_path,
                 now_epoch_secs: now,
             })
-            .map_err(ApiError::from_app)
+            .map_err(ApiError::from_app)?;
+        if outcome.committed_document.is_some() {
+            state_blocking
+                .record_internal_doc_revision(&outcome.document_id, outcome.document_revision);
+        }
+        Ok::<_, ApiError>(outcome)
     })
     .await
     .map_err(server_join_error)??;
 
     if outcome.committed_document.is_some() {
-        state.record_internal_doc_revision(&outcome.document_id, outcome.document_revision);
         state.emit_event(
             "topology_updated",
             serde_json::json!({

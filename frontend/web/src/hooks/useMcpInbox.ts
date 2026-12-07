@@ -15,6 +15,7 @@ export interface ExternalUpdateNotice {
 export interface UseMcpInboxOptions {
   api: LocalCanvasApiPort;
   activeDocId: string;
+  activeRevision: number;
   activePageId: string;
   fallbackLayout: LayoutResult | null;
   busy: boolean;
@@ -47,7 +48,7 @@ function toPreviewDiffSets(diff?: McpProposalDiffDto | null): PreviewDiffSets | 
 }
 
 export function useMcpInbox(opts: UseMcpInboxOptions) {
-  const { api, activeDocId, activePageId, fallbackLayout, busy, latestDocRef, setRedoStack, refreshAll, triggerFit, setActiveTab, setBusy, showInfo, showError, onClearOtherPreviews, onRevisionConflict } = opts;
+  const { api, activeDocId, activeRevision, activePageId, fallbackLayout, busy, latestDocRef, setRedoStack, refreshAll, triggerFit, setActiveTab, setBusy, showInfo, showError, onClearOtherPreviews, onRevisionConflict } = opts;
   const [inboxOpen, setInboxOpen] = useState(false);
   const [proposals, setProposals] = useState<McpProposalSummaryDto[]>([]);
   const [mcpPreview, setMcpPreview] = useState<McpProposalPreviewDto | null>(null);
@@ -73,6 +74,12 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
     if (!activeDocId) { setProposals([]); return; }
     void refreshProposals(activeDocId);
   }, [activeDocId, refreshProposals]);
+
+  useEffect(() => {
+    if (externalUpdate && activeDocId === externalUpdate.docId && activeRevision >= externalUpdate.toRevision) {
+      setExternalUpdate(null);
+    }
+  }, [activeDocId, activeRevision, externalUpdate]);
 
   useEffect(() => {
     if (!sseDegraded || !activeDocId) return undefined;

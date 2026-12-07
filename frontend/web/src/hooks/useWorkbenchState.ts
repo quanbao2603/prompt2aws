@@ -75,6 +75,7 @@ export function useWorkbenchState(
   const mcpInbox = useMcpInbox({
     api,
     activeDocId: ws.activeDocId,
+    activeRevision: ws.revision,
     activePageId: ws.activePageId,
     fallbackLayout: ws.layout,
     busy: ws.busy,

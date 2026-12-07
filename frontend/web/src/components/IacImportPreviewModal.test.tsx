@@ -263,4 +263,36 @@ describe("WLP-4 IacImportPreviewModal, Lifecycle & ExportMenu", () => {
     fireEvent.click(screen.getByText("SVG Bundle (ZIP)"));
     expect(onExportBundle).toHaveBeenCalledWith("svg_zip", undefined);
   });
+
+  it("rejects oversized > 2 MiB file cleanly before API call and prompts on ambiguous .yaml", async () => {
+    const importIacPreview = vi.fn();
+    const saveDocument = vi.fn();
+    const onError = vi.fn();
+    const api = { importIacPreview, saveDocument } as unknown as LocalCanvasApiPort;
+
+    render(<LifecycleHarness api={api} onInfo={vi.fn()} onError={onError} />);
+
+    // 1. Oversized (> 2 MiB) file is rejected cleanly without invoking backend APIs.
+    const hugeFile = new File(["x"], "huge.tf", { type: "text/plain" });
+    Object.defineProperty(hugeFile, "size", { value: 2 * 1024 * 1024 + 1 });
+    fireEvent.change(screen.getByTestId("test-file-input"), { target: { files: [hugeFile] } });
+
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    expect(String(onError.mock.calls[0]?.[0])).toContain("2 MiB size limit");
+    expect(importIacPreview).not.toHaveBeenCalled();
+    expect(saveDocument).not.toHaveBeenCalled();
+
+    // 2. Ambiguous .yaml opens user format picker with CloudFormation & Canonical p2a choices.
+    const ambYaml = new File(["name: custom\nitems:\n  - a\n"], "ambiguous.yaml", {
+      type: "application/yaml"
+    });
+    Object.defineProperty(ambYaml, "text", { value: async () => "name: custom\nitems:\n  - a\n" });
+    fireEvent.change(screen.getByTestId("test-file-input"), { target: { files: [ambYaml] } });
+
+    const modal = await screen.findByTestId("iac-import-preview-modal");
+    expect(modal.textContent).toContain("Select Format");
+    expect(screen.getByRole("button", { name: "AWS CloudFormation / CDK" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Canonical prompt2aws (YAML / JSON)" })).toBeTruthy();
+    expect(importIacPreview).not.toHaveBeenCalled();
+  });
 });

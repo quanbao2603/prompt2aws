@@ -115,22 +115,24 @@ pub async fn delete_document_handler(
     };
 
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let deleted = tokio::task::spawn_blocking(move || {
-        services.workspace().delete_document_approved(
+        let deleted = services.workspace().delete_document_approved(
             expected_revision,
             &id,
             &ApprovalActor::WebUser,
             Some(&token),
             services.approval_verifier.as_ref(),
             now,
-        )
+        )?;
+        state_blocking.record_internal_doc_revision(&deleted.id, deleted.document_revision);
+        Ok::<_, ApplicationError>(deleted)
     })
     .await
     .map_err(server_join_error)?
     .map_err(ApiError::from_app)?;
 
-    state.record_internal_doc_revision(&deleted.id, deleted.document_revision);
     state.emit_event(
         "document_deleted",
         serde_json::json!({
@@ -149,21 +151,23 @@ pub async fn save_document_handler(
     Json(req): Json<SaveDocumentRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let (summary, version) = tokio::task::spawn_blocking(move || {
-        services.workspace().save_document(
+        let (summary, version) = services.workspace().save_document(
             req.expected_document_revision,
             &req.document,
             &ApprovalActor::WebUser,
             req.summary.as_deref().unwrap_or("Saved from local canvas"),
             now,
-        )
+        )?;
+        state_blocking.record_internal_doc_revision(&summary.id, summary.document_revision);
+        Ok::<_, ApplicationError>((summary, version))
     })
     .await
     .map_err(server_join_error)?
     .map_err(ApiError::from_app)?;
 
-    state.record_internal_doc_revision(&summary.id, summary.document_revision);
     state.emit_event(
         "document_saved",
         serde_json::json!({ "document_id": summary.id, "revision": summary.document_revision }),
@@ -240,6 +244,7 @@ pub async fn apply_layout_patch_handler(
     Json(req): Json<ApplyLayoutPatchRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let (applied, layout) = tokio::task::spawn_blocking(move || {
         let res = services.workspace().apply_layout_command(
@@ -249,6 +254,7 @@ pub async fn apply_layout_patch_handler(
             &ApprovalActor::WebUser,
             now,
         )?;
+        state_blocking.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
         let rendered = services.render_architecture(
             &res.document,
             &RenderArchitectureRequest {
@@ -265,7 +271,6 @@ pub async fn apply_layout_patch_handler(
 
     let topo_fp = fingerprint_topology(&applied.document).unwrap_or_default();
     let full_fp = fingerprint_full(&applied.document).unwrap_or_default();
-    state.record_internal_doc_revision(&applied.summary.id, applied.summary.document_revision);
     state.emit_event(
         "layout_updated",
         serde_json::json!({
@@ -409,6 +414,7 @@ pub async fn apply_topology_patch_handler(
     Json(req): Json<ApplyTopologyPatchRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let (applied, layout) = tokio::task::spawn_blocking(move || {
         let ws = services.workspace();
@@ -426,6 +432,7 @@ pub async fn apply_topology_patch_handler(
                 now,
             )
             .map_err(ApiError::from_app)?;
+        state_blocking.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
         let layout = services
             .render_architecture(
                 &res.document,
@@ -440,7 +447,6 @@ pub async fn apply_topology_patch_handler(
 
     let topo_fp = fingerprint_topology(&applied.document).unwrap_or_default();
     let full_fp = fingerprint_full(&applied.document).unwrap_or_default();
-    state.record_internal_doc_revision(&applied.summary.id, applied.summary.document_revision);
     state.emit_event(
         "topology_updated",
         serde_json::json!({

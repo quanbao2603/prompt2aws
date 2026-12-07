@@ -23,18 +23,26 @@ pub async fn add_element_command_handler(
     Json(req): Json<AddElementRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let cancel_guard = CancelOnDrop::new();
     let cancel = cancel_guard.arc();
     let now = unix_now_secs();
 
     let res = tokio::task::spawn_blocking(move || {
-        services.add_element_atomic(&id, &req, &ApprovalActor::CanvasUser, now, cancel.as_ref())
+        let res = services.add_element_atomic(
+            &id,
+            &req,
+            &ApprovalActor::CanvasUser,
+            now,
+            cancel.as_ref(),
+        )?;
+        state_blocking.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
+        Ok::<_, p2a_application::ApplicationError>(res)
     })
     .await
     .map_err(server_join_error)?
     .map_err(ApiError::from_app)?;
 
-    state.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
     state.emit_event(
         "topology_updated",
         serde_json::json!({
@@ -68,18 +76,26 @@ pub async fn auto_layout_command_handler(
     Json(req): Json<AutoLayoutRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let cancel_guard = CancelOnDrop::new();
     let cancel = cancel_guard.arc();
     let now = unix_now_secs();
 
     let res = tokio::task::spawn_blocking(move || {
-        services.auto_layout_atomic(&id, &req, &ApprovalActor::CanvasUser, now, cancel.as_ref())
+        let res = services.auto_layout_atomic(
+            &id,
+            &req,
+            &ApprovalActor::CanvasUser,
+            now,
+            cancel.as_ref(),
+        )?;
+        state_blocking.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
+        Ok::<_, p2a_application::ApplicationError>(res)
     })
     .await
     .map_err(server_join_error)?
     .map_err(ApiError::from_app)?;
 
-    state.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
     state.emit_event(
         "layout_updated",
         serde_json::json!({
@@ -110,24 +126,26 @@ pub async fn move_node_parent_command_handler(
     Json(req): Json<MoveNodeParentRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let cancel_guard = CancelOnDrop::new();
     let cancel = cancel_guard.arc();
     let now = unix_now_secs();
 
     let res = tokio::task::spawn_blocking(move || {
-        services.move_node_parent_atomic(
+        let res = services.move_node_parent_atomic(
             &id,
             &req,
             &ApprovalActor::CanvasUser,
             now,
             cancel.as_ref(),
-        )
+        )?;
+        state_blocking.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
+        Ok::<_, p2a_application::ApplicationError>(res)
     })
     .await
     .map_err(server_join_error)?
     .map_err(ApiError::from_app)?;
 
-    state.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
     state.emit_event(
         "topology_updated",
         serde_json::json!({

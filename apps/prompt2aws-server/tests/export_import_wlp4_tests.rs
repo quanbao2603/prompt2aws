@@ -312,3 +312,248 @@ async fn server_import_iac_preview_returns_layouts_and_degrades_gracefully(
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+fn png_ihdr_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    Some((w, h))
+}
+
+#[tokio::test]
+async fn server_export_bundle_sanitizes_traversal_names_clamps_scale_and_enforces_32_page_cap(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (app, token, dir) = setup_server("export_bundle_adv")?;
+
+    // 1. Seed a 4-page doc with path-traversal, leading-slash, spaces, and pure-Unicode page names.
+    let (st_create, created) = post_json(
+        &app,
+        &token,
+        "/api/v1/documents/from-sample",
+        json!({
+            "sample_id": "shorthand_single_page",
+            "document_id": "wlp4_trav_doc",
+            "title": "Traversal & Unicode Bundle"
+        }),
+    )
+    .await?;
+    assert_eq!(st_create, StatusCode::OK);
+    let mut doc: p2a_schema::ArchitectureDocument =
+        serde_json::from_value(created["document"].clone())?;
+    let base_page = doc.pages[0].clone();
+    let names = [
+        ("p_trav", "../../etc/passwd"),
+        ("p_abs", "/abs/path/to/secret"),
+        ("p_uni", "  My Page 🚀 Name  "),
+        ("p_emoji_only", "🚀🎉🔥"),
+    ];
+    doc.pages.clear();
+    for (pid, pname) in names {
+        let mut p = base_page.clone();
+        p.id = pid.to_string();
+        p.name = pname.to_string();
+        doc.pages.push(p);
+    }
+    let rev = doc.document_revision;
+    doc.document_revision = rev + 1;
+    let (st_save, _) = post_json(
+        &app,
+        &token,
+        "/api/v1/documents",
+        json!({ "expected_document_revision": rev, "summary": "traversal page names", "document": doc }),
+    )
+    .await?;
+    assert_eq!(st_save, StatusCode::OK);
+
+    // SVG ZIP: verify sanitized filenames inside ZIP & manifest.json integrity.
+    let svg_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wlp4_trav_doc/export-bundle")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(json!({ "format": "svg_zip" }).to_string()))?,
+        )
+        .await?;
+    assert_eq!(svg_resp.status(), StatusCode::OK);
+    let svg_zip = axum::body::to_bytes(svg_resp.into_body(), 16 * 1024 * 1024).await?;
+    let mut svg_archive = ZipArchive::new(Cursor::new(svg_zip.to_vec()))?;
+    assert_eq!(svg_archive.len(), 5);
+
+    let mut manifest_raw = String::new();
+    svg_archive
+        .by_name("manifest.json")?
+        .read_to_string(&mut manifest_raw)?;
+    let manifest: Value = serde_json::from_str(&manifest_raw)?;
+    assert_eq!(manifest["document_id"], "wlp4_trav_doc");
+    let manifest_pages = manifest["pages"].as_array().ok_or("pages array")?;
+    assert_eq!(manifest_pages.len(), 4);
+    for (idx, (pid, pname)) in names.iter().enumerate() {
+        let entry_meta = &manifest_pages[idx];
+        assert_eq!(entry_meta["page_id"], *pid);
+        assert_eq!(entry_meta["page_name"], *pname);
+        let fname = entry_meta["filename"].as_str().ok_or("filename")?;
+        assert!(!fname.contains(".."), "unsafe '..' in {fname}");
+        assert!(!fname.starts_with('/'), "leading '/' in {fname}");
+        assert!(!fname.contains('/'), "path separator '/' in {fname}");
+        assert!(!fname.contains('\\'), "path separator '\\' in {fname}");
+        assert!(fname.ends_with(".svg"));
+        let mut entry = svg_archive.by_name(fname)?;
+        let mut buf = Vec::new();
+        entry.read_to_end(&mut buf)?;
+        assert_eq!(
+            entry_meta["byte_len"].as_u64(),
+            Some(buf.len() as u64),
+            "manifest byte_len mismatch for {fname}"
+        );
+    }
+    // Pure emoji name falls back to sanitized page id ("p_emoji_only").
+    assert_eq!(
+        manifest_pages[3]["filename"].as_str(),
+        Some("page-04-p_emoji_only.svg")
+    );
+
+    // 2. Scale clamping on png_zip: 0.0 and -5.0 clamp to 1.0; 99.0 clamps to 4.0.
+    let mut dims_by_scale = std::collections::BTreeMap::new();
+    for scale in [0.0_f64, -5.0, 1.0, 4.0, 99.0] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/documents/wlp4_trav_doc/export-bundle")
+                    .header("host", "127.0.0.1:47831")
+                    .header("content-type", "application/json")
+                    .header("x-p2a-token", &token)
+                    .body(Body::from(
+                        json!({ "format": "png_zip", "scale": scale }).to_string(),
+                    ))?,
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::OK, "scale {scale} failed");
+        let zbytes = axum::body::to_bytes(resp.into_body(), 32 * 1024 * 1024).await?;
+        let mut arch = ZipArchive::new(Cursor::new(zbytes.to_vec()))?;
+        let mut png_bytes = Vec::new();
+        arch.by_name("page-01-etc-passwd.png")?
+            .read_to_end(&mut png_bytes)?;
+        let dims = png_ihdr_dimensions(&png_bytes).ok_or("valid PNG IHDR")?;
+        dims_by_scale.insert(scale.to_bits(), dims);
+    }
+    let dims_1 = dims_by_scale[&1.0_f64.to_bits()];
+    let dims_4 = dims_by_scale[&4.0_f64.to_bits()];
+    assert_eq!(dims_by_scale[&0.0_f64.to_bits()], dims_1);
+    assert_eq!(dims_by_scale[&(-5.0_f64).to_bits()], dims_1);
+    assert_eq!(dims_by_scale[&99.0_f64.to_bits()], dims_4);
+    assert!(dims_4.0 > dims_1.0 && dims_4.1 > dims_1.1);
+
+    // 3. Page limit boundary: 32 pages succeeds via HTTP+SQLite; 33 pages returns 413 EXPORT_LIMIT_EXCEEDED
+    // when supplied to `export_bundle` (via repository returning 33 pages).
+    seed_multipage_doc(&app, &token, "wlp4_32_pages", 32).await?;
+    let resp_32 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/wlp4_32_pages/export-bundle")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(json!({ "format": "svg_zip" }).to_string()))?,
+        )
+        .await?;
+    assert_eq!(resp_32.status(), StatusCode::OK);
+    let zip_32 = axum::body::to_bytes(resp_32.into_body(), 16 * 1024 * 1024).await?;
+    assert_eq!(ZipArchive::new(Cursor::new(zip_32.to_vec()))?.len(), 33);
+
+    // Build a 33-page doc from the 32-page doc and serve it through a DocumentRepository stub
+    // to exercise `export_bundle_zip::MAX_BUNDLE_PAGES` (`413 EXPORT_LIMIT_EXCEEDED`).
+    let container_33 = AppContainer::in_memory_with_workspace(&dir.join("repo33"))?;
+    let base_services = container_33.services();
+    let mut doc_33 = doc.clone();
+    doc_33.meta.id = "wlp4_33_pages".to_string();
+    doc_33.pages.clear();
+    for idx in 1..=33 {
+        let mut p = base_page.clone();
+        p.id = format!("page_{idx}");
+        p.name = format!("Page {idx}");
+        doc_33.pages.push(p);
+    }
+    struct StaticDocRepo(p2a_schema::ArchitectureDocument);
+    impl p2a_ports::DocumentRepository for StaticDocRepo {
+        fn get_document(
+            &self,
+            id: &str,
+        ) -> Result<Option<p2a_schema::ArchitectureDocument>, p2a_ports::PortError> {
+            Ok((id == self.0.meta.id).then(|| self.0.clone()))
+        }
+        fn save_document(
+            &self,
+            _expected_revision: Option<u64>,
+            _doc: &p2a_schema::ArchitectureDocument,
+            _updated_at_epoch_secs: u64,
+        ) -> Result<p2a_ports::DocumentSummary, p2a_ports::PortError> {
+            Err(p2a_ports::PortError::not_supported("stub"))
+        }
+        fn commit_document_change_atomic(
+            &self,
+            _doc: &p2a_schema::ArchitectureDocument,
+            _expected_rev: Option<u64>,
+            _version_snapshot: Option<&p2a_ports::DocumentVersionRecord>,
+            _audit_event: Option<&p2a_ports::AuditEventRecord>,
+            _run_cas: Option<(&str, &str, &str, u64)>,
+        ) -> Result<p2a_ports::DocumentSummary, p2a_ports::PortError> {
+            Err(p2a_ports::PortError::not_supported("stub"))
+        }
+        fn list_documents(&self) -> Result<Vec<p2a_ports::DocumentSummary>, p2a_ports::PortError> {
+            Ok(Vec::new())
+        }
+        fn delete_document(
+            &self,
+            _expected_revision: u64,
+            _id: &str,
+        ) -> Result<(), p2a_ports::PortError> {
+            Err(p2a_ports::PortError::not_supported("stub"))
+        }
+    }
+    let services_33 = std::sync::Arc::new(p2a_application::AppServices {
+        catalog: std::sync::Arc::clone(&base_services.catalog),
+        validator: std::sync::Arc::clone(&base_services.validator),
+        iac: std::sync::Arc::clone(&base_services.iac),
+        simulation: std::sync::Arc::clone(&base_services.simulation),
+        governance: base_services.governance,
+        pricing: base_services.pricing,
+        samples: std::sync::Arc::clone(&base_services.samples),
+        models: std::sync::Arc::clone(&base_services.models),
+        runtime_runs: std::sync::Arc::clone(&base_services.runtime_runs),
+        docs: std::sync::Arc::new(StaticDocRepo(doc_33)),
+        versions: std::sync::Arc::clone(&base_services.versions),
+        audit: std::sync::Arc::clone(&base_services.audit),
+        chat_history: std::sync::Arc::clone(&base_services.chat_history),
+        policy: std::sync::Arc::clone(&base_services.policy),
+        approval_verifier: std::sync::Arc::clone(&base_services.approval_verifier),
+        cloud_discovery_factory: std::sync::Arc::clone(&base_services.cloud_discovery_factory),
+        aws_profiles: std::sync::Arc::clone(&base_services.aws_profiles),
+        workspace_iac: std::sync::Arc::clone(&base_services.workspace_iac),
+        cloud_pricing: base_services.cloud_pricing.clone(),
+        secret_store: std::sync::Arc::clone(&base_services.secret_store),
+    });
+    let state_33 = ServerState::new(services_33, token.clone(), None);
+    let app_33 = build_router(state_33);
+    let (st_33, body_33) = post_json(
+        &app_33,
+        &token,
+        "/api/v1/documents/wlp4_33_pages/export-bundle",
+        json!({ "format": "svg_zip" }),
+    )
+    .await?;
+    assert_eq!(st_33, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body_33["code"], "EXPORT_LIMIT_EXCEEDED");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

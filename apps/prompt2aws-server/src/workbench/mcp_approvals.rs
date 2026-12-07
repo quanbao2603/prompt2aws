@@ -142,12 +142,13 @@ pub async fn decide_mcp_proposal_handler(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (decision_str, decision, expected_document_revision) = parse_mcp_decision(req)?;
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let doc_id_clone = doc_id.clone();
     let pid_clone = proposal_id.clone();
 
     let outcome = tokio::task::spawn_blocking(move || {
-        services
+        let outcome = services
             .runtime_runs
             .decide_mcp_proposal(DecideMcpProposalRequest {
                 document_id: doc_id_clone,
@@ -156,18 +157,19 @@ pub async fn decide_mcp_proposal_handler(
                 reviewer_actor: ApprovalActor::WebUser,
                 expected_document_revision,
                 now_epoch_secs: now,
-            })
+            })?;
+        if let McpProposalDecisionOutcome::Committed(ref committed) = outcome {
+            state_blocking.record_internal_doc_revision(
+                &committed.document.meta.id,
+                committed.document.document_revision,
+            );
+        }
+        Ok::<_, p2a_application::ApplicationError>(outcome)
     })
     .await
     .map_err(server_join_error)?
     .map_err(ApiError::from_app)?;
 
-    if let McpProposalDecisionOutcome::Committed(ref committed) = outcome {
-        state.record_internal_doc_revision(
-            &committed.document.meta.id,
-            committed.document.document_revision,
-        );
-    }
     let body = format_mcp_decision_outcome(outcome);
     state.emit_event(
         "mcp_proposal_decided",

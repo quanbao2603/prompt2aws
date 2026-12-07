@@ -515,3 +515,164 @@ async fn wal_watcher_captures_baseline_without_false_positives_and_emits_externa
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+struct FailingDocRepo {
+    retryable: bool,
+}
+
+impl p2a_ports::DocumentRepository for FailingDocRepo {
+    fn get_document(
+        &self,
+        _id: &str,
+    ) -> Result<Option<ArchitectureDocument>, p2a_ports::PortError> {
+        Err(p2a_ports::PortError::new(
+            p2a_ports::port_error_codes::INTERNAL,
+            p2a_ports::PortErrorCategory::Internal,
+            "simulated lock busy",
+            self.retryable,
+        ))
+    }
+
+    fn save_document(
+        &self,
+        _expected_revision: Option<u64>,
+        _doc: &ArchitectureDocument,
+        _updated_at_epoch_secs: u64,
+    ) -> Result<p2a_ports::DocumentSummary, p2a_ports::PortError> {
+        Err(p2a_ports::PortError::new(
+            p2a_ports::port_error_codes::INTERNAL,
+            p2a_ports::PortErrorCategory::Internal,
+            "simulated lock busy",
+            self.retryable,
+        ))
+    }
+
+    fn commit_document_change_atomic(
+        &self,
+        _doc: &ArchitectureDocument,
+        _expected_rev: Option<u64>,
+        _version_snapshot: Option<&p2a_ports::DocumentVersionRecord>,
+        _audit_event: Option<&p2a_ports::AuditEventRecord>,
+        _run_cas: Option<(&str, &str, &str, u64)>,
+    ) -> Result<p2a_ports::DocumentSummary, p2a_ports::PortError> {
+        Err(p2a_ports::PortError::new(
+            p2a_ports::port_error_codes::INTERNAL,
+            p2a_ports::PortErrorCategory::Internal,
+            "simulated lock busy",
+            self.retryable,
+        ))
+    }
+
+    fn list_documents(&self) -> Result<Vec<p2a_ports::DocumentSummary>, p2a_ports::PortError> {
+        Err(p2a_ports::PortError::new(
+            p2a_ports::port_error_codes::INTERNAL,
+            p2a_ports::PortErrorCategory::Internal,
+            "simulated lock busy",
+            self.retryable,
+        ))
+    }
+
+    fn delete_document(
+        &self,
+        _expected_revision: u64,
+        _id: &str,
+    ) -> Result<(), p2a_ports::PortError> {
+        Err(p2a_ports::PortError::new(
+            p2a_ports::port_error_codes::INTERNAL,
+            p2a_ports::PortErrorCategory::Internal,
+            "simulated lock busy",
+            self.retryable,
+        ))
+    }
+}
+
+#[tokio::test]
+async fn wal_watcher_coalesces_over_32_events_and_propagates_retryable_backoff_errors() {
+    let (app, state, token, dir) = setup_server("wal_overflow");
+    let mut rx = state.events_tx.subscribe();
+    let template_doc = create_sample_doc(&app, &token, "wal_tpl", "Template").await;
+    while rx.try_recv().is_ok() {}
+
+    // 1. Baseline poll with 1 doc -> 0 events.
+    let mut watcher = WalWatcherState::default();
+    assert_eq!(poll_wal_once(&state, &mut watcher).await.ok(), Some(0));
+
+    // 2. Exactly 32 external doc creations -> emits 32 individual `external_doc_updated` events.
+    let now = now_secs();
+    for idx in 1..=32 {
+        let mut d = template_doc.clone();
+        d.meta.id = format!("wal_batch_32_{idx:02}");
+        d.meta.title = format!("Batch {idx}");
+        assert!(state
+            .services
+            .workspace()
+            .save_document(None, &d, &ApprovalActor::CliUser, "ext 32", now)
+            .is_ok());
+    }
+    assert_eq!(poll_wal_once(&state, &mut watcher).await.ok(), Some(32));
+    let mut count_32 = 0;
+    while let Ok(raw) = rx.try_recv() {
+        let ev: Value = serde_json::from_str(&raw).ok().unwrap_or(Value::Null);
+        assert_eq!(ev["event"], "external_doc_updated");
+        count_32 += 1;
+    }
+    assert_eq!(count_32, 32);
+
+    // 3. 33 external doc creations in one tick (> MAX_EVENTS_PER_TICK=32) -> coalesces to 1 `external_workspace_changed`.
+    for idx in 1..=33 {
+        let mut d = template_doc.clone();
+        d.meta.id = format!("wal_batch_33_{idx:02}");
+        d.meta.title = format!("Overflow {idx}");
+        assert!(state
+            .services
+            .workspace()
+            .save_document(None, &d, &ApprovalActor::CliUser, "ext 33", now + 1)
+            .is_ok());
+    }
+    assert_eq!(poll_wal_once(&state, &mut watcher).await.ok(), Some(1));
+    let raw = rx.try_recv().ok().unwrap_or_default();
+    let overflow_ev: Value = serde_json::from_str(&raw).ok().unwrap_or(Value::Null);
+    assert_eq!(overflow_ev["schema_version"], 1);
+    assert_eq!(overflow_ev["event"], "external_workspace_changed");
+    assert_eq!(overflow_ev["data"]["schema_version"], 1);
+    assert_eq!(overflow_ev["data"]["changed_count"], 33);
+    assert!(rx.try_recv().is_err());
+
+    // 4. Retryable error propagation (e.g. SQLite LOCK_BUSY) vs non-retryable error for spawn_wal_watcher backoff.
+    let base = Arc::clone(&state.services);
+    for retryable in [true, false] {
+        let failing_docs: Arc<dyn p2a_ports::DocumentRepository> =
+            Arc::new(FailingDocRepo { retryable });
+        let failing_services = Arc::new(p2a_application::AppServices {
+            catalog: Arc::clone(&base.catalog),
+            validator: Arc::clone(&base.validator),
+            iac: Arc::clone(&base.iac),
+            simulation: Arc::clone(&base.simulation),
+            governance: base.governance,
+            pricing: base.pricing,
+            samples: Arc::clone(&base.samples),
+            models: Arc::clone(&base.models),
+            runtime_runs: Arc::clone(&base.runtime_runs),
+            docs: failing_docs,
+            versions: Arc::clone(&base.versions),
+            audit: Arc::clone(&base.audit),
+            chat_history: Arc::clone(&base.chat_history),
+            policy: Arc::clone(&base.policy),
+            approval_verifier: Arc::clone(&base.approval_verifier),
+            cloud_discovery_factory: Arc::clone(&base.cloud_discovery_factory),
+            aws_profiles: Arc::clone(&base.aws_profiles),
+            workspace_iac: Arc::clone(&base.workspace_iac),
+            cloud_pricing: base.cloud_pricing.clone(),
+            secret_store: Arc::clone(&base.secret_store),
+        });
+        let fail_state = ServerState::new(failing_services, token.clone(), None);
+        let mut fail_watcher = WalWatcherState::default();
+        let err = poll_wal_once(&fail_state, &mut fail_watcher)
+            .await
+            .err()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(err.is_retryable(), retryable);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

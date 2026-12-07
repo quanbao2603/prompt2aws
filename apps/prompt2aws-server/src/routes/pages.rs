@@ -125,7 +125,6 @@ fn page_mutation_response(
 ) -> Json<serde_json::Value> {
     let topo_fp = fingerprint_topology(&res.document).unwrap_or_default();
     let full_fp = fingerprint_full(&res.document).unwrap_or_default();
-    state.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
     state.emit_event(
         "topology_updated",
         serde_json::json!({
@@ -156,6 +155,7 @@ pub async fn add_page_handler(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let direction = parse_flow_direction(req.direction.as_deref())?;
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let (res, layouts) = tokio::task::spawn_blocking(move || {
         let res = services
@@ -169,6 +169,7 @@ pub async fn add_page_handler(
                 now,
             )
             .map_err(ApiError::from_app)?;
+        state_blocking.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
         let layouts = services
             .render_architecture(
                 &res.document,
@@ -192,6 +193,7 @@ pub async fn rename_page_handler(
     Json(req): Json<RenamePageRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let (res, layouts) = tokio::task::spawn_blocking(move || {
         let res = services
@@ -205,6 +207,7 @@ pub async fn rename_page_handler(
                 now,
             )
             .map_err(ApiError::from_app)?;
+        state_blocking.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
         let layouts = services
             .render_architecture(
                 &res.document,
@@ -228,6 +231,7 @@ pub async fn delete_page_handler(
     Json(req): Json<DeletePageRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let (res, layouts) = tokio::task::spawn_blocking(move || {
         let ws = services.workspace();
@@ -244,6 +248,7 @@ pub async fn delete_page_handler(
                 now,
             )
             .map_err(ApiError::from_app)?;
+        state_blocking.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
         let layouts = services
             .render_architecture(
                 &res.document,

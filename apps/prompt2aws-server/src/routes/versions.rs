@@ -108,6 +108,7 @@ pub async fn restore_version_handler(
     }
 
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let restored = tokio::task::spawn_blocking(move || {
         let ws = services.workspace();
@@ -131,24 +132,26 @@ pub async fn restore_version_handler(
             &live_fp,
             now,
         )?;
-        ws.restore_version(
-            &id,
-            &vid,
-            req.expected_document_revision,
-            &ApprovalActor::WebUser,
-            &approval_token,
-            services.approval_verifier.as_ref(),
-            now,
-        )
-        .map_err(ApiError::from_app)
+        let restored = ws
+            .restore_version(
+                &id,
+                &vid,
+                req.expected_document_revision,
+                &ApprovalActor::WebUser,
+                &approval_token,
+                services.approval_verifier.as_ref(),
+                now,
+            )
+            .map_err(ApiError::from_app)?;
+        state_blocking.record_internal_doc_revision(
+            &restored.document.meta.id,
+            restored.document.document_revision,
+        );
+        Ok(restored)
     })
     .await
     .map_err(server_join_error)??;
 
-    state.record_internal_doc_revision(
-        &restored.document.meta.id,
-        restored.document.document_revision,
-    );
     state.emit_event(
         "version_restored",
         serde_json::json!({

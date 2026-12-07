@@ -20,10 +20,11 @@ pub async fn create_from_sample_handler(
     Json(req): Json<CreateFromSampleRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let outcome = tokio::task::spawn_blocking(move || {
         let ws = services.workspace();
-        services.samples.create_from_sample(
+        let outcome = services.samples.create_from_sample(
             &ws,
             CreateFromSampleRequest {
                 sample_id: req.sample_id,
@@ -32,7 +33,10 @@ pub async fn create_from_sample_handler(
             },
             &ApprovalActor::WebUser,
             now,
-        )
+        )?;
+        state_blocking
+            .record_internal_doc_revision(&outcome.summary.id, outcome.summary.document_revision);
+        Ok::<_, p2a_application::ApplicationError>(outcome)
     })
     .await
     .map_err(server_join_error)?
@@ -40,7 +44,6 @@ pub async fn create_from_sample_handler(
 
     let topo_fp = fingerprint_topology(&outcome.document).unwrap_or_default();
     let full_fp = fingerprint_full(&outcome.document).unwrap_or_default();
-    state.record_internal_doc_revision(&outcome.summary.id, outcome.summary.document_revision);
     state.emit_event(
         "document_created",
         serde_json::json!({
@@ -67,12 +70,17 @@ pub async fn reset_sample_handler(
     AxumPath(doc_id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let outcome = tokio::task::spawn_blocking(move || {
         let ws = services.workspace();
-        services
-            .samples
-            .reset_example_document(&ws, &doc_id, &ApprovalActor::WebUser, now)
+        let outcome =
+            services
+                .samples
+                .reset_example_document(&ws, &doc_id, &ApprovalActor::WebUser, now)?;
+        state_blocking
+            .record_internal_doc_revision(&outcome.summary.id, outcome.summary.document_revision);
+        Ok::<_, p2a_application::ApplicationError>(outcome)
     })
     .await
     .map_err(server_join_error)?
@@ -80,7 +88,6 @@ pub async fn reset_sample_handler(
 
     let topo_fp = fingerprint_topology(&outcome.document).unwrap_or_default();
     let full_fp = fingerprint_full(&outcome.document).unwrap_or_default();
-    state.record_internal_doc_revision(&outcome.summary.id, outcome.summary.document_revision);
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
         "document": outcome.document,
@@ -113,16 +120,20 @@ pub async fn save_copy_handler(
         })?
     };
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let outcome = tokio::task::spawn_blocking(move || {
         let ws = services.workspace();
-        services.samples.save_document_copy(
+        let outcome = services.samples.save_document_copy(
             &ws,
             &doc_id,
             req.title.as_deref(),
             &ApprovalActor::WebUser,
             now,
-        )
+        )?;
+        state_blocking
+            .record_internal_doc_revision(&outcome.summary.id, outcome.summary.document_revision);
+        Ok::<_, p2a_application::ApplicationError>(outcome)
     })
     .await
     .map_err(server_join_error)?
@@ -130,7 +141,6 @@ pub async fn save_copy_handler(
 
     let topo_fp = fingerprint_topology(&outcome.document).unwrap_or_default();
     let full_fp = fingerprint_full(&outcome.document).unwrap_or_default();
-    state.record_internal_doc_revision(&outcome.summary.id, outcome.summary.document_revision);
     state.emit_event(
         "document_created",
         serde_json::json!({

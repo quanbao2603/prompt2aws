@@ -351,6 +351,7 @@ pub async fn ai_commit_handler(
     let user_msg_id = next_chat_message_id()?;
     let assistant_msg_id = next_chat_message_id()?;
     let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
     let (committed, version) = tokio::task::spawn_blocking(move || {
         let (committed, version) = if is_long_spec_run {
             services
@@ -383,6 +384,7 @@ pub async fn ai_commit_handler(
 
         let doc_id = committed.document.meta.id.clone();
         let rev = committed.document.document_revision;
+        state_blocking.record_internal_doc_revision(&doc_id, rev);
         if let Some(chat_meta) = pending_chat {
             let asst_text = format!(
                 "{} — Committed revision {rev}.",
@@ -429,10 +431,6 @@ pub async fn ai_commit_handler(
 
     // Only remove from pending cache and record replay tombstone AFTER commit succeeds.
     state.mark_proposal_committed(&proposal_id);
-    state.record_internal_doc_revision(
-        &committed.document.meta.id,
-        committed.document.document_revision,
-    );
     state.emit_event(
         "ai_committed",
         serde_json::json!({

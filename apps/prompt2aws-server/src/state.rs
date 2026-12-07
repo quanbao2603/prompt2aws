@@ -26,7 +26,7 @@ pub const ROTATED_TOKEN_GRACE_SECS: u64 = 300;
 const MAX_CACHED_PROPOSALS: usize = 64;
 const MAX_COMMITTED_PROPOSAL_IDS: usize = 256;
 const MAX_INTERNAL_DOC_REVISIONS: usize = 512;
-const INTERNAL_REVISION_SUPPRESS_TTL: Duration = Duration::from_secs(3);
+const INTERNAL_REVISION_SUPPRESS_TTL: Duration = Duration::from_secs(10);
 
 /// Process/session-scoped bearer token state supporting expiry and bounded 5-minute rotation (`P0-4`).
 #[derive(Debug, Clone)]
@@ -294,7 +294,7 @@ impl ServerState {
     }
 
     /// Records a `(document_id, revision)` mutated internally by this HTTP server so `wal_watcher`
-    /// suppresses self-echo for ~3 seconds (`WLP-3`).
+    /// suppresses self-echo for ~10 seconds (`WLP-3`).
     pub fn record_internal_doc_revision(&self, doc_id: &str, revision: u64) {
         let now = Instant::now();
         if let Ok(mut guard) = self.internal_doc_revisions.write() {
