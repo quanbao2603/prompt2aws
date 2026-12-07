@@ -8,6 +8,7 @@
 
 mod commands_ai_gov;
 mod commands_docs;
+mod commands_mcp;
 mod commands_workbench;
 mod workspace_fs;
 

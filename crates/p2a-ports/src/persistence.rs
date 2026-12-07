@@ -80,6 +80,17 @@ pub struct RuntimeRunRecord {
     pub expires_at_epoch_secs: Option<u64>,
 }
 
+/// Lightweight summary of a `runtime_runs` row for WAL/inbox polling (never carries `artifact_json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeRunSyncSummary {
+    pub run_id: String,
+    pub document_id: String,
+    pub kind: String,
+    pub status: String,
+    pub created_at_epoch_secs: u64,
+    pub expires_at_epoch_secs: Option<u64>,
+}
+
 /// Persistent redacted per-document AI chat message record (`ai_chat_messages` table).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessageRecord {
@@ -181,6 +192,13 @@ pub trait RuntimeRunRepository: Send + Sync {
 
     /// Deletes runtime runs whose `expires_at_epoch_secs` is `<= now_epoch_secs` (Refactor R4).
     fn purge_expired_runs(&self, now_epoch_secs: u64) -> Result<usize, PortError>;
+
+    /// Lists lightweight run summaries by `kind` ordered newest-first, never loading `artifact_json`.
+    fn list_run_sync_summaries(
+        &self,
+        kind: &str,
+        limit: usize,
+    ) -> Result<Vec<RuntimeRunSyncSummary>, PortError>;
 }
 
 /// Per-document redacted AI conversation history repository (`AGENTS.md` §7.3 & Wave U3).

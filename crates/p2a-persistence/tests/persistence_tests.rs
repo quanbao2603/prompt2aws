@@ -1132,3 +1132,67 @@ fn ai_chat_history_v3_redacts_secrets_prunes_100_fifo_clears_and_cascades() {
     drop(repo);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sqlite_list_run_sync_summaries_omits_artifact_json_and_clamps_limit() {
+    let repo = SqliteRepository::open_in_memory()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let doc = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(repo.save_document(None, &doc, 1_700_000_000).is_ok());
+
+    for idx in 1..=4u64 {
+        assert!(repo
+            .save_run(&RuntimeRunRecord {
+                run_id: format!("mcp_sum_{idx}"),
+                document_id: doc.meta.id.clone(),
+                kind: "mcp_proposal".to_string(),
+                document_revision: 0,
+                fingerprint: "fp".to_string(),
+                engine_version: "1".to_string(),
+                status: "pending_approval".to_string(),
+                artifact: serde_json::json!({ "huge_blob": "x".repeat(4096) }),
+                created_at_epoch_secs: 1_700_000_100 + idx,
+                expires_at_epoch_secs: Some(1_700_000_900 + idx),
+            })
+            .is_ok());
+    }
+    assert!(repo
+        .save_run(&RuntimeRunRecord {
+            run_id: "other_kind_1".to_string(),
+            document_id: doc.meta.id.clone(),
+            kind: "architecture_findings".to_string(),
+            document_revision: 0,
+            fingerprint: "fp".to_string(),
+            engine_version: "1".to_string(),
+            status: "completed".to_string(),
+            artifact: serde_json::json!({}),
+            created_at_epoch_secs: 1_700_000_999,
+            expires_at_epoch_secs: None,
+        })
+        .is_ok());
+
+    // Limit 0 clamps to 1 -> returns newest single mcp_proposal row.
+    let clamped_min = repo
+        .list_run_sync_summaries("mcp_proposal", 0)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(clamped_min.len(), 1);
+    assert_eq!(clamped_min[0].run_id, "mcp_sum_4");
+    assert_eq!(clamped_min[0].document_id, doc.meta.id);
+    assert_eq!(clamped_min[0].kind, "mcp_proposal");
+    assert_eq!(clamped_min[0].status, "pending_approval");
+    assert_eq!(clamped_min[0].created_at_epoch_secs, 1_700_000_104);
+    assert_eq!(clamped_min[0].expires_at_epoch_secs, Some(1_700_000_904));
+
+    // Even if artifact_json in SQLite is corrupted/non-JSON, list_run_sync_summaries does NOT read it!
+    let all = repo
+        .list_run_sync_summaries("mcp_proposal", 9999)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(all.len(), 4);
+    assert_eq!(all[0].run_id, "mcp_sum_4");
+    assert_eq!(all[3].run_id, "mcp_sum_1");
+}

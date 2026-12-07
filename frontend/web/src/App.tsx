@@ -31,6 +31,11 @@ const VersionHistoryModal = lazy(() =>
 );
 const PageTabsBar = lazy(() => import("./components/canvas/PageTabsBar"));
 const QuickSearchModal = lazy(() => import("./components/canvas/QuickSearchModal"));
+const McpApprovalInboxModal = lazy(() =>
+  import("./components/ai/McpApprovalInboxModal").then((m) => ({
+    default: m.McpApprovalInboxModal
+  }))
+);
 
 interface AppProps {
   client?: LocalCanvasApiPort;
@@ -72,6 +77,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
     ws,
     models,
     ai,
+    mcpInbox,
     mutations,
     history,
     toggleAiDrawer,
@@ -80,14 +86,22 @@ export const App: React.FC<AppProps> = ({ client }) => {
   } = useWorkbenchState(api, viewportCenterRef);
 
   const [autofixPreview, setAutofixPreview] = useState<FindingAutoFixPreview | null>(null);
+  const { clearMcpPreview } = mcpInbox;
 
   useEffect(() => {
     setAutofixPreview(null);
   }, [ws.activeDocId]);
 
   useEffect(() => {
-    if (ai.isVisualPreview) setAutofixPreview(null);
-  }, [ai.isVisualPreview]);
+    if (ai.isVisualPreview) {
+      setAutofixPreview(null);
+      clearMcpPreview();
+    }
+  }, [ai.isVisualPreview, clearMcpPreview]);
+
+  useEffect(() => {
+    if (mcpInbox.mcpPreview) setAutofixPreview(null);
+  }, [mcpInbox.mcpPreview]);
 
   const { clearProposal } = ai;
   const {
@@ -105,11 +119,12 @@ export const App: React.FC<AppProps> = ({ client }) => {
   const handlePreviewAutofix = useCallback(
     (preview: FindingAutoFixPreview) => {
       clearProposal();
+      clearMcpPreview();
       setAutofixPreview(preview);
       setActiveTab("canvas");
       wsTriggerFit();
     },
-    [clearProposal, setActiveTab, wsTriggerFit]
+    [clearProposal, clearMcpPreview, setActiveTab, wsTriggerFit]
   );
 
   const handleApproveAutofix = useCallback(async () => {
@@ -137,6 +152,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
     () => (autofixActive && autofixPreview ? buildAutofixDiff(autofixPreview) : undefined),
     [autofixActive, autofixPreview]
   );
+  const mcpPreviewActive = Boolean(!ai.isVisualPreview && !autofixActive && mcpInbox.mcpPreviewOverlay);
   const activePreviewOverlay = ai.isVisualPreview
     ? previewOverlay
     : autofixActive && autofixPreview
@@ -147,7 +163,9 @@ export const App: React.FC<AppProps> = ({ client }) => {
           onApprove: () => void handleApproveAutofix(),
           onDiscard: () => setAutofixPreview(null)
         }
-      : undefined;
+      : mcpPreviewActive
+        ? mcpInbox.mcpPreviewOverlay
+        : undefined;
 
   return (
     <div
@@ -197,13 +215,18 @@ export const App: React.FC<AppProps> = ({ client }) => {
         onExport={(fmt, scale) => void ws.handleExport(fmt, scale)}
         onOpenVersions={() => history.setVersionsOpen(true)}
         onToggleAiDrawer={toggleAiDrawer}
+        mcpPendingCount={mcpInbox.pendingCount}
+        onOpenMcpInbox={() => mcpInbox.setInboxOpen(true)}
       />
 
       <WorkspaceBanners
         browserOffline={ws.browserOffline}
         banner={ws.banner}
+        externalUpdate={mcpInbox.externalUpdate}
         onRetry={() => void ws.refreshAll(ws.activeDocId || undefined)}
         onDismiss={() => ws.setBanner(null)}
+        onReloadExternalUpdate={() => void mcpInbox.reloadExternalUpdate()}
+        onDismissExternalUpdate={mcpInbox.dismissExternalUpdate}
       />
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -223,10 +246,18 @@ export const App: React.FC<AppProps> = ({ client }) => {
                       ? ai.proposal!.proposed_document!
                       : autofixActive
                         ? autofixPreview!.proposed_document
-                        : ws.activeDoc
+                        : mcpPreviewActive
+                          ? mcpInbox.mcpPreview!.proposed_document
+                          : ws.activeDoc
                   }
                   layout={
-                    ai.isVisualPreview ? ai.previewLayout : autofixActive ? autofixLayout : ws.layout
+                    ai.isVisualPreview
+                      ? ai.previewLayout
+                      : autofixActive
+                        ? autofixLayout
+                        : mcpPreviewActive
+                          ? mcpInbox.mcpPreviewLayout
+                          : ws.layout
                   }
                   theme={theme}
                   resolvedTheme={resolvedTheme}
@@ -238,7 +269,15 @@ export const App: React.FC<AppProps> = ({ client }) => {
                   fitSignal={ws.fitSignal}
                   showMiniMap={showMiniMap}
                   topologyFingerprint={ws.topoFp}
-                  previewDiff={ai.isVisualPreview ? ai.previewDiff : autofixDiff}
+                  previewDiff={
+                    ai.isVisualPreview
+                      ? ai.previewDiff
+                      : autofixActive
+                        ? autofixDiff
+                        : mcpPreviewActive
+                          ? mcpInbox.mcpPreviewDiff
+                          : undefined
+                  }
                   previewOverlay={activePreviewOverlay}
                   viewportCenterRef={viewportCenterRef}
                   viewportFocusRef={viewportFocusRef}
@@ -299,7 +338,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 ) : null}
               </div>
 
-              {ws.activeDoc && !ai.isVisualPreview && !autofixActive ? (
+              {ws.activeDoc && !ai.isVisualPreview && !autofixActive && !mcpPreviewActive ? (
                 <Suspense fallback={null}>
                   <PageTabsBar
                     pages={ws.activeDoc.pages}
@@ -388,6 +427,23 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 setTimeout(() => viewportFocusRef.current?.(center.x, center.y), 0);
               }
             }}
+          />
+        </Suspense>
+      ) : null}
+
+      {mcpInbox.inboxOpen ? (
+        <Suspense fallback={null}>
+          <McpApprovalInboxModal
+            open={mcpInbox.inboxOpen}
+            docId={ws.activeDocId}
+            currentRevision={ws.revision}
+            proposals={mcpInbox.proposals}
+            busy={ws.busy}
+            onClose={() => mcpInbox.setInboxOpen(false)}
+            onRefresh={() => void mcpInbox.refreshProposals()}
+            onPreview={(pid) => void mcpInbox.previewProposal(pid)}
+            onApprove={(pid) => void mcpInbox.approveProposal(pid)}
+            onReject={(pid) => void mcpInbox.rejectProposal(pid)}
           />
         </Suspense>
       ) : null}

@@ -5,6 +5,7 @@ import { ApiClientError, LocalCanvasApiClient } from "./api/client";
 import type {
   ArchitectureDocument,
   LayoutResult,
+  McpProposalSummaryDto,
   SseEnvelope,
   TerraformBundle
 } from "./api/types";
@@ -164,6 +165,11 @@ function createStubClient(hasInitialDoc = false): LocalCanvasApiClient {
       created_at_epoch_secs: 1700000000
     }
   ]);
+  vi.spyOn(client, "listMcpProposals").mockResolvedValue({
+    api_version: "1",
+    schema_version: 1,
+    proposals: []
+  });
   return client;
 }
 
@@ -2959,5 +2965,203 @@ describe("App Workbench UI (Sprint 1)", () => {
     await waitFor(() => expect(approvalSpy).toHaveBeenCalledWith("doc_second", 2));
     expect(await screen.findByTestId("welcome-empty-state")).toBeTruthy();
     expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders MCP Approval Inbox pending/expired proposals, previews on canvas, commits via 2-step approval, and rejects (WLP-3)", async () => {
+    const client = createStubClient(true);
+    let proposals: McpProposalSummaryDto[] = [
+      {
+        schema_version: 1,
+        proposal_id: "prop_mcp_1",
+        document_id: "aws_sample",
+        base_revision: 1,
+        fingerprint: "sha256:topo-1",
+        status: "pending_approval",
+        created_at_epoch_secs: 1700000000,
+        expires_at_epoch_secs: Math.floor(Date.now() / 1000) + 900,
+        actor: { mcp_agent: { client: "claude-desktop" } },
+        diff: {
+          patch_summary: "Add WAF in front of ALB",
+          added: 1,
+          updated: 1,
+          deleted: 0,
+          added_nodes: ["waf"],
+          updated_nodes: ["alb"]
+        }
+      },
+      {
+        schema_version: 1,
+        proposal_id: "prop_mcp_exp",
+        document_id: "aws_sample",
+        base_revision: 1,
+        fingerprint: "sha256:topo-1",
+        status: "expired",
+        created_at_epoch_secs: 1700000000,
+        expires_at_epoch_secs: 1700000100,
+        actor: "mcp-agent:cursor",
+        diff: { patch_summary: "Old expired patch", added: 0, updated: 1, deleted: 0 }
+      }
+    ];
+    vi.spyOn(client, "listMcpProposals").mockImplementation(async () => ({
+      api_version: "1",
+      schema_version: 1,
+      proposals
+    }));
+
+    const previewDoc: ArchitectureDocument = {
+      ...MOCK_DOC,
+      pages: [
+        {
+          ...MOCK_DOC.pages[0],
+          topology: {
+            ...MOCK_DOC.pages[0].topology,
+            nodes: [
+              ...MOCK_DOC.pages[0].topology.nodes,
+              { id: "waf", kind: "aws_service", label: "AWS WAF", catalog_ref: { slug: "waf" } }
+            ]
+          }
+        }
+      ]
+    };
+    const previewLayout: LayoutResult = {
+      ...MOCK_LAYOUT,
+      nodes: {
+        ...MOCK_LAYOUT.nodes,
+        waf: { body_rect: { x: 20, y: 90, w: 72, h: 64 }, label_rect: { x: 20, y: 158, w: 72, h: 20 }, label_lines: ["AWS WAF"] }
+      }
+    };
+    const previewSpy = vi.spyOn(client, "previewMcpProposal").mockResolvedValue({
+      api_version: "1",
+      schema_version: 1,
+      proposal_id: "prop_mcp_1",
+      document_id: "aws_sample",
+      base_revision: 1,
+      fingerprint: "sha256:topo-1",
+      status: "pending_approval",
+      created_at_epoch_secs: 1700000000,
+      expires_at_epoch_secs: Math.floor(Date.now() / 1000) + 900,
+      diff: { patch_summary: "Add WAF in front of ALB", added_nodes: ["waf"], updated_nodes: ["alb"] },
+      proposed_document: previewDoc,
+      page_layouts: [previewLayout],
+      validation: { issues: [] }
+    });
+
+    const decideSpy = vi.spyOn(client, "decideMcpProposal").mockImplementation(async (_docId, pid, payload) => {
+      if (payload.decision === "mark_approved") {
+        return { api_version: "1", proposal_id: pid, status: "approved_by_human", committed: false, approval_token_id: "tok_1" };
+      }
+      if (payload.decision === "approve") {
+        proposals = proposals.filter((p) => p.proposal_id !== pid);
+        return {
+          api_version: "1",
+          proposal_id: pid,
+          status: "committed",
+          committed: true,
+          document: { ...previewDoc, document_revision: 2 },
+          summary: { id: "aws_sample", title: "AWS Sample Architecture", document_revision: 2, topology_fingerprint: "sha256:topo-2", full_fingerprint: "sha256:full-2" }
+        };
+      }
+      proposals = proposals.filter((p) => p.proposal_id !== pid);
+      return { api_version: "1", proposal_id: pid, status: "rejected", committed: false };
+    });
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    const inboxBtn = await screen.findByTestId("mcp-inbox-button");
+    await waitFor(() => expect(inboxBtn.getAttribute("aria-label")).toContain("1 pending"));
+    fireEvent.click(inboxBtn);
+
+    const modal = await screen.findByTestId("mcp-inbox-modal");
+    const expRow = within(modal).getByTestId("mcp-proposal-row-prop_mcp_exp");
+    expect((within(expRow).getByRole("button", { name: /Approve & Commit/i }) as HTMLButtonElement).disabled).toBe(true);
+    expect(expRow.textContent).toContain("Proposal expired");
+
+    const pendingRow = within(modal).getByTestId("mcp-proposal-row-prop_mcp_1");
+    expect(pendingRow.textContent).toContain("mcp-agent:claude-desktop");
+    expect(pendingRow.textContent).toContain("+1 added");
+    expect(pendingRow.textContent).toContain("~1 updated");
+
+    // Preview on Canvas -> closes modal, shows preview banner & proposed node.
+    fireEvent.click(within(pendingRow).getByRole("button", { name: /Preview on Canvas/i }));
+    await waitFor(() => expect(previewSpy).toHaveBeenCalledWith("aws_sample", "prop_mcp_1"));
+    expect(screen.queryByTestId("mcp-inbox-modal")).toBeNull();
+    const banner = await screen.findByTestId("canvas-preview-banner");
+    expect(banner.textContent).toContain("Add WAF in front of ALB");
+
+    // Approve & Commit from preview banner -> 2-step mark_approved -> approve.
+    fireEvent.click(within(banner).getByRole("button", { name: /Approve & Commit/i }));
+    await waitFor(() => expect(decideSpy).toHaveBeenCalledTimes(2));
+    expect(decideSpy).toHaveBeenNthCalledWith(1, "aws_sample", "prop_mcp_1", {
+      decision: "mark_approved",
+      expected_document_revision: 1
+    });
+    expect(decideSpy).toHaveBeenNthCalledWith(2, "aws_sample", "prop_mcp_1", {
+      decision: "approve",
+      expected_document_revision: 1
+    });
+
+    // Add another pending proposal and test Reject inside modal.
+    proposals = [
+      {
+        schema_version: 1,
+        proposal_id: "prop_mcp_2",
+        document_id: "aws_sample",
+        base_revision: 2,
+        fingerprint: "sha256:topo-2",
+        status: "pending_approval",
+        created_at_epoch_secs: 1700000010,
+        expires_at_epoch_secs: Math.floor(Date.now() / 1000) + 900,
+        actor: "mcp-agent:windsurf",
+        diff: { patch_summary: "Delete ALB", deleted: 1, has_destructive_deletes: true }
+      }
+    ];
+    fireEvent.click(screen.getByTestId("mcp-inbox-button"));
+    const reopened = await screen.findByTestId("mcp-inbox-modal");
+    fireEvent.click(within(reopened).getByRole("button", { name: /Refresh/i }));
+    const rejectRow = await within(reopened).findByTestId("mcp-proposal-row-prop_mcp_2");
+    fireEvent.click(within(rejectRow).getByRole("button", { name: /Reject/i }));
+    await waitFor(() =>
+      expect(decideSpy).toHaveBeenCalledWith("aws_sample", "prop_mcp_2", {
+        decision: "reject",
+        expected_document_revision: 1
+      })
+    );
+  });
+
+  it("handles external_doc_updated SSE event: ignores revision <= current, shows external-update-banner without auto-overwriting, and reloads on Reload Latest (WLP-3)", async () => {
+    const client = createStubClient(true);
+    let sseListener: ((env: SseEnvelope) => void) | null = null;
+    vi.spyOn(client, "subscribeEvents").mockImplementation((cb) => {
+      sseListener = cb;
+      return () => {
+        sseListener = null;
+      };
+    });
+    const getLayoutSpy = vi.spyOn(client, "getLayout");
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+    const callsAfterMount = getLayoutSpy.mock.calls.length;
+
+    // Same or lower revision -> ignored (no banner).
+    act(() => {
+      sseListener?.({ schema_version: 1, event: "external_doc_updated", data: { document_id: "aws_sample", revision: 1 } });
+      sseListener?.({ schema_version: 1, event: "external_doc_updated", data: { document_id: "other_doc", revision: 9 } });
+    });
+    expect(screen.queryByTestId("external-update-banner")).toBeNull();
+
+    // Higher revision for active doc -> shows banner, does NOT auto-overwrite canvas.
+    act(() => {
+      sseListener?.({ schema_version: 1, event: "external_doc_updated", data: { document_id: "aws_sample", revision: 3 } });
+    });
+    const extBanner = await screen.findByTestId("external-update-banner");
+    expect(extBanner.textContent).toContain("Document changed externally (r1 -> r3) by MCP/CLI");
+    expect(getLayoutSpy).toHaveBeenCalledTimes(callsAfterMount);
+
+    // Click Reload Latest -> refreshes document and clears banner.
+    fireEvent.click(within(extBanner).getByRole("button", { name: /Reload Latest/i }));
+    await waitFor(() => expect(getLayoutSpy.mock.calls.length).toBeGreaterThan(callsAfterMount));
+    await waitFor(() => expect(screen.queryByTestId("external-update-banner")).toBeNull());
   });
 });

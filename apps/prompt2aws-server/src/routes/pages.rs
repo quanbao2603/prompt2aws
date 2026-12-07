@@ -125,6 +125,7 @@ fn page_mutation_response(
 ) -> Json<serde_json::Value> {
     let topo_fp = fingerprint_topology(&res.document).unwrap_or_default();
     let full_fp = fingerprint_full(&res.document).unwrap_or_default();
+    state.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
     state.emit_event(
         "topology_updated",
         serde_json::json!({

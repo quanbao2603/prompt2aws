@@ -18,6 +18,7 @@ pub mod model_profile_types;
 pub mod policy;
 pub mod pricing_service;
 pub mod render_export_service;
+pub mod runtime_run_preview;
 pub mod runtime_run_service;
 pub mod runtime_run_types;
 pub mod sample_service;
@@ -77,7 +78,8 @@ pub use render_export_service::{
 };
 pub use runtime_run_service::{
     CommitHumanApprovedProposalRequest, DecideMcpProposalRequest, McpProposalCommittedOutcome,
-    McpProposalDecision, McpProposalDecisionOutcome, RuntimeRunService, MCP_PROPOSAL_RUN_KIND,
+    McpProposalDecision, McpProposalDecisionOutcome, McpProposalInboxItem,
+    McpProposalPreviewBundle, RuntimeRunService, MCP_PROPOSAL_RUN_KIND,
 };
 pub use sample_service::{
     CreateFromSampleRequest, ImportYamlOrJsonOutcome, ImportYamlOrJsonRequest,

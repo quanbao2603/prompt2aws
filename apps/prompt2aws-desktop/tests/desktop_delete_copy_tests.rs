@@ -108,3 +108,120 @@ fn desktop_ipc_delete_document_approval_and_save_copy_custom_title() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn desktop_ipc_mcp_inbox_preview_and_decide_parity() {
+    let dir = temp_test_dir("mcp_inbox");
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let bridge = DesktopIpcBridge::from_container(&container);
+
+    let created = bridge.cmd_create_from_sample(
+        "ha_three_tier",
+        Some("desk_mcp_doc".to_string()),
+        Some("Desktop MCP Base".to_string()),
+    );
+    assert!(created.ok, "create failed: {:?}", created.error_message);
+    let doc: p2a_schema::ArchitectureDocument = serde_json::from_value(
+        created
+            .data
+            .as_ref()
+            .map(|d| d["document"].clone())
+            .unwrap_or_default(),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let fp = p2a_schema::fingerprint_topology(&doc).unwrap_or_default();
+    let mut proposed = doc.clone();
+    proposed.meta.title = "Desktop MCP Updated".to_string();
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_700_000_000);
+    assert!(bridge
+        .services()
+        .runtime_runs
+        .save_run(&p2a_ports::RuntimeRunRecord {
+            run_id: "desk_mcp_1".to_string(),
+            document_id: doc.meta.id.clone(),
+            kind: p2a_application::MCP_PROPOSAL_RUN_KIND.to_string(),
+            document_revision: doc.document_revision,
+            fingerprint: fp,
+            engine_version: "prompt2aws-mcp/test".to_string(),
+            status: "pending_approval".to_string(),
+            artifact: serde_json::json!({
+                "proposed_doc": proposed,
+                "diff": { "patch_summary": "Desktop MCP rename" }
+            }),
+            created_at_epoch_secs: now,
+            expires_at_epoch_secs: Some(now + 600),
+        })
+        .is_ok());
+
+    let listed = bridge.p2a_list_mcp_proposals("desk_mcp_doc");
+    assert!(listed.ok);
+    assert_eq!(
+        listed
+            .data
+            .as_ref()
+            .and_then(|d| d["proposals"].as_array())
+            .map(|a| a.len()),
+        Some(1)
+    );
+
+    let preview = bridge.p2a_preview_mcp_proposal("desk_mcp_doc", "desk_mcp_1");
+    assert!(preview.ok, "preview failed: {:?}", preview.error_message);
+    assert_eq!(
+        preview
+            .data
+            .as_ref()
+            .and_then(|d| d["proposed_document"]["meta"]["title"].as_str()),
+        Some("Desktop MCP Updated")
+    );
+    assert!(!preview
+        .data
+        .as_ref()
+        .and_then(|d| d["page_layouts"].as_array())
+        .map(|a| a.is_empty())
+        .unwrap_or(true));
+
+    // Single-request approve without approval_binding or token -> APP_APPROVAL_REQUIRED.
+    let no_self = bridge.p2a_decide_mcp_proposal(
+        "desk_mcp_doc",
+        "desk_mcp_1",
+        "approve",
+        Some(doc.document_revision),
+        None,
+    );
+    assert!(!no_self.ok);
+    assert_eq!(no_self.error_code.as_deref(), Some("APP_APPROVAL_REQUIRED"));
+
+    // Two-step mark_approved -> approve succeeds.
+    let mark = bridge.p2a_decide_mcp_proposal(
+        "desk_mcp_doc",
+        "desk_mcp_1",
+        "mark_approved",
+        Some(doc.document_revision),
+        None,
+    );
+    assert!(mark.ok, "mark_approved failed: {:?}", mark.error_message);
+    let approve = bridge.p2a_decide_mcp_proposal(
+        "desk_mcp_doc",
+        "desk_mcp_1",
+        "approve",
+        Some(doc.document_revision),
+        None,
+    );
+    assert!(approve.ok, "approve failed: {:?}", approve.error_message);
+    assert_eq!(
+        approve
+            .data
+            .as_ref()
+            .and_then(|d| d["document"]["document_revision"].as_u64()),
+        Some(doc.document_revision + 1)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

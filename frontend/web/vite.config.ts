@@ -57,6 +57,8 @@ export default defineConfig({
             norm.endsWith("/src/hooks/useAwsIcon.ts") ||
             norm.endsWith("/src/hooks/useOutsideClick.ts") ||
             norm.endsWith("/src/hooks/useSessionModels.ts") ||
+            norm.endsWith("/src/hooks/useToastQueue.ts") ||
+            norm.endsWith("/src/hooks/useMcpInbox.ts") ||
             norm.includes("/src/canvas/")
           ) {
             return "canvas-adapter";

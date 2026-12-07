@@ -1,6 +1,6 @@
 //! `RuntimeRunRepository` implementation and transactional run-status CAS helper.
 
-use p2a_ports::{PortError, RuntimeRunRecord, RuntimeRunRepository};
+use p2a_ports::{PortError, RuntimeRunRecord, RuntimeRunRepository, RuntimeRunSyncSummary};
 use p2a_security::Redactor;
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -155,6 +155,43 @@ impl RuntimeRunRepository for SqliteRepository {
             .map_err(PersistenceError::from)
             .map_err(PortError::from)?;
         Ok(deleted)
+    }
+
+    fn list_run_sync_summaries(
+        &self,
+        kind: &str,
+        limit: usize,
+    ) -> Result<Vec<RuntimeRunSyncSummary>, PortError> {
+        let capped = limit.clamp(1, 2000) as i64;
+        let guard = self.lock_conn().map_err(PortError::from)?;
+        let mut stmt = guard
+            .prepare(
+                "SELECT run_id, document_id, kind, status, created_at, expires_at
+                 FROM runtime_runs WHERE kind = ?1
+                 ORDER BY created_at DESC LIMIT ?2",
+            )
+            .map_err(PersistenceError::from)
+            .map_err(PortError::from)?;
+        let rows = stmt
+            .query_map(params![kind, capped], |row| {
+                Ok(RuntimeRunSyncSummary {
+                    run_id: row.get(0)?,
+                    document_id: row.get(1)?,
+                    kind: row.get(2)?,
+                    status: row.get(3)?,
+                    created_at_epoch_secs: u64::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
+                    expires_at_epoch_secs: row
+                        .get::<_, Option<i64>>(5)?
+                        .and_then(|v| u64::try_from(v).ok()),
+                })
+            })
+            .map_err(PersistenceError::from)
+            .map_err(PortError::from)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(PersistenceError::from).map_err(PortError::from)?);
+        }
+        Ok(out)
     }
 }
 

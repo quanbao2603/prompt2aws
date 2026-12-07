@@ -13,43 +13,61 @@ use crate::middleware::generate_random_nonce;
 use crate::routes::{server_join_error, unix_now_secs};
 use crate::state::ServerState;
 
-/// `GET /api/v1/documents/{id}/mcp-proposals` — Lists pending proposals persisted by `prompt2aws-mcp` (`T3.2`).
+/// `GET /api/v1/documents/{id}/mcp-proposals` — Lists inbox proposals (`pending_approval`,
+/// `approved_by_human`, and unpurged `expired`) persisted by `prompt2aws-mcp` (`T3.2`, `WLP-3`).
 pub async fn list_mcp_proposals_handler(
     State(state): State<Arc<ServerState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
     let now = unix_now_secs();
-    let runs = tokio::task::spawn_blocking(move || {
-        services
-            .runtime_runs
-            .list_pending_mcp_proposals(&id, now, 50)
+    let proposals = tokio::task::spawn_blocking(move || {
+        services.runtime_runs.list_mcp_proposals_inbox(&id, now, 50)
     })
     .await
     .map_err(server_join_error)?
     .map_err(ApiError::from_app)?;
 
-    let pending: Vec<serde_json::Value> = runs
-        .into_iter()
-        .map(|r| {
-            serde_json::json!({
-                "proposal_id": r.run_id,
-                "document_id": r.document_id,
-                "base_revision": r.document_revision,
-                "fingerprint": r.fingerprint,
-                "status": r.status,
-                "created_at_epoch_secs": r.created_at_epoch_secs,
-                "expires_at_epoch_secs": r.expires_at_epoch_secs,
-                "diff": r.artifact.get("diff").cloned().unwrap_or(serde_json::Value::Null),
-                "actor": r.artifact.get("approval_binding").and_then(|t| t.get("actor")).cloned().unwrap_or(serde_json::Value::Null)
-            })
-        })
-        .collect();
-
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
-        "proposals": pending
+        "schema_version": 1,
+        "proposals": proposals
     })))
+}
+
+/// `GET /api/v1/documents/{id}/mcp-proposals/{pid}/preview` — Validates and lays out a
+/// persisted MCP proposal across all pages for human visual inspection (`WLP-3`).
+pub async fn preview_mcp_proposal_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath((doc_id, proposal_id)): AxumPath<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let services = Arc::clone(&state.services);
+    let now = unix_now_secs();
+    let bundle = tokio::task::spawn_blocking(move || {
+        services
+            .runtime_runs
+            .preview_mcp_proposal(&doc_id, &proposal_id, now)
+    })
+    .await
+    .map_err(server_join_error)?
+    .map_err(ApiError::from_app)?;
+
+    let mut body = serde_json::to_value(&bundle).map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SERIALIZE_ERROR",
+            err.to_string(),
+            false,
+        )
+    })?;
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert(
+            "api_version".to_string(),
+            serde_json::json!(API_CONTRACT_VERSION),
+        );
+        obj.insert("schema_version".to_string(), serde_json::json!(1));
+    }
+    Ok(Json(body))
 }
 
 fn parse_mcp_decision(
@@ -69,24 +87,10 @@ fn parse_mcp_decision(
             })?;
             McpProposalDecision::MarkApproved { nonce }
         }
-        "approve" => {
-            let fallback_nonce = if req.approval_token.is_none() {
-                Some(generate_random_nonce().map_err(|err| {
-                    ApiError::new(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "SECURITY_RNG_ERROR",
-                        err,
-                        false,
-                    )
-                })?)
-            } else {
-                None
-            };
-            McpProposalDecision::ApproveAndCommit {
-                approval_token: req.approval_token.map(Box::new),
-                fallback_nonce,
-            }
-        }
+        "approve" => McpProposalDecision::ApproveAndCommit {
+            approval_token: req.approval_token.map(Box::new),
+            fallback_nonce: None,
+        },
         _ => {
             return Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
@@ -158,6 +162,12 @@ pub async fn decide_mcp_proposal_handler(
     .map_err(server_join_error)?
     .map_err(ApiError::from_app)?;
 
+    if let McpProposalDecisionOutcome::Committed(ref committed) = outcome {
+        state.record_internal_doc_revision(
+            &committed.document.meta.id,
+            committed.document.document_revision,
+        );
+    }
     let body = format_mcp_decision_outcome(outcome);
     state.emit_event(
         "mcp_proposal_decided",

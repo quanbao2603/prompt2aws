@@ -30,7 +30,7 @@ use p2a_ports::{
     AuditLogPort, BoxFuture, CancellationCheck, DocumentRepository, DocumentSummary,
     DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, NetworkState,
     NeverCancelled, PortError, PortErrorCategory, RuntimeRunRecord, RuntimeRunRepository,
-    TokenUsage, VersionRepository,
+    RuntimeRunSyncSummary, TokenUsage, VersionRepository,
 };
 use p2a_schema::{
     canonicalize_document, fingerprint_full, fingerprint_topology, ArchitectureDocument,
@@ -356,6 +356,30 @@ impl RuntimeRunRepository for InMemoryStore {
         let before = rg.len();
         rg.retain(|_, r| !r.expires_at_epoch_secs.is_some_and(|e| now_epoch_secs >= e));
         Ok(before.saturating_sub(rg.len()))
+    }
+
+    fn list_run_sync_summaries(
+        &self,
+        kind: &str,
+        limit: usize,
+    ) -> Result<Vec<RuntimeRunSyncSummary>, PortError> {
+        let capped = limit.clamp(1, 2000);
+        let rg = self.runs.lock().map_err(|_| PortError::conflict("lock"))?;
+        let mut out: Vec<RuntimeRunSyncSummary> = rg
+            .values()
+            .filter(|r| r.kind == kind)
+            .map(|r| RuntimeRunSyncSummary {
+                run_id: r.run_id.clone(),
+                document_id: r.document_id.clone(),
+                kind: r.kind.clone(),
+                status: r.status.clone(),
+                created_at_epoch_secs: r.created_at_epoch_secs,
+                expires_at_epoch_secs: r.expires_at_epoch_secs,
+            })
+            .collect();
+        out.sort_by_key(|a| std::cmp::Reverse(a.created_at_epoch_secs));
+        out.truncate(capped);
+        Ok(out)
     }
 }
 

@@ -1,11 +1,12 @@
 import { useCallback, useRef, useState } from "react";
 
 import type { LocalCanvasApiPort } from "../api/client";
-import type { AiProgressEvent, SessionModelProfile, WorkbenchTab } from "../api/types";
+import type { AiProgressEvent, SessionModelProfile, SseEnvelope, WorkbenchTab } from "../api/types";
 import type { SelectedElement } from "../components/canvas/ArchitectureCanvas";
 import type { LeftDockPanel } from "../components/canvas/CanvasToolDock";
 import { useAiArchitect } from "./useAiArchitect";
 import { useCanvasMutations } from "./useCanvasMutations";
+import { useMcpInbox } from "./useMcpInbox";
 import { useSessionModels } from "./useSessionModels";
 import { useTheme } from "./useTheme";
 import { useVersionHistory } from "./useVersionHistory";
@@ -25,6 +26,8 @@ export function useWorkbenchState(
   const clearSelection = useCallback(() => setSelected(null), []);
   const clearProposalRef = useRef<() => void>(() => undefined);
   const aiProgressRef = useRef<(ev: AiProgressEvent) => void>(() => undefined);
+  const sseEventRef = useRef<(ev: SseEnvelope) => void>(() => undefined);
+  const sseStatusRef = useRef<(ok: boolean) => void>(() => undefined);
   const setModelsRef = useRef<(m: SessionModelProfile[]) => void>(() => undefined);
 
   const ws = useWorkspaceDocs({
@@ -32,6 +35,8 @@ export function useWorkbenchState(
     resolvedTheme,
     onSessionModelsLoaded: useCallback((m: SessionModelProfile[]) => setModelsRef.current(m), []),
     onAiProgressEvent: useCallback((ev: AiProgressEvent) => aiProgressRef.current(ev), []),
+    onSseEvent: useCallback((ev: SseEnvelope) => sseEventRef.current(ev), []),
+    onSseStatusChange: useCallback((ok: boolean) => sseStatusRef.current(ok), []),
     onClearProposal: useCallback(() => clearProposalRef.current(), []),
     onClearSelection: clearSelection,
     onSwitchTab: setActiveTab
@@ -56,6 +61,25 @@ export function useWorkbenchState(
   });
   clearProposalRef.current = ai.clearProposal;
   aiProgressRef.current = ai.handleSseAiProgress;
+
+  const mcpInbox = useMcpInbox({
+    api,
+    activeDocId: ws.activeDocId,
+    activePageId: ws.activePageId,
+    fallbackLayout: ws.layout,
+    busy: ws.busy,
+    latestDocRef: ws.latestDocRef,
+    setRedoStack: ws.setRedoStack,
+    refreshAll: ws.refreshAll,
+    triggerFit: ws.triggerFit,
+    setActiveTab,
+    setBusy: ws.setBusy,
+    showInfo: ws.showInfo,
+    showError: ws.showError,
+    onClearOtherPreviews: ai.clearProposal
+  });
+  sseEventRef.current = mcpInbox.handleSseEvent;
+  sseStatusRef.current = mcpInbox.handleSseStatusChange;
 
   const mutations = useCanvasMutations({
     api,
@@ -127,6 +151,7 @@ export function useWorkbenchState(
     ws,
     models,
     ai,
+    mcpInbox,
     mutations,
     history,
     toggleAiDrawer,

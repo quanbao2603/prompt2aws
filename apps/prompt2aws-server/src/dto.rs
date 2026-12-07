@@ -100,12 +100,14 @@ impl ApiError {
             },
             _ => StatusCode::BAD_REQUEST,
         };
-        Self::new(
-            status,
-            err.error_code(),
-            err.to_string(),
-            err.is_retryable(),
-        )
+        let code = if status == StatusCode::PRECONDITION_REQUIRED
+            && matches!(err, ApplicationError::ApprovalRejected { .. })
+        {
+            "APP_APPROVAL_REQUIRED"
+        } else {
+            err.error_code()
+        };
+        Self::new(status, code, err.to_string(), err.is_retryable())
     }
 }
 

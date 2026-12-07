@@ -49,8 +49,9 @@ pub use network::NetworkState;
 pub use persistence::{
     AuditEventRecord, AuditLogPort, ChatHistoryRepository, ChatMessageRecord, DocumentRepository,
     DocumentSummary, DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary,
-    RuntimeRunRecord, RuntimeRunRepository, VersionRepository, WorkspaceIacFileEntry,
-    WorkspaceIacFilePort, MAX_IAC_DIR_DEPTH, MAX_IAC_FILE_BYTES, MAX_IAC_LIST_FILES,
+    RuntimeRunRecord, RuntimeRunRepository, RuntimeRunSyncSummary, VersionRepository,
+    WorkspaceIacFileEntry, WorkspaceIacFilePort, MAX_IAC_DIR_DEPTH, MAX_IAC_FILE_BYTES,
+    MAX_IAC_LIST_FILES,
 };
 pub use policy::{
     ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalToken, ApprovalTokenVerifierPort,

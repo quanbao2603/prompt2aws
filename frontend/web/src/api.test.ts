@@ -13,6 +13,7 @@ import {
   SIMULATION_TIMEOUT_MS
 } from "./api/httpTransport";
 import { createWorkbenchApi } from "./api/workbenchApi";
+import { subscribeSseEvents } from "./api/sseClient";
 import { buildPinNodeLayoutPatch, findDropTargetContainer } from "./canvas/layoutAdapter";
 
 afterEach(() => {
@@ -565,5 +566,70 @@ describe("prompt2aws-web thin client & security invariants", () => {
         approval_token: token
       })
     });
+  });
+
+  it("calls MCP proposal list/preview/decide endpoints and forwards WAL SSE events cleanly (WLP-3)", async () => {
+    const requestJson = vi.fn().mockResolvedValue({});
+    const wbApi = createWorkbenchApi({ requestJson, fetchIconDataUrl: vi.fn().mockResolvedValue(null) });
+
+    await wbApi.listMcpProposals("doc_1");
+    expect(requestJson).toHaveBeenNthCalledWith(1, "/api/v1/documents/doc_1/mcp-proposals", {
+      timeoutMs: CRUD_TIMEOUT_MS
+    });
+
+    await wbApi.previewMcpProposal("doc_1", "prop_1");
+    expect(requestJson).toHaveBeenNthCalledWith(2, "/api/v1/documents/doc_1/mcp-proposals/prop_1/preview", {
+      timeoutMs: CRUD_TIMEOUT_MS
+    });
+
+    await wbApi.decideMcpProposal("doc_1", "prop_1", {
+      decision: "mark_approved",
+      expected_document_revision: 2
+    });
+    expect(requestJson).toHaveBeenNthCalledWith(3, "/api/v1/documents/doc_1/mcp-proposals/prop_1/decide", {
+      method: "POST",
+      timeoutMs: CRUD_TIMEOUT_MS,
+      body: JSON.stringify({ decision: "mark_approved", expected_document_revision: 2 })
+    });
+
+    const ssePayloads = [
+      'event: external_doc_updated\ndata: {"schema_version":1,"event":"external_doc_updated","data":{"document_id":"doc_1","revision":5}}\n\n',
+      'event: mcp_proposals_changed\ndata: {"document_id":"doc_1","pending_count":2}\n\n',
+      'data: {"schema_version":1,"event":"mcp_proposal_decided","data":{"document_id":"doc_1","proposal_id":"prop_1","decision":"approve"}}\n\n',
+      'event: document_deleted\ndata: {"schema_version":1,"event":"document_deleted","data":{"document_id":"doc_1","revision":5}}\n\n'
+    ].join("");
+    const encoder = new TextEncoder();
+    let pushed = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (!pushed) {
+          pushed = true;
+          controller.enqueue(encoder.encode(ssePayloads));
+        } else {
+          controller.close();
+        }
+      }
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, body: stream }));
+
+    const received: Array<{ event: string; data: Record<string, unknown> }> = [];
+    const statusEvents: boolean[] = [];
+    const transport = new HttpTransport("http://127.0.0.1:47831", "tok");
+    const unsub = subscribeSseEvents(transport, (env) => received.push({ event: env.event, data: env.data }), {
+      onStatusChange: (ok) => statusEvents.push(ok)
+    });
+
+    await new Promise((r) => setTimeout(r, 30));
+    unsub();
+
+    expect(statusEvents[0]).toBe(true);
+    expect(received.map((e) => e.event)).toEqual([
+      "external_doc_updated",
+      "mcp_proposals_changed",
+      "mcp_proposal_decided",
+      "document_deleted"
+    ]);
+    expect(received[0].data).toEqual({ document_id: "doc_1", revision: 5 });
+    expect(received[1].data).toEqual({ document_id: "doc_1", pending_count: 2 });
   });
 });

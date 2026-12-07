@@ -31,6 +31,7 @@ export interface TransportRequestInit extends RequestInit {
 
 export interface SseSubscriptionOptions {
   onAiProgress?: (event: AiProgressEvent) => void;
+  onStatusChange?: (connected: boolean) => void;
 }
 
 export interface TransportPort {

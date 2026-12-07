@@ -523,3 +523,41 @@ pub(crate) async fn cmd_ai_commit(
     })
     .await
 }
+
+#[tauri::command]
+pub(crate) async fn cmd_list_mcp_proposals(
+    state: State<'_, DesktopAppState>,
+    document_id: String,
+) -> Result<DesktopIpcResponse, ()> {
+    ipc(&state, move |b| b.p2a_list_mcp_proposals(&document_id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn cmd_preview_mcp_proposal(
+    state: State<'_, DesktopAppState>,
+    document_id: String,
+    proposal_id: String,
+) -> Result<DesktopIpcResponse, ()> {
+    ipc(&state, move |b| b.p2a_preview_mcp_proposal(&document_id, &proposal_id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn cmd_decide_mcp_proposal(
+    state: State<'_, DesktopAppState>,
+    document_id: String,
+    proposal_id: String,
+    decision: String,
+    expected_document_revision: Option<u64>,
+    approval_token: Option<ApprovalToken>,
+) -> Result<DesktopIpcResponse, ()> {
+    ipc(&state, move |b| {
+        b.p2a_decide_mcp_proposal(
+            &document_id,
+            &proposal_id,
+            &decision,
+            expected_document_revision,
+            approval_token,
+        )
+    })
+    .await
+}

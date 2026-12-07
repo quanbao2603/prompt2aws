@@ -13,6 +13,10 @@ import type {
   DiscoveryTargetName,
   DiscoveryTargetsResponse,
   IacTargetFormat,
+  McpDecideRequestDto,
+  McpDecideResponseDto,
+  McpProposalListResponseDto,
+  McpProposalPreviewDto,
   PricingReport,
   PricingWhatIfOverride,
   SimulationRun,
@@ -46,6 +50,13 @@ export interface WorkbenchApiPort {
   ): Promise<SimulationRun>;
   getDiscoveryTargets(): Promise<DiscoveryTargetsResponse>;
   runDiscoveryPreview(options: RunDiscoveryPreviewOptions): Promise<DiscoveryPreviewResponse>;
+  listMcpProposals(docId: string): Promise<McpProposalListResponseDto>;
+  previewMcpProposal(docId: string, proposalId: string): Promise<McpProposalPreviewDto>;
+  decideMcpProposal(
+    docId: string,
+    proposalId: string,
+    payload: McpDecideRequestDto
+  ): Promise<McpDecideResponseDto>;
 }
 
 export function createWorkbenchApi(transport: TransportPort): WorkbenchApiPort {
@@ -125,6 +136,31 @@ export function createWorkbenchApi(transport: TransportPort): WorkbenchApiPort {
           merge_into_document_id: options.mergeIntoDocumentId
         })
       });
+    },
+
+    listMcpProposals(docId) {
+      return transport.requestJson<McpProposalListResponseDto>(
+        `/api/v1/documents/${encodeURIComponent(docId)}/mcp-proposals`,
+        { timeoutMs: CRUD_TIMEOUT_MS }
+      );
+    },
+
+    previewMcpProposal(docId, proposalId) {
+      return transport.requestJson<McpProposalPreviewDto>(
+        `/api/v1/documents/${encodeURIComponent(docId)}/mcp-proposals/${encodeURIComponent(proposalId)}/preview`,
+        { timeoutMs: CRUD_TIMEOUT_MS }
+      );
+    },
+
+    decideMcpProposal(docId, proposalId, payload) {
+      return transport.requestJson<McpDecideResponseDto>(
+        `/api/v1/documents/${encodeURIComponent(docId)}/mcp-proposals/${encodeURIComponent(proposalId)}/decide`,
+        {
+          method: "POST",
+          timeoutMs: CRUD_TIMEOUT_MS,
+          body: JSON.stringify(payload)
+        }
+      );
     }
   };
 }

@@ -63,6 +63,9 @@ pub async fn sse_events_handler(State(state): State<Arc<ServerState>>) -> Respon
         )
         .into_response();
     }
+    if prev == 0 {
+        state.sse_notify.notify_one();
+    }
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Event>(32);
     let mut bcast = state.events_tx.subscribe();

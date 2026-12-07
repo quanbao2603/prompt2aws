@@ -179,6 +179,21 @@ pub(crate) fn extract_and_validate_proposed_doc(
     Ok(next_doc)
 }
 
+pub(crate) struct DecisionMeta<'a> {
+    pub document_id: &'a str,
+    pub proposal_id: &'a str,
+    pub reviewer_actor: &'a ApprovalActor,
+    pub now_epoch_secs: u64,
+}
+
+pub(crate) struct ApproveCommitCtx<'a> {
+    pub ws: &'a WorkspaceDocumentService<'a>,
+    pub run: &'a RuntimeRunRecord,
+    pub meta: &'a DecisionMeta<'a>,
+    pub live_doc: &'a ArchitectureDocument,
+    pub live_fp: &'a str,
+}
+
 pub(crate) struct DecisionTokenContext<'a> {
     pub verifier: &'a dyn ApprovalTokenVerifierPort,
     pub supplied: Option<ApprovalToken>,
@@ -208,7 +223,8 @@ pub(crate) fn resolve_decision_token(
     let nonce = ctx
         .fallback_nonce
         .ok_or_else(|| ApplicationError::ApprovalRejected {
-            reason: "explicit approval token or signing nonce is required".to_string(),
+            reason: "explicit approval token is required before committing MCP proposal"
+                .to_string(),
         })?;
     WorkspaceDocumentService::issue_signed_action_token(
         ctx.proposal_id,

@@ -130,6 +130,7 @@ pub async fn delete_document_handler(
     .map_err(server_join_error)?
     .map_err(ApiError::from_app)?;
 
+    state.record_internal_doc_revision(&deleted.id, deleted.document_revision);
     state.emit_event(
         "document_deleted",
         serde_json::json!({
@@ -162,6 +163,7 @@ pub async fn save_document_handler(
     .map_err(server_join_error)?
     .map_err(ApiError::from_app)?;
 
+    state.record_internal_doc_revision(&summary.id, summary.document_revision);
     state.emit_event(
         "document_saved",
         serde_json::json!({ "document_id": summary.id, "revision": summary.document_revision }),
@@ -263,6 +265,7 @@ pub async fn apply_layout_patch_handler(
 
     let topo_fp = fingerprint_topology(&applied.document).unwrap_or_default();
     let full_fp = fingerprint_full(&applied.document).unwrap_or_default();
+    state.record_internal_doc_revision(&applied.summary.id, applied.summary.document_revision);
     state.emit_event(
         "layout_updated",
         serde_json::json!({
@@ -437,6 +440,7 @@ pub async fn apply_topology_patch_handler(
 
     let topo_fp = fingerprint_topology(&applied.document).unwrap_or_default();
     let full_fp = fingerprint_full(&applied.document).unwrap_or_default();
+    state.record_internal_doc_revision(&applied.summary.id, applied.summary.document_revision);
     state.emit_event(
         "topology_updated",
         serde_json::json!({

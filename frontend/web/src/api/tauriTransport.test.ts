@@ -416,4 +416,57 @@ describe("TauriTransport & lazy LocalCanvasApiClient desktop IPC", () => {
       approvalToken: token
     });
   });
+
+  it("maps MCP inbox routes GET /mcp-proposals, GET /mcp-proposals/:pid/preview, POST /mcp-proposals/:pid/decide (WLP-3)", async () => {
+    const invokeMock = vi.fn(async (cmd: string) => {
+      switch (cmd) {
+        case "cmd_list_mcp_proposals":
+          return okEnvelope({ api_version: "v1", schema_version: 1, proposals: [] });
+        case "cmd_preview_mcp_proposal":
+          return okEnvelope({
+            api_version: "v1",
+            schema_version: 1,
+            proposal_id: "prop_1",
+            document_id: "doc_desktop",
+            base_revision: 1,
+            fingerprint: "sha256:t1",
+            status: "pending_approval",
+            created_at_epoch_secs: 1700000000,
+            proposed_document: SAMPLE_DOC,
+            page_layouts: [],
+            validation: { issues: [] }
+          });
+        case "cmd_decide_mcp_proposal":
+          return okEnvelope({ api_version: "v1", proposal_id: "prop_1", status: "approved_by_human", committed: false });
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke: invokeMock };
+
+    const client = new LocalCanvasApiClient();
+    const listRes = await client.listMcpProposals("doc_desktop");
+    expect(listRes.proposals).toEqual([]);
+    expect(invokeMock).toHaveBeenCalledWith("cmd_list_mcp_proposals", { documentId: "doc_desktop" });
+
+    const previewRes = await client.previewMcpProposal("doc_desktop", "prop_1");
+    expect(previewRes.proposal_id).toBe("prop_1");
+    expect(invokeMock).toHaveBeenCalledWith("cmd_preview_mcp_proposal", {
+      documentId: "doc_desktop",
+      proposalId: "prop_1"
+    });
+
+    const decideRes = await client.decideMcpProposal("doc_desktop", "prop_1", {
+      decision: "mark_approved",
+      expected_document_revision: 3
+    });
+    expect(decideRes.status).toBe("approved_by_human");
+    expect(invokeMock).toHaveBeenCalledWith("cmd_decide_mcp_proposal", {
+      documentId: "doc_desktop",
+      proposalId: "prop_1",
+      decision: "mark_approved",
+      expectedDocumentRevision: 3,
+      approvalToken: null
+    });
+  });
 });

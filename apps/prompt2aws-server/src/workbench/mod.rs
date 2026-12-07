@@ -13,3 +13,4 @@ pub mod mcp_approvals;
 pub mod models;
 pub mod samples;
 pub mod simulation;
+pub mod wal_watcher;

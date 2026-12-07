@@ -40,14 +40,22 @@ function parseSseFrames(
 
   try {
     const parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
-    const envelope: SseEnvelope =
-      typeof parsed.event === "string" && parsed.data && typeof parsed.data === "object"
-        ? (parsed as unknown as SseEnvelope)
-        : {
-            schema_version: 1,
-            event: sseEvent || "message",
-            data: parsed
-          };
+    const hasEnvelopeData =
+      typeof parsed.event === "string" &&
+      parsed.data !== null &&
+      typeof parsed.data === "object" &&
+      !Array.isArray(parsed.data);
+    const envelope: SseEnvelope = hasEnvelopeData
+      ? {
+          schema_version: typeof parsed.schema_version === "number" ? parsed.schema_version : 1,
+          event: parsed.event as string,
+          data: parsed.data as Record<string, unknown>
+        }
+      : {
+          schema_version: typeof parsed.schema_version === "number" ? parsed.schema_version : 1,
+          event: (typeof parsed.event === "string" && parsed.event) || sseEvent || "message",
+          data: parsed
+        };
     onEvent(envelope);
     if (envelope.event === "ai_progress" && options?.onAiProgress) {
       options.onAiProgress(envelope.data as unknown as AiProgressEvent);
@@ -76,6 +84,7 @@ export function subscribeSseEvents(
 
   const scheduleReconnect = () => {
     if (!active) return;
+    options?.onStatusChange?.(false);
     const jitter = 0.7 + Math.random() * 0.6;
     const delay = Math.min(MAX_BACKOFF_MS, Math.round(backoffMs * jitter));
     backoffMs = Math.min(MAX_BACKOFF_MS, backoffMs * 2);
@@ -103,6 +112,7 @@ export function subscribeSseEvents(
       }
 
       backoffMs = INITIAL_BACKOFF_MS;
+      options?.onStatusChange?.(true);
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";

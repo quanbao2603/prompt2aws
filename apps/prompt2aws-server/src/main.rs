@@ -71,12 +71,19 @@ async fn main() -> ExitCode {
         }
     };
     let state = ServerState::new(container.services(), token, args.web_dir);
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let wal_handle = prompt2aws_server::workbench::wal_watcher::spawn_wal_watcher(
+        std::sync::Arc::clone(&state),
+        shutdown_rx,
+    );
     let app = build_router(state);
 
     let addr: SocketAddr = match format!("{}:{}", cfg.bind_host, cfg.port).parse() {
         Ok(a) => a,
         Err(err) => {
             log_redacted_stderr("ERROR", "server", &format!("invalid bind address: {err}"));
+            let _ = shutdown_tx.send(true);
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), wal_handle).await;
             return ExitCode::from(2);
         }
     };
@@ -85,6 +92,8 @@ async fn main() -> ExitCode {
         Ok(l) => l,
         Err(err) => {
             log_redacted_stderr("ERROR", "server", &format!("failed binding {addr}: {err}"));
+            let _ = shutdown_tx.send(true);
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), wal_handle).await;
             return ExitCode::from(2);
         }
     };
@@ -101,7 +110,11 @@ async fn main() -> ExitCode {
             "server",
             &format!("server exited with error: {err}"),
         );
+        let _ = shutdown_tx.send(true);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), wal_handle).await;
         return ExitCode::from(2);
     }
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), wal_handle).await;
     ExitCode::SUCCESS
 }

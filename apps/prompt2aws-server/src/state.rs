@@ -9,12 +9,12 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use p2a_ai::SemanticHealStatus;
 use p2a_application::{AiProposalPreview, AppServices, ApplicationError};
 use p2a_ports::{ApprovalActor, ApprovalToken, ChatMessageRecord};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Notify};
 
 use crate::dto::ApiError;
 use crate::middleware::{constant_time_eq, generate_random_nonce};
@@ -25,6 +25,8 @@ pub const DEFAULT_SESSION_TOKEN_TTL_SECS: u64 = 12 * 3600;
 pub const ROTATED_TOKEN_GRACE_SECS: u64 = 300;
 const MAX_CACHED_PROPOSALS: usize = 64;
 const MAX_COMMITTED_PROPOSAL_IDS: usize = 256;
+const MAX_INTERNAL_DOC_REVISIONS: usize = 512;
+const INTERNAL_REVISION_SUPPRESS_TTL: Duration = Duration::from_secs(3);
 
 /// Process/session-scoped bearer token state supporting expiry and bounded 5-minute rotation (`P0-4`).
 #[derive(Debug, Clone)]
@@ -100,6 +102,8 @@ pub struct ServerState {
     committed_proposals: RwLock<VecDeque<String>>,
     pub events_tx: broadcast::Sender<String>,
     pub active_sse_streams: AtomicUsize,
+    pub sse_notify: Notify,
+    internal_doc_revisions: RwLock<BTreeMap<(String, u64), Instant>>,
 }
 
 impl std::fmt::Debug for ServerState {
@@ -134,6 +138,8 @@ impl ServerState {
             committed_proposals: RwLock::new(VecDeque::new()),
             events_tx,
             active_sse_streams: AtomicUsize::new(0),
+            sse_notify: Notify::new(),
+            internal_doc_revisions: RwLock::new(BTreeMap::new()),
         })
     }
 
@@ -285,6 +291,38 @@ impl ServerState {
             "data": payload
         });
         let _ = self.events_tx.send(envelope.to_string());
+    }
+
+    /// Records a `(document_id, revision)` mutated internally by this HTTP server so `wal_watcher`
+    /// suppresses self-echo for ~3 seconds (`WLP-3`).
+    pub fn record_internal_doc_revision(&self, doc_id: &str, revision: u64) {
+        let now = Instant::now();
+        if let Ok(mut guard) = self.internal_doc_revisions.write() {
+            guard.retain(|_, ts| {
+                now.saturating_duration_since(*ts) <= INTERNAL_REVISION_SUPPRESS_TTL
+            });
+            while guard.len() >= MAX_INTERNAL_DOC_REVISIONS {
+                let Some(oldest) = guard
+                    .iter()
+                    .min_by_key(|(_, ts)| *ts)
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                guard.remove(&oldest);
+            }
+            guard.insert((doc_id.to_string(), revision), now);
+        }
+    }
+
+    /// Returns `true` if `(doc_id, revision)` was recently mutated by this HTTP server.
+    pub fn is_recent_internal_revision(&self, doc_id: &str, revision: u64) -> bool {
+        let now = Instant::now();
+        self.internal_doc_revisions
+            .read()
+            .ok()
+            .and_then(|guard| guard.get(&(doc_id.to_string(), revision)).copied())
+            .is_some_and(|ts| now.saturating_duration_since(ts) <= INTERNAL_REVISION_SUPPRESS_TTL)
     }
 }
 

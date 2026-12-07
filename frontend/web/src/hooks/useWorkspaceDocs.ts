@@ -16,6 +16,7 @@ import type {
   NetworkState,
   ResolvedTheme,
   SessionModelProfile,
+  SseEnvelope,
   VersionSummary,
   WorkbenchTab
 } from "../api/types";
@@ -55,6 +56,8 @@ export interface UseWorkspaceDocsOptions {
   resolvedTheme: ResolvedTheme;
   onSessionModelsLoaded: (models: SessionModelProfile[]) => void;
   onAiProgressEvent: (event: AiProgressEvent) => void;
+  onSseEvent?: (event: SseEnvelope) => void;
+  onSseStatusChange?: (connected: boolean) => void;
   onClearProposal: () => void;
   onClearSelection: () => void;
   onSwitchTab: (tab: WorkbenchTab) => void;
@@ -65,6 +68,8 @@ export function useWorkspaceDocs({
   resolvedTheme,
   onSessionModelsLoaded,
   onAiProgressEvent,
+  onSseEvent,
+  onSseStatusChange,
   onClearProposal,
   onClearSelection,
   onSwitchTab
@@ -118,6 +123,10 @@ export function useWorkspaceDocs({
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
   const aiProgressCallbackRef = useRef(onAiProgressEvent);
   aiProgressCallbackRef.current = onAiProgressEvent;
+  const sseEventCallbackRef = useRef(onSseEvent);
+  sseEventCallbackRef.current = onSseEvent;
+  const sseStatusCallbackRef = useRef(onSseStatusChange);
+  sseStatusCallbackRef.current = onSseStatusChange;
 
   const syncLatestDocState = useCallback(
     (
@@ -350,15 +359,19 @@ export function useWorkspaceDocs({
   }, [api]);
 
   useEffect(() => {
-    return api.subscribeEvents((env) => {
-      if (env.event === "ai_progress") {
-        aiProgressCallbackRef.current(env.data as unknown as AiProgressEvent);
-        return;
-      }
-      if (env.event !== "connected") {
-        void api.listDocuments().then(setDocuments).catch(() => undefined);
-      }
-    });
+    return api.subscribeEvents(
+      (env) => {
+        if (env.event === "ai_progress") {
+          aiProgressCallbackRef.current(env.data as unknown as AiProgressEvent);
+          return;
+        }
+        sseEventCallbackRef.current?.(env);
+        if (env.event !== "connected" && env.event !== "mcp_proposals_changed" && env.event !== "mcp_proposal_decided") {
+          void api.listDocuments().then(setDocuments).catch(() => undefined);
+        }
+      },
+      { onStatusChange: (ok) => sseStatusCallbackRef.current?.(ok) }
+    );
   }, [api]);
 
   useEffect(() => {

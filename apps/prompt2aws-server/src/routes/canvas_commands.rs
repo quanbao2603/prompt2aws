@@ -34,6 +34,7 @@ pub async fn add_element_command_handler(
     .map_err(server_join_error)?
     .map_err(ApiError::from_app)?;
 
+    state.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
     state.emit_event(
         "topology_updated",
         serde_json::json!({
@@ -78,6 +79,7 @@ pub async fn auto_layout_command_handler(
     .map_err(server_join_error)?
     .map_err(ApiError::from_app)?;
 
+    state.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
     state.emit_event(
         "layout_updated",
         serde_json::json!({
@@ -125,6 +127,7 @@ pub async fn move_node_parent_command_handler(
     .map_err(server_join_error)?
     .map_err(ApiError::from_app)?;
 
+    state.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
     state.emit_event(
         "topology_updated",
         serde_json::json!({

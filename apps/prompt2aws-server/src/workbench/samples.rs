@@ -40,6 +40,7 @@ pub async fn create_from_sample_handler(
 
     let topo_fp = fingerprint_topology(&outcome.document).unwrap_or_default();
     let full_fp = fingerprint_full(&outcome.document).unwrap_or_default();
+    state.record_internal_doc_revision(&outcome.summary.id, outcome.summary.document_revision);
     state.emit_event(
         "document_created",
         serde_json::json!({
@@ -79,6 +80,7 @@ pub async fn reset_sample_handler(
 
     let topo_fp = fingerprint_topology(&outcome.document).unwrap_or_default();
     let full_fp = fingerprint_full(&outcome.document).unwrap_or_default();
+    state.record_internal_doc_revision(&outcome.summary.id, outcome.summary.document_revision);
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
         "document": outcome.document,
@@ -128,6 +130,7 @@ pub async fn save_copy_handler(
 
     let topo_fp = fingerprint_topology(&outcome.document).unwrap_or_default();
     let full_fp = fingerprint_full(&outcome.document).unwrap_or_default();
+    state.record_internal_doc_revision(&outcome.summary.id, outcome.summary.document_revision);
     state.emit_event(
         "document_created",
         serde_json::json!({

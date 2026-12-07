@@ -168,7 +168,26 @@ export async function dispatchTauriDocumentRoute<T>(
         expectedTopologyFingerprint: body.expected_topology_fingerprint,
         approved: Boolean(body.approved)
       });
+    case "GET /mcp-proposals":
+      return inv("cmd_list_mcp_proposals", { documentId });
     default: {
+      const mcpPreviewMatch = sub.match(/^\/mcp-proposals\/([^/]+)\/preview$/);
+      if (method === "GET" && mcpPreviewMatch) {
+        return inv("cmd_preview_mcp_proposal", {
+          documentId,
+          proposalId: decodeURIComponent(mcpPreviewMatch[1])
+        });
+      }
+      const mcpDecideMatch = sub.match(/^\/mcp-proposals\/([^/]+)\/decide$/);
+      if (method === "POST" && mcpDecideMatch) {
+        return inv("cmd_decide_mcp_proposal", {
+          documentId,
+          proposalId: decodeURIComponent(mcpDecideMatch[1]),
+          decision: body.decision,
+          expectedDocumentRevision: body.expected_document_revision ?? null,
+          approvalToken: body.approval_token ?? null
+        });
+      }
       const restoreMatch = sub.match(/^\/versions\/([^/]+)\/restore$/);
       if (method === "POST" && restoreMatch) {
         return inv("cmd_restore_version", {

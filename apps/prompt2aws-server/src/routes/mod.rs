@@ -40,7 +40,9 @@ use crate::workbench::{
         workbench_pricing_handler, workbench_pricing_what_if_handler, workbench_terraform_handler,
     },
     import::{import_drawio_handler, import_yaml_handler},
-    mcp_approvals::{decide_mcp_proposal_handler, list_mcp_proposals_handler},
+    mcp_approvals::{
+        decide_mcp_proposal_handler, list_mcp_proposals_handler, preview_mcp_proposal_handler,
+    },
     models::{
         delete_session_model_handler, get_byok_status_handler, list_session_models_handler,
         save_session_model_handler, set_byok_session_handler, test_byok_session_handler,
@@ -183,6 +185,10 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
         .route(
             "/documents/{id}/mcp-proposals",
             get(list_mcp_proposals_handler),
+        )
+        .route(
+            "/documents/{id}/mcp-proposals/{pid}/preview",
+            get(preview_mcp_proposal_handler),
         )
         .route(
             "/documents/{id}/mcp-proposals/{pid}/decide",

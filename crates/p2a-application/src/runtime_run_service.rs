@@ -11,14 +11,17 @@ use std::sync::Arc;
 use p2a_ports::{
     ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, AuditLogPort,
     DocumentRepository, PolicyPort, ProposedAction, RuntimeRunRecord, RuntimeRunRepository,
-    VersionRepository,
+    RuntimeRunSyncSummary, VersionRepository,
 };
 use p2a_schema::{canonicalize_document, ArchitectureDocument};
 
 use crate::catalog_service::CatalogService;
+use crate::runtime_run_preview::{build_mcp_proposal_preview, build_mcp_proposals_inbox};
+pub use crate::runtime_run_preview::{McpProposalInboxItem, McpProposalPreviewBundle};
 use crate::runtime_run_types::{
     extract_and_validate_proposed_doc, extract_diff_flags, extract_patch_summary,
-    load_and_check_edit_gate, load_mcp_proposal_run, resolve_decision_token, DecisionTokenContext,
+    load_and_check_edit_gate, load_mcp_proposal_run, resolve_decision_token, ApproveCommitCtx,
+    DecisionMeta, DecisionTokenContext,
 };
 pub use crate::runtime_run_types::{
     CommitHumanApprovedProposalRequest, DecideMcpProposalRequest, McpProposalCommittedOutcome,
@@ -26,21 +29,6 @@ pub use crate::runtime_run_types::{
 };
 use crate::workspace_service::{AtomicCommitSpec, WorkspaceDocumentService};
 use crate::ApplicationError;
-
-struct DecisionMeta<'a> {
-    document_id: &'a str,
-    proposal_id: &'a str,
-    reviewer_actor: &'a ApprovalActor,
-    now_epoch_secs: u64,
-}
-
-struct ApproveCommitCtx<'a> {
-    ws: &'a WorkspaceDocumentService<'a>,
-    run: &'a RuntimeRunRecord,
-    meta: &'a DecisionMeta<'a>,
-    live_doc: &'a ArchitectureDocument,
-    live_fp: &'a str,
-}
 
 /// Application service owning `RuntimeRunRepository` and the unified MCP approval lifecycle.
 pub struct RuntimeRunService {
@@ -105,6 +93,40 @@ impl RuntimeRunService {
             .map_err(ApplicationError::Port)
     }
 
+    pub fn list_run_sync_summaries(
+        &self,
+        kind: &str,
+        limit: usize,
+    ) -> Result<Vec<RuntimeRunSyncSummary>, ApplicationError> {
+        self.runs
+            .list_run_sync_summaries(kind, limit)
+            .map_err(ApplicationError::Port)
+    }
+
+    pub fn list_mcp_proposals_inbox(
+        &self,
+        document_id: &str,
+        now_epoch_secs: u64,
+        limit: usize,
+    ) -> Result<Vec<McpProposalInboxItem>, ApplicationError> {
+        build_mcp_proposals_inbox(self.runs.as_ref(), document_id, now_epoch_secs, limit)
+    }
+
+    pub fn preview_mcp_proposal(
+        &self,
+        document_id: &str,
+        proposal_id: &str,
+        now_epoch_secs: u64,
+    ) -> Result<McpProposalPreviewBundle, ApplicationError> {
+        build_mcp_proposal_preview(
+            self.runs.as_ref(),
+            &self.catalog,
+            document_id,
+            proposal_id,
+            now_epoch_secs,
+        )
+    }
+
     pub fn list_pending_mcp_proposals(
         &self,
         document_id: &str,
@@ -140,9 +162,10 @@ impl RuntimeRunService {
                 message: format!("proposal already decided (status='{}')", run.status),
             });
         }
-        if run
-            .expires_at_epoch_secs
-            .is_some_and(|exp| req.now_epoch_secs >= exp)
+        if run.status == "expired"
+            || run
+                .expires_at_epoch_secs
+                .is_some_and(|exp| req.now_epoch_secs >= exp)
         {
             return Err(ApplicationError::InvalidInput {
                 code: "PROPOSAL_EXPIRED",

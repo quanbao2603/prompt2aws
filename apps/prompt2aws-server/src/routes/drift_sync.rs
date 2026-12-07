@@ -137,6 +137,7 @@ pub async fn drift_sync_apply_handler(
     .map_err(server_join_error)??;
 
     if outcome.committed_document.is_some() {
+        state.record_internal_doc_revision(&outcome.document_id, outcome.document_revision);
         state.emit_event(
             "topology_updated",
             serde_json::json!({

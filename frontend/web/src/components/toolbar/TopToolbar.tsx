@@ -7,6 +7,7 @@ import {
   DollarSign,
   FileUp,
   GitCompareArrows,
+  Inbox,
   Layers,
   Radar,
   Redo2,
@@ -58,6 +59,8 @@ export interface TopToolbarProps {
   onExport: (format: ExportFormat, scale?: number) => void;
   onOpenVersions: () => void;
   onToggleAiDrawer: () => void;
+  mcpPendingCount?: number;
+  onOpenMcpInbox?: () => void;
 }
 
 const TOOL_TABS: Array<{
@@ -133,7 +136,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onTabChange,
   onExport,
   onOpenVersions,
-  onToggleAiDrawer
+  onToggleAiDrawer,
+  mcpPendingCount = 0,
+  onOpenMcpInbox
 }) => {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const [editingDocId, setEditingDocId] = useState<string | null>(null);
@@ -334,6 +339,32 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           onOpenVersions={onOpenVersions}
           onToggleAiDrawer={onToggleAiDrawer}
         />
+
+        {onOpenMcpInbox ? (
+          <button
+            type="button"
+            data-testid="mcp-inbox-button"
+            onClick={() => {
+              closeMenus();
+              onOpenMcpInbox();
+            }}
+            aria-label={`MCP Approval Inbox (${mcpPendingCount} pending)`}
+            title="Review & approve MCP agent proposals"
+            className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 text-xs font-medium transition ${
+              mcpPendingCount > 0
+                ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/50 hover:bg-amber-500/30"
+                : "bg-slate-700 text-slate-200 hover:bg-slate-600"
+            }`}
+          >
+            <Inbox className="h-3.5 w-3.5 shrink-0" />
+            <span>MCP</span>
+            {mcpPendingCount > 0 ? (
+              <span className="rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-slate-950">
+                {mcpPendingCount}
+              </span>
+            ) : null}
+          </button>
+        ) : null}
 
         <button
           type="button"

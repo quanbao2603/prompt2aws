@@ -37,6 +37,7 @@ pub async fn import_yaml_handler(
     .map_err(ApiError::from_app)?;
 
     if let Some(ref sum) = outcome.summary {
+        state.record_internal_doc_revision(&sum.id, sum.document_revision);
         state.emit_event(
             "document_imported",
             serde_json::json!({ "document_id": sum.id, "revision": sum.document_revision }),

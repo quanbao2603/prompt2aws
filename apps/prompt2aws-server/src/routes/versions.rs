@@ -117,6 +117,10 @@ pub async fn restore_version_handler(
     .await
     .map_err(server_join_error)??;
 
+    state.record_internal_doc_revision(
+        &restored.document.meta.id,
+        restored.document.document_revision,
+    );
     state.emit_event(
         "version_restored",
         serde_json::json!({

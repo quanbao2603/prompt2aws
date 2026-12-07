@@ -429,6 +429,10 @@ pub async fn ai_commit_handler(
 
     // Only remove from pending cache and record replay tombstone AFTER commit succeeds.
     state.mark_proposal_committed(&proposal_id);
+    state.record_internal_doc_revision(
+        &committed.document.meta.id,
+        committed.document.document_revision,
+    );
     state.emit_event(
         "ai_committed",
         serde_json::json!({
