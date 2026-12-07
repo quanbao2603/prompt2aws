@@ -6,36 +6,35 @@ use std::collections::{BTreeMap, BTreeSet};
 use p2a_ports::{DiscoveredRelation, DiscoveredResource};
 use serde_json::Value;
 
-use super::discovery_extract::{extract_tag_name, ExtractionAccumulator};
+use super::discovery_extract::{array_at, extract_tag_name, str_field, ExtractionAccumulator};
 
 /// Identifies subnets whose route table contains a `0.0.0.0/0` route targeting an `igw-*` gateway.
 pub(super) fn collect_public_subnets_from_route_tables(val: &Value, out: &mut BTreeSet<String>) {
-    let Some(tables) = val.get("RouteTables").and_then(Value::as_array) else {
+    let Some(tables) = array_at(
+        val,
+        &[
+            &["RouteTables"],
+            &["DescribeRouteTablesResponse", "routeTableSet", "item"],
+        ],
+    ) else {
         return;
     };
     for rt in tables {
-        let has_igw_default = rt
-            .get("Routes")
-            .and_then(Value::as_array)
-            .is_some_and(|routes| {
+        let has_igw_default =
+            array_at(rt, &[&["Routes"], &["routeSet", "item"]]).is_some_and(|routes| {
                 routes.iter().any(|r| {
-                    let dst = r
-                        .get("DestinationCidrBlock")
-                        .and_then(Value::as_str)
+                    let dst = str_field(r, &["DestinationCidrBlock", "destinationCidrBlock"])
                         .unwrap_or_default();
-                    let gw = r
-                        .get("GatewayId")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
+                    let gw = str_field(r, &["GatewayId", "gatewayId"]).unwrap_or_default();
                     dst == "0.0.0.0/0" && gw.starts_with("igw-")
                 })
             });
         if !has_igw_default {
             continue;
         }
-        if let Some(assocs) = rt.get("Associations").and_then(Value::as_array) {
+        if let Some(assocs) = array_at(rt, &[&["Associations"], &["associationSet", "item"]]) {
             for a in assocs {
-                if let Some(sid) = a.get("SubnetId").and_then(Value::as_str) {
+                if let Some(sid) = str_field(a, &["SubnetId", "subnetId"]) {
                     out.insert(sid.to_string());
                 }
             }
@@ -44,16 +43,16 @@ pub(super) fn collect_public_subnets_from_route_tables(val: &Value, out: &mut BT
 }
 
 pub(super) fn extract_vpcs(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
-    for v in val
-        .get("Vpcs")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    for v in array_at(
+        val,
+        &[&["Vpcs"], &["DescribeVpcsResponse", "vpcSet", "item"]],
+    )
+    .into_iter()
+    .flatten()
     {
-        let id = v.get("VpcId").and_then(Value::as_str).unwrap_or_default();
-        if id.is_empty() {
+        let Some(id) = str_field(v, &["VpcId", "vpcId"]) else {
             continue;
-        }
+        };
         let name = extract_tag_name(v).unwrap_or_else(|| id.to_string());
         acc.push_resource(DiscoveredResource {
             resource_id: id.to_string(),
@@ -72,23 +71,23 @@ pub(super) fn extract_vpcs(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
 }
 
 pub(super) fn extract_subnets(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
-    for s in val
-        .get("Subnets")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    for s in array_at(
+        val,
+        &[
+            &["Subnets"],
+            &["DescribeSubnetsResponse", "subnetSet", "item"],
+        ],
+    )
+    .into_iter()
+    .flatten()
     {
-        let id = s
-            .get("SubnetId")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if id.is_empty() {
+        let Some(id) = str_field(s, &["SubnetId", "subnetId"]) else {
             continue;
-        }
+        };
         let is_pub = acc.public_subnets.contains(id)
             || s.get("MapPublicIpOnLaunch")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+                .or_else(|| s.get("mapPublicIpOnLaunch"))
+                .is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true"));
         acc.push_resource(DiscoveredResource {
             resource_id: id.to_string(),
             arn: None,
@@ -96,7 +95,7 @@ pub(super) fn extract_subnets(acc: &mut ExtractionAccumulator<'_>, val: &Value) 
             catalog_entry_id: None,
             name: extract_tag_name(s).unwrap_or_else(|| id.to_string()),
             region: acc.region.to_string(),
-            vpc_id: s.get("VpcId").and_then(Value::as_str).map(str::to_string),
+            vpc_id: str_field(s, &["VpcId", "vpcId"]).map(str::to_string),
             subnet_id: Some(id.to_string()),
             is_public_subnet: Some(is_pub),
             tags: BTreeMap::new(),
@@ -106,19 +105,19 @@ pub(super) fn extract_subnets(acc: &mut ExtractionAccumulator<'_>, val: &Value) 
 }
 
 pub(super) fn extract_nat_gateways(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
-    for nat in val
-        .get("NatGateways")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    for nat in array_at(
+        val,
+        &[
+            &["NatGateways"],
+            &["DescribeNatGatewaysResponse", "natGatewaySet", "item"],
+        ],
+    )
+    .into_iter()
+    .flatten()
     {
-        let id = nat
-            .get("NatGatewayId")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if id.is_empty() {
+        let Some(id) = str_field(nat, &["NatGatewayId", "natGatewayId"]) else {
             continue;
-        }
+        };
         acc.push_resource(DiscoveredResource {
             resource_id: id.to_string(),
             arn: None,
@@ -128,11 +127,8 @@ pub(super) fn extract_nat_gateways(acc: &mut ExtractionAccumulator<'_>, val: &Va
             ),
             name: extract_tag_name(nat).unwrap_or_else(|| id.to_string()),
             region: acc.region.to_string(),
-            vpc_id: nat.get("VpcId").and_then(Value::as_str).map(str::to_string),
-            subnet_id: nat
-                .get("SubnetId")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            vpc_id: str_field(nat, &["VpcId", "vpcId"]).map(str::to_string),
+            subnet_id: str_field(nat, &["SubnetId", "subnetId"]).map(str::to_string),
             is_public_subnet: None,
             tags: BTreeMap::new(),
             attributes: BTreeMap::new(),
@@ -141,25 +137,26 @@ pub(super) fn extract_nat_gateways(acc: &mut ExtractionAccumulator<'_>, val: &Va
 }
 
 pub(super) fn extract_internet_gateways(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
-    for igw in val
-        .get("InternetGateways")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    for igw in array_at(
+        val,
+        &[
+            &["InternetGateways"],
+            &[
+                "DescribeInternetGatewaysResponse",
+                "internetGatewaySet",
+                "item",
+            ],
+        ],
+    )
+    .into_iter()
+    .flatten()
     {
-        let id = igw
-            .get("InternetGatewayId")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if id.is_empty() {
+        let Some(id) = str_field(igw, &["InternetGatewayId", "internetGatewayId"]) else {
             continue;
-        }
-        let vpc_id = igw
-            .get("Attachments")
-            .and_then(Value::as_array)
+        };
+        let vpc_id = array_at(igw, &[&["Attachments"], &["attachmentSet", "item"]])
             .and_then(|arr| arr.first())
-            .and_then(|att| att.get("VpcId"))
-            .and_then(Value::as_str)
+            .and_then(|att| str_field(att, &["VpcId", "vpcId"]))
             .map(str::to_string);
         acc.push_resource(DiscoveredResource {
             resource_id: id.to_string(),
@@ -180,45 +177,44 @@ pub(super) fn extract_internet_gateways(acc: &mut ExtractionAccumulator<'_>, val
 }
 
 pub(super) fn extract_load_balancers(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
-    for lb in val
-        .get("LoadBalancers")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    for lb in array_at(
+        val,
+        &[
+            &["LoadBalancers"],
+            &[
+                "DescribeLoadBalancersResponse",
+                "DescribeLoadBalancersResult",
+                "LoadBalancers",
+                "member",
+            ],
+        ],
+    )
+    .into_iter()
+    .flatten()
     {
-        let id = lb
-            .get("LoadBalancerArn")
-            .or_else(|| lb.get("LoadBalancerName"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if id.is_empty() {
+        let Some(id) = str_field(lb, &["LoadBalancerArn", "LoadBalancerName"]) else {
             continue;
-        }
-        let name = lb
-            .get("LoadBalancerName")
-            .and_then(Value::as_str)
+        };
+        let name = str_field(lb, &["LoadBalancerName"])
             .unwrap_or(id)
             .to_string();
-        let subnet_id = lb
-            .get("AvailabilityZones")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-            .and_then(|az| az.get("SubnetId"))
-            .and_then(Value::as_str)
-            .map(str::to_string);
+        let subnet_id = array_at(
+            lb,
+            &[&["AvailabilityZones", "member"], &["AvailabilityZones"]],
+        )
+        .and_then(|arr| arr.first())
+        .and_then(|az| str_field(az, &["SubnetId"]))
+        .map(str::to_string);
         acc.push_resource(DiscoveredResource {
             resource_id: id.to_string(),
-            arn: lb
-                .get("LoadBalancerArn")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            arn: str_field(lb, &["LoadBalancerArn"]).map(str::to_string),
             resource_kind: "alb".to_string(),
             catalog_entry_id: Some(
                 "service:networking-content-delivery:elastic-load-balancing".to_string(),
             ),
             name,
             region: acc.region.to_string(),
-            vpc_id: lb.get("VpcId").and_then(Value::as_str).map(str::to_string),
+            vpc_id: str_field(lb, &["VpcId"]).map(str::to_string),
             subnet_id,
             is_public_subnet: None,
             tags: BTreeMap::new(),
@@ -227,57 +223,107 @@ pub(super) fn extract_load_balancers(acc: &mut ExtractionAccumulator<'_>, val: &
     }
 }
 
-pub(super) fn extract_target_health(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
-    for link in val
-        .get("TargetHealthDescriptions")
-        .and_then(Value::as_array)
+pub(super) fn extract_target_groups(val: &Value) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    for tg in array_at(
+        val,
+        &[
+            &["TargetGroups"],
+            &[
+                "DescribeTargetGroupsResponse",
+                "DescribeTargetGroupsResult",
+                "TargetGroups",
+                "member",
+            ],
+        ],
+    )
+    .into_iter()
+    .flatten()
+    {
+        let Some(tg_arn) = str_field(tg, &["TargetGroupArn"]) else {
+            continue;
+        };
+        let lb_arns: Vec<String> = array_at(
+            tg,
+            &[&["LoadBalancerArns", "member"], &["LoadBalancerArns"]],
+        )
         .into_iter()
         .flatten()
+        .filter_map(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+        out.push((tg_arn.to_string(), lb_arns));
+    }
+    out
+}
+
+pub(super) fn extract_target_health(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
+    extract_target_health_for_lbs(acc, val, &[]);
+}
+
+pub(super) fn extract_target_health_for_lbs(
+    acc: &mut ExtractionAccumulator<'_>,
+    val: &Value,
+    lb_arns: &[String],
+) {
+    for link in array_at(
+        val,
+        &[
+            &["TargetHealthDescriptions"],
+            &[
+                "DescribeTargetHealthResponse",
+                "DescribeTargetHealthResult",
+                "TargetHealthDescriptions",
+                "member",
+            ],
+        ],
+    )
+    .into_iter()
+    .flatten()
     {
-        let from = link
-            .get("LoadBalancerArn")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let to = link
-            .get("Target")
-            .and_then(|t| t.get("Id"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if !from.is_empty() && !to.is_empty() {
+        let Some(to) = link.get("Target").and_then(|t| str_field(t, &["Id", "id"])) else {
+            continue;
+        };
+        if let Some(explicit_from) = str_field(link, &["LoadBalancerArn"]) {
             acc.relations.push(DiscoveredRelation {
-                from_resource_id: from.to_string(),
+                from_resource_id: explicit_from.to_string(),
                 to_resource_id: to.to_string(),
                 label: Some("Target Group".to_string()),
                 protocol: Some("HTTP".to_string()),
             });
+        } else {
+            for lb_arn in lb_arns {
+                acc.relations.push(DiscoveredRelation {
+                    from_resource_id: lb_arn.clone(),
+                    to_resource_id: to.to_string(),
+                    label: Some("Target Group".to_string()),
+                    protocol: Some("HTTP".to_string()),
+                });
+            }
         }
     }
 }
 
 pub(super) fn extract_cloudfront_distributions(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
-    let items = val
-        .get("DistributionList")
-        .and_then(|dl| dl.get("Items"))
-        .or_else(|| val.get("Distributions"))
-        .and_then(Value::as_array);
+    let items = array_at(
+        val,
+        &[
+            &["DistributionList", "Items", "DistributionSummary"],
+            &["DistributionList", "Items"],
+            &["Distributions"],
+        ],
+    );
     for dist in items.into_iter().flatten() {
-        let id = dist.get("Id").and_then(Value::as_str).unwrap_or_default();
-        if id.is_empty() {
+        let Some(id) = str_field(dist, &["Id", "id"]) else {
             continue;
-        }
-        let name = dist
-            .get("DomainName")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
+        };
+        let name = str_field(dist, &["DomainName", "domainName"])
             .unwrap_or(id)
             .to_string();
         acc.push_resource(DiscoveredResource {
             resource_id: format!("cf:{id}"),
-            arn: dist
-                .get("ARN")
-                .or_else(|| dist.get("Arn"))
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            arn: str_field(dist, &["ARN", "Arn", "arn"]).map(str::to_string),
             resource_kind: "cloudfront".to_string(),
             catalog_entry_id: Some(
                 "service:networking-content-delivery:amazon-cloudfront".to_string(),

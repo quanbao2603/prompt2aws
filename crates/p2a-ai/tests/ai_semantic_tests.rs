@@ -2848,3 +2848,531 @@ fn wave_b3_4b_isolated_exemptions_vision_sanity_and_pass2_non_regression_work() 
         Some(7)
     );
 }
+
+#[test]
+fn wire_parser_normalizes_enum_aliases_and_preserves_strict_rejections() {
+    use p2a_ai::parser::normalize_enum_key;
+    use p2a_schema::{
+        AnnotationKind, BorderStyle, CatalogEntryKind, ContainerKind, EdgeDirection, EdgeEmphasis,
+        EdgeRelation, EdgeSimActionType, NodeKind, PatchActor, TopologyOperation,
+    };
+
+    assert_eq!(normalize_enum_key("OneWay"), "one_way");
+    assert_eq!(normalize_enum_key("TwoWay"), "two_way");
+    assert_eq!(normalize_enum_key("AddNode"), "add_node");
+    assert_eq!(normalize_enum_key("DataRead"), "data_read");
+    assert_eq!(normalize_enum_key("AwsCloud"), "aws_cloud");
+    assert_eq!(normalize_enum_key("AWSCloud"), "aws_cloud");
+    assert_eq!(normalize_enum_key("ExternalSystem"), "external_system");
+    assert_eq!(normalize_enum_key("  Bi-Directional  "), "bi_directional");
+    assert_eq!(normalize_enum_key("two__way"), "two_way");
+
+    let patch_json = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "sha256:abc",
+        "summary": "Normalize LLM enum aliases cleanly",
+        "source": { "actor": "Assistant", "request_id": "alias-1" },
+        "operations": [
+            {
+                "op": "AddContainer",
+                "container": {
+                    "id": "aws_c",
+                    "kind": "AwsCloud",
+                    "label": "AWS Cloud",
+                    "border_style": "Dashed"
+                }
+            },
+            {
+                "op": "AddContainer",
+                "container": {
+                    "id": "custom_box",
+                    "kind": "MyCustomZone",
+                    "label": "Custom",
+                    "parent": "aws_c"
+                }
+            },
+            {
+                "op": "AddNode",
+                "node": {
+                    "id": "ext_user",
+                    "kind": "ExternalSystem",
+                    "label": "Partner API",
+                    "catalog_ref": {
+                        "catalog_id": "aws-icons",
+                        "entry_id": "service:storage:amazon-simple-storage-service",
+                        "kind": "aws_service",
+                        "slug": "amazon-simple-storage-service"
+                    }
+                }
+            },
+            {
+                "op": "AddNode",
+                "node": {
+                    "id": "custom_n",
+                    "kind": "MyCustomNode",
+                    "label": "Custom Node",
+                    "parent": "aws_c"
+                }
+            },
+            {
+                "op": "AddEdge",
+                "edge": {
+                    "id": "e_two_way",
+                    "from": "ext_user",
+                    "to": "custom_n",
+                    "direction": "two_way",
+                    "relation": "https",
+                    "style": { "emphasis": "Primary" },
+                    "simulation_action": { "action_type": "Read" }
+                }
+            },
+            {
+                "op": "AddEdge",
+                "edge": {
+                    "id": "e_bi_dir",
+                    "from": "ext_user",
+                    "to": "custom_n",
+                    "direction": "bi_directional",
+                    "relation": "event"
+                }
+            },
+            {
+                "op": "AddEdge",
+                "edge": {
+                    "id": "e_both",
+                    "from": "ext_user",
+                    "to": "custom_n",
+                    "direction": "both",
+                    "relation": "monitoring"
+                }
+            },
+            {
+                "op": "AddEdge",
+                "edge": {
+                    "id": "e_unidir",
+                    "from": "ext_user",
+                    "to": "custom_n",
+                    "direction": "unidirectional",
+                    "relation": "write"
+                }
+            },
+            {
+                "op": "AddEdge",
+                "edge": {
+                    "id": "e_oneway",
+                    "from": "ext_user",
+                    "to": "custom_n",
+                    "direction": "oneway",
+                    "relation": "authorization"
+                }
+            },
+            {
+                "op": "AddEdge",
+                "edge": {
+                    "id": "e_undir",
+                    "from": "ext_user",
+                    "to": "custom_n",
+                    "direction": "undirected",
+                    "relation": "deployment"
+                }
+            },
+            {
+                "op": "UpdateEdge",
+                "id": "e_two_way",
+                "changes": { "direction": "TwoWay", "relation": "read" }
+            },
+            {
+                "op": "AddAnnotation",
+                "annotation": { "id": "note_1", "kind": "Callout", "text": "Boundary note" }
+            }
+        ]
+    })
+    .to_string();
+
+    let parsed = extract_and_parse_wire_patch(&patch_json)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(parsed.source.actor, PatchActor::Ai);
+    assert_eq!(parsed.operations.len(), 12);
+
+    match &parsed.operations[0] {
+        TopologyOperation::AddContainer { container } => {
+            assert_eq!(container.kind, ContainerKind::AwsCloud);
+            assert_eq!(container.border_style, Some(BorderStyle::Dashed));
+        }
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+    match &parsed.operations[1] {
+        TopologyOperation::AddContainer { container } => {
+            assert_eq!(
+                container.kind,
+                ContainerKind::Custom("MyCustomZone".to_string())
+            );
+        }
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+    match &parsed.operations[2] {
+        TopologyOperation::AddNode { node } => {
+            assert_eq!(node.kind, NodeKind::ExternalSystem);
+            assert_eq!(
+                node.catalog_ref.as_ref().map(|c| c.kind),
+                Some(CatalogEntryKind::Service)
+            );
+        }
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+    match &parsed.operations[3] {
+        TopologyOperation::AddNode { node } => {
+            assert_eq!(node.kind, NodeKind::Custom("MyCustomNode".to_string()));
+        }
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+    match &parsed.operations[4] {
+        TopologyOperation::AddEdge { edge } => {
+            assert_eq!(edge.direction, EdgeDirection::Bidirectional);
+            assert_eq!(edge.relation, Some(EdgeRelation::Traffic));
+            assert_eq!(
+                edge.style.as_ref().and_then(|s| s.emphasis),
+                Some(EdgeEmphasis::Primary)
+            );
+            assert_eq!(
+                edge.simulation_action.as_ref().map(|a| a.action_type),
+                Some(EdgeSimActionType::Read)
+            );
+        }
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+    match &parsed.operations[5] {
+        TopologyOperation::AddEdge { edge } => {
+            assert_eq!(edge.direction, EdgeDirection::Bidirectional);
+            assert_eq!(edge.relation, Some(EdgeRelation::EventTrigger));
+        }
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+    match &parsed.operations[6] {
+        TopologyOperation::AddEdge { edge } => {
+            assert_eq!(edge.direction, EdgeDirection::Bidirectional);
+            assert_eq!(edge.relation, Some(EdgeRelation::Monitoring));
+        }
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+    match &parsed.operations[7] {
+        TopologyOperation::AddEdge { edge } => {
+            assert_eq!(edge.direction, EdgeDirection::OneWay);
+            assert_eq!(edge.relation, Some(EdgeRelation::DataWrite));
+        }
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+    match &parsed.operations[8] {
+        TopologyOperation::AddEdge { edge } => {
+            assert_eq!(edge.direction, EdgeDirection::OneWay);
+            assert_eq!(edge.relation, Some(EdgeRelation::Auth));
+        }
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+    match &parsed.operations[9] {
+        TopologyOperation::AddEdge { edge } => {
+            assert_eq!(edge.direction, EdgeDirection::None);
+            assert_eq!(edge.relation, Some(EdgeRelation::Deploy));
+        }
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+    match &parsed.operations[10] {
+        TopologyOperation::UpdateEdge { changes, .. } => {
+            assert_eq!(changes.direction, Some(EdgeDirection::Bidirectional));
+            assert_eq!(changes.relation, Some(Some(EdgeRelation::DataRead)));
+        }
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+    match &parsed.operations[11] {
+        TopologyOperation::AddAnnotation { annotation } => {
+            assert_eq!(annotation.kind, AnnotationKind::Callout);
+        }
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+
+    // Object form `{"mcp_agent": "..."}` must remain untouched.
+    let mcp_patch = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "sha256:abc",
+        "summary": "MCP actor preserved",
+        "source": { "actor": { "mcp_agent": "claude-desktop" }, "request_id": "mcp-1" },
+        "operations": []
+    })
+    .to_string();
+    let mcp_parsed = extract_and_parse_wire_patch(&mcp_patch)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        mcp_parsed.source.actor,
+        PatchActor::McpAgent("claude-desktop".to_string())
+    );
+
+    // Unknown direction `"diagonal"` MUST still be rejected.
+    let bad_dir = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "sha256:abc",
+        "summary": "Bad direction",
+        "source": { "actor": "ai", "request_id": "r-bad" },
+        "operations": [{
+            "op": "AddEdge",
+            "edge": { "id": "e1", "from": "a", "to": "b", "direction": "diagonal" }
+        }]
+    })
+    .to_string();
+    assert!(extract_and_parse_wire_patch(&bad_dir).is_err());
+
+    // Forbidden coordinates/layout/XML MUST still be rejected even with normalized enums.
+    let with_coords = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "sha256:abc",
+        "summary": "Coords rejected",
+        "source": { "actor": "Assistant", "request_id": "r-coords" },
+        "operations": [{
+            "op": "AddNode",
+            "node": { "id": "n1", "kind": "Service", "label": "S3", "x": 100, "y": 200 }
+        }]
+    })
+    .to_string();
+    assert!(extract_and_parse_wire_patch(&with_coords).is_err());
+
+    let with_layout = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "sha256:abc",
+        "summary": "Layout rejected",
+        "source": { "actor": "ai", "request_id": "r-layout" },
+        "layout_overrides": {},
+        "operations": []
+    })
+    .to_string();
+    assert!(extract_and_parse_wire_patch(&with_layout).is_err());
+
+    // Missing `kind` on catalog_ref / annotation / container is safely inferred without weakening firewall.
+    let missing_kind_patch = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "sha256:abc",
+        "summary": "Infer missing kind fields",
+        "source": { "actor": "ai", "request_id": "r-infer-kind" },
+        "operations": [
+            {
+                "op": "add_container",
+                "container": { "id": "vpc_edge", "label": "Edge VPC" }
+            },
+            {
+                "op": "add_node",
+                "node": {
+                    "id": "iot_core",
+                    "label": "AWS IoT Core",
+                    "parent": "vpc_edge",
+                    "catalog_ref": { "entry_id": "service:internet-of-things:aws-iot-core" }
+                }
+            },
+            {
+                "op": "add_annotation",
+                "annotation": { "id": "b_note", "text": "Cross-page link" }
+            }
+        ]
+    })
+    .to_string();
+    let inferred = extract_and_parse_wire_patch(&missing_kind_patch)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    match &inferred.operations[0] {
+        TopologyOperation::AddContainer { container } => {
+            assert_eq!(container.kind, ContainerKind::Vpc);
+        }
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+    match &inferred.operations[1] {
+        TopologyOperation::AddNode { node } => {
+            let cref = node.catalog_ref.as_ref().unwrap_or_else(|| unreachable!());
+            assert_eq!(cref.kind, CatalogEntryKind::Service);
+            assert_eq!(cref.catalog_id, "aws-icons");
+            assert_eq!(cref.slug, "aws-iot-core");
+        }
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+    match &inferred.operations[2] {
+        TopologyOperation::AddAnnotation { annotation } => {
+            assert_eq!(annotation.kind, AnnotationKind::Note);
+        }
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+
+    // Missing `source` / `source.actor` / `summary` defaults safely while missing `target_page_id` still fails.
+    let missing_actor_patch = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "sha256:abc",
+        "source": {},
+        "operations": []
+    })
+    .to_string();
+    let defaulted_actor = extract_and_parse_wire_patch(&missing_actor_patch)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(defaulted_actor.source.actor, PatchActor::Ai);
+    assert_eq!(defaulted_actor.summary, "AI topology patch");
+
+    // `update_node` with `"kind": null` and `update_edge` with `"direction": null` MUST preserve
+    // `None` (leave unchanged) instead of coercing to `"service"` / `"one_way"`.
+    use p2a_schema::{apply_topology_patch, ArchitectureDocument, PatchApplyOutcome};
+    let mut base_doc: ArchitectureDocument = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    base_doc.pages[0].topology.nodes.push(p2a_schema::Node {
+        id: "db_main".to_string(),
+        kind: NodeKind::Database,
+        label: "Ledger DB".to_string(),
+        subtitle: None,
+        parent: None,
+        catalog_ref: None,
+        icon_ref: None,
+        metadata: Default::default(),
+        iac: None,
+        pricing: None,
+        simulation: None,
+        aws_ref: None,
+        custom_data: Default::default(),
+    });
+    base_doc.pages[0].topology.edges.push(p2a_schema::Edge {
+        id: "e_bi".to_string(),
+        from: "cloudfront".to_string(),
+        to: "db_main".to_string(),
+        label: Some("Sync".to_string()),
+        direction: EdgeDirection::Bidirectional,
+        relation: None,
+        style: None,
+        iac_dependency: None,
+        simulation_action: None,
+    });
+    let base_fp = fingerprint_topology(&base_doc).ok().unwrap_or_default();
+    let null_update_patch = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": base_fp,
+        "summary": "Preserve null kind/direction on updates",
+        "source": { "actor": "ai", "request_id": "null-upd-1" },
+        "operations": [
+            { "op": "update_node", "id": "db_main", "changes": { "kind": null, "label": "Ledger DB v2" } },
+            { "op": "update_edge", "id": "e_bi", "changes": { "direction": null, "label": "Sync v2" } }
+        ]
+    })
+    .to_string();
+    let parsed_null_upd = extract_and_parse_wire_patch(&null_update_patch)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    match &parsed_null_upd.operations[0] {
+        TopologyOperation::UpdateNode { changes, .. } => assert_eq!(changes.kind, None),
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+    match &parsed_null_upd.operations[1] {
+        TopologyOperation::UpdateEdge { changes, .. } => assert_eq!(changes.direction, None),
+        other => unreachable!("unexpected op: {other:?}"),
+    }
+    let applied_doc = match apply_topology_patch(&base_doc, &parsed_null_upd)
+        .ok()
+        .unwrap_or_else(|| unreachable!())
+    {
+        PatchApplyOutcome::Applied { document, .. } => *document,
+        PatchApplyOutcome::Conflict { .. } => unreachable!(),
+    };
+    let updated_node = applied_doc.pages[0]
+        .topology
+        .nodes
+        .iter()
+        .find(|n| n.id == "db_main")
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(updated_node.kind, NodeKind::Database);
+    assert_eq!(updated_node.label, "Ledger DB v2");
+    let updated_edge = applied_doc.pages[0]
+        .topology
+        .edges
+        .iter()
+        .find(|e| e.id == "e_bi")
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(updated_edge.direction, EdgeDirection::Bidirectional);
+    assert_eq!(updated_edge.label.as_deref(), Some("Sync v2"));
+}
+
+#[test]
+fn self_healing_forwards_schema_validation_failed_details_in_loop_engine() {
+    let doc = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let base_fp = fingerprint_topology(&doc).ok().unwrap_or_default();
+    let registry = CatalogRegistry::from_embedded()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    // Round 1 triggers SchemaError::ValidationFailed inside apply_topology_patch
+    // (missing parent + missing edge endpoint).
+    let round1_schema_err = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": base_fp,
+        "summary": "Broken parent and edge endpoint",
+        "source": { "actor": "ai", "request_id": "schema-fb-1" },
+        "operations": [
+            { "op": "add_node", "node": { "id": "bad_n", "kind": "service", "label": "S3", "parent": "missing_parent_vpc" } },
+            { "op": "add_edge", "edge": { "id": "bad_e", "from": "bad_n", "to": "ghost_endpoint", "direction": "two_way" } }
+        ]
+    })
+    .to_string();
+
+    let round2_valid = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": base_fp,
+        "summary": "Fixed parent and edge",
+        "source": { "actor": "ai", "request_id": "schema-fb-1" },
+        "operations": [
+            { "op": "add_node", "node": { "id": "good_s3", "kind": "service", "label": "Amazon S3", "parent": "aws_cloud" } }
+        ]
+    })
+    .to_string();
+
+    let provider = ScriptedProvider::new(vec![round1_schema_err, round2_valid]);
+    let cfg = SemanticHealConfig {
+        max_heal_rounds: 3,
+        ..Default::default()
+    };
+    let outcome = block_on_ready(run_semantic_healing(
+        &provider,
+        &registry,
+        &doc,
+        "page_main",
+        "Add S3 bucket",
+        AiSelection::default(),
+        "req-schema-fb",
+        &cfg,
+        &NeverCancelled,
+    ))
+    .and_then(Result::ok)
+    .unwrap_or_else(|| unreachable!());
+
+    assert_eq!(outcome.status, SemanticHealStatus::ReadyForApproval);
+    assert_eq!(outcome.rounds_used, 2);
+    let prompts = provider.prompts();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].contains("SCHEMA_MISSING_PARENT"));
+    assert!(prompts[1].contains("SCHEMA_MISSING_EDGE_ENDPOINT"));
+    assert!(prompts[1].contains("missing_parent_vpc"));
+    assert!(prompts[1].contains("ghost_endpoint"));
+}

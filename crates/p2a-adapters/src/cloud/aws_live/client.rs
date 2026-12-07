@@ -1,6 +1,7 @@
 //! Shared AWS Live configuration, pooled HTTP client helpers, URL/SSRF validation,
 //! SigV4 JSON-RPC transport, percent-encoding, and redacted HTTP error classification.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -93,8 +94,8 @@ impl AwsLiveConfig {
             })
     }
 
-    /// Resolves `(full_url, sigv4_host_header, canonical_path)` for an AWS service call
-    /// and validates the resulting URL synchronously against `self.net_policy`.
+    /// Resolves `(full_url, sigv4_host_header, canonical_path)` for an AWS Query/JSON-RPC
+    /// service call and validates the resulting URL synchronously against `self.net_policy`.
     pub(super) fn resolve_target(
         &self,
         default_host: &str,
@@ -116,7 +117,52 @@ impl AwsLiveConfig {
             (full, "/".to_string())
         };
 
-        let validated = self.net_policy.validate_url(&url).map_err(|err| {
+        let host_header = self.validate_and_host_header(&url)?;
+        Ok((url, host_header, path))
+    }
+
+    /// Resolves `(full_url, sigv4_host_header, canonical_uri)` for AWS REST-XML / REST-JSON
+    /// endpoints (`s3`, `cloudfront`, `lambda`, `apigateway`, `appsync`) so the exact
+    /// `canonical_uri` is signed and sent on both live HTTPS and loopback overrides.
+    pub(super) fn resolve_rest_target(
+        &self,
+        default_host: &str,
+        canonical_uri: &str,
+        override_prefix: &str,
+        query: Option<&str>,
+    ) -> Result<(String, String, String), PortError> {
+        let norm_uri = if canonical_uri.starts_with('/') {
+            canonical_uri.to_string()
+        } else {
+            format!("/{canonical_uri}")
+        };
+        let (url, path) = if let Some(ref base) = self.endpoint_override {
+            let trimmed = base.trim().trim_end_matches('/');
+            let prefix = override_prefix.trim_end_matches('/');
+            let path = if prefix.is_empty() {
+                norm_uri
+            } else {
+                format!("{prefix}{norm_uri}")
+            };
+            let full = match query {
+                Some(q) if !q.is_empty() => format!("{trimmed}{path}?{q}"),
+                _ => format!("{trimmed}{path}"),
+            };
+            (full, path)
+        } else {
+            let full = match query {
+                Some(q) if !q.is_empty() => format!("https://{default_host}{norm_uri}?{q}"),
+                _ => format!("https://{default_host}{norm_uri}"),
+            };
+            (full, norm_uri)
+        };
+
+        let host_header = self.validate_and_host_header(&url)?;
+        Ok((url, host_header, path))
+    }
+
+    fn validate_and_host_header(&self, url: &str) -> Result<String, PortError> {
+        let validated = self.net_policy.validate_url(url).map_err(|err| {
             PortError::new(
                 port_error_codes::POLICY_DENIED,
                 PortErrorCategory::PolicyDenied,
@@ -126,15 +172,23 @@ impl AwsLiveConfig {
         })?;
         let is_https = url.starts_with("https://");
         let default_port = if is_https { 443 } else { 80 };
-        let host_header = if validated.port == default_port {
-            validated.host
+        if validated.port == default_port {
+            Ok(validated.host)
         } else if validated.host.contains(':') {
-            format!("[{}]:{}", validated.host, validated.port)
+            Ok(format!("[{}]:{}", validated.host, validated.port))
         } else {
-            format!("{}:{}", validated.host, validated.port)
-        };
-        Ok((url, host_header, path))
+            Ok(format!("{}:{}", validated.host, validated.port))
+        }
     }
+}
+
+/// Builds a SigV4-canonical query string sorted lexicographically by parameter name.
+pub(super) fn build_sorted_query(params: &BTreeMap<&str, String>) -> String {
+    params
+        .iter()
+        .map(|(k, v)| format!("{}={}", aws_percent_encode(k), aws_percent_encode(v)))
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 /// Parameters for a signed AWS JSON-1.1 RPC POST call (CloudWatch Logs / Pricing).

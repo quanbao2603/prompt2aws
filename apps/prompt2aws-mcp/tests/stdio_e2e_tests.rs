@@ -8,14 +8,27 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
 use p2a_infrastructure::{AppContainer, AppContainerConfig, P2aConfig};
 use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn run_mcp_session_script(
     workspace: &Path,
     db_path: &Path,
     requests: &[Value],
+) -> (Vec<Value>, String) {
+    run_mcp_session_with_watchdog(workspace, db_path, requests, Duration::from_secs(30))
+}
+
+fn run_mcp_session_with_watchdog(
+    workspace: &Path,
+    db_path: &Path,
+    requests: &[Value],
+    timeout: Duration,
 ) -> (Vec<Value>, String) {
     let bin = env!("CARGO_BIN_EXE_prompt2aws-mcp");
     let mut child = Command::new(bin)
@@ -41,26 +54,41 @@ fn run_mcp_session_script(
 
     let stdout = child.stdout.take().unwrap_or_else(|| unreachable!());
     let stderr = child.stderr.take().unwrap_or_else(|| unreachable!());
-
-    let mut responses = Vec::new();
-    for line_res in BufReader::new(stdout).lines() {
-        let line = line_res.ok().unwrap_or_else(|| unreachable!());
-        if line.trim().is_empty() {
-            continue;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut responses = Vec::new();
+        for line_res in BufReader::new(stdout).lines() {
+            let line = line_res.ok().unwrap_or_else(|| unreachable!());
+            if line.trim().is_empty() {
+                continue;
+            }
+            // Every single line on stdout MUST be valid JSON-RPC 2.0.
+            let parsed: Value = serde_json::from_str(&line)
+                .ok()
+                .unwrap_or_else(|| unreachable!());
+            assert_eq!(parsed["jsonrpc"], "2.0");
+            responses.push(parsed);
         }
-        // Every single line on stdout MUST be valid JSON-RPC 2.0.
-        let parsed: Value = serde_json::from_str(&line)
-            .ok()
-            .unwrap_or_else(|| unreachable!());
-        assert_eq!(parsed["jsonrpc"], "2.0");
-        responses.push(parsed);
-    }
 
-    let mut stderr_text = String::new();
-    for l in BufReader::new(stderr).lines().map_while(Result::ok) {
-        stderr_text.push_str(&l);
-        stderr_text.push('\n');
+        let mut stderr_text = String::new();
+        for l in BufReader::new(stderr).lines().map_while(Result::ok) {
+            stderr_text.push_str(&l);
+            stderr_text.push('\n');
+        }
+        let _ = tx.send((responses, stderr_text));
+    });
+
+    let outcome = rx.recv_timeout(timeout);
+    if outcome.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            outcome.is_ok(),
+            "prompt2aws-mcp stdio session timed out after {}s (possible Tokio deadlock)",
+            timeout.as_secs()
+        );
     }
+    let (responses, stderr_text) = outcome.ok().unwrap_or_else(|| unreachable!());
 
     let status = child.wait().ok().unwrap_or_else(|| unreachable!());
     assert!(
@@ -558,6 +586,127 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
         assert!(af_sc.get("approval_token").is_none());
         assert!(!af_resps[1].to_string().contains("\"signature\""));
     }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+struct MiniStackLoopbackGuard {
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for MiniStackLoopbackGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn try_start_ministack_loopback_4566() -> Option<MiniStackLoopbackGuard> {
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:4566").ok()?;
+    if std_listener.set_nonblocking(true).is_err() {
+        return None;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
+    let handle = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        rt.block_on(async move {
+            let listener = tokio::net::TcpListener::from_std(std_listener)
+                .ok()
+                .unwrap_or_else(|| unreachable!());
+            while !stop_flag.load(Ordering::Relaxed) {
+                let accepted =
+                    tokio::time::timeout(Duration::from_millis(50), listener.accept()).await;
+                let Ok(Ok((mut socket, _peer))) = accepted else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0_u8; 1024];
+                    let n = tokio::time::timeout(Duration::from_millis(200), socket.read(&mut buf))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    let body = if req.contains("DescribeVpcs") {
+                        r#"{"Vpcs":[{"VpcId":"vpc-mcp-loopback"}]}"#
+                    } else {
+                        "{}"
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+    });
+    Some(MiniStackLoopbackGuard {
+        stop,
+        handle: Some(handle),
+    })
+}
+
+#[test]
+fn stdio_e2e_ministack_live_discover_preview_completes_under_watchdog() {
+    let root = std::env::temp_dir().join(format!("p2a_mcp_ministack_stdio_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let ws_dir = root.join("workspace");
+    let db_path = root.join("ministack.sqlite");
+    let _ = std::fs::create_dir_all(&ws_dir);
+
+    let loopback_guard = try_start_ministack_loopback_4566();
+    let reqs = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-03-26", "clientInfo": { "name": "stdio-async-e2e" } }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_discover_preview",
+                "arguments": {
+                    "target": "ministack-live",
+                    "region": "us-east-1",
+                    "ministack_endpoint": "http://127.0.0.1:4566"
+                }
+            }
+        }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "shutdown" }),
+    ];
+
+    let (resps, _stderr) =
+        run_mcp_session_with_watchdog(&ws_dir, &db_path, &reqs, Duration::from_secs(10));
+    assert_eq!(resps.len(), reqs.len());
+
+    if loopback_guard.is_some() {
+        assert!(
+            resps[1].get("error").is_none(),
+            "p2a_discover_preview against loopback 127.0.0.1:4566 failed: {}",
+            resps[1]
+        );
+        let sc = &resps[1]["result"]["structuredContent"];
+        assert_eq!(sc["requires_approval"], true);
+        assert!(sc["containers"].as_u64().unwrap_or(0) >= 1);
+    } else {
+        // Port 4566 was already busy on host; verify non-hanging completion under watchdog.
+        assert!(resps[1].get("result").is_some() || resps[1].get("error").is_some());
+    }
+    assert_eq!(resps[2]["result"]["status"], "shutdown");
 
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -259,6 +259,30 @@ pub fn validate_and_normalize_blueprint(
         link.protocol = scrub(&redactor, &link.protocol, 40);
     }
 
+    if !source_sections.is_empty() {
+        let valid_section_indices: Vec<usize> = source_sections
+            .iter()
+            .filter(|s| s.index < sec_count)
+            .map(|s| s.index)
+            .collect();
+        for page in &mut bp.pages {
+            if !page.section_indices.is_empty() {
+                continue;
+            }
+            let hinted: BTreeSet<usize> = bp
+                .requirements
+                .iter()
+                .filter(|r| r.target_page_id == page.page_id)
+                .filter_map(|r| r.section_hint.filter(|&sh| sh < sec_count))
+                .collect();
+            page.section_indices = if !hinted.is_empty() {
+                hinted.into_iter().collect()
+            } else {
+                valid_section_indices.clone()
+            };
+        }
+    }
+
     bp.assumptions = bp
         .assumptions
         .iter()
@@ -330,9 +354,11 @@ fn normalize_snake_id(s: &str) -> String {
 
 fn normalize_req_id(s: &str) -> String {
     let t = s.trim();
-    let rest = (t.len() >= 4
-        && t[..3].eq_ignore_ascii_case("req")
-        && matches!(t.as_bytes()[3], b'-' | b'_'))
+    let rest = (t
+        .as_bytes()
+        .get(..3)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"req"))
+        && matches!(t.as_bytes().get(3), Some(b'-' | b'_')))
     .then(|| &t[4..]);
     if let Some(d) =
         rest.filter(|d| !d.is_empty() && d.len() <= 8 && d.bytes().all(|b| b.is_ascii_digit()))

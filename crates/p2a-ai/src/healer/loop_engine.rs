@@ -231,6 +231,10 @@ async fn execute_round(
                 ctx, state, round, &response, patch, conflict,
             ))));
         }
+        Err(p2a_schema::SchemaError::ValidationFailed { report }) => {
+            record_validation_report_errors(ctx, state, round, response.usage, report);
+            return Ok(RoundOutcome::RetryNextRound);
+        }
         Err(err) => {
             record_round_error(
                 ctx,
@@ -407,42 +411,11 @@ async fn validate_and_finalize_round(
     let val_report = ctx
         .validator
         .validate(&candidate, ctx.config.validator_options);
-    let error_issues: Vec<ValidationIssue> = val_report
-        .issues
-        .iter()
-        .filter(|i| i.severity == Severity::Error)
-        .cloned()
-        .collect();
-    let warning_count = val_report
-        .issues
-        .iter()
-        .filter(|i| i.severity == Severity::Warning)
-        .count();
-
-    if !error_issues.is_empty() {
-        let err_count = error_issues.len();
-        state.traces.push(HealRoundTrace {
-            round,
-            outcome: HealRoundOutcome::ValidationFailed,
-            error_count: err_count,
-            warning_count,
-            usage: response.usage,
-        });
-        state.feedback_errors = error_issues.into_iter().take(12).collect();
-        state.last_validation = val_report;
-        if round < ctx.config.max_heal_rounds {
-            ctx.emit(
-                AiProgressStage::SelfHealing,
-                round,
-                format!(
-                    "Found {err_count} validation error(s); preparing self-healing round {}/{}...",
-                    round + 1,
-                    ctx.config.max_heal_rounds
-                ),
-            );
-        }
+    if val_report.has_errors() {
+        record_validation_report_errors(ctx, state, round, response.usage, val_report);
         return Ok(RoundOutcome::RetryNextRound);
     }
+    let warning_count = val_report.warnings().count();
 
     let mut pass1 = Pass1Candidate {
         round,
@@ -481,6 +454,37 @@ async fn validate_and_finalize_round(
         pass1.patch,
         pass1.val_report,
     ))))
+}
+
+fn record_validation_report_errors(
+    ctx: &HealRunCtx<'_>,
+    state: &mut HealLoopState,
+    round: u8,
+    usage: TokenUsage,
+    report: ValidationReport,
+) {
+    let err_count = report.errors().count().max(1);
+    let warning_count = report.warnings().count();
+    state.traces.push(HealRoundTrace {
+        round,
+        outcome: HealRoundOutcome::ValidationFailed,
+        error_count: err_count,
+        warning_count,
+        usage,
+    });
+    state.feedback_errors = report.errors().take(12).cloned().collect();
+    state.last_validation = report;
+    if round < ctx.config.max_heal_rounds {
+        ctx.emit(
+            AiProgressStage::SelfHealing,
+            round,
+            format!(
+                "Found {err_count} validation error(s); preparing self-healing round {}/{}...",
+                round + 1,
+                ctx.config.max_heal_rounds
+            ),
+        );
+    }
 }
 
 struct RoundFailure<'a> {

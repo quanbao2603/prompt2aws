@@ -6,73 +6,97 @@ use std::collections::BTreeMap;
 use p2a_ports::{DiscoveredRelation, DiscoveredResource};
 use serde_json::Value;
 
-use super::discovery_extract::{extract_tag_name, ExtractionAccumulator};
+use super::discovery_extract::{array_at, extract_tag_name, str_field, ExtractionAccumulator};
+
+fn push_ec2_instance(acc: &mut ExtractionAccumulator<'_>, inst: &Value) {
+    let Some(id) = str_field(inst, &["InstanceId", "instanceId"]) else {
+        return;
+    };
+    acc.push_resource(DiscoveredResource {
+        resource_id: id.to_string(),
+        arn: None,
+        resource_kind: "ec2".to_string(),
+        catalog_entry_id: Some("service:compute:amazon-ec2".to_string()),
+        name: extract_tag_name(inst).unwrap_or_else(|| id.to_string()),
+        region: acc.region.to_string(),
+        vpc_id: str_field(inst, &["VpcId", "vpcId"]).map(str::to_string),
+        subnet_id: str_field(inst, &["SubnetId", "subnetId"]).map(str::to_string),
+        is_public_subnet: None,
+        tags: BTreeMap::new(),
+        attributes: BTreeMap::new(),
+    });
+}
 
 pub(super) fn extract_ec2_instances(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
-    for inst in val
-        .get("Instances")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    for inst in array_at(val, &[&["Instances"]]).into_iter().flatten() {
+        push_ec2_instance(acc, inst);
+    }
+    for res in array_at(
+        val,
+        &[
+            &["Reservations"],
+            &["DescribeInstancesResponse", "reservationSet", "item"],
+        ],
+    )
+    .into_iter()
+    .flatten()
     {
-        let id = inst
-            .get("InstanceId")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if id.is_empty() {
-            continue;
+        for inst in array_at(res, &[&["Instances"], &["instancesSet", "item"]])
+            .into_iter()
+            .flatten()
+        {
+            push_ec2_instance(acc, inst);
         }
-        acc.push_resource(DiscoveredResource {
-            resource_id: id.to_string(),
-            arn: None,
-            resource_kind: "ec2".to_string(),
-            catalog_entry_id: Some("service:compute:amazon-ec2".to_string()),
-            name: extract_tag_name(inst).unwrap_or_else(|| id.to_string()),
-            region: acc.region.to_string(),
-            vpc_id: inst
-                .get("VpcId")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            subnet_id: inst
-                .get("SubnetId")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            is_public_subnet: None,
-            tags: BTreeMap::new(),
-            attributes: BTreeMap::new(),
-        });
     }
 }
 
 pub(super) fn extract_rds_instances(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
-    for db in val
-        .get("DBInstances")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    for db in array_at(
+        val,
+        &[
+            &["DBInstances"],
+            &[
+                "DescribeDBInstancesResponse",
+                "DescribeDBInstancesResult",
+                "DBInstances",
+                "DBInstance",
+            ],
+        ],
+    )
+    .into_iter()
+    .flatten()
     {
-        let id = db
-            .get("DBInstanceIdentifier")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if id.is_empty() {
+        let Some(id) = str_field(db, &["DBInstanceIdentifier"]) else {
             continue;
-        }
+        };
+        let vpc_id = str_field(db, &["VpcId"])
+            .or_else(|| {
+                db.get("DBSubnetGroup")
+                    .and_then(|g| str_field(g, &["VpcId"]))
+            })
+            .map(str::to_string);
+        let subnet_id = str_field(db, &["SubnetId"])
+            .or_else(|| {
+                db.get("DBSubnetGroup")
+                    .and_then(|g| {
+                        array_at(
+                            g,
+                            &[&["Subnets", "Subnet"], &["Subnets", "member"], &["Subnets"]],
+                        )
+                    })
+                    .and_then(|arr| arr.first())
+                    .and_then(|s| str_field(s, &["SubnetIdentifier", "SubnetId"]))
+            })
+            .map(str::to_string);
         acc.push_resource(DiscoveredResource {
             resource_id: id.to_string(),
-            arn: db
-                .get("DBInstanceArn")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            arn: str_field(db, &["DBInstanceArn"]).map(str::to_string),
             resource_kind: "rds".to_string(),
             catalog_entry_id: Some("service:databases:amazon-rds".to_string()),
             name: id.to_string(),
             region: acc.region.to_string(),
-            vpc_id: db.get("VpcId").and_then(Value::as_str).map(str::to_string),
-            subnet_id: db
-                .get("SubnetId")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            vpc_id,
+            subnet_id,
             is_public_subnet: None,
             tags: BTreeMap::new(),
             attributes: BTreeMap::new(),
@@ -81,16 +105,20 @@ pub(super) fn extract_rds_instances(acc: &mut ExtractionAccumulator<'_>, val: &V
 }
 
 pub(super) fn extract_s3_buckets(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
-    for b in val
-        .get("Buckets")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    for b in array_at(
+        val,
+        &[
+            &["Buckets"],
+            &["ListAllMyBucketsResult", "Buckets", "Bucket"],
+            &["Buckets", "Bucket"],
+        ],
+    )
+    .into_iter()
+    .flatten()
     {
-        let name = b.get("Name").and_then(Value::as_str).unwrap_or_default();
-        if name.is_empty() {
+        let Some(name) = str_field(b, &["Name"]) else {
             continue;
-        }
+        };
         acc.push_resource(DiscoveredResource {
             resource_id: format!("s3:{name}"),
             arn: Some(format!("arn:aws:s3:::{name}")),
@@ -114,24 +142,13 @@ pub(super) fn extract_lambda_functions(acc: &mut ExtractionAccumulator<'_>, val:
         .into_iter()
         .flatten()
     {
-        let name = f
-            .get("FunctionName")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if name.is_empty() {
+        let Some(name) = str_field(f, &["FunctionName"]) else {
             continue;
-        }
-        let id = f
-            .get("FunctionArn")
-            .and_then(Value::as_str)
-            .unwrap_or(name)
-            .to_string();
+        };
+        let id = str_field(f, &["FunctionArn"]).unwrap_or(name).to_string();
         acc.push_resource(DiscoveredResource {
             resource_id: id,
-            arn: f
-                .get("FunctionArn")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            arn: str_field(f, &["FunctionArn"]).map(str::to_string),
             resource_kind: "lambda".to_string(),
             catalog_entry_id: Some("service:compute:aws-lambda".to_string()),
             name: name.to_string(),
@@ -152,14 +169,8 @@ pub(super) fn extract_lambda_event_sources(acc: &mut ExtractionAccumulator<'_>, 
         .into_iter()
         .flatten()
     {
-        let from = m
-            .get("EventSourceArn")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let to = m
-            .get("FunctionArn")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let from = str_field(m, &["EventSourceArn"]).unwrap_or_default();
+        let to = str_field(m, &["FunctionArn"]).unwrap_or_default();
         if !from.is_empty() && !to.is_empty() {
             acc.relations.push(DiscoveredRelation {
                 from_resource_id: from.to_string(),
@@ -226,11 +237,17 @@ pub(super) fn extract_dynamodb_tables(acc: &mut ExtractionAccumulator<'_>, val: 
 }
 
 pub(super) fn extract_sqs_queues(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
-    for q in val
-        .get("QueueUrls")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    for q in array_at(
+        val,
+        &[
+            &["QueueUrls"],
+            &["ListQueuesResponse", "ListQueuesResult", "queueUrls"],
+            &["ListQueuesResponse", "ListQueuesResult", "QueueUrls"],
+            &["ListQueuesResponse", "ListQueuesResult", "QueueUrl"],
+        ],
+    )
+    .into_iter()
+    .flatten()
     {
         if let Some(url) = q.as_str().filter(|s| !s.is_empty()) {
             let name = url.rsplit('/').next().unwrap_or(url).to_string();
@@ -254,19 +271,21 @@ pub(super) fn extract_sqs_queues(acc: &mut ExtractionAccumulator<'_>, val: &Valu
 }
 
 pub(super) fn extract_sns_topics(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
-    for topic in val
-        .get("Topics")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    for topic in array_at(
+        val,
+        &[
+            &["Topics"],
+            &["ListTopicsResponse", "ListTopicsResult", "topics"],
+            &["ListTopicsResponse", "ListTopicsResult", "Topics", "member"],
+            &["ListTopicsResponse", "ListTopicsResult", "Topics"],
+        ],
+    )
+    .into_iter()
+    .flatten()
     {
-        let arn = topic
-            .get("TopicArn")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if arn.is_empty() {
+        let Some(arn) = str_field(topic, &["TopicArn", "topicArn"]) else {
             continue;
-        }
+        };
         let name = arn.rsplit(':').next().unwrap_or(arn).to_string();
         acc.push_resource(DiscoveredResource {
             resource_id: arn.to_string(),

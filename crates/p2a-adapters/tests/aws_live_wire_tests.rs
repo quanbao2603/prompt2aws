@@ -1,5 +1,5 @@
 //! Offline loopback HTTP wire tests for `AwsLiveDiscoveryAdapter`, `AwsLiveLogsAdapter`,
-//! and `AwsOnlinePricingAdapter` (`T4.3` Automated CI DoD — zero real AWS credentials required).
+//! and `AwsOnlinePricingAdapter` (`B4-2` Real AWS Wire Protocols — zero real AWS credentials required).
 
 #![cfg(feature = "aws-live")]
 
@@ -20,7 +20,7 @@ use p2a_schema::parse_yaml;
 use p2a_security::OutboundNetPolicy;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 
 const GOLDEN_AWS: &str = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
 
@@ -30,6 +30,67 @@ fn test_creds() -> AwsCredentials {
         secret_access_key: SecretString::new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
         session_token: None,
     }
+}
+
+async fn read_http_request(sock: &mut TcpStream) -> (String, String, String, String) {
+    let mut raw = Vec::with_capacity(4096);
+    let mut buf = [0u8; 4096];
+    let header_end;
+    loop {
+        let n = sock.read(&mut buf).await.unwrap_or(0);
+        if n == 0 {
+            header_end = raw.len();
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+    }
+    let header_str = String::from_utf8_lossy(&raw[..header_end]).to_string();
+    let content_len = header_str
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while raw.len() < header_end + content_len {
+        let n = sock.read(&mut buf).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+    }
+    let first = header_str.lines().next().unwrap_or_default().to_string();
+    let method = first.split_whitespace().next().unwrap_or("GET").to_string();
+    let target = first.split_whitespace().nth(1).unwrap_or("/").to_string();
+    let body = String::from_utf8_lossy(&raw[header_end..raw.len().min(header_end + content_len)])
+        .to_string();
+    (method, target, header_str, body)
+}
+
+fn header_value(headers: &str, name: &str) -> String {
+    headers
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| v.trim().to_string())
+        })
+        .unwrap_or_default()
+}
+
+async fn write_http_response(sock: &mut TcpStream, status: &str, ctype: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = sock.write_all(resp.as_bytes()).await;
 }
 
 async fn spawn_mock_aws_wire_server() -> (String, u16, Arc<AtomicUsize>) {
@@ -48,224 +109,246 @@ async fn spawn_mock_aws_wire_server() -> (String, u16, Arc<AtomicUsize>) {
             };
             let s3_counter = Arc::clone(&s3_attempts_clone);
             tokio::spawn(async move {
-                let mut buf = vec![0u8; 8192];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                let req_str = String::from_utf8_lossy(&buf[..n]);
-                let first_line = req_str.lines().next().unwrap_or_default();
-                let target = first_line.split_whitespace().nth(1).unwrap_or("/");
+                let (method, target, headers, req_body) = read_http_request(&mut sock).await;
+                let amz_target = header_value(&headers, "X-Amz-Target");
+                let content_type = header_value(&headers, "Content-Type");
 
-                let (status, body) = if target.contains("Action=DescribeVpcs") {
-                    (
-                        "200 OK",
-                        json!({ "Vpcs": [{ "VpcId": "vpc-111", "Tags": [{ "Key": "Name", "Value": "Prod VPC" }] }] })
-                            .to_string(),
-                    )
-                } else if target.contains("Action=DescribeRouteTables") {
-                    (
-                        "200 OK",
-                        json!({
-                            "RouteTables": [{
-                                "Routes": [{ "DestinationCidrBlock": "0.0.0.0/0", "GatewayId": "igw-999" }],
-                                "Associations": [{ "SubnetId": "subnet-pub" }]
-                            }]
-                        })
-                        .to_string(),
-                    )
-                } else if target.contains("Action=DescribeSubnets") {
-                    // Two-page pagination test with special characters in NextToken (proves RFC-3986 encoding)!
-                    if target.contains("NextToken=page%2B2%2Fa%3Db%26raw") {
+                let (status, ctype, body) = if target.starts_with("/aws/ec2") {
+                    assert_eq!(method, "GET");
+                    assert!(target.contains("Version=2016-11-15"));
+                    if target.contains("Action=DescribeVpcs") {
                         (
                             "200 OK",
-                            json!({
-                                "Subnets": [{
-                                    "SubnetId": "subnet-priv",
-                                    "VpcId": "vpc-111",
-                                    "MapPublicIpOnLaunch": false,
-                                    "Tags": [{ "Key": "Name", "Value": "Private Subnet A" }]
-                                }]
-                            })
-                            .to_string(),
+                            "text/xml",
+                            "<DescribeVpcsResponse><vpcSet><item><vpcId>vpc-111</vpcId><tagSet><item><key>Name</key><value>Prod VPC</value></item></tagSet></item></vpcSet></DescribeVpcsResponse>".to_string(),
+                        )
+                    } else if target.contains("Action=DescribeRouteTables") {
+                        (
+                            "200 OK",
+                            "text/xml",
+                            "<DescribeRouteTablesResponse><routeTableSet><item><routeSet><item><destinationCidrBlock>0.0.0.0/0</destinationCidrBlock><gatewayId>igw-999</gatewayId></item></routeSet><associationSet><item><subnetId>subnet-pub</subnetId></item></associationSet></item></routeTableSet></DescribeRouteTablesResponse>".to_string(),
+                        )
+                    } else if target.contains("Action=DescribeSubnets") {
+                        if target.contains("NextToken=page%2B2%2Fa%3Db%26raw&Version=2016-11-15") {
+                            (
+                                "200 OK",
+                                "text/xml",
+                                "<DescribeSubnetsResponse><subnetSet><item><subnetId>subnet-priv</subnetId><vpcId>vpc-111</vpcId><mapPublicIpOnLaunch>false</mapPublicIpOnLaunch><tagSet><item><key>Name</key><value>Private Subnet A</value></item></tagSet></item></subnetSet></DescribeSubnetsResponse>".to_string(),
+                            )
+                        } else {
+                            (
+                                "200 OK",
+                                "text/xml",
+                                "<DescribeSubnetsResponse><subnetSet><item><subnetId>subnet-pub</subnetId><vpcId>vpc-111</vpcId><mapPublicIpOnLaunch>false</mapPublicIpOnLaunch><tagSet><item><key>Name</key><value>Public Subnet A</value></item></tagSet></item></subnetSet><nextToken>page+2/a=b&amp;raw</nextToken></DescribeSubnetsResponse>".to_string(),
+                            )
+                        }
+                    } else if target.contains("Action=DescribeInstances") {
+                        (
+                            "200 OK",
+                            "text/xml",
+                            "<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>i-app01</instanceId><vpcId>vpc-111</vpcId><subnetId>subnet-priv</subnetId><tagSet><item><key>Name</key><value>App EC2</value></item></tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>".to_string(),
                         )
                     } else {
+                        ("200 OK", "text/xml", "<DescribeEmptyResponse/>".to_string())
+                    }
+                } else if target.starts_with("/aws/elasticloadbalancing") {
+                    assert!(target.contains("Version=2015-12-01"));
+                    if target.contains("Action=DescribeLoadBalancers") {
                         (
                             "200 OK",
-                            json!({
-                                "Subnets": [{
-                                    "SubnetId": "subnet-pub",
-                                    "VpcId": "vpc-111",
-                                    "MapPublicIpOnLaunch": false,
-                                    "Tags": [{ "Key": "Name", "Value": "Public Subnet A" }]
-                                }],
-                                "NextToken": "page+2/a=b&raw"
-                            })
-                            .to_string(),
+                            "text/xml",
+                            "<DescribeLoadBalancersResponse><DescribeLoadBalancersResult><LoadBalancers><member><LoadBalancerArn>arn:aws:elasticloadbalancing:us-east-1:123:loadbalancer/app/web/1</LoadBalancerArn><LoadBalancerName>web-alb</LoadBalancerName><VpcId>vpc-111</VpcId><AvailabilityZones><member><SubnetId>subnet-pub</SubnetId></member></AvailabilityZones></member></LoadBalancers></DescribeLoadBalancersResult></DescribeLoadBalancersResponse>".to_string(),
                         )
+                    } else if target.contains("Action=DescribeTargetGroups") {
+                        (
+                            "200 OK",
+                            "text/xml",
+                            "<DescribeTargetGroupsResponse><DescribeTargetGroupsResult><TargetGroups><member><TargetGroupArn>arn:aws:elasticloadbalancing:us-east-1:123:targetgroup/web-tg/1</TargetGroupArn><LoadBalancerArns><member>arn:aws:elasticloadbalancing:us-east-1:123:loadbalancer/app/web/1</member></LoadBalancerArns></member></TargetGroups></DescribeTargetGroupsResult></DescribeTargetGroupsResponse>".to_string(),
+                        )
+                    } else if target.contains("Action=DescribeTargetHealth") {
+                        assert!(target.contains("TargetGroupArn=arn%3Aaws%3Aelasticloadbalancing"));
+                        (
+                            "200 OK",
+                            "text/xml",
+                            "<DescribeTargetHealthResponse><DescribeTargetHealthResult><TargetHealthDescriptions><member><Target><Id>i-app01</Id><Port>80</Port></Target></member></TargetHealthDescriptions></DescribeTargetHealthResult></DescribeTargetHealthResponse>".to_string(),
+                        )
+                    } else {
+                        ("400 Bad Request", "text/xml", "<Error/>".to_string())
                     }
-                } else if target.contains("Action=DescribeInstances") {
-                    (
-                        "200 OK",
-                        json!({
-                            "Instances": [{
-                                "InstanceId": "i-app01",
-                                "VpcId": "vpc-111",
-                                "SubnetId": "subnet-priv",
-                                "Tags": [{ "Key": "Name", "Value": "App EC2" }]
-                            }]
-                        })
-                        .to_string(),
-                    )
-                } else if target.contains("Action=DescribeLoadBalancers") {
-                    (
-                        "200 OK",
-                        json!({
-                            "LoadBalancers": [{
-                                "LoadBalancerArn": "arn:aws:elasticloadbalancing:us-east-1:123:loadbalancer/app/web/1",
-                                "LoadBalancerName": "web-alb",
-                                "VpcId": "vpc-111",
-                                "AvailabilityZones": [{ "SubnetId": "subnet-pub" }]
-                            }]
-                        })
-                        .to_string(),
-                    )
-                } else if target.contains("Action=DescribeTargetHealth") {
-                    (
-                        "200 OK",
-                        json!({
-                            "TargetHealthDescriptions": [{
-                                "LoadBalancerArn": "arn:aws:elasticloadbalancing:us-east-1:123:loadbalancer/app/web/1",
-                                "Target": { "Id": "i-app01" }
-                            }]
-                        })
-                        .to_string(),
-                    )
-                } else if target.contains("Action=DescribeDBInstances") {
-                    // Simulate AccessDeniedException on RDS to verify partial failure isolation!
+                } else if target.starts_with("/aws/rds") {
+                    assert!(target.contains("Action=DescribeDBInstances"));
+                    assert!(target.contains("Version=2014-10-31"));
                     (
                         "403 Forbidden",
-                        json!({ "message": "AccessDenied" }).to_string(),
+                        "text/xml",
+                        "<ErrorResponse><Error><Code>AccessDenied</Code><Message>AccessDenied</Message></Error></ErrorResponse>".to_string(),
                     )
-                } else if target.contains("Action=ListBuckets") {
-                    // First attempt returns 429 ThrottlingException; retry succeeds!
+                } else if target.starts_with("/aws/s3/") {
+                    assert_eq!(method, "GET");
                     let attempt = s3_counter.fetch_add(1, Ordering::SeqCst);
                     if attempt == 0 {
                         (
                             "429 Too Many Requests",
-                            json!({ "message": "ThrottlingException" }).to_string(),
+                            "text/xml",
+                            "<Error><Code>ThrottlingException</Code></Error>".to_string(),
                         )
                     } else {
                         (
                             "200 OK",
-                            json!({ "Buckets": [{ "Name": "prod-data-bucket" }] }).to_string(),
+                            "application/xml",
+                            "<ListAllMyBucketsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Buckets><Bucket><Name>prod-data-bucket</Name></Bucket></Buckets></ListAllMyBucketsResult>".to_string(),
                         )
                     }
-                } else if target.contains("Action=ListFunctions") {
+                } else if target.starts_with("/aws/cloudfront/2020-05-31/distribution") {
+                    let auth = header_value(&headers, "Authorization");
+                    assert!(auth.contains("/us-east-1/cloudfront/aws4_request"));
+                    if target.contains("Marker=cf-page-2") {
+                        (
+                            "200 OK",
+                            "text/xml",
+                            "<DistributionList><Marker>cf-page-2</Marker><IsTruncated>false</IsTruncated><Items><DistributionSummary><Id>E456DEF</Id><DomainName>d456.cloudfront.net</DomainName></DistributionSummary></Items></DistributionList>".to_string(),
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            "text/xml",
+                            "<DistributionList><Marker/><NextMarker>cf-page-2</NextMarker><IsTruncated>true</IsTruncated><Items><DistributionSummary><Id>E123ABC</Id><DomainName>d123.cloudfront.net</DomainName></DistributionSummary></Items></DistributionList>".to_string(),
+                        )
+                    }
+                } else if target.starts_with("/aws/lambda/2015-03-31/functions") {
                     (
                         "200 OK",
-                        json!({
-                            "Functions": [{
-                                "FunctionName": "order-worker",
-                                "FunctionArn": "arn:aws:lambda:us-east-1:123:function:order-worker"
-                            }]
-                        })
-                        .to_string(),
+                        "application/json",
+                        json!({ "Functions": [{ "FunctionName": "order-worker", "FunctionArn": "arn:aws:lambda:us-east-1:123:function:order-worker" }] }).to_string(),
                     )
-                } else if target.contains("Action=ListEventSourceMappings") {
+                } else if target.starts_with("/aws/lambda/2015-03-31/event-source-mappings") {
                     (
                         "200 OK",
-                        json!({
-                            "EventSourceMappings": [{
-                                "EventSourceArn": "https://sqs.us-east-1.amazonaws.com/123/orders",
-                                "FunctionArn": "arn:aws:lambda:us-east-1:123:function:order-worker"
-                            }]
-                        })
-                        .to_string(),
+                        "application/json",
+                        json!({ "EventSourceMappings": [{ "EventSourceArn": "https://sqs.us-east-1.amazonaws.com/123/orders", "FunctionArn": "arn:aws:lambda:us-east-1:123:function:order-worker" }] }).to_string(),
                     )
-                } else if target.contains("Action=ListQueues") {
+                } else if target.starts_with("/aws/apigateway/v2/apis") {
                     (
                         "200 OK",
-                        json!({ "QueueUrls": ["https://sqs.us-east-1.amazonaws.com/123/orders"] })
+                        "application/json",
+                        json!({ "items": [{ "apiId": "api-gw-1", "name": "public-http-api" }] })
                             .to_string(),
                     )
-                } else if target.contains("Action=ListServices") {
+                } else if target.starts_with("/aws/appsync/v1/apis") {
                     (
                         "200 OK",
-                        json!({ "serviceArns": ["arn:aws:ecs:us-east-1:123:service/prod/api-svc"] })
-                            .to_string(),
+                        "application/json",
+                        json!({ "graphqlApis": [{ "apiId": "appsync-1", "name": "orders-graphql", "arn": "arn:aws:appsync:us-east-1:123:apis/appsync-1" }] }).to_string(),
                     )
-                } else if target.contains("Action=ListTopics") {
+                } else if target.starts_with("/aws/ecs") {
+                    assert_eq!(method, "POST");
+                    assert_eq!(content_type, "application/x-amz-json-1.1");
+                    if amz_target == "AmazonEC2ContainerServiceV20141113.ListClusters" {
+                        (
+                            "200 OK",
+                            "application/x-amz-json-1.1",
+                            json!({ "clusterArns": ["arn:aws:ecs:us-east-1:123:cluster/prod"] })
+                                .to_string(),
+                        )
+                    } else {
+                        assert_eq!(
+                            amz_target,
+                            "AmazonEC2ContainerServiceV20141113.ListServices"
+                        );
+                        assert!(req_body.contains("cluster/prod"));
+                        (
+                            "200 OK",
+                            "application/x-amz-json-1.1",
+                            json!({ "serviceArns": ["arn:aws:ecs:us-east-1:123:service/prod/api-svc"] }).to_string(),
+                        )
+                    }
+                } else if target.starts_with("/aws/dynamodb") {
+                    assert_eq!(method, "POST");
+                    assert_eq!(amz_target, "DynamoDB_20120810.ListTables");
+                    assert_eq!(content_type, "application/x-amz-json-1.0");
                     (
                         "200 OK",
-                        json!({ "Topics": [{ "TopicArn": "arn:aws:sns:us-east-1:123:alerts" }] })
-                            .to_string(),
+                        "application/x-amz-json-1.0",
+                        json!({ "TableNames": ["orders-table"] }).to_string(),
                     )
-                } else if target.contains("Action=ListDistributions") {
+                } else if target.starts_with("/aws/cognito") {
+                    assert_eq!(method, "POST");
+                    assert_eq!(
+                        amz_target,
+                        "AWSCognitoIdentityProviderService.ListUserPools"
+                    );
+                    assert_eq!(content_type, "application/x-amz-json-1.1");
+                    assert!(req_body.contains("\"MaxResults\":60"));
                     (
                         "200 OK",
-                        json!({ "DistributionList": { "Items": [{ "Id": "E123ABC", "DomainName": "d123.cloudfront.net" }] } })
-                            .to_string(),
+                        "application/x-amz-json-1.1",
+                        json!({ "UserPools": [{ "Id": "us-east-1_pool99", "Name": "customers-pool" }] }).to_string(),
                     )
-                } else if target.contains("Action=GetApis") {
+                } else if target.starts_with("/aws/eventbridge") {
+                    assert_eq!(method, "POST");
+                    assert_eq!(amz_target, "AWSEvents.ListEventBuses");
+                    assert_eq!(content_type, "application/x-amz-json-1.1");
                     (
                         "200 OK",
-                        json!({ "Items": [{ "ApiId": "api-gw-1", "Name": "public-http-api" }] })
-                            .to_string(),
+                        "application/x-amz-json-1.1",
+                        json!({ "EventBuses": [{ "Name": "orders-bus", "Arn": "arn:aws:events:us-east-1:123:event-bus/orders-bus" }] }).to_string(),
                     )
-                } else if target.contains("Action=ListUserPools") {
+                } else if target.starts_with("/aws/stepfunctions") {
+                    assert_eq!(method, "POST");
+                    assert_eq!(amz_target, "AWSStepFunctions.ListStateMachines");
+                    assert_eq!(content_type, "application/x-amz-json-1.0");
                     (
                         "200 OK",
-                        json!({ "UserPools": [{ "Id": "us-east-1_pool99", "Name": "customers-pool" }] })
-                            .to_string(),
+                        "application/x-amz-json-1.0",
+                        json!({ "stateMachines": [{ "stateMachineArn": "arn:aws:states:us-east-1:123:stateMachine:checkout", "name": "checkout-sm" }] }).to_string(),
                     )
-                } else if target.contains("Action=ListEventBuses") {
+                } else if target.starts_with("/aws/sqs") {
+                    assert!(
+                        target.contains("Action=ListQueues")
+                            && target.contains("Version=2012-11-05")
+                    );
                     (
                         "200 OK",
-                        json!({ "EventBuses": [{ "Name": "orders-bus", "Arn": "arn:aws:events:us-east-1:123:event-bus/orders-bus" }] })
-                            .to_string(),
+                        "text/xml",
+                        "<ListQueuesResponse><ListQueuesResult><QueueUrl>https://sqs.us-east-1.amazonaws.com/123/orders</QueueUrl></ListQueuesResult></ListQueuesResponse>".to_string(),
                     )
-                } else if target.contains("Action=ListStateMachines") {
+                } else if target.starts_with("/aws/sns") {
+                    assert!(
+                        target.contains("Action=ListTopics")
+                            && target.contains("Version=2010-03-31")
+                    );
                     (
                         "200 OK",
-                        json!({ "stateMachines": [{ "stateMachineArn": "arn:aws:states:us-east-1:123:stateMachine:checkout", "name": "checkout-sm" }] })
-                            .to_string(),
-                    )
-                } else if target.contains("Action=ListGraphqlApis") {
-                    (
-                        "200 OK",
-                        json!({ "graphqlApis": [{ "apiId": "appsync-1", "name": "orders-graphql", "arn": "arn:aws:appsync:us-east-1:123:apis/appsync-1" }] })
-                            .to_string(),
+                        "text/xml",
+                        "<ListTopicsResponse><ListTopicsResult><Topics><member><TopicArn>arn:aws:sns:us-east-1:123:alerts</TopicArn></member></Topics></ListTopicsResult></ListTopicsResponse>".to_string(),
                     )
                 } else if target.starts_with("/aws/logs") {
                     (
                         "200 OK",
+                        "application/json",
                         json!({
-                            "events": [
-                                {
-                                    "timestamp": 1700000001000u64,
-                                    "logStreamName": "app/1",
-                                    "message": "Request ok with leaked key AKIAIOSFODNN7EXAMPLE and Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc1234567890"
-                                }
-                            ]
-                        })
-                        .to_string(),
+                            "events": [{
+                                "timestamp": 1700000001000u64,
+                                "logStreamName": "app/1",
+                                "message": "Request ok with leaked key AKIAIOSFODNN7EXAMPLE and Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc1234567890"
+                            }]
+                        }).to_string(),
                     )
                 } else if target.starts_with("/aws/pricing") {
                     (
                         "200 OK",
-                        json!({
-                            "EffectiveDate": "2026-12-03",
-                            "PriceList": [{ "hourly_usd": 0.05 }]
-                        })
-                        .to_string(),
+                        "application/json",
+                        json!({ "EffectiveDate": "2026-12-03", "PriceList": [{ "hourly_usd": 0.05 }] }).to_string(),
                     )
                 } else {
-                    ("200 OK", "{}".to_string())
+                    (
+                        "404 Not Found",
+                        "text/plain",
+                        format!("Unhandled: {target}"),
+                    )
                 };
 
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
+                write_http_response(&mut sock, status, ctype, &body).await;
             });
         }
     });
@@ -282,7 +365,6 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
         .with_net_policy(OutboundNetPolicy::for_loopback_test(port))
         .with_test_credentials(test_creds());
 
-    // 1. Full discovery scan over mock HTTP wire server
     let discovery = AwsLiveDiscoveryAdapter::new(cfg.clone());
     let graph = discovery
         .discover(
@@ -296,7 +378,6 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
         .ok()
         .unwrap_or_else(|| unreachable!());
 
-    // Verify 2-page subnet pagination + RouteTable Public vs Private classification
     let pub_sub = graph
         .resources
         .iter()
@@ -310,7 +391,6 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
     assert_eq!(pub_sub.is_public_subnet, Some(true));
     assert_eq!(priv_sub.is_public_subnet, Some(false));
 
-    // Verify ELBv2 TargetHealth & Lambda EventSourceMapping edge inference
     assert!(graph
         .relations
         .iter()
@@ -319,7 +399,6 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
         |e| e.from_resource_id.contains("orders") && e.to_resource_id.contains("order-worker")
     ));
 
-    // Verify AccessDenied on RDS became partial_failure without aborting S3/Lambda/SQS
     assert!(graph
         .partial_failures
         .iter()
@@ -328,10 +407,8 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
         .resources
         .iter()
         .any(|r| r.resource_id == "s3:prod-data-bucket"));
-    // Verify 429 ThrottlingException on S3 triggered retry (>= 2 attempts)
     assert!(s3_attempts.load(Ordering::SeqCst) >= 2);
 
-    // Verify previously-dropped actions (ECS, SNS, CloudFront) now produce explicit resources!
     assert!(graph
         .resources
         .iter()
@@ -343,7 +420,19 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
     assert!(graph
         .resources
         .iter()
+        .any(|r| r.resource_kind == "sqs" && r.name == "orders"));
+    assert!(graph
+        .resources
+        .iter()
+        .any(|r| r.resource_kind == "dynamodb" && r.name == "orders-table"));
+    assert!(graph
+        .resources
+        .iter()
         .any(|r| r.resource_kind == "cloudfront" && r.resource_id == "cf:E123ABC"));
+    assert!(graph
+        .resources
+        .iter()
+        .any(|r| r.resource_kind == "cloudfront" && r.resource_id == "cf:E456DEF"));
     assert!(graph.resources.iter().any(|r| {
         r.resource_kind == "apigateway"
             && r.resource_id == "apigw:api-gw-1"
@@ -373,7 +462,6 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
             && r.catalog_entry_id.as_deref() == Some("service:application-integration:aws-appsync")
     }));
 
-    // Verify capabilities + filtered discovery for all 5 extended services via CloudDiscoveryService
     let caps = p2a_adapters::aws_live_capabilities();
     for svc_key in [
         "apigateway",
@@ -382,10 +470,7 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
         "stepfunctions",
         "appsync",
     ] {
-        assert!(
-            caps.get(svc_key).is_some_and(|c| c.can_discover),
-            "aws_live_capabilities must set can_discover=true for '{svc_key}'"
-        );
+        assert!(caps.get(svc_key).is_some_and(|c| c.can_discover));
     }
     let catalog = p2a_catalog::CatalogRegistry::from_embedded()
         .ok()
@@ -418,7 +503,6 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
         5
     );
 
-    // 2. Verify max_resources truncation ceiling
     let truncated = discovery
         .discover(
             DiscoveryRequest {
@@ -434,7 +518,6 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
     assert!(truncated.truncated_at_limit);
     assert_eq!(truncated.resources.len(), 2);
 
-    // 3. Verify AwsLiveLogsAdapter redacts leaked AWS keys & Bearer tokens
     let logs = AwsLiveLogsAdapter::new(cfg.clone());
     let log_res = logs
         .query_logs(
@@ -454,7 +537,6 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
     assert!(!log_res.events[0].message.contains("AKIAIOSFODNN7EXAMPLE"));
     assert!(!log_res.events[0].message.contains("eyJhbGci"));
 
-    // 4. Verify AwsOnlinePricingAdapter + compare_pricing_reports discrepancy report
     let pricing = AwsOnlinePricingAdapter::new(cfg);
     let quote = pricing
         .quote_service(
@@ -485,8 +567,202 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
 }
 
 #[tokio::test]
+async fn aws_live_zero_resource_short_circuits_rds_subnet_group_sqs_sns_json_and_elb_access_denied()
+{
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr = listener.local_addr().ok().unwrap_or_else(|| unreachable!());
+    let ecs_list_services_calls = Arc::new(AtomicUsize::new(0));
+    let elb_tg_calls = Arc::new(AtomicUsize::new(0));
+    let ecs_calls_c = Arc::clone(&ecs_list_services_calls);
+    let elb_calls_c = Arc::clone(&elb_tg_calls);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let ecs_c = Arc::clone(&ecs_calls_c);
+            let elb_c = Arc::clone(&elb_calls_c);
+            tokio::spawn(async move {
+                let (_, target, headers, _) = read_http_request(&mut sock).await;
+                let amz_target = header_value(&headers, "X-Amz-Target");
+                let (status, ctype, body) = if target.starts_with("/aws/ecs") {
+                    if amz_target == "AmazonEC2ContainerServiceV20141113.ListServices" {
+                        ecs_c.fetch_add(1, Ordering::SeqCst);
+                    }
+                    (
+                        "200 OK",
+                        "application/json",
+                        json!({ "clusterArns": [] }).to_string(),
+                    )
+                } else if target.starts_with("/aws/elasticloadbalancing") {
+                    if target.contains("Action=DescribeTargetGroups") {
+                        elb_c.fetch_add(1, Ordering::SeqCst);
+                    }
+                    (
+                        "200 OK",
+                        "text/xml",
+                        "<DescribeLoadBalancersResponse><DescribeLoadBalancersResult><LoadBalancers/></DescribeLoadBalancersResult></DescribeLoadBalancersResponse>".to_string(),
+                    )
+                } else if target.starts_with("/aws/s3/") {
+                    (
+                        "200 OK",
+                        "text/xml",
+                        "<ListAllMyBucketsResult><Buckets/></ListAllMyBucketsResult>".to_string(),
+                    )
+                } else if target.starts_with("/aws/rds") {
+                    (
+                        "200 OK",
+                        "text/xml",
+                        "<DescribeDBInstancesResponse><DescribeDBInstancesResult><DBInstances><DBInstance><DBInstanceIdentifier>prod-pg</DBInstanceIdentifier><DBInstanceArn>arn:aws:rds:eu-west-1:123:db:prod-pg</DBInstanceArn><DBSubnetGroup><VpcId>vpc-rds</VpcId><Subnets><Subnet><SubnetIdentifier>subnet-db-1</SubnetIdentifier></Subnet></Subnets></DBSubnetGroup></DBInstance></DBInstances></DescribeDBInstancesResult></DescribeDBInstancesResponse>".to_string(),
+                    )
+                } else if target.starts_with("/aws/sqs") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        json!({ "ListQueuesResponse": { "ListQueuesResult": { "queueUrls": null } } }).to_string(),
+                    )
+                } else if target.starts_with("/aws/sns") {
+                    if target.contains("NextToken=sns-2") {
+                        (
+                            "200 OK",
+                            "application/json",
+                            json!({ "ListTopicsResponse": { "ListTopicsResult": { "topics": [{ "topicArn": "arn:aws:sns:eu-west-1:123:topic-2" }] } } }).to_string(),
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            "application/json",
+                            json!({ "ListTopicsResponse": { "ListTopicsResult": { "topics": [{ "topicArn": "arn:aws:sns:eu-west-1:123:topic-1" }], "nextToken": "sns-2" } } }).to_string(),
+                        )
+                    }
+                } else if target.starts_with("/aws/cloudfront/2020-05-31/distribution") {
+                    let auth = header_value(&headers, "Authorization");
+                    assert!(auth.contains("/us-east-1/cloudfront/aws4_request"));
+                    (
+                        "200 OK",
+                        "text/xml",
+                        "<DistributionList><Marker>stale</Marker><IsTruncated>false</IsTruncated><Items><DistributionSummary><Id>E999</Id><DomainName>d999.cloudfront.net</DomainName></DistributionSummary></Items></DistributionList>".to_string(),
+                    )
+                } else {
+                    ("200 OK", "application/json", "{}".to_string())
+                };
+                write_http_response(&mut sock, status, ctype, &body).await;
+            });
+        }
+    });
+
+    let cfg = AwsLiveConfig::new("eu-west-1", None)
+        .with_endpoint_override(format!("http://{addr}"))
+        .with_net_policy(OutboundNetPolicy::for_loopback_test(addr.port()))
+        .with_test_credentials(test_creds());
+    let graph = AwsLiveDiscoveryAdapter::new(cfg)
+        .discover(
+            DiscoveryRequest {
+                region: "eu-west-1".to_string(),
+                requested_services: vec![
+                    "ecs".to_string(),
+                    "elasticloadbalancing".to_string(),
+                    "s3".to_string(),
+                    "rds".to_string(),
+                    "sqs".to_string(),
+                    "sns".to_string(),
+                    "cloudfront".to_string(),
+                ],
+                ..Default::default()
+            },
+            &NeverCancelled,
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    assert!(graph.partial_failures.is_empty());
+    assert_eq!(ecs_list_services_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(elb_tg_calls.load(Ordering::SeqCst), 0);
+
+    let rds = graph
+        .resources
+        .iter()
+        .find(|r| r.resource_id == "prod-pg")
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(rds.vpc_id.as_deref(), Some("vpc-rds"));
+    assert_eq!(rds.subnet_id.as_deref(), Some("subnet-db-1"));
+
+    assert!(graph
+        .resources
+        .iter()
+        .any(|r| r.resource_id == "arn:aws:sns:eu-west-1:123:topic-1"));
+    assert!(graph
+        .resources
+        .iter()
+        .any(|r| r.resource_id == "arn:aws:sns:eu-west-1:123:topic-2"));
+    assert!(graph.resources.iter().any(|r| r.resource_id == "cf:E999"));
+
+    // Separate test: ELB DescribeTargetGroups AccessDenied isolated into partial_failures when >0 LBs
+    let elb_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let elb_addr = elb_listener
+        .local_addr()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = elb_listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let (_, target, _, _) = read_http_request(&mut sock).await;
+                if target.contains("Action=DescribeLoadBalancers") {
+                    write_http_response(
+                        &mut sock,
+                        "200 OK",
+                        "text/xml",
+                        "<DescribeLoadBalancersResponse><DescribeLoadBalancersResult><LoadBalancers><member><LoadBalancerArn>arn:aws:elasticloadbalancing:us-east-1:123:loadbalancer/app/web/1</LoadBalancerArn><LoadBalancerName>web</LoadBalancerName></member></LoadBalancers></DescribeLoadBalancersResult></DescribeLoadBalancersResponse>",
+                    )
+                    .await;
+                } else {
+                    write_http_response(
+                        &mut sock,
+                        "403 Forbidden",
+                        "text/xml",
+                        "<ErrorResponse><Error><Code>AccessDenied</Code></Error></ErrorResponse>",
+                    )
+                    .await;
+                }
+            });
+        }
+    });
+    let elb_cfg = AwsLiveConfig::new("us-east-1", None)
+        .with_endpoint_override(format!("http://{elb_addr}"))
+        .with_net_policy(OutboundNetPolicy::for_loopback_test(elb_addr.port()))
+        .with_test_credentials(test_creds());
+    let elb_graph = AwsLiveDiscoveryAdapter::new(elb_cfg)
+        .discover(
+            DiscoveryRequest {
+                region: "us-east-1".to_string(),
+                requested_services: vec!["elasticloadbalancing".to_string()],
+                ..Default::default()
+            },
+            &NeverCancelled,
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(elb_graph.resources.len(), 1);
+    assert!(elb_graph
+        .partial_failures
+        .iter()
+        .any(|m| m.contains("AccessDenied") && m.contains("DescribeTargetGroups")));
+}
+
+#[tokio::test]
 async fn aws_live_blocks_ssrf_redirects_and_rediscovery_preserves_user_pins() {
-    // 1. SSRF endpoint override targeting AWS IMDS metadata IP or unallowlisted loopback MUST be blocked.
     for hostile in [
         "http://169.254.169.254/latest/meta-data/",
         "https://169.254.169.254/",
@@ -504,7 +780,6 @@ async fn aws_live_blocks_ssrf_redirects_and_rediscovery_preserves_user_pins() {
         );
     }
 
-    // 2. HTTP 302 redirect from loopback endpoint MUST NOT be followed (`redirect::Policy::none()`).
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .ok()
@@ -524,8 +799,7 @@ async fn aws_live_blocks_ssrf_redirects_and_rediscovery_preserves_user_pins() {
         .with_endpoint_override(format!("http://{addr}"))
         .with_net_policy(OutboundNetPolicy::for_loopback_test(addr.port()))
         .with_test_credentials(test_creds());
-    let redir_adapter = AwsLiveDiscoveryAdapter::new(redir_cfg);
-    let redir_graph = redir_adapter
+    let redir_graph = AwsLiveDiscoveryAdapter::new(redir_cfg)
         .discover(
             DiscoveryRequest {
                 region: "us-east-1".to_string(),
@@ -536,12 +810,8 @@ async fn aws_live_blocks_ssrf_redirects_and_rediscovery_preserves_user_pins() {
         .await
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert!(
-        redir_graph.resources.is_empty(),
-        "302 redirects must never be followed to discover resources"
-    );
+    assert!(redir_graph.resources.is_empty());
 
-    // 3. Re-discovery merge preserves user-pinned layout_overrides cleanly.
     let (base_url, port, _) = spawn_mock_aws_wire_server().await;
     let cfg = AwsLiveConfig::new("us-east-1", Some("sandbox-ro".to_string()))
         .with_endpoint_override(&base_url)
@@ -605,14 +875,11 @@ async fn aws_live_blocks_ssrf_redirects_and_rediscovery_preserves_user_pins() {
 
 #[tokio::test]
 async fn aws_live_enforces_streaming_byte_caps_url_encoding_and_http_error_classification() {
-    // 1. RFC-3986 percent-encoding of NextToken cursors.
     assert_eq!(
         aws_percent_encode("tok+1/2=3&Action=Evil~._-"),
         "tok%2B1%2F2%3D3%26Action%3DEvil~._-"
     );
 
-    // 2. HTTP status classification separates Auth (401/403 non-retryable), RateLimited (429 retryable),
-    // Unavailable (5xx retryable), InvalidInput (other 4xx non-retryable), and redacts secrets.
     let e403 = classify_aws_http_status("logs", "FilterLogEvents", 403, b"AKIAIOSFODNN7EXAMPLE");
     assert_eq!(e403.category, PortErrorCategory::Auth);
     assert!(!e403.is_retryable());
@@ -630,7 +897,6 @@ async fn aws_live_enforces_streaming_byte_caps_url_encoding_and_http_error_class
     assert_eq!(e400.category, PortErrorCategory::InvalidResponse);
     assert!(!e400.is_retryable());
 
-    // 3. Streaming byte cap aborts oversized responses on Discovery, Logs, AND Pricing without unbounded buffering.
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .ok()
@@ -641,13 +907,11 @@ async fn aws_live_enforces_streaming_byte_caps_url_encoding_and_http_error_class
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 4096];
                 let _ = sock.read(&mut buf).await;
-                let huge = format!("{{\"payload\":\"{}\"}}", "x".repeat(4096));
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    huge.len(),
-                    huge
+                let huge = format!(
+                    "<DescribeVpcsResponse><payload>{}</payload></DescribeVpcsResponse>",
+                    "x".repeat(4096)
                 );
-                let _ = sock.write_all(resp.as_bytes()).await;
+                write_http_response(&mut sock, "200 OK", "text/xml", &huge).await;
             });
         }
     });

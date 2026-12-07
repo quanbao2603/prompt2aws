@@ -69,27 +69,25 @@ pub async fn synthesize_blueprint_pages(
         input
             .tracker
             .check_pre_round(&stage_tag, input.clock.elapsed_ms())?;
-
         let page_num = u8::try_from(idx + 1).unwrap_or(u8::MAX);
         let max_num = u8::try_from(total_pages).unwrap_or(u8::MAX);
+        let msg = format!(
+            "Synthesizing Page {}/{total_pages}: {} ({})...",
+            idx + 1,
+            planned.page_name,
+            planned.page_id
+        );
         input.progress.on_progress(AiProgressEvent::new(
             input.document_id,
             provider_id.clone(),
             AiProgressStage::SynthesizingPage,
             page_num,
             max_num,
-            format!(
-                "Synthesizing Page {}/{total_pages}: {} ({})...",
-                idx + 1,
-                planned.page_name,
-                planned.page_id
-            ),
+            msg,
         ));
-
         let (page, page_warnings) = synthesize_single_page(&mut input, planned, idx + 1).await?;
         warnings.extend(page_warnings);
         pages.push(page);
-
         if input.cancel.is_cancelled() {
             return Err(AiError::Cancelled);
         }
@@ -97,7 +95,11 @@ pub async fn synthesize_blueprint_pages(
             .tracker
             .record_elapsed_and_check(&format!("{stage_tag}_done"), input.clock.elapsed_ms())?;
     }
-
+    let catalog_ref = Some(CatalogSnapshotRef {
+        catalog_id: p2a_schema::AWS_CATALOG_ID.to_string(),
+        schema_version: input.registry.catalog().schema_version,
+        content_hash: input.registry.catalog().content_hash.clone(),
+    });
     let doc = ArchitectureDocument {
         schema_version: p2a_schema::CURRENT_SCHEMA_VERSION,
         spec_revision: p2a_schema::CURRENT_SPEC_REVISION.to_string(),
@@ -108,11 +110,7 @@ pub async fn synthesize_blueprint_pages(
             description: Some(input.blueprint.project_summary.clone()),
             default_region: Some("us-east-1".to_string()),
             aws_account_alias: None,
-            catalog_ref: Some(CatalogSnapshotRef {
-                catalog_id: p2a_schema::AWS_CATALOG_ID.to_string(),
-                schema_version: input.registry.catalog().schema_version,
-                content_hash: input.registry.catalog().content_hash.clone(),
-            }),
+            catalog_ref,
             tags: Vec::new(),
         },
         pages,
@@ -135,7 +133,7 @@ async fn synthesize_single_page(
         input.tracker.budget.effective_max_context_bytes,
     );
     let mut scratch_doc = build_scratch_doc(input.document_id, input.document_title, planned);
-    let hint_limit = input.analysis.recommended_max_hints();
+    let hint_limit = input.analysis.recommended_max_hints().min(32);
     let hints = select_catalog_hints_for_request(
         input.registry,
         &scoped_prompt,
@@ -146,10 +144,12 @@ async fn synthesize_single_page(
         false,
     );
     let validator = ArchitectureValidator::new(input.registry);
+    let mut history = PassHistoryRecorder::new();
     let mut feedback_errors: Vec<ValidationIssue> = Vec::new();
     let mut truncated_note = false;
     let mut checkpoint_page: Option<ArchitecturePage> = None;
     let mut checkpoint_digest: Option<String> = None;
+    let mut checkpoint_err_count: usize = usize::MAX;
     let mut warnings = Vec::new();
     let mut last_err: Option<AiError> = None;
 
@@ -162,14 +162,27 @@ async fn synthesize_single_page(
             input.clock.elapsed_ms(),
         )?;
 
-        let prompt_for_pass = if truncated_note {
-            format!("{scoped_prompt}{SCOPED_PAGE_SYNTHESIS_NOTE}{TRUNCATION_RECOVERY_NOTE}")
+        let mut prompt_for_pass = if pass > 1 {
+            let err_lines: Vec<String> = feedback_errors
+                .iter()
+                .take(5)
+                .map(|i| format!("- [{}] {}: {}", i.code, i.path, i.message))
+                .collect();
+            format!(
+                "[RETRY PASS {pass}/{MAX_PAGE_PASSES} — MUST EMIT NON-EMPTY OPERATIONS]\nFix ALL errors from previous pass:\n{}\nStart `operations` with `add_container` (`aws_cloud`) + `add_node` for [{}] + `add_edge`.\n\n{scoped_prompt}{SCOPED_PAGE_SYNTHESIS_NOTE}\n\nPASS RECOVERY REMINDER: `WIRE CONTEXT.topology` is STILL EMPTY on this scratch page. Emit a COMPLETE replacement `TopologyPatch` (`add_container` + `add_node` for [{}] + `add_edge`) fixing ALL errors above (move any forbidden Global/Regional node out of subnets into `aws_cloud`, `aws_account`, or `region`).",
+                err_lines.join("\n"),
+                planned.estimated_services.join(", "),
+                planned.estimated_services.join(", "),
+            )
         } else {
             format!("{scoped_prompt}{SCOPED_PAGE_SYNTHESIS_NOTE}")
         };
+        if truncated_note {
+            prompt_for_pass.push_str(TRUNCATION_RECOVERY_NOTE);
+        }
 
         let round_req_id = format!("{}-p{page_ordinal}-r{pass}", input.document_id);
-        let (completion_req, _) = build_completion_request(PromptBuildInput {
+        let (mut completion_req, _) = build_completion_request(PromptBuildInput {
             request_id: &round_req_id,
             model: input.config.model.clone(),
             user_prompt: &prompt_for_pass,
@@ -184,6 +197,12 @@ async fn synthesize_single_page(
             image_attachments: Vec::new(),
             visual_edge_audit: false,
         })?;
+        if pass > 1 {
+            completion_req.temperature_tenths = match pass {
+                2 => 3,
+                _ => 5,
+            };
+        }
 
         let resp = match complete_structured_with_progress(
             input.provider,
@@ -218,57 +237,77 @@ async fn synthesize_single_page(
             Ok(p) => p,
             Err(err) => {
                 truncated_note = err.code() == ai_error_codes::RESPONSE_TRUNCATED;
-                feedback_errors = vec![ValidationIssue {
-                    code: err.code().to_string(),
-                    severity: Severity::Error,
-                    path: "$".to_string(),
-                    message: err.to_string(),
-                }];
+                feedback_errors = history.push_single(pass, err.code(), "$", err.to_string());
                 last_err = Some(err);
                 continue;
             }
         };
 
         if patch.target_page_id != planned.page_id {
-            let err = AiError::WireContract {
-                code: ai_error_codes::WIRE_CONTRACT_VIOLATION,
-                message: format!(
-                    "page synthesis patch targeted '{}' instead of scoped page '{}'",
-                    patch.target_page_id, planned.page_id
-                ),
-            };
-            feedback_errors = vec![ValidationIssue {
-                code: err.code().to_string(),
-                severity: Severity::Error,
-                path: "$.target_page_id".to_string(),
-                message: err.to_string(),
-            }];
-            last_err = Some(err);
+            let msg = format!(
+                "page synthesis patch targeted '{}' instead of scoped page '{}'",
+                patch.target_page_id, planned.page_id
+            );
+            feedback_errors = history.push_single(
+                pass,
+                ai_error_codes::WIRE_CONTRACT_VIOLATION,
+                "$.target_page_id",
+                msg.clone(),
+            );
+            last_err = Some(wire_err(msg));
             continue;
         }
 
         canonicalize_patch_catalog_refs(&mut patch, input.registry);
         let candidate_doc = match apply_topology_patch(&scratch_doc, &patch) {
             Ok(PatchApplyOutcome::Applied { document, .. }) => *document,
-            Ok(PatchApplyOutcome::Conflict { .. }) => {
-                let err = AiError::WireContract {
-                    code: ai_error_codes::WIRE_CONTRACT_VIOLATION,
-                    message: format!("edit gate conflict on page '{}'", planned.page_id),
+            Ok(PatchApplyOutcome::Conflict { conflict }) => {
+                let fp = fingerprint_topology(&scratch_doc)
+                    .unwrap_or_else(|_| conflict.current_fingerprint.clone().unwrap_or_default());
+                let msg = format!(
+                    "{}; expected base_topology_fingerprint='{fp}'",
+                    conflict.message
+                );
+                feedback_errors =
+                    history.push_single(pass, &conflict.code, "$.base_topology_fingerprint", msg);
+                last_err = Some(wire_err(format!(
+                    "edit gate conflict on page '{}'",
+                    planned.page_id
+                )));
+                continue;
+            }
+            Err(p2a_schema::SchemaError::ValidationFailed { report }) => {
+                let mut out: Vec<ValidationIssue> = report.errors().take(12).cloned().collect();
+                let count = report.errors().count();
+                feedback_errors = if out.is_empty() {
+                    history.push_single(
+                        pass,
+                        "AI_PATCH_APPLY_ERROR",
+                        "$",
+                        format!("schema validation failed with {count} error(s)"),
+                    )
+                } else {
+                    history.push_issues(pass, "SCHEMA_VALIDATION_FAILED", &out);
+                    if out.iter().any(|i| i.code == "SCHEMA_DUPLICATE_ID") && out.len() < 12 {
+                        out.push(ValidationIssue {
+                            code: "AI_UNIQUE_ID_HINT".to_string(),
+                            severity: Severity::Error,
+                            path: "$.operations".to_string(),
+                            message: "Container, node, and edge IDs share one namespace; rename any duplicate node/container ID.".to_string(),
+                        });
+                    }
+                    out
                 };
-                last_err = Some(err);
+                last_err = Some(wire_err(format!(
+                    "page '{}' schema validation failed with {count} error(s)",
+                    planned.page_id
+                )));
                 continue;
             }
             Err(err) => {
-                feedback_errors = vec![ValidationIssue {
-                    code: "AI_PATCH_APPLY_ERROR".to_string(),
-                    severity: Severity::Error,
-                    path: "$".to_string(),
-                    message: err.to_string(),
-                }];
-                last_err = Some(AiError::WireContract {
-                    code: ai_error_codes::WIRE_CONTRACT_VIOLATION,
-                    message: err.to_string(),
-                });
+                feedback_errors =
+                    history.push_single(pass, "AI_PATCH_APPLY_ERROR", "$", err.to_string());
+                last_err = Some(wire_err(err.to_string()));
                 continue;
             }
         };
@@ -285,12 +324,7 @@ async fn synthesize_single_page(
             .first()
             .is_some_and(|p| !p.topology.nodes.is_empty());
         if !has_nodes {
-            errs.push(ValidationIssue {
-                code: "AI_EMPTY_PAGE_SYNTHESIS".to_string(),
-                severity: Severity::Error,
-                path: "$.operations".to_string(),
-                message: "page synthesis produced 0 service nodes; emit add_container, add_node, and add_edge operations for expected services".to_string(),
-            });
+            errs.push(empty_page_issue(&patch, &candidate_doc, &history.redactor));
         }
         if errs.is_empty() {
             let page =
@@ -305,17 +339,21 @@ async fn synthesize_single_page(
             return Ok((page, warnings));
         }
 
-        if let Some(p) = candidate_doc
-            .pages
-            .first()
-            .filter(|p| !p.topology.nodes.is_empty())
-        {
-            if let Ok(fp) = fingerprint_topology(&candidate_doc) {
-                checkpoint_digest = Some(fp);
-                checkpoint_page = Some(p.clone());
+        if errs.len() <= checkpoint_err_count {
+            if let Some(p) = candidate_doc
+                .pages
+                .first()
+                .filter(|p| !p.topology.nodes.is_empty())
+            {
+                if let Ok(fp) = fingerprint_topology(&candidate_doc) {
+                    checkpoint_digest = Some(fp);
+                    checkpoint_page = Some(p.clone());
+                    checkpoint_err_count = errs.len();
+                }
             }
         }
         feedback_errors = errs.into_iter().take(12).collect();
+        history.push_issues(pass, ai_error_codes::SCHEMA_ERROR, &feedback_errors);
         last_err = Some(AiError::WireContract {
             code: ai_error_codes::SCHEMA_ERROR,
             message: format!(
@@ -335,10 +373,91 @@ async fn synthesize_single_page(
     }
 
     let _ = &mut scratch_doc;
-    Err(last_err.unwrap_or_else(|| AiError::WireContract {
+    let joined_history = history.entries.join(" || ");
+    let base_err = last_err
+        .unwrap_or_else(|| wire_err(format!("failed synthesizing page '{}'", planned.page_id)));
+    Err(match base_err {
+        AiError::WireContract { code, message } if !joined_history.is_empty() => {
+            AiError::WireContract {
+                code,
+                message: format!("{message} | history: {joined_history}"),
+            }
+        }
+        other => other,
+    })
+}
+
+fn wire_err(message: String) -> AiError {
+    AiError::WireContract {
         code: ai_error_codes::WIRE_CONTRACT_VIOLATION,
-        message: format!("failed synthesizing page '{}'", planned.page_id),
-    }))
+        message,
+    }
+}
+
+fn empty_page_issue(
+    patch: &TopologyPatch,
+    doc: &ArchitectureDocument,
+    redactor: &Redactor,
+) -> ValidationIssue {
+    let (clean_sum, _) = redactor.redact_text(&patch.summary);
+    let c = doc.pages.first().map_or(0, |p| p.topology.containers.len());
+    ValidationIssue::error(
+        "AI_EMPTY_PAGE_SYNTHESIS",
+        "$.operations",
+        format!(
+            "0 nodes (ops={}, c={}, summary='{}'); emit add_container, add_node, and add_edge",
+            patch.operations.len(),
+            c,
+            sanitize_untrusted_context(&clean_sum, 80),
+        ),
+    )
+}
+
+struct PassHistoryRecorder {
+    redactor: Redactor,
+    entries: Vec<String>,
+}
+
+impl PassHistoryRecorder {
+    fn new() -> Self {
+        Self {
+            redactor: Redactor::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    fn push_single(
+        &mut self,
+        pass: u8,
+        code: &str,
+        path: &str,
+        msg: String,
+    ) -> Vec<ValidationIssue> {
+        let issues = vec![ValidationIssue::error(code, path, msg)];
+        self.push_issues(pass, code, &issues);
+        issues
+    }
+
+    fn push_issues(&mut self, pass: u8, err_code: &str, issues: &[ValidationIssue]) {
+        let top: Vec<String> = issues
+            .iter()
+            .take(2)
+            .map(|i| {
+                let (clean, _) = self.redactor.redact_text(&i.message);
+                format!(
+                    "{}@{}: {}",
+                    i.code,
+                    i.path,
+                    sanitize_untrusted_context(&clean, 160)
+                )
+            })
+            .collect();
+        self.entries.push(if top.is_empty() {
+            format!("pass{pass}[{err_code}]")
+        } else {
+            format!("pass{pass}[{err_code}]: {}", top.join("; "))
+        });
+    }
 }
 
 fn build_scoped_page_prompt(
@@ -357,37 +476,34 @@ fn build_scoped_page_prompt(
         planned.tier_focus,
         planned.estimated_services.join(", ")
     );
-
-    let reqs: Vec<String> = blueprint
+    let mut wrote_req_hdr = false;
+    for r in blueprint
         .requirements
         .iter()
         .filter(|r| r.target_page_id == planned.page_id)
-        .map(|r| {
-            format!(
-                "- {} ({:?}): {} [services: {}]",
-                r.id,
-                r.priority,
-                r.title,
-                r.expected_services.join(", ")
-            )
-        })
-        .collect();
-    if !reqs.is_empty() {
-        out.push_str("REQUIREMENTS FOR THIS PAGE:\n");
-        for line in reqs {
-            if out.len() + line.len() + 1 < cap {
-                out.push_str(&line);
-                out.push('\n');
-            }
+    {
+        let line = format!(
+            "- {} ({:?}): {} [{}]\n",
+            r.id,
+            r.priority,
+            r.title,
+            r.expected_services.join(", ")
+        );
+        if out.len() + line.len() + 32 >= cap {
+            break;
         }
+        if !wrote_req_hdr {
+            out.push_str("REQUIREMENTS FOR THIS PAGE:\n");
+            wrote_req_hdr = true;
+        }
+        out.push_str(&line);
     }
-
     let mut boundaries: Vec<String> = planned.shared_boundary_refs.clone();
-    for link in &blueprint.cross_page_links {
-        if link.from_page == planned.page_id || link.to_page == planned.page_id {
+    for l in &blueprint.cross_page_links {
+        if l.from_page == planned.page_id || l.to_page == planned.page_id {
             boundaries.push(format!(
-                "{}:{} -> {}:{} ({})",
-                link.from_page, link.from_service, link.to_page, link.to_service, link.protocol
+                "{}:{}->{}:{}({})",
+                l.from_page, l.from_service, l.to_page, l.to_service, l.protocol
             ));
         }
     }
@@ -397,17 +513,40 @@ fn build_scoped_page_prompt(
             boundaries.join("; ")
         ));
     }
-
     out.push_str("SCOPED SPEC SECTIONS:\n");
-    for &sec_idx in &planned.section_indices {
-        if let Some(sec) = analysis.sections.get(sec_idx) {
+    for (indices, limit) in [
+        (planned.section_indices.clone(), 2400usize),
+        ((0..analysis.sections.len()).collect(), 1200usize),
+    ] {
+        let mut appended = 0usize;
+        for sec_idx in indices {
+            let Some(sec) = analysis.sections.get(sec_idx) else {
+                continue;
+            };
             let (clean, _) = redactor.redact_text(sec.slice(prompt));
-            let bounded = sanitize_untrusted_context(&clean, 2400);
-            let block = format!("### [{}] {}\n{}\n", sec.index, sec.heading, bounded);
+            let block = format!(
+                "### [{}] {}\n{}\n",
+                sec.index,
+                sec.heading,
+                sanitize_untrusted_context(&clean, limit)
+            );
             if out.len() + block.len() > cap {
+                if appended == 0 && limit == 1200 && cap > out.len() + 64 {
+                    let avail = cap.saturating_sub(out.len() + 32).min(600);
+                    out.push_str(&format!(
+                        "### [{}] {}\n{}\n",
+                        sec.index,
+                        sec.heading,
+                        sanitize_untrusted_context(&clean, avail)
+                    ));
+                }
                 break;
             }
             out.push_str(&block);
+            appended += 1;
+        }
+        if appended > 0 {
+            break;
         }
     }
     out
@@ -419,10 +558,10 @@ fn build_scratch_doc(doc_id: &str, title: &str, planned: &PlannedPage) -> Archit
         spec_revision: p2a_schema::CURRENT_SPEC_REVISION.to_string(),
         document_revision: 0,
         meta: DocumentMeta {
-            id: doc_id.to_string(),
-            title: title.to_string(),
+            id: doc_id.into(),
+            title: title.into(),
             description: None,
-            default_region: Some("us-east-1".to_string()),
+            default_region: Some("us-east-1".into()),
             aws_account_alias: None,
             catalog_ref: None,
             tags: Vec::new(),

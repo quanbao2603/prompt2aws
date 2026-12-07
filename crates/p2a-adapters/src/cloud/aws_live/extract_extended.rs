@@ -33,12 +33,14 @@ fn make_extended_resource(
 
 pub(super) fn extract_apigateway_apis(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
     let items = val
-        .get("Items")
+        .get("items")
+        .or_else(|| val.get("Items"))
         .or_else(|| val.get("Apis"))
         .and_then(Value::as_array);
     for api in items.into_iter().flatten() {
         let id = api
-            .get("ApiId")
+            .get("apiId")
+            .or_else(|| api.get("ApiId"))
             .or_else(|| api.get("id"))
             .and_then(Value::as_str)
             .unwrap_or_default();
@@ -46,8 +48,8 @@ pub(super) fn extract_apigateway_apis(acc: &mut ExtractionAccumulator<'_>, val: 
             continue;
         }
         let name = api
-            .get("Name")
-            .or_else(|| api.get("name"))
+            .get("name")
+            .or_else(|| api.get("Name"))
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .unwrap_or(id)

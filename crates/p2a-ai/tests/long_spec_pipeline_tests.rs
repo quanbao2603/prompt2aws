@@ -728,3 +728,368 @@ fn blueprint_normalization_and_empty_page_synthesis_rejection_work(
     assert!(prompts[2].contains("AI_EMPTY_PAGE_SYNTHESIS"));
     Ok(())
 }
+
+#[test]
+fn stage2_forwards_validation_failed_and_conflict_and_recovers_edge_compute_and_governance_pages(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use p2a_ai::validate_and_normalize_blueprint;
+    use p2a_validator::ValidatorOptions;
+
+    let registry = CatalogRegistry::from_embedded()?;
+
+    // 1. validate_and_normalize_blueprint populates empty PlannedPage.section_indices
+    //    from requirement hints or valid source_sections fallback.
+    let sections = vec![
+        BlueprintSourceSection {
+            index: 0,
+            heading: "Edge Compute".to_string(),
+            byte_start: 0,
+            byte_end: 50,
+            sha256: "s0".to_string(),
+        },
+        BlueprintSourceSection {
+            index: 1,
+            heading: "Governance".to_string(),
+            byte_start: 50,
+            byte_end: 100,
+            sha256: "s1".to_string(),
+        },
+    ];
+    let mut bp_empty_secs = ArchitectureBlueprint {
+        project_summary: "Two-page edge + governance".to_string(),
+        pages: vec![
+            PlannedPage {
+                page_id: "page_edge_compute".to_string(),
+                page_name: "Edge Compute".to_string(),
+                tier_focus: "CloudFront/ECS".to_string(),
+                section_indices: Vec::new(),
+                estimated_services: vec!["amazon-cloudfront".to_string()],
+                shared_boundary_refs: Vec::new(),
+            },
+            PlannedPage {
+                page_id: "page_governance_edge".to_string(),
+                page_name: "Governance & Edge".to_string(),
+                tier_focus: "IAM/Organizations".to_string(),
+                section_indices: Vec::new(),
+                estimated_services: vec!["aws-organizations".to_string()],
+                shared_boundary_refs: Vec::new(),
+            },
+        ],
+        requirements: vec![
+            SpecRequirement {
+                id: "REQ-01".to_string(),
+                title: "Edge CDN".to_string(),
+                priority: RequirementPriority::Hard,
+                section_hint: Some(0),
+                expected_services: vec!["amazon-cloudfront".to_string()],
+                target_page_id: "page_edge_compute".to_string(),
+            },
+            SpecRequirement {
+                id: "REQ-02".to_string(),
+                title: "Org Governance".to_string(),
+                priority: RequirementPriority::Hard,
+                section_hint: None,
+                expected_services: vec!["aws-organizations".to_string()],
+                target_page_id: "page_governance_edge".to_string(),
+            },
+        ],
+        cross_page_links: Vec::new(),
+        source_sections: Vec::new(),
+        assumptions: Vec::new(),
+        ambiguities: Vec::new(),
+        unknown_services: Vec::new(),
+        blueprint_hash: String::new(),
+    };
+    validate_and_normalize_blueprint(&mut bp_empty_secs, &sections, 4, 40)?;
+    assert_eq!(bp_empty_secs.pages[0].section_indices, vec![0]);
+    assert_eq!(bp_empty_secs.pages[1].section_indices, vec![0, 1]);
+
+    // 2. End-to-end Stage-2 recovery on `page_edge_compute` (Conflict -> ValidationFailed -> valid with `two_way`)
+    //    and `page_governance_edge` (illegal AWS scope in subnet -> valid regional/account scope).
+    struct Stage2RecoveryMock(Mutex<Vec<String>>);
+    impl AiProviderPort for Stage2RecoveryMock {
+        fn provider_id(&self) -> &str {
+            "stage2-recovery-mock"
+        }
+        fn capabilities(&self) -> AiProviderCapabilities {
+            AiProviderCapabilities {
+                provider_id: "stage2-recovery-mock".to_string(),
+                model_id: "mock-b7-4".to_string(),
+                supports_structured_json: true,
+                supports_vision: false,
+                supports_tool_calls: false,
+                max_context_bytes: 256 * 1024,
+                max_output_tokens: 16_384,
+                network_state: NetworkState::LocalOnly,
+                data_residency: "local".to_string(),
+            }
+        }
+        fn complete_structured<'a>(
+            &'a self,
+            request: AiCompletionRequest,
+            _cancel: &'a dyn CancellationCheck,
+        ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+            let bp = json!({
+                "project_summary": "Edge compute and governance",
+                "pages": [
+                    {
+                        "page_id": "page_edge_compute",
+                        "page_name": "Edge Compute",
+                        "tier_focus": "CloudFront/WAF/ECS",
+                        "section_indices": [],
+                        "estimated_services": ["amazon-cloudfront", "amazon-elastic-container-service"],
+                        "shared_boundary_refs": []
+                    },
+                    {
+                        "page_id": "page_governance_edge",
+                        "page_name": "Governance & Edge",
+                        "tier_focus": "Organizations/IAM/WAF",
+                        "section_indices": [1],
+                        "estimated_services": ["aws-organizations", "aws-waf"],
+                        "shared_boundary_refs": []
+                    }
+                ],
+                "requirements": [
+                    {
+                        "id": "REQ-01",
+                        "title": "Edge Compute",
+                        "priority": "hard",
+                        "expected_services": ["amazon-cloudfront", "amazon-elastic-container-service"],
+                        "target_page_id": "page_edge_compute"
+                    },
+                    {
+                        "id": "REQ-02",
+                        "title": "Governance Edge",
+                        "priority": "hard",
+                        "section_hint": 1,
+                        "expected_services": ["aws-organizations", "aws-waf"],
+                        "target_page_id": "page_governance_edge"
+                    }
+                ],
+                "cross_page_links": []
+            })
+            .to_string();
+            Box::pin(async move {
+                let idx = if let Ok(mut g) = self.0.lock() {
+                    g.push(request.user_prompt.clone());
+                    g.len()
+                } else {
+                    1
+                };
+                let content = match idx {
+                    1 => bp,
+                    // page_edge_compute Pass 1: stale fingerprint copied from example -> Conflict!
+                    2 => json!({
+                        "patch_kind": "topology",
+                        "patch_version": 1,
+                        "target_page_id": "page_edge_compute",
+                        "base_topology_fingerprint": "sha256:COPY_FROM_CONTEXT",
+                        "summary": "Stale fp",
+                        "source": { "actor": "ai", "request_id": "r1" },
+                        "operations": [
+                            { "op": "add_node", "node": { "id": "cf", "kind": "service", "label": "Amazon CloudFront" } }
+                        ]
+                    })
+                    .to_string(),
+                    // page_edge_compute Pass 2: uses expected fp, triggers SchemaError::ValidationFailed (missing parent)
+                    3 => copy_fp_patch(
+                        "page_edge_compute",
+                        &request.user_prompt,
+                        json!([
+                            { "op": "add_node", "node": { "id": "cf", "kind": "service", "label": "Amazon CloudFront", "parent": "nonexistent_parent_box" } }
+                        ]),
+                    ),
+                    // page_edge_compute Pass 3: fixed hierarchy + enum alias `two_way`
+                    4 => copy_fp_patch(
+                        "page_edge_compute",
+                        &request.user_prompt,
+                        json!([
+                            { "op": "add_container", "container": { "id": "aws_c", "kind": "AwsCloud", "label": "AWS Cloud" } },
+                            { "op": "add_container", "container": { "id": "vpc_e", "kind": "vpc", "label": "Edge VPC", "parent": "aws_c" } },
+                            { "op": "add_container", "container": { "id": "priv_e", "kind": "private_subnet", "label": "Private Subnet", "parent": "vpc_e" } },
+                            { "op": "add_node", "node": { "id": "cf_edge", "kind": "service", "label": "Amazon CloudFront", "parent": "aws_c" } },
+                            { "op": "add_node", "node": { "id": "ecs_edge", "kind": "service", "label": "Amazon ECS", "parent": "priv_e" } },
+                            { "op": "add_edge", "edge": { "id": "e_cf_ecs", "from": "cf_edge", "to": "ecs_edge", "label": "Origin", "direction": "two_way" } }
+                        ]),
+                    ),
+                    // page_governance_edge Pass 1: illegal AWS placement (CloudFront/WAF/Orgs inside private_subnet)
+                    5 => copy_fp_patch(
+                        "page_governance_edge",
+                        &request.user_prompt,
+                        json!([
+                            { "op": "add_container", "container": { "id": "aws_g", "kind": "aws_cloud", "label": "AWS Cloud" } },
+                            { "op": "add_container", "container": { "id": "vpc_g", "kind": "vpc", "label": "Gov VPC", "parent": "aws_g" } },
+                            { "op": "add_container", "container": { "id": "sub_g", "kind": "private_subnet", "label": "Bad Subnet", "parent": "vpc_g" } },
+                            { "op": "add_node", "node": { "id": "waf_bad", "kind": "service", "label": "AWS WAF", "parent": "sub_g" } }
+                        ]),
+                    ),
+                    // page_governance_edge Pass 2: fixed placement in aws_cloud / aws_account
+                    _ => copy_fp_patch(
+                        "page_governance_edge",
+                        &request.user_prompt,
+                        json!([
+                            { "op": "add_container", "container": { "id": "aws_g", "kind": "aws_cloud", "label": "AWS Cloud" } },
+                            { "op": "add_container", "container": { "id": "acct_g", "kind": "aws_account", "label": "Security Account", "parent": "aws_g" } },
+                            { "op": "add_node", "node": { "id": "orgs_g", "kind": "service", "label": "AWS Organizations", "parent": "aws_g" } },
+                            { "op": "add_node", "node": { "id": "waf_g", "kind": "service", "label": "AWS WAF", "parent": "acct_g" } },
+                            { "op": "add_edge", "edge": { "id": "e_orgs_waf", "from": "orgs_g", "to": "waf_g", "label": "Guardrails", "direction": "one_way" } }
+                        ]),
+                    ),
+                };
+                Ok(AiCompletionResponse {
+                    provider_id: "stage2-recovery-mock".to_string(),
+                    model_id: "mock-b7-4".to_string(),
+                    request_id: request.request_id,
+                    content,
+                    usage: TokenUsage::default(),
+                })
+            })
+        }
+    }
+
+    let prd = format!(
+        "# 1. Edge Compute\n{}\n\n# 2. Governance & Edge\n{}",
+        "Amazon CloudFront edge caching and Amazon ECS Fargate compute tier. ".repeat(30),
+        "AWS Organizations multi-account guardrails and AWS WAF edge protection. ".repeat(30),
+    );
+    let prov = Stage2RecoveryMock(Mutex::new(Vec::new()));
+    let cfg = SemanticHealConfig {
+        validator_options: ValidatorOptions {
+            strict_aws: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let res = block_on_ready(run_long_spec_synthesis(LongSpecSynthesisRequest {
+        provider: &prov,
+        registry: &registry,
+        document_id: "doc_b7_4_recovery",
+        document_title: "B7-4 Recovery",
+        user_prompt: &prd,
+        request_id: "req-b7-4-recovery",
+        config: &cfg,
+        max_pages: 4,
+        max_requirements: 40,
+        coverage_threshold_pct: 85,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
+    .ok_or("pending")??;
+
+    assert_eq!(res.document.pages.len(), 2);
+    assert!(
+        !res.validation.has_errors(),
+        "unexpected validation errors: {:?}",
+        res.validation.issues
+    );
+    assert_eq!(res.coverage_report.coverage_pct, 100.0);
+
+    let prompts = prov.0.lock().map(|g| g.clone()).unwrap_or_default();
+    assert_eq!(prompts.len(), 6);
+    // Pass 1 of page_edge_compute still gets non-empty SCOPED SPEC SECTIONS via fallback
+    assert!(prompts[1].contains("### [0] 1. Edge Compute"));
+    assert!(prompts[1].contains("NEVER inside `region`"));
+    // Pass 2 of page_edge_compute gets Conflict feedback + expected fingerprint + PASS RECOVERY REMINDER
+    assert!(prompts[2].contains("PATCH_CONFLICT_TOPOLOGY"));
+    assert!(prompts[2].contains("expected base_topology_fingerprint='sha256:"));
+    assert!(prompts[2].contains("PASS RECOVERY REMINDER"));
+    // Pass 3 of page_edge_compute gets actionable SCHEMA_MISSING_PARENT diagnostic
+    assert!(prompts[3].contains("SCHEMA_MISSING_PARENT"));
+    assert!(prompts[3].contains("nonexistent_parent_box"));
+    // Pass 2 of page_governance_edge gets AWS scope error + PASS RECOVERY REMINDER
+    assert!(prompts[5].contains("INVALID_AWS_SCOPE"));
+    assert!(prompts[5].contains("PASS RECOVERY REMINDER"));
+
+    // 3. When all 3 passes fail, error includes bounded pass_history (`pass1[...]: ... || pass2[...] || pass3[...]`).
+    struct AlwaysEmptyProvider;
+    impl AiProviderPort for AlwaysEmptyProvider {
+        fn provider_id(&self) -> &str {
+            "always-empty"
+        }
+        fn capabilities(&self) -> AiProviderCapabilities {
+            AiProviderCapabilities {
+                provider_id: "always-empty".to_string(),
+                model_id: "m1".to_string(),
+                supports_structured_json: true,
+                supports_vision: false,
+                supports_tool_calls: false,
+                max_context_bytes: 256 * 1024,
+                max_output_tokens: 16_384,
+                network_state: NetworkState::LocalOnly,
+                data_residency: "local".to_string(),
+            }
+        }
+        fn complete_structured<'a>(
+            &'a self,
+            request: AiCompletionRequest,
+            _cancel: &'a dyn CancellationCheck,
+        ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+            Box::pin(async move {
+                let content = if request.user_prompt.contains("SPEC MANIFEST") {
+                    json!({
+                        "project_summary": "Always empty",
+                        "pages": [{
+                            "page_id": "page_main",
+                            "page_name": "Main",
+                            "tier_focus": "Edge",
+                            "section_indices": [0],
+                            "estimated_services": ["amazon-cloudfront"],
+                            "shared_boundary_refs": []
+                        }],
+                        "requirements": [{
+                            "id": "REQ-01",
+                            "title": "Edge",
+                            "priority": "hard",
+                            "section_hint": 0,
+                            "expected_services": ["amazon-cloudfront"],
+                            "target_page_id": "page_main"
+                        }],
+                        "cross_page_links": []
+                    })
+                    .to_string()
+                } else {
+                    copy_fp_patch("page_main", &request.user_prompt, json!([]))
+                };
+                Ok(AiCompletionResponse {
+                    provider_id: "always-empty".to_string(),
+                    model_id: "m1".to_string(),
+                    request_id: request.request_id,
+                    content,
+                    usage: TokenUsage::default(),
+                })
+            })
+        }
+    }
+
+    let fail_res = block_on_ready(run_long_spec_synthesis(LongSpecSynthesisRequest {
+        provider: &AlwaysEmptyProvider,
+        registry: &registry,
+        document_id: "doc_hist",
+        document_title: "History",
+        user_prompt: &prd,
+        request_id: "req-hist",
+        config: &cfg,
+        max_pages: 2,
+        max_requirements: 20,
+        coverage_threshold_pct: 85,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
+    .ok_or("pending")?;
+    let err_msg = fail_res.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(err_msg.contains("history:"));
+    assert!(err_msg.contains("pass1[AI_SCHEMA_ERROR]: AI_EMPTY_PAGE_SYNTHESIS"));
+    assert!(err_msg.contains("pass2[AI_SCHEMA_ERROR]: AI_EMPTY_PAGE_SYNTHESIS"));
+    assert!(err_msg.contains("pass3[AI_SCHEMA_ERROR]: AI_EMPTY_PAGE_SYNTHESIS"));
+
+    // 4. Multi-byte UTF-8 requirement ID (`"Yêu-1"`) must NEVER panic on byte slicing inside `normalize_req_id`.
+    let utf8_bp = json!({
+        "project_summary": "UTF-8 req id safety",
+        "pages": [{ "page_id": "page_a", "page_name": "A", "section_indices": [0] }],
+        "requirements": [{ "id": "Yêu-1", "title": "Vietnamese ID", "target_page_id": "page_a" }]
+    })
+    .to_string();
+    let utf8_res = parse_and_validate_blueprint(&utf8_bp, &sections, 4, 40);
+    assert!(utf8_res.is_err());
+    Ok(())
+}

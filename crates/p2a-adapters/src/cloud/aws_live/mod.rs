@@ -13,6 +13,7 @@
 //! - Consistent HTTP status classification + mandatory `Redactor` on all transport/body errors.
 //! - Blocking credential file I/O offloaded via `tokio::task::spawn_blocking`.
 
+mod actions;
 mod client;
 mod discovery;
 mod discovery_extract;
@@ -21,6 +22,8 @@ mod extract_network;
 mod extract_services;
 mod logs;
 mod pricing;
+mod wire;
+mod xml;
 
 pub use client::{
     aws_percent_encode, classify_aws_http_status, AwsLiveConfig, MAX_HTTP_BODY_BYTES,
@@ -52,7 +55,7 @@ mod tests {
     #[test]
     fn discovery_iam_actions_cover_all_discovery_action_variants_without_duplicates() {
         let mut expected = std::collections::BTreeSet::new();
-        for &action in discovery::DiscoveryAction::ALL {
+        for &action in actions::DiscoveryAction::ALL {
             for &iam in action.iam_actions() {
                 assert!(expected.insert(iam));
             }
@@ -63,6 +66,25 @@ mod tests {
             DISCOVERY_IAM_ACTIONS.iter().copied().collect();
         assert_eq!(actual.len(), DISCOVERY_IAM_ACTIONS.len());
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn xml_parser_preserves_single_element_lists_and_rejects_xxe_and_deep_nesting() {
+        let xxe = b"<?xml version=\"1.0\"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><DescribeVpcsResponse/>";
+        assert!(xml::parse_aws_xml(xxe).is_err());
+
+        let deep = format!("{}<leaf/>{}", "<a>".repeat(35), "</a>".repeat(35));
+        assert!(xml::parse_aws_xml(deep.as_bytes()).is_err());
+
+        let one_item = br#"<DescribeVpcsResponse><vpcSet><item><vpcId>vpc-1</vpcId><tagSet><item><key>Name</key><value>A &amp; B</value></item></tagSet></item></vpcSet></DescribeVpcsResponse>"#;
+        let parsed = xml::parse_aws_xml(one_item)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let vpcs = parsed["DescribeVpcsResponse"]["vpcSet"]["item"]
+            .as_array()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(vpcs.len(), 1);
+        assert_eq!(vpcs[0]["tagSet"]["item"][0]["value"], "A & B");
     }
 
     #[test]
@@ -115,20 +137,30 @@ mod tests {
                     let req = String::from_utf8_lossy(&buf[..n]);
                     let first = req.lines().next().unwrap_or_default();
                     let target = first.split_whitespace().nth(1).unwrap_or("/");
-                    let body = if target.contains("Action=DescribeSubnets") {
-                        if target.contains("NextToken=p%2B2%2Fa%3Db") {
-                            r#"{"Subnets":[{"SubnetId":"subnet-2","VpcId":"vpc-1"}]}"#.to_string()
+                    let (ctype, body) = if target.contains("Action=DescribeSubnets") {
+                        assert!(target.contains("Version=2016-11-15"));
+                        if target.contains("NextToken=p%2B2%2Fa%3Db&Version=2016-11-15") {
+                            (
+                                "text/xml",
+                                "<DescribeSubnetsResponse><subnetSet><item><subnetId>subnet-2</subnetId><vpcId>vpc-1</vpcId></item></subnetSet></DescribeSubnetsResponse>".to_string(),
+                            )
                         } else {
-                            r#"{"Subnets":[{"SubnetId":"subnet-1","VpcId":"vpc-1"}],"NextToken":"p+2/a=b"}"#.to_string()
+                            (
+                                "text/xml",
+                                "<DescribeSubnetsResponse><subnetSet><item><subnetId>subnet-1</subnetId><vpcId>vpc-1</vpcId></item></subnetSet><nextToken>p+2/a=b</nextToken></DescribeSubnetsResponse>".to_string(),
+                            )
                         }
                     } else if target.starts_with("/aws/logs") || target.starts_with("/aws/pricing")
                     {
-                        format!(r#"{{"huge":"{}"}}"#, "x".repeat(2048))
+                        (
+                            "application/json",
+                            format!(r#"{{"huge":"{}"}}"#, "x".repeat(2048)),
+                        )
                     } else {
-                        "{}".to_string()
+                        ("text/xml", "<DescribeEmptyResponse/>".to_string())
                     };
                     let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         body.len(),
                         body
                     );

@@ -1,11 +1,11 @@
-//! Accumulator context and exhaustive action dispatch for AWS discovery JSON responses.
+//! Accumulator context and exhaustive action dispatch for AWS discovery responses.
 
 use std::collections::BTreeSet;
 
 use p2a_ports::{DiscoveredRelation, DiscoveredResource};
 use serde_json::Value;
 
-use super::discovery::DiscoveryAction;
+use super::actions::DiscoveryAction;
 use super::{extract_extended, extract_network, extract_services};
 
 /// Stateful bounded accumulator collecting discovered AWS resources, relations, and
@@ -37,6 +37,10 @@ impl<'a> ExtractionAccumulator<'a> {
         } else {
             self.resources.push(res);
         }
+    }
+
+    pub(super) fn has_load_balancers(&self) -> bool {
+        self.resources.iter().any(|r| r.resource_kind == "alb")
     }
 
     pub(super) fn extract(&mut self, action: DiscoveryAction, val: &Value) {
@@ -102,14 +106,46 @@ impl<'a> ExtractionAccumulator<'a> {
     }
 }
 
-pub(super) fn extract_tag_name(val: &Value) -> Option<String> {
-    val.get("Tags").and_then(Value::as_array).and_then(|tags| {
-        tags.iter().find_map(|t| {
-            if t.get("Key").and_then(Value::as_str) == Some("Name") {
-                t.get("Value").and_then(Value::as_str).map(str::to_string)
-            } else {
-                None
+pub(super) fn str_field<'a>(val: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    for &key in keys {
+        if let Some(s) = val
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(s);
+        }
+    }
+    None
+}
+
+pub(super) fn array_at<'a>(val: &'a Value, paths: &[&[&str]]) -> Option<&'a Vec<Value>> {
+    for path in paths {
+        let mut cur = val;
+        let mut ok = true;
+        for &seg in *path {
+            let Some(next) = cur.get(seg) else {
+                ok = false;
+                break;
+            };
+            cur = next;
+        }
+        if ok {
+            if let Some(arr) = cur.as_array() {
+                return Some(arr);
             }
-        })
+        }
+    }
+    None
+}
+
+pub(super) fn extract_tag_name(val: &Value) -> Option<String> {
+    let tags = array_at(val, &[&["Tags"], &["tagSet", "item"]])?;
+    tags.iter().find_map(|t| {
+        if str_field(t, &["Key", "key"]) == Some("Name") {
+            str_field(t, &["Value", "value"]).map(str::to_string)
+        } else {
+            None
+        }
     })
 }

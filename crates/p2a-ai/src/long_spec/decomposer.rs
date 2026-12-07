@@ -258,6 +258,12 @@ pub fn build_single_page_fallback_blueprint(
         });
     }
 
+    let fallback_section_indices: Vec<usize> = if source_sections.is_empty() {
+        analysis.sections.iter().map(|s| s.index).collect()
+    } else {
+        source_sections.iter().map(|s| s.index).collect()
+    };
+
     let mut bp = ArchitectureBlueprint {
         project_summary: summary.to_string(),
         requirements,
@@ -265,7 +271,7 @@ pub fn build_single_page_fallback_blueprint(
             page_id: "page_main".to_string(),
             page_name: "Main Architecture".to_string(),
             tier_focus: "SinglePageStaged".to_string(),
-            section_indices: source_sections.iter().map(|s| s.index).collect(),
+            section_indices: fallback_section_indices,
             estimated_services: all_services.into_iter().take(45).collect(),
             shared_boundary_refs: Vec::new(),
         }],
