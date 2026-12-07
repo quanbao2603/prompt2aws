@@ -499,3 +499,226 @@ async fn server_save_copy_supports_custom_title_empty_object_and_empty_body() {
     let bad_title_json = read_json(bad_title).await;
     assert_eq!(bad_title_json["code"], "INVALID_TITLE");
 }
+
+#[tokio::test]
+async fn server_delete_document_rejects_forged_expired_handles_concurrency_and_retains_audit() {
+    let (app, state, token) = setup_server();
+    create_sample_doc(&app, &token, "doc_sec_del", "Security Delete Target").await;
+    create_sample_doc(&app, &token, "doc_race_del", "Concurrent Race Target").await;
+
+    // 1. Issue valid token, then tamper with signature (forged) -> 403 Forbidden.
+    let chal = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/documents/doc_sec_del/delete-approval")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    json!({ "expected_document_revision": 0 }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(chal.status(), StatusCode::OK);
+    let chal_json = read_json(chal).await;
+    let mut forged_tok: p2a_ports::ApprovalToken =
+        serde_json::from_value(chal_json["approval_token"].clone())
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+    forged_tok.signature = Some("0000000000000000deadbeef".to_string());
+
+    let forged_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/documents/doc_sec_del?expected_document_revision=0")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    json!({ "approval_token": forged_tok }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(forged_resp.status(), StatusCode::FORBIDDEN);
+    let forged_json = read_json(forged_resp).await;
+    assert_eq!(forged_json["code"], "APP_APPROVAL_REJECTED");
+
+    // 2. Signed but expired token -> 403 Forbidden.
+    let mut expired_tok: p2a_ports::ApprovalToken =
+        serde_json::from_value(chal_json["approval_token"].clone())
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+    expired_tok.expires_at_epoch_secs = 1;
+    expired_tok.nonce = "expired_nonce_1".to_string();
+    assert!(state
+        .services
+        .approval_verifier
+        .sign_token(&mut expired_tok)
+        .is_ok());
+
+    let expired_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/documents/doc_sec_del?expected_document_revision=0")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .header(
+                    "x-p2a-approval-token",
+                    serde_json::to_string(&expired_tok)
+                        .ok()
+                        .unwrap_or_else(|| unreachable!()),
+                )
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(expired_resp.status(), StatusCode::FORBIDDEN);
+    let expired_json = read_json(expired_resp).await;
+    assert_eq!(expired_json["code"], "APP_APPROVAL_REJECTED");
+
+    // 3. Query + body expected_document_revision mismatch -> 400 INVALID_INPUT.
+    let mismatch_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/documents/doc_sec_del?expected_document_revision=0")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    json!({
+                        "expected_document_revision": 1,
+                        "approval_token": chal_json["approval_token"]
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(mismatch_resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(read_json(mismatch_resp).await["code"], "INVALID_INPUT");
+
+    // 4. Valid body-stripped DELETE with raw JSON `X-P2A-Approval-Token` succeeds, and `audit_events` are retained post-delete.
+    let raw_hdr_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/documents/doc_sec_del?expected_document_revision=0")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .header(
+                    "x-p2a-approval-token",
+                    chal_json["approval_token"].to_string(),
+                )
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(raw_hdr_del.status(), StatusCode::OK);
+
+    let audit_rows = state
+        .services
+        .workspace()
+        .list_audit_events(Some("doc_sec_del"), 50)
+        .ok()
+        .unwrap_or_default();
+    assert!(
+        audit_rows
+            .iter()
+            .any(|e| e.action == "delete_document" && e.status == "succeeded"),
+        "succeeded delete_document audit event must be retained post-delete"
+    );
+    assert!(
+        audit_rows
+            .iter()
+            .any(|e| e.action == "delete_document" && e.status == "approval_rejected"),
+        "rejected delete_document audit events must be retained post-delete"
+    );
+
+    // 5. Concurrent DELETE race with two valid tokens: exactly one succeeds (200) and one fails (404/409).
+    let mut race_tokens = Vec::new();
+    for _ in 0..2 {
+        let r = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/documents/doc_race_del/delete-approval")
+                    .header("host", "127.0.0.1:47831")
+                    .header("content-type", "application/json")
+                    .header("x-p2a-token", &token)
+                    .body(Body::from(
+                        json!({ "expected_document_revision": 0 }).to_string(),
+                    ))
+                    .ok()
+                    .unwrap_or_else(|| unreachable!()),
+            )
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(r.status(), StatusCode::OK);
+        race_tokens.push(read_json(r).await["approval_token"].clone());
+    }
+
+    let req_a = Request::builder()
+        .method("DELETE")
+        .uri("/api/v1/documents/doc_race_del?expected_document_revision=0")
+        .header("host", "127.0.0.1:47831")
+        .header("content-type", "application/json")
+        .header("x-p2a-token", &token)
+        .body(Body::from(
+            json!({ "approval_token": race_tokens[0] }).to_string(),
+        ))
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let req_b = Request::builder()
+        .method("DELETE")
+        .uri("/api/v1/documents/doc_race_del?expected_document_revision=0")
+        .header("host", "127.0.0.1:47831")
+        .header("content-type", "application/json")
+        .header("x-p2a-token", &token)
+        .body(Body::from(
+            json!({ "approval_token": race_tokens[1] }).to_string(),
+        ))
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    let (res_a, res_b) = tokio::join!(app.clone().oneshot(req_a), app.clone().oneshot(req_b));
+    let st_a = res_a.ok().map(|r| r.status());
+    let st_b = res_b.ok().map(|r| r.status());
+    let ok_count = [st_a, st_b]
+        .into_iter()
+        .filter(|s| *s == Some(StatusCode::OK))
+        .count();
+    let reject_count = [st_a, st_b]
+        .into_iter()
+        .filter(|s| matches!(s, Some(StatusCode::NOT_FOUND | StatusCode::CONFLICT)))
+        .count();
+    assert_eq!(ok_count, 1, "st_a={st_a:?}, st_b={st_b:?}");
+    assert_eq!(reject_count, 1, "st_a={st_a:?}, st_b={st_b:?}");
+}

@@ -103,6 +103,14 @@ describe("classifyImportFile (WLP-4)", () => {
   it("rejects files over 2 MiB and unsupported extensions", () => {
     const oversized = "a".repeat(MAX_IMPORT_BYTES + 1);
     expect(classifyImportFile("huge.tf", oversized).kind).toBe("unsupported");
+    // Multi-byte UTF-8 file < 2M JS chars but > 2 MiB UTF-8 bytes must also be rejected.
+    const multiByteOversized = "🚀".repeat(Math.floor(MAX_IMPORT_BYTES / 4) + 1);
+    expect(multiByteOversized.length).toBeLessThan(MAX_IMPORT_BYTES);
+    expect(classifyImportFile("emoji.tf", multiByteOversized).kind).toBe("unsupported");
+    // Exact 2 MiB boundary is accepted.
+    const exactLimit = 'resource "aws_vpc" "v" {}\n'.padEnd(MAX_IMPORT_BYTES, " ");
+    expect(new TextEncoder().encode(exactLimit).length).toBe(MAX_IMPORT_BYTES);
+    expect(classifyImportFile("exact.tf", exactLimit).kind).toBe("terraform");
     expect(classifyImportFile("notes.txt", "hello").kind).toBe("unsupported");
   });
 });

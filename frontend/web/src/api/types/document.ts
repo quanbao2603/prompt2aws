@@ -172,9 +172,9 @@ export interface VersionSummary {
 }
 
 export interface VersionDiffSummaryDto {
-  added_pages: number;
-  removed_pages: number;
-  updated_pages: number;
+  added_pages: string[];
+  removed_pages: string[];
+  updated_pages: string[];
   added_nodes: number;
   removed_nodes: number;
   updated_nodes: number;

@@ -193,6 +193,9 @@ async fn server_version_diff_returns_diff_and_layouts_and_422_on_corrupt_snapsho
     assert_eq!(diff_body["version_id"], ver0_id);
     assert_eq!(diff_body["version_revision"], 0);
     assert_eq!(diff_body["summary"]["updated_nodes"], 1);
+    assert!(diff_body["summary"]["added_pages"].is_array());
+    assert!(diff_body["summary"]["removed_pages"].is_array());
+    assert!(diff_body["summary"]["updated_pages"].is_array());
     assert!(diff_body["snapshot_document"].is_object());
     assert!(diff_body["page_layouts"]
         .as_array()

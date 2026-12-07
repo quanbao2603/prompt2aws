@@ -117,9 +117,9 @@ const SAMPLE_DIFF: VersionDiffResponseDto = {
   version_id: "ver_2",
   version_revision: 2,
   summary: {
-    added_pages: 1,
-    removed_pages: 0,
-    updated_pages: 1,
+    added_pages: ["page_2"],
+    removed_pages: [],
+    updated_pages: ["page_1"],
     added_nodes: 1,
     removed_nodes: 1,
     updated_nodes: 0,

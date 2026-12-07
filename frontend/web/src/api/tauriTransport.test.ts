@@ -541,9 +541,9 @@ describe("TauriTransport & lazy LocalCanvasApiClient desktop IPC", () => {
           version_id: "ver_2",
           version_revision: 2,
           summary: {
-            added_pages: 0,
-            removed_pages: 0,
-            updated_pages: 1,
+            added_pages: [],
+            removed_pages: [],
+            updated_pages: ["page_main"],
             added_nodes: 1,
             removed_nodes: 0,
             updated_nodes: 0,
