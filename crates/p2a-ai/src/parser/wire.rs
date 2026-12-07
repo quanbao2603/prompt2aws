@@ -1,65 +1,19 @@
-//! Wire-contract parser enforcing `p2a_schema::parse_ai_wire_response` on every AI output.
+//! Wire-patch pre-normalization and strict `p2a_schema::parse_ai_wire_response` dispatch.
 
 use p2a_schema::{parse_ai_wire_response, TopologyPatch};
-use p2a_security_core::Redactor;
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::error::{ai_error_codes, AiError};
 
-/// Maximum accepted raw AI response size (1 MiB) before JSON parsing.
-pub const MAX_AI_RESPONSE_BYTES: usize = 1024 * 1024;
-const MAX_REDACTED_TAIL_CHARS: usize = 160;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TruncatedResponseDiagnostic {
-    pub parser_offset: usize,
-    pub unclosed_depth: usize,
-    pub in_string: bool,
-    pub response_sha256: String,
-    pub redacted_tail: String,
-}
-
-enum JsonObjectScan<'a> {
-    NoOpenBrace,
-    Complete(&'a str),
-    Truncated {
-        parser_offset: usize,
-        unclosed_depth: usize,
-        in_string: bool,
-    },
-}
-
-/// Inspects `raw_text` for an unclosed JSON object (`RESPONSE_TRUNCATED`) without leaking secrets.
-pub fn inspect_wire_truncation(raw_text: &str) -> Option<TruncatedResponseDiagnostic> {
-    let trimmed = raw_text.trim();
-    let unwrapped = unwrap_markdown_fence(trimmed).trim();
-    match scan_json_object(unwrapped) {
-        JsonObjectScan::Truncated {
-            parser_offset,
-            unclosed_depth,
-            in_string,
-        } => {
-            let response_sha256 = hex::encode(Sha256::digest(raw_text.as_bytes()));
-            let (redacted, _) = Redactor::new().redact_text(raw_text);
-            let mut tail_rev: Vec<char> = redacted
-                .chars()
-                .rev()
-                .take(MAX_REDACTED_TAIL_CHARS)
-                .collect();
-            tail_rev.reverse();
-            let redacted_tail: String = tail_rev.into_iter().collect();
-            Some(TruncatedResponseDiagnostic {
-                parser_offset,
-                unclosed_depth,
-                in_string,
-                response_sha256,
-                redacted_tail,
-            })
-        }
-        _ => None,
-    }
-}
+use super::aliases::{
+    map_actor_alias, map_annotation_kind_alias, map_border_style_alias,
+    map_catalog_entry_kind_alias, map_container_kind_alias, map_edge_direction_alias,
+    map_edge_emphasis_alias, map_edge_relation_alias, map_node_kind_alias, map_operation_alias,
+    map_sim_action_type_alias, normalize_enum_key,
+};
+use super::extract::{
+    inspect_wire_truncation, scan_json_object, unwrap_markdown_fence, JsonObjectScan,
+    MAX_AI_RESPONSE_BYTES,
+};
 
 /// Strips optional markdown JSON fences, enforces byte limits, detects truncated JSON,
 /// and runs `parse_ai_wire_response`.
@@ -131,116 +85,6 @@ pub fn extract_and_parse_wire_patch(raw_text: &str) -> Result<TopologyPatch, AiE
             })
         }
     }
-}
-
-fn unwrap_markdown_fence(trimmed: &str) -> &str {
-    if let Some(after_open) = trimmed.strip_prefix("```") {
-        let body = match after_open.find('\n') {
-            Some(nl) => &after_open[nl + 1..],
-            None => after_open,
-        };
-        if let Some(end_idx) = body.rfind("```") {
-            return body[..end_idx].trim();
-        }
-        return body.trim();
-    }
-
-    if let Some(fence_idx) = trimmed.find("```") {
-        let first_brace = trimmed.find('{').unwrap_or(usize::MAX);
-        if !trimmed.starts_with('{') && fence_idx < first_brace {
-            let after_open = &trimmed[fence_idx + 3..];
-            let body = match after_open.find('\n') {
-                Some(nl) => &after_open[nl + 1..],
-                None => after_open,
-            };
-            if let Some(end_idx) = body.rfind("```") {
-                return body[..end_idx].trim();
-            }
-            return body.trim();
-        }
-    }
-
-    trimmed
-}
-
-fn scan_json_object(s: &str) -> JsonObjectScan<'_> {
-    let Some(start) = s.find('{') else {
-        return JsonObjectScan::NoOpenBrace;
-    };
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut last_offset = start;
-
-    for (rel_idx, ch) in s[start..].char_indices() {
-        last_offset = start + rel_idx + ch.len_utf8();
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '{' => depth += 1,
-            '}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return JsonObjectScan::Complete(&s[start..last_offset]);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    JsonObjectScan::Truncated {
-        parser_offset: last_offset,
-        unclosed_depth: depth,
-        in_string,
-    }
-}
-
-/// Normalizes CamelCase, PascalCase, hyphenated, and space-separated enum keys into `snake_case`.
-pub fn normalize_enum_key(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let chars: Vec<char> = trimmed.chars().collect();
-    let mut out = String::with_capacity(trimmed.len() + 4);
-    for (idx, &ch) in chars.iter().enumerate() {
-        if matches!(ch, '-' | ' ' | '_') {
-            if !out.is_empty() && !out.ends_with('_') {
-                out.push('_');
-            }
-            continue;
-        }
-        if ch.is_ascii_uppercase() {
-            let prev = idx.checked_sub(1).and_then(|i| chars.get(i)).copied();
-            let next = chars.get(idx + 1).copied();
-            let boundary = match (prev, next) {
-                (Some(p), _) if p.is_ascii_lowercase() || p.is_ascii_digit() => true,
-                (Some(p), Some(n)) if p.is_ascii_uppercase() && n.is_ascii_lowercase() => true,
-                _ => false,
-            };
-            if boundary && !out.is_empty() && !out.ends_with('_') {
-                out.push('_');
-            }
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            for lc in ch.to_lowercase() {
-                out.push(lc);
-            }
-        }
-    }
-    while out.ends_with('_') {
-        out.pop();
-    }
-    out
 }
 
 fn normalize_wire_patch_value(root: &mut serde_json::Value) {
@@ -477,123 +321,4 @@ fn infer_container_kind(map: &serde_json::Map<String, serde_json::Value>) -> &'s
         .iter()
         .find(|(keys, _)| keys.iter().any(|k| combined.contains(k)))
         .map_or("component_group", |(_, kind)| *kind)
-}
-
-fn find_canonical(allowed: &[&'static str], key: &str) -> Option<&'static str> {
-    allowed.iter().copied().find(|&c| c == key)
-}
-
-fn map_actor_alias(key: &str) -> Option<&'static str> {
-    match key {
-        "ai" | "assistant" | "llm" | "model" => Some("ai"),
-        "user" | "human" => Some("user"),
-        "cli" => Some("cli"),
-        "canvas" => Some("canvas"),
-        _ => None,
-    }
-}
-
-fn map_operation_alias(key: &str) -> Option<&'static str> {
-    match key {
-        "add_container" => Some("add_container"),
-        "update_container" => Some("update_container"),
-        "delete_container" => Some("delete_container"),
-        "add_node" => Some("add_node"),
-        "update_node" => Some("update_node"),
-        "delete_node" => Some("delete_node"),
-        "move_node_parent" => Some("move_node_parent"),
-        "add_edge" => Some("add_edge"),
-        "update_edge" => Some("update_edge"),
-        "delete_edge" => Some("delete_edge"),
-        "add_annotation" => Some("add_annotation"),
-        "update_annotation" => Some("update_annotation"),
-        "delete_annotation" => Some("delete_annotation"),
-        _ => None,
-    }
-}
-
-fn map_edge_direction_alias(key: &str) -> Option<&'static str> {
-    match key {
-        "one_way" | "oneway" | "unidirectional" | "uni_directional" | "single" | "directed"
-        | "forward" => Some("one_way"),
-        "bidirectional" | "two_way" | "twoway" | "bi_directional" | "both" | "duplex"
-        | "double" | "mutual" => Some("bidirectional"),
-        "none" | "undirected" | "no_direction" | "neutral" => Some("none"),
-        _ => None,
-    }
-}
-
-fn map_edge_relation_alias(key: &str) -> Option<&'static str> {
-    match key {
-        "traffic" | "network" | "http" | "https" => Some("traffic"),
-        "data_read" | "read" => Some("data_read"),
-        "data_write" | "write" => Some("data_write"),
-        "event_trigger" | "trigger" | "event" | "async" => Some("event_trigger"),
-        "deploy" | "deployment" => Some("deploy"),
-        "monitoring" | "monitor" | "observability" => Some("monitoring"),
-        "auth" | "authentication" | "authorization" => Some("auth"),
-        _ => None,
-    }
-}
-
-fn map_edge_emphasis_alias(key: &str) -> Option<&'static str> {
-    find_canonical(&["normal", "primary", "muted"], key)
-}
-
-fn map_sim_action_type_alias(key: &str) -> Option<&'static str> {
-    find_canonical(&["read", "write", "trigger"], key)
-}
-
-fn map_container_kind_alias(key: &str) -> Option<&'static str> {
-    find_canonical(
-        &[
-            "aws_cloud",
-            "aws_account",
-            "region",
-            "vpc",
-            "availability_zone",
-            "public_subnet",
-            "private_subnet",
-            "security_group",
-            "auto_scaling_group",
-            "component_group",
-            "on_premises",
-            "external_zone",
-        ],
-        key,
-    )
-}
-
-fn map_border_style_alias(key: &str) -> Option<&'static str> {
-    find_canonical(&["solid", "dashed"], key)
-}
-
-fn map_node_kind_alias(key: &str) -> Option<&'static str> {
-    find_canonical(
-        &[
-            "service",
-            "resource",
-            "actor",
-            "traffic_source",
-            "system",
-            "database",
-            "queue",
-            "external_system",
-        ],
-        key,
-    )
-}
-
-fn map_catalog_entry_kind_alias(key: &str) -> Option<&'static str> {
-    match key {
-        "service" | "aws_service" => Some("service"),
-        other => find_canonical(
-            &["category", "resource", "actor", "generic", "group"],
-            other,
-        ),
-    }
-}
-
-fn map_annotation_kind_alias(key: &str) -> Option<&'static str> {
-    find_canonical(&["note", "callout", "legend"], key)
 }

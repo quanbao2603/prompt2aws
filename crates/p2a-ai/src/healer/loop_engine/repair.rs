@@ -1,184 +1,28 @@
-//! Bounded semantic self-healing loop orchestration (`AGENTS.md` §7.2 & §12).
+//! Single self-healing round execution: preconditions, provider call, parse, patch apply, and validation.
 
-use p2a_ports::{AiCompletionResponse, PortErrorCategory, TokenUsage};
+use p2a_ports::{AiCompletionResponse, PortErrorCategory};
 use p2a_schema::{
     apply_topology_patch, ArchitectureDocument, PatchApplyOutcome, Severity, TopologyPatch,
-    ValidationIssue, ValidationReport,
 };
-use p2a_security_core::Redactor;
-use p2a_validator::ArchitectureValidator;
 
-use crate::context::select_catalog_hints_for_request;
 use crate::error::{ai_error_codes, AiError};
 use crate::healer::catalog_canonicalize::canonicalize_patch_catalog_refs;
 use crate::healer::vision_audit::{run_vision_audit_if_needed, VisionAuditResult};
 use crate::healer::{
-    compute_effective_long_spec_budget, usage_token_count, HealLoopState, HealRoundOutcome,
-    HealRoundTrace, HealRunCtx, MonotonicBudgetTracker, MonotonicClock, Pass1Candidate,
-    SemanticHealOutcome, SemanticHealRequest, SemanticHealStatus, MAX_ALLOWED_HEAL_ROUNDS,
+    usage_token_count, HealLoopState, HealRoundOutcome, HealRoundTrace, HealRunCtx, Pass1Candidate,
 };
-use crate::long_spec::{analyze_spec, validate_mode_admission};
 use crate::parser::extract_and_parse_wire_patch;
-use crate::progress::{complete_structured_with_progress, AiProgressEvent, AiProgressStage};
+use crate::progress::{complete_structured_with_progress, AiProgressStage};
 use crate::prompt::{build_completion_request, PromptBuildInput};
 
-const VISION_MIN_CATALOG_HINTS: usize = 96;
+use super::diagnostics::{
+    build_conflict_outcome, record_round_error, record_validation_report_errors, RoundFailure,
+};
+use super::RoundOutcome;
+
 const AI_VISION_EMPTY_EXTRACTION_CODE: &str = "AI_VISION_EMPTY_EXTRACTION";
 
-enum RoundOutcome {
-    Done(Box<SemanticHealOutcome>),
-    RetryNextRound,
-}
-
-/// Runs bounded semantic generation/patching using a cohesive [`SemanticHealRequest`].
-/// NEVER commits or writes to disk.
-pub async fn run_semantic_healing_request(
-    req: SemanticHealRequest<'_>,
-) -> Result<SemanticHealOutcome, AiError> {
-    let (ctx, initial_budget) = prepare_run_context(req)?;
-    let mut state = HealLoopState {
-        feedback_errors: Vec::new(),
-        traces: Vec::new(),
-        last_validation: ValidationReport::default(),
-        last_raw_redacted: None,
-        last_model_id: ctx
-            .config
-            .model
-            .clone()
-            .unwrap_or_else(|| ctx.provider.capabilities().model_id),
-        prompt_redactions: 0,
-        cumulative_tokens: 0,
-        budget_tracker: MonotonicBudgetTracker::new(initial_budget),
-    };
-
-    for round in 1..=ctx.config.max_heal_rounds {
-        if let RoundOutcome::Done(outcome) = execute_round(&ctx, &mut state, round).await? {
-            return Ok(*outcome);
-        }
-    }
-
-    ctx.emit(
-        AiProgressStage::Failed,
-        ctx.config.max_heal_rounds,
-        format!(
-            "Validation still failing after {} round(s)",
-            ctx.config.max_heal_rounds
-        ),
-    );
-    Ok(SemanticHealOutcome {
-        status: SemanticHealStatus::ValidationFailed,
-        provider_id: ctx.provider.provider_id().to_string(),
-        model_id: state.last_model_id,
-        request_id: ctx.request_id.to_string(),
-        rounds_used: ctx.config.max_heal_rounds,
-        cumulative_tokens: state.cumulative_tokens,
-        traces: state.traces,
-        proposed_document: None,
-        pass1_document: None,
-        applied_patch: None,
-        conflicts: Vec::new(),
-        validation: state.last_validation,
-        last_raw_response_redacted: state.last_raw_redacted,
-        prompt_redactions: state.prompt_redactions,
-    })
-}
-
-fn prepare_run_context(
-    req: SemanticHealRequest<'_>,
-) -> Result<(HealRunCtx<'_>, crate::healer::EffectiveLongSpecBudget), AiError> {
-    let provider_id = req.provider.provider_id().to_string();
-    if req.config.max_heal_rounds == 0 || req.config.max_heal_rounds > MAX_ALLOWED_HEAL_ROUNDS {
-        return Err(AiError::InvalidInput {
-            code: ai_error_codes::INVALID_CONFIG,
-            message: format!(
-                "max_heal_rounds must be in 1..={MAX_ALLOWED_HEAL_ROUNDS}, got {}",
-                req.config.max_heal_rounds
-            ),
-        });
-    }
-    for img in &req.config.image_attachments {
-        if let Err(err) = img.validate() {
-            req.progress.on_progress(AiProgressEvent::new(
-                req.request_id,
-                provider_id.clone(),
-                AiProgressStage::Failed,
-                0,
-                req.config.max_heal_rounds,
-                err.message.clone(),
-            ));
-            return Err(AiError::InvalidInput {
-                code: ai_error_codes::INVALID_IMAGE,
-                message: err.message,
-            });
-        }
-    }
-    let analysis = analyze_spec(req.user_prompt)?;
-    validate_mode_admission(&analysis, req.config.spec_mode)?;
-    req.config
-        .egress_policy
-        .check_provider(req.provider, req.config.model.as_deref())?;
-
-    let has_images = !req.config.image_attachments.is_empty();
-    let tier_hints = analysis.recommended_max_hints();
-    let effective_max_hints = if has_images {
-        req.config
-            .max_catalog_hints
-            .max(VISION_MIN_CATALOG_HINTS)
-            .max(tier_hints)
-    } else {
-        req.config.max_catalog_hints.max(tier_hints)
-    };
-    let caps = req.provider.capabilities();
-    let budget = compute_effective_long_spec_budget(
-        analysis.tier,
-        req.config.max_output_tokens,
-        has_images,
-        &caps,
-        &req.config.egress_policy,
-        &req.config.admission_policy,
-        req.config.deadline_ms,
-    );
-    let hints = select_catalog_hints_for_request(
-        req.registry,
-        req.user_prompt,
-        req.base_doc,
-        req.page_id,
-        &req.selection,
-        effective_max_hints,
-        has_images,
-    );
-    let clock = req
-        .config
-        .clock
-        .clone()
-        .unwrap_or_else(MonotonicClock::platform_start);
-
-    Ok((
-        HealRunCtx {
-            provider: req.provider,
-            registry: req.registry,
-            base_doc: req.base_doc,
-            page_id: req.page_id,
-            user_prompt: req.user_prompt,
-            selection: req.selection,
-            request_id: req.request_id,
-            config: req.config,
-            cancel: req.cancel,
-            progress: req.progress,
-            provider_id,
-            has_images,
-            effective_max_output_tokens: budget.effective_output_tokens,
-            effective_max_context_bytes: budget.effective_max_context_bytes,
-            clock,
-            hints,
-            validator: ArchitectureValidator::new(req.registry),
-            redactor: Redactor::new(),
-        },
-        budget,
-    ))
-}
-
-async fn execute_round(
+pub(super) async fn execute_round(
     ctx: &HealRunCtx<'_>,
     state: &mut HealLoopState,
     round: u8,
@@ -454,114 +298,4 @@ async fn validate_and_finalize_round(
         pass1.patch,
         pass1.val_report,
     ))))
-}
-
-fn record_validation_report_errors(
-    ctx: &HealRunCtx<'_>,
-    state: &mut HealLoopState,
-    round: u8,
-    usage: TokenUsage,
-    report: ValidationReport,
-) {
-    let err_count = report.errors().count().max(1);
-    let warning_count = report.warnings().count();
-    state.traces.push(HealRoundTrace {
-        round,
-        outcome: HealRoundOutcome::ValidationFailed,
-        error_count: err_count,
-        warning_count,
-        usage,
-    });
-    state.feedback_errors = report.errors().take(12).cloned().collect();
-    state.last_validation = report;
-    if round < ctx.config.max_heal_rounds {
-        ctx.emit(
-            AiProgressStage::SelfHealing,
-            round,
-            format!(
-                "Found {err_count} validation error(s); preparing self-healing round {}/{}...",
-                round + 1,
-                ctx.config.max_heal_rounds
-            ),
-        );
-    }
-}
-
-struct RoundFailure<'a> {
-    round: u8,
-    usage: &'a TokenUsage,
-    outcome: HealRoundOutcome,
-    code: &'a str,
-    message: String,
-    progress_prefix: &'a str,
-}
-
-fn record_round_error(ctx: &HealRunCtx<'_>, state: &mut HealLoopState, fail: RoundFailure<'_>) {
-    let issue = ValidationIssue {
-        code: fail.code.to_string(),
-        severity: Severity::Error,
-        path: "$".to_string(),
-        message: fail.message,
-    };
-    state.last_validation = ValidationReport {
-        issues: vec![issue.clone()],
-    };
-    state.traces.push(HealRoundTrace {
-        round: fail.round,
-        outcome: fail.outcome,
-        error_count: 1,
-        warning_count: 0,
-        usage: fail.usage.clone(),
-    });
-    state.feedback_errors = vec![issue];
-    if fail.round < ctx.config.max_heal_rounds {
-        ctx.emit(
-            AiProgressStage::SelfHealing,
-            fail.round,
-            format!(
-                "{}; scheduling self-healing round {}/{}...",
-                fail.progress_prefix,
-                fail.round + 1,
-                ctx.config.max_heal_rounds
-            ),
-        );
-    }
-}
-
-fn build_conflict_outcome(
-    ctx: &HealRunCtx<'_>,
-    state: &mut HealLoopState,
-    round: u8,
-    response: &AiCompletionResponse,
-    patch: TopologyPatch,
-    conflict: p2a_schema::patch::PatchConflict,
-) -> SemanticHealOutcome {
-    state.traces.push(HealRoundTrace {
-        round,
-        outcome: HealRoundOutcome::EditGateConflict,
-        error_count: 1,
-        warning_count: 0,
-        usage: response.usage.clone(),
-    });
-    ctx.emit(
-        AiProgressStage::Failed,
-        round,
-        "Edit Gate conflict detected against base topology fingerprint".to_string(),
-    );
-    SemanticHealOutcome {
-        status: SemanticHealStatus::Conflict,
-        provider_id: response.provider_id.clone(),
-        model_id: state.last_model_id.clone(),
-        request_id: ctx.request_id.to_string(),
-        rounds_used: round,
-        cumulative_tokens: state.cumulative_tokens,
-        traces: std::mem::take(&mut state.traces),
-        proposed_document: None,
-        pass1_document: None,
-        applied_patch: Some(patch),
-        conflicts: vec![conflict],
-        validation: ValidationReport::default(),
-        last_raw_response_redacted: state.last_raw_redacted.take(),
-        prompt_redactions: state.prompt_redactions,
-    }
 }

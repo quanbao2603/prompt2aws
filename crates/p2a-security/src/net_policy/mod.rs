@@ -1,0 +1,155 @@
+//! SSRF-hardened outbound URL allowlist & DNS-resolved IP policy (`AGENTS.md` §15, `P0-5`).
+
+mod dns;
+mod rules;
+
+use std::net::IpAddr;
+
+use p2a_security_core::SecurityError;
+
+/// Default local Ollama loopback TCP port.
+pub const DEFAULT_OLLAMA_PORT: u16 = 11434;
+/// Default local MiniStack / LocalStack loopback TCP port.
+pub const DEFAULT_MINISTACK_PORT: u16 = 4566;
+
+/// Validated outbound endpoint approved by `OutboundNetPolicy`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedEndpoint {
+    pub url: String,
+    pub host: String,
+    pub port: u16,
+    pub is_local_loopback: bool,
+    pub resolved_addrs: Vec<IpAddr>,
+}
+
+/// Alias for `ValidatedEndpoint` returned by DNS-aware SSRF validation (`P0-5`).
+pub type ValidatedOutboundUrl = ValidatedEndpoint;
+
+/// Alias for `SecurityError` returned by outbound network policy validation (`P0-5`).
+pub type NetPolicyError = SecurityError;
+
+/// Outbound URL policy preventing SSRF against metadata IPs, private subnets, DNS rebinding,
+/// or unauthorized local loopback ports.
+#[derive(Debug, Clone)]
+pub struct OutboundNetPolicy {
+    pub(super) allowed_https_hosts: Vec<String>,
+    pub(super) allow_local_loopback_http: bool,
+    pub(super) allowed_loopback_ports: Vec<u16>,
+    pub(super) allow_any_public_https_host: bool,
+}
+
+impl OutboundNetPolicy {
+    /// Strict cloud AI provider policy: HTTPS only, official provider hosts, zero loopback/private IPs.
+    pub fn cloud_ai_default() -> Self {
+        Self {
+            allowed_https_hosts: vec![
+                "api.openai.com".to_string(),
+                "generativelanguage.googleapis.com".to_string(),
+            ],
+            allow_local_loopback_http: false,
+            allowed_loopback_ports: Vec::new(),
+            allow_any_public_https_host: false,
+        }
+    }
+
+    /// Explicit local-first policy strictly for Ollama on loopback port `11434` ONLY.
+    pub fn for_local_ollama() -> Self {
+        Self {
+            allowed_https_hosts: Vec::new(),
+            allow_local_loopback_http: true,
+            allowed_loopback_ports: vec![DEFAULT_OLLAMA_PORT],
+            allow_any_public_https_host: false,
+        }
+    }
+
+    /// Alias for `for_local_ollama()` (port `11434` ONLY).
+    pub fn for_ollama() -> Self {
+        Self::for_local_ollama()
+    }
+
+    /// Explicit local-first policy strictly for MiniStack / LocalStack on loopback port `4566` ONLY.
+    pub fn for_local_ministack() -> Self {
+        Self {
+            allowed_https_hosts: Vec::new(),
+            allow_local_loopback_http: true,
+            allowed_loopback_ports: vec![DEFAULT_MINISTACK_PORT],
+            allow_any_public_https_host: false,
+        }
+    }
+
+    /// Alias for `for_local_ministack()` (port `4566` ONLY).
+    pub fn for_ministack() -> Self {
+        Self::for_local_ministack()
+    }
+
+    /// Strict AWS Live API policy: HTTPS only on `amazonaws.com` / `*.amazonaws.com`,
+    /// with local loopback disabled by default (`P0-5`, `P1-7`).
+    pub fn for_aws_live() -> Self {
+        Self {
+            allowed_https_hosts: vec!["amazonaws.com".to_string(), "*.amazonaws.com".to_string()],
+            allow_local_loopback_http: false,
+            allowed_loopback_ports: Vec::new(),
+            allow_any_public_https_host: false,
+        }
+    }
+
+    /// AWS Live API policy allowing HTTPS `*.amazonaws.com` PLUS explicitly allowlisted
+    /// local loopback ports (e.g., MiniStack `4566` or an ephemeral wire-test server port).
+    pub fn for_aws_live_with_loopback_ports(ports: Vec<u16>) -> Self {
+        Self::for_aws_live().with_allowed_loopback_ports(ports)
+    }
+
+    /// SSRF-hardened policy for user-configured OpenAI/Anthropic-compatible gateways (OpenRouter,
+    /// DeepSeek, Groq, Anthropic, custom HTTPS endpoints):
+    /// - External hosts MUST use `https://` and have a valid public FQDN (no raw IP literals,
+    ///   no RFC1918/link-local/metadata IPs, no `.local`/`.internal` hostnames).
+    /// - Loopback (`127.0.0.1`, `[::1]`, `localhost`) is **DISABLED by default** (`P0-5`) to prevent
+    ///   SSRF against local services or the local `prompt2aws-server` port (`47831`).
+    pub fn for_openai_compatible() -> Self {
+        Self {
+            allowed_https_hosts: Vec::new(),
+            allow_local_loopback_http: false,
+            allowed_loopback_ports: Vec::new(),
+            allow_any_public_https_host: true,
+        }
+    }
+
+    /// Explicit loopback policy scoped strictly to a single ephemeral test server port (`P0-5`).
+    pub fn for_loopback_test(port: u16) -> Self {
+        Self {
+            allowed_https_hosts: Vec::new(),
+            allow_local_loopback_http: true,
+            allowed_loopback_ports: vec![port],
+            allow_any_public_https_host: false,
+        }
+    }
+
+    /// Creates a policy with an explicit HTTPS host allowlist.
+    ///
+    /// Note: Even if `allow_local_loopback_http` is `true`, callers must explicitly allowlist
+    /// target loopback ports via [`Self::with_allowed_loopback_ports`] (fail-closed by default).
+    pub fn with_allowed_https_hosts(hosts: Vec<String>, allow_local_loopback_http: bool) -> Self {
+        Self {
+            allowed_https_hosts: hosts
+                .into_iter()
+                .map(|h| h.trim().to_ascii_lowercase())
+                .filter(|h| !h.is_empty())
+                .collect(),
+            allow_local_loopback_http,
+            allowed_loopback_ports: Vec::new(),
+            allow_any_public_https_host: false,
+        }
+    }
+
+    /// Explicitly configures allowlisted loopback TCP ports on this policy.
+    pub fn with_allowed_loopback_ports(mut self, ports: Vec<u16>) -> Self {
+        self.allow_local_loopback_http = !ports.is_empty();
+        self.allowed_loopback_ports = ports;
+        self
+    }
+
+    /// Returns whether `port` is explicitly allowlisted for local loopback access.
+    pub fn is_loopback_port_allowed(&self, port: u16) -> bool {
+        self.allow_local_loopback_http && self.allowed_loopback_ports.contains(&port)
+    }
+}

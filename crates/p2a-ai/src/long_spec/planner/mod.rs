@@ -1,13 +1,15 @@
 //! Stage-2 page-scoped bounded synthesizer & multi-page deterministic merger (`B7-1`).
 
+mod budget;
+mod sections;
+
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{AiProviderPort, CancellationCheck, PortErrorCategory};
 use p2a_schema::{
     apply_topology_patch, fingerprint_topology, AiSelection, ArchitectureDocument,
-    ArchitecturePage, CatalogSnapshotRef, DocumentMeta, FlowDirection, PatchApplyOutcome, Severity,
-    Topology, TopologyPatch, ValidationIssue,
+    ArchitecturePage, CatalogSnapshotRef, DocumentMeta, PatchApplyOutcome, Severity, TopologyPatch,
+    ValidationIssue,
 };
-use p2a_security_core::{sanitize_untrusted_context, Redactor};
 use p2a_validator::ArchitectureValidator;
 
 use crate::context::select_catalog_hints_for_request;
@@ -22,12 +24,10 @@ use crate::parser::extract_and_parse_wire_patch;
 use crate::progress::{
     complete_structured_with_progress, AiProgressEvent, AiProgressSink, AiProgressStage,
 };
-use crate::prompt::{
-    build_completion_request, PromptBuildInput, SCOPED_PAGE_SYNTHESIS_NOTE,
-    TRUNCATION_RECOVERY_NOTE,
-};
+use crate::prompt::{build_completion_request, PromptBuildInput};
 
-const MAX_PAGE_PASSES: u8 = 3;
+use budget::{empty_page_issue, wire_err, PassHistoryRecorder, MAX_PAGE_PASSES};
+use sections::{build_page_pass_prompt, build_scoped_page_prompt, build_scratch_doc};
 
 pub struct PlannerInput<'a> {
     pub provider: &'a dyn AiProviderPort,
@@ -162,24 +162,14 @@ async fn synthesize_single_page(
             input.clock.elapsed_ms(),
         )?;
 
-        let mut prompt_for_pass = if pass > 1 {
-            let err_lines: Vec<String> = feedback_errors
-                .iter()
-                .take(5)
-                .map(|i| format!("- [{}] {}: {}", i.code, i.path, i.message))
-                .collect();
-            format!(
-                "[RETRY PASS {pass}/{MAX_PAGE_PASSES} — MUST EMIT NON-EMPTY OPERATIONS]\nFix ALL errors from previous pass:\n{}\nStart `operations` with `add_container` (`aws_cloud`) + `add_node` for [{}] + `add_edge`.\n\n{scoped_prompt}{SCOPED_PAGE_SYNTHESIS_NOTE}\n\nPASS RECOVERY REMINDER: `WIRE CONTEXT.topology` is STILL EMPTY on this scratch page. Emit a COMPLETE replacement `TopologyPatch` (`add_container` + `add_node` for [{}] + `add_edge`) fixing ALL errors above (move any forbidden Global/Regional node out of subnets into `aws_cloud`, `aws_account`, or `region`).",
-                err_lines.join("\n"),
-                planned.estimated_services.join(", "),
-                planned.estimated_services.join(", "),
-            )
-        } else {
-            format!("{scoped_prompt}{SCOPED_PAGE_SYNTHESIS_NOTE}")
-        };
-        if truncated_note {
-            prompt_for_pass.push_str(TRUNCATION_RECOVERY_NOTE);
-        }
+        let prompt_for_pass = build_page_pass_prompt(
+            pass,
+            MAX_PAGE_PASSES,
+            &scoped_prompt,
+            planned,
+            &feedback_errors,
+            truncated_note,
+        );
 
         let round_req_id = format!("{}-p{page_ordinal}-r{pass}", input.document_id);
         let (mut completion_req, _) = build_completion_request(PromptBuildInput {
@@ -385,197 +375,4 @@ async fn synthesize_single_page(
         }
         other => other,
     })
-}
-
-fn wire_err(message: String) -> AiError {
-    AiError::WireContract {
-        code: ai_error_codes::WIRE_CONTRACT_VIOLATION,
-        message,
-    }
-}
-
-fn empty_page_issue(
-    patch: &TopologyPatch,
-    doc: &ArchitectureDocument,
-    redactor: &Redactor,
-) -> ValidationIssue {
-    let (clean_sum, _) = redactor.redact_text(&patch.summary);
-    let c = doc.pages.first().map_or(0, |p| p.topology.containers.len());
-    ValidationIssue::error(
-        "AI_EMPTY_PAGE_SYNTHESIS",
-        "$.operations",
-        format!(
-            "0 nodes (ops={}, c={}, summary='{}'); emit add_container, add_node, and add_edge",
-            patch.operations.len(),
-            c,
-            sanitize_untrusted_context(&clean_sum, 80),
-        ),
-    )
-}
-
-struct PassHistoryRecorder {
-    redactor: Redactor,
-    entries: Vec<String>,
-}
-
-impl PassHistoryRecorder {
-    fn new() -> Self {
-        Self {
-            redactor: Redactor::new(),
-            entries: Vec::new(),
-        }
-    }
-
-    fn push_single(
-        &mut self,
-        pass: u8,
-        code: &str,
-        path: &str,
-        msg: String,
-    ) -> Vec<ValidationIssue> {
-        let issues = vec![ValidationIssue::error(code, path, msg)];
-        self.push_issues(pass, code, &issues);
-        issues
-    }
-
-    fn push_issues(&mut self, pass: u8, err_code: &str, issues: &[ValidationIssue]) {
-        let top: Vec<String> = issues
-            .iter()
-            .take(2)
-            .map(|i| {
-                let (clean, _) = self.redactor.redact_text(&i.message);
-                format!(
-                    "{}@{}: {}",
-                    i.code,
-                    i.path,
-                    sanitize_untrusted_context(&clean, 160)
-                )
-            })
-            .collect();
-        self.entries.push(if top.is_empty() {
-            format!("pass{pass}[{err_code}]")
-        } else {
-            format!("pass{pass}[{err_code}]: {}", top.join("; "))
-        });
-    }
-}
-
-fn build_scoped_page_prompt(
-    prompt: &str,
-    analysis: &SpecAnalysis,
-    blueprint: &ArchitectureBlueprint,
-    planned: &PlannedPage,
-    max_context_bytes: usize,
-) -> String {
-    let redactor = Redactor::new();
-    let cap = max_context_bytes.max(4096) / 2;
-    let mut out = format!(
-        "TARGET PAGE: {} ({}) | FOCUS: {}\nEXPECTED SERVICES: [{}]\n",
-        planned.page_id,
-        planned.page_name,
-        planned.tier_focus,
-        planned.estimated_services.join(", ")
-    );
-    let mut wrote_req_hdr = false;
-    for r in blueprint
-        .requirements
-        .iter()
-        .filter(|r| r.target_page_id == planned.page_id)
-    {
-        let line = format!(
-            "- {} ({:?}): {} [{}]\n",
-            r.id,
-            r.priority,
-            r.title,
-            r.expected_services.join(", ")
-        );
-        if out.len() + line.len() + 32 >= cap {
-            break;
-        }
-        if !wrote_req_hdr {
-            out.push_str("REQUIREMENTS FOR THIS PAGE:\n");
-            wrote_req_hdr = true;
-        }
-        out.push_str(&line);
-    }
-    let mut boundaries: Vec<String> = planned.shared_boundary_refs.clone();
-    for l in &blueprint.cross_page_links {
-        if l.from_page == planned.page_id || l.to_page == planned.page_id {
-            boundaries.push(format!(
-                "{}:{}->{}:{}({})",
-                l.from_page, l.from_service, l.to_page, l.to_service, l.protocol
-            ));
-        }
-    }
-    if !boundaries.is_empty() {
-        out.push_str(&format!(
-            "CROSS-PAGE BOUNDARY METADATA (DO NOT CREATE CROSS-PAGE EDGES): [{}]\n",
-            boundaries.join("; ")
-        ));
-    }
-    out.push_str("SCOPED SPEC SECTIONS:\n");
-    for (indices, limit) in [
-        (planned.section_indices.clone(), 2400usize),
-        ((0..analysis.sections.len()).collect(), 1200usize),
-    ] {
-        let mut appended = 0usize;
-        for sec_idx in indices {
-            let Some(sec) = analysis.sections.get(sec_idx) else {
-                continue;
-            };
-            let (clean, _) = redactor.redact_text(sec.slice(prompt));
-            let block = format!(
-                "### [{}] {}\n{}\n",
-                sec.index,
-                sec.heading,
-                sanitize_untrusted_context(&clean, limit)
-            );
-            if out.len() + block.len() > cap {
-                if appended == 0 && limit == 1200 && cap > out.len() + 64 {
-                    let avail = cap.saturating_sub(out.len() + 32).min(600);
-                    out.push_str(&format!(
-                        "### [{}] {}\n{}\n",
-                        sec.index,
-                        sec.heading,
-                        sanitize_untrusted_context(&clean, avail)
-                    ));
-                }
-                break;
-            }
-            out.push_str(&block);
-            appended += 1;
-        }
-        if appended > 0 {
-            break;
-        }
-    }
-    out
-}
-
-fn build_scratch_doc(doc_id: &str, title: &str, planned: &PlannedPage) -> ArchitectureDocument {
-    ArchitectureDocument {
-        schema_version: p2a_schema::CURRENT_SCHEMA_VERSION,
-        spec_revision: p2a_schema::CURRENT_SPEC_REVISION.to_string(),
-        document_revision: 0,
-        meta: DocumentMeta {
-            id: doc_id.into(),
-            title: title.into(),
-            description: None,
-            default_region: Some("us-east-1".into()),
-            aws_account_alias: None,
-            catalog_ref: None,
-            tags: Vec::new(),
-        },
-        pages: vec![ArchitecturePage {
-            id: planned.page_id.clone(),
-            name: planned.page_name.clone(),
-            direction: FlowDirection::Lr,
-            profiles: Vec::new(),
-            topology: Topology::default(),
-            layout_overrides: Default::default(),
-            projections: Default::default(),
-        }],
-        profiles: Default::default(),
-        extensions: Default::default(),
-    }
 }

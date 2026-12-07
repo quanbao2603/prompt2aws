@@ -4,159 +4,34 @@
 //! bounded response size (`MAX_PROVIDER_RESPONSE_BYTES`), vision image content blocks
 //! (`png | jpeg | webp`), SigV4 (`service: "bedrock"`), and `Redactor` error sanitization.
 
+mod payload;
+mod sigv4;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use p2a_ports::{
     port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
     AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState, PortError,
-    PortErrorCategory, SecretKey, SecretStore, SecretString, TokenUsage,
+    PortErrorCategory, SecretStore,
 };
 use p2a_security::OutboundNetPolicy;
-use serde_json::Value;
 
 use crate::ai::http_transport::{
-    build_http_client, get_secret_nonblocking, read_bounded_response_bytes,
-    validate_url_with_dns_async, AiHttpConfig,
+    build_http_client, read_bounded_response_bytes, validate_url_with_dns_async, AiHttpConfig,
 };
 use crate::ai::retry_policy::{
     build_retry_attempt_event, classify_http_status, classify_transport_error, compute_retry_delay,
     format_retry_exhausted_error, parse_retry_after_secs, sleep_with_cancellation,
 };
-use crate::cloud::sigv4::{
-    resolve_aws_credentials_async, sign_aws_request, AwsCredentials, SigV4Request,
+use crate::cloud::sigv4::AwsCredentials;
+
+use payload::bedrock_err;
+pub use payload::{
+    build_bedrock_converse_request_body, parse_bedrock_converse_response_body,
+    validate_bedrock_model_id, BEDROCK_INVALID_MODEL_ERROR_CODE, DEFAULT_BEDROCK_MODEL,
 };
-
-pub const DEFAULT_BEDROCK_MODEL: &str = "anthropic.claude-3-7-sonnet-20250219-v1:0";
-pub const BEDROCK_INVALID_MODEL_ERROR_CODE: &str = "AI_BEDROCK_INVALID_MODEL";
-
-fn bedrock_err(
-    code: &'static str,
-    cat: PortErrorCategory,
-    msg: impl Into<String>,
-    retryable: bool,
-) -> PortError {
-    PortError::new(code, cat, msg, retryable)
-}
-
-/// Validates a Bedrock model identifier against `[A-Za-z0-9._:-]+` without path traversal,
-/// query/fragment delimiters, slashes, or whitespace.
-pub fn validate_bedrock_model_id(model: &str) -> Result<&str, PortError> {
-    let valid = !model.is_empty()
-        && model != "."
-        && model != ".."
-        && !model.contains("..")
-        && model
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'));
-    if !valid {
-        return Err(bedrock_err(
-            BEDROCK_INVALID_MODEL_ERROR_CODE,
-            PortErrorCategory::PolicyDenied,
-            "InvalidInput: Bedrock model identifier must match [A-Za-z0-9._:-]+ without path traversal",
-            false,
-        ));
-    }
-    Ok(model)
-}
-
-/// Pure wire request builder for AWS Bedrock Converse API (unit-testable offline).
-/// Emits `image` blocks (`png | jpeg | webp`) before the text block when `image_attachments` is non-empty.
-pub fn build_bedrock_converse_request_body(
-    request: &AiCompletionRequest,
-) -> Result<Value, PortError> {
-    let mut content = Vec::with_capacity(request.image_attachments.len() + 1);
-    for img in &request.image_attachments {
-        let norm = img.normalized()?;
-        let fmt = match norm.mime_type.as_str() {
-            "image/png" => "png",
-            "image/jpeg" => "jpeg",
-            "image/webp" => "webp",
-            other => {
-                return Err(PortError::invalid_input(format!(
-                    "unsupported Bedrock image mime_type '{other}'"
-                )));
-            }
-        };
-        content.push(serde_json::json!({
-            "image": { "format": fmt, "source": { "bytes": norm.base64_data } }
-        }));
-    }
-    content.push(serde_json::json!({ "text": request.user_prompt }));
-
-    let mut body = serde_json::json!({
-        "messages": [{ "role": "user", "content": content }],
-        "inferenceConfig": {
-            "maxTokens": request.max_output_tokens.max(1),
-            "temperature": f64::from(request.temperature_tenths) / 10.0
-        }
-    });
-    if !request.system_prompt.trim().is_empty() {
-        body["system"] = serde_json::json!([{ "text": request.system_prompt }]);
-    }
-    Ok(body)
-}
-
-/// Pure wire response parser for AWS Bedrock Converse API (unit-testable offline).
-pub fn parse_bedrock_converse_response_body(
-    raw_json: &str,
-    request_id: &str,
-    model_id: &str,
-) -> Result<AiCompletionResponse, PortError> {
-    let val: Value = serde_json::from_str(raw_json).map_err(|err| {
-        bedrock_err(
-            port_error_codes::INVALID_RESPONSE,
-            PortErrorCategory::InvalidResponse,
-            format!("bedrock returned malformed JSON: {err}"),
-            false,
-        )
-    })?;
-    let blocks = val
-        .pointer("/output/message/content")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            bedrock_err(
-                port_error_codes::INVALID_RESPONSE,
-                PortErrorCategory::InvalidResponse,
-                "bedrock response missing output.message.content array",
-                false,
-            )
-        })?;
-    let text_parts: Vec<&str> = blocks
-        .iter()
-        .filter_map(|b| b.get("text").and_then(Value::as_str))
-        .collect();
-    if text_parts.is_empty() {
-        return Err(bedrock_err(
-            port_error_codes::INVALID_RESPONSE,
-            PortErrorCategory::InvalidResponse,
-            "bedrock response missing text content block",
-            false,
-        ));
-    }
-    let usage_val = val.get("usage");
-    let u32_field = |k: &str| {
-        usage_val
-            .and_then(|u| u.get(k))
-            .and_then(Value::as_u64)
-            .and_then(|n| u32::try_from(n).ok())
-    };
-    let input_tokens = u32_field("inputTokens");
-    let output_tokens = u32_field("outputTokens");
-    let total_tokens = u32_field("totalTokens")
-        .or_else(|| input_tokens.and_then(|i| output_tokens.map(|o| i.saturating_add(o))));
-    Ok(AiCompletionResponse {
-        provider_id: "bedrock".to_string(),
-        model_id: model_id.to_string(),
-        request_id: request_id.to_string(),
-        content: text_parts.join(""),
-        usage: TokenUsage {
-            input_tokens,
-            output_tokens,
-            total_tokens,
-        },
-    })
-}
+use sigv4::{resolve_bedrock_credentials, resolve_bedrock_target_url, sign_bedrock_post};
 
 pub struct BedrockAdapter {
     region: String,
@@ -225,56 +100,6 @@ impl BedrockAdapter {
         }
     }
 
-    fn resolve_target_url(&self, model: &str) -> Result<(String, String, String), PortError> {
-        let base = self.base_endpoint();
-        let url = format!("{base}/model/{model}/converse");
-        let validated = self.policy.validate_url(&url).map_err(|err| {
-            bedrock_err(
-                port_error_codes::POLICY_DENIED,
-                PortErrorCategory::PolicyDenied,
-                err.to_string(),
-                false,
-            )
-        })?;
-
-        let default_port = if url.starts_with("https://") { 443 } else { 80 };
-        let host_header = if validated.port == default_port {
-            validated.host
-        } else if validated.host.contains(':') {
-            format!("[{}]:{}", validated.host, validated.port)
-        } else {
-            format!("{}:{}", validated.host, validated.port)
-        };
-        let canonical_uri = url
-            .split_once("://")
-            .and_then(|(_, rest)| rest.find('/').map(|i| &rest[i..]))
-            .unwrap_or("/")
-            .replace(':', "%3A");
-        Ok((url, host_header, canonical_uri))
-    }
-
-    async fn resolve_credentials(&self) -> Result<AwsCredentials, PortError> {
-        let store_secret =
-            get_secret_nonblocking(&self.secret_store, SecretKey::bedrock_api_key()).await?;
-        if let Some(ref secret) = store_secret {
-            if let Some(creds) = parse_secret_store_aws_creds(secret) {
-                return Ok(creds);
-            }
-        }
-        match resolve_aws_credentials_async(None).await {
-            Ok(creds) => Ok(creds),
-            Err(_) if store_secret.is_some() => Err(bedrock_err(
-                port_error_codes::AUTH_FAILED,
-                PortErrorCategory::Auth,
-                "AWS Bedrock requires SigV4 credentials (set AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, ~/.aws/credentials, or ACCESS_KEY_ID:SECRET_ACCESS_KEY in SecretStore)",
-                false,
-            )),
-            Err(_) => Err(PortError::not_configured(
-                "AWS Bedrock credentials not configured; set AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, ~/.aws/credentials, or SecretStore bedrock_api_key",
-            )),
-        }
-    }
-
     async fn execute_converse(
         &self,
         request: AiCompletionRequest,
@@ -295,9 +120,11 @@ impl BedrockAdapter {
         )?
         .to_string();
 
-        let (url, host_header, canonical_uri) = self.resolve_target_url(&model)?;
+        let base = self.base_endpoint();
+        let (url, host_header, canonical_uri) =
+            resolve_bedrock_target_url(&self.policy, &base, &model)?;
         validate_url_with_dns_async(&self.policy, &url).await?;
-        let creds = self.resolve_credentials().await?;
+        let creds = resolve_bedrock_credentials(&self.secret_store).await?;
         let body_val = build_bedrock_converse_request_body(&request)?;
         let body_bytes = serde_json::to_vec(&body_val).map_err(|err| {
             bedrock_err(
@@ -397,18 +224,7 @@ impl BedrockAdapter {
         cancel: &dyn CancellationCheck,
     ) -> Result<(u16, String, Option<Duration>), (PortError, Option<Duration>)> {
         let client = self.client.as_ref().map_err(|err| (err.clone(), None))?;
-        let signed = sign_aws_request(
-            creds,
-            &SigV4Request {
-                service: "bedrock",
-                region: &self.region,
-                method: "POST",
-                host: host_header,
-                canonical_uri,
-                canonical_query: "",
-                payload: body_bytes,
-            },
-        );
+        let signed = sign_bedrock_post(creds, &self.region, host_header, canonical_uri, body_bytes);
         let mut rb = client
             .post(url)
             .timeout(attempt_timeout)
@@ -469,42 +285,6 @@ impl BedrockAdapter {
         })?;
         Ok((status, text, retry_after))
     }
-}
-
-fn parse_secret_store_aws_creds(secret: &SecretString) -> Option<AwsCredentials> {
-    let raw = secret.expose_secret().trim();
-    if raw.is_empty() {
-        return None;
-    }
-    if raw.starts_with('{') {
-        let v = serde_json::from_str::<Value>(raw).ok()?;
-        let pick = |a: &str, b: &str| {
-            v.get(a)
-                .or_else(|| v.get(b))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        };
-        return Some(AwsCredentials {
-            access_key_id: pick("access_key_id", "accessKeyId")?.to_string(),
-            secret_access_key: SecretString::new(pick("secret_access_key", "secretAccessKey")?),
-            session_token: pick("session_token", "sessionToken").map(SecretString::new),
-        });
-    }
-
-    let mut parts = raw.splitn(3, ':');
-    let ak = parts.next()?.trim();
-    let sk = parts.next()?.trim();
-    let st = parts
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(SecretString::new);
-    (!ak.is_empty() && !sk.is_empty()).then(|| AwsCredentials {
-        access_key_id: ak.to_string(),
-        secret_access_key: SecretString::new(sk),
-        session_token: st,
-    })
 }
 
 impl AiProviderPort for BedrockAdapter {
