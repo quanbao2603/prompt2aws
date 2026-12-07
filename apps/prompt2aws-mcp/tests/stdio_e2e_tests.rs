@@ -1,8 +1,8 @@
-//! Real child-process `stdio` E2E test harness for `prompt2aws-mcp` (`T3.3`).
+//! Real child-process `stdio` E2E test harness for `prompt2aws-mcp` (`MCP-0`).
 //!
 //! Spawns the compiled `prompt2aws-mcp` binary over `stdin`/`stdout` pipes to verify:
 //! 1. Strict newline-delimited JSON-RPC 2.0 framing (`stdout` has ZERO stray logs).
-//! 2. All 15 versioned tools (`x-p2a-schema-version = 1`) including all 6 Workbench tools.
+//! 2. All 26 versioned tools (`x-p2a-schema-version = 1`, `x-p2a-result-version = 2`).
 //! 3. Persistent SQLite proposals survive MCP process restarts and block token replay across restarts.
 
 use std::io::{BufRead, BufReader, Write};
@@ -12,7 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
+use p2a_application::{DecideMcpProposalRequest, McpProposalDecision, McpProposalDecisionOutcome};
 use p2a_infrastructure::{AppContainer, AppContainerConfig, P2aConfig};
+use p2a_ports::ApprovalActor;
+use prompt2aws_mcp::MCP_RESULT_VERSION;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -98,6 +101,10 @@ fn run_mcp_session_with_watchdog(
     (responses, stderr_text)
 }
 
+fn init_notif() -> Value {
+    json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} })
+}
+
 #[test]
 fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
     let root = std::env::temp_dir().join(format!("p2a_mcp_stdio_e2e_{}", std::process::id()));
@@ -106,7 +113,7 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
     let db_path = root.join("state.sqlite");
     let _ = std::fs::create_dir_all(&ws_dir);
 
-    // ── Process #1: initialize, list 15 tools, create sample, run all 6 workbench tools, propose patch ──
+    // ── Process #1: initialize, list 26 tools, create sample, run all 6 workbench tools ──
     let proc1_reqs = vec![
         json!({
             "jsonrpc": "2.0",
@@ -114,6 +121,7 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
             "method": "initialize",
             "params": { "protocolVersion": "2025-03-26", "clientInfo": { "name": "cursor-e2e" } }
         }),
+        init_notif(),
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
         json!({
             "jsonrpc": "2.0",
@@ -181,10 +189,9 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
     ];
 
     let (resps1, stderr1) = run_mcp_session_script(&ws_dir, &db_path, &proc1_reqs);
-    assert_eq!(resps1.len(), proc1_reqs.len());
+    assert_eq!(resps1.len(), 9);
     assert!(stderr1.contains("stdio transport ready"));
 
-    // Verify 26 tools registered (16 core/workbench + 10 ECA/AutoFix tools)
     assert_eq!(
         resps1[1]["result"]["tools"].as_array().map(Vec::len),
         Some(26)
@@ -248,6 +255,7 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
                 "method": "initialize",
                 "params": { "clientInfo": { "name": "cursor-e2e" } }
             }),
+            init_notif(),
             json!({
                 "jsonrpc": "2.0",
                 "id": 2,
@@ -280,6 +288,7 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
                 "method": "initialize",
                 "params": { "clientInfo": { "name": "cursor-e2e" } }
             }),
+            init_notif(),
             json!({
                 "jsonrpc": "2.0",
                 "id": 2,
@@ -295,12 +304,13 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
             }),
         ],
     );
-    assert!(
-        resps3a[1].get("error").is_some(),
-        "MCP agent attempting commit on pending_approval after restart MUST fail"
+    assert_eq!(resps3a[1]["result"]["isError"], true);
+    assert_eq!(
+        resps3a[1]["result"]["x-p2a-result-version"],
+        MCP_RESULT_VERSION
     );
 
-    // ── Human approves persisted proposal via shared workspace DB (and verifies tampered signature fails across restart!) ──
+    // ── Human approves persisted proposal via shared workspace DB ──
     let container = AppContainer::build(AppContainerConfig::from_p2a_config(P2aConfig {
         workspace_dir: ws_dir.clone(),
         db_path: db_path.clone(),
@@ -308,7 +318,7 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
     }))
     .ok()
     .unwrap_or_else(|| unreachable!());
-    let mut run = container
+    let run = container
         .services
         .runtime_runs
         .get_run(&proposal_id)
@@ -328,9 +338,15 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
     assert!(!orig_sig.is_empty());
 
     // Tamper signature across restart -> MUST be rejected (proves !from_same_process bypass is gone!).
-    run.status = "approved_by_human".to_string();
-    run.artifact["approval_binding"]["signature"] = Value::String("aa".repeat(32));
-    assert!(container.services.runtime_runs.save_run(&run).is_ok());
+    let mut tampered_run = run.clone();
+    tampered_run.run_id = format!("{proposal_id}_forged");
+    tampered_run.status = "approved_by_human".to_string();
+    tampered_run.artifact["approval_binding"]["signature"] = Value::String("aa".repeat(32));
+    assert!(container
+        .services
+        .runtime_runs
+        .save_run(&tampered_run)
+        .is_ok());
 
     let (resps_forged, _) = run_mcp_session_script(
         &ws_dir,
@@ -342,6 +358,7 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
                 "method": "initialize",
                 "params": { "clientInfo": { "name": "cursor-e2e" } }
             }),
+            init_notif(),
             json!({
                 "jsonrpc": "2.0",
                 "id": 2,
@@ -350,7 +367,7 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
                     "name": "p2a_commit_proposal",
                     "arguments": {
                         "document_id": "e2e_aws_doc",
-                        "proposal_id": proposal_id,
+                        "proposal_id": tampered_run.run_id,
                         "expected_document_revision": 0,
                         "approval_token_id": token_id
                     }
@@ -358,17 +375,43 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
             }),
         ],
     );
-    assert!(
-        resps_forged[1].get("error").is_some(),
-        "forged HMAC signature across restart MUST be rejected"
+    assert_eq!(resps_forged[1]["result"]["isError"], true);
+    assert_eq!(
+        resps_forged[1]["result"]["x-p2a-result-version"],
+        MCP_RESULT_VERSION
     );
 
-    // Restore authentic workspace-signed token so human-approved commit succeeds across restart!
-    run.artifact["approval_binding"]["signature"] = Value::String(orig_sig);
-    assert!(container.services.runtime_runs.save_run(&run).is_ok());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_700_000_010);
+
+    // Mark authentic proposal approved_by_human via human reviewer CAS!
+    let marked = container
+        .services
+        .runtime_runs
+        .decide_mcp_proposal(DecideMcpProposalRequest {
+            document_id: "e2e_aws_doc".to_string(),
+            proposal_id: proposal_id.clone(),
+            decision: McpProposalDecision::MarkApproved {
+                nonce: "e2e-human-nonce-1".to_string(),
+            },
+            reviewer_actor: ApprovalActor::WebUser,
+            expected_document_revision: Some(0),
+            now_epoch_secs: now,
+        })
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let McpProposalDecisionOutcome::MarkedApproved {
+        approval_token_id: token_id,
+        ..
+    } = marked
+    else {
+        unreachable!();
+    };
     drop(container);
 
-    // ── Process #3b (AFTER RESTART + HUMAN APPROVAL): Commit succeeds once via shared CSPRNG key, replay fails! ──
+    // ── Process #3b (AFTER RESTART + HUMAN APPROVAL): Commit succeeds once, replay fails! ──
     let (resps3, _) = run_mcp_session_script(
         &ws_dir,
         &db_path,
@@ -379,6 +422,7 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
                 "method": "initialize",
                 "params": { "clientInfo": { "name": "cursor-e2e" } }
             }),
+            init_notif(),
             json!({
                 "jsonrpc": "2.0",
                 "id": 2,
@@ -393,7 +437,6 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
                     }
                 }
             }),
-            // Replay same proposal_id + token_id -> MUST FAIL!
             json!({
                 "jsonrpc": "2.0",
                 "id": 3,
@@ -411,14 +454,16 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
         ],
     );
 
+    assert_eq!(resps3[1]["result"]["isError"], false);
     assert_eq!(resps3[1]["result"]["structuredContent"]["committed"], true);
     assert_eq!(
         resps3[1]["result"]["structuredContent"]["document"]["document_revision"],
         1
     );
-    assert!(
-        resps3[2].get("error").is_some(),
-        "replaying an already-committed MCP proposal across restart MUST return an error"
+    assert_eq!(resps3[2]["result"]["isError"], true);
+    assert_eq!(
+        resps3[2]["result"]["x-p2a-result-version"],
+        MCP_RESULT_VERSION
     );
 
     let _ = std::fs::remove_dir_all(&root);
@@ -456,12 +501,13 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
     assert!(resps[4]["result"]["contents"].is_array());
     assert!(resps[5].get("result").is_some());
 
-    // Now test stale CAS conflict: propose at rev 0, then mutate doc externally to rev 1, then commit -> MUST fail!
+    // Now test stale CAS conflict.
     let (topo_resps, _) = run_mcp_session_script(
         &ws_dir,
         &db_path,
         &[
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"cline-compat"}}}),
+            init_notif(),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"p2a_get_topology","arguments":{"document_id":"replay_doc"}}}),
         ],
     );
@@ -493,6 +539,7 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
         &db_path,
         &[
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"cline-compat"}}}),
+            init_notif(),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"p2a_propose_topology_patch","arguments":{"document_id":"replay_doc","patch_json":patch_json}}}),
         ],
     );
@@ -503,7 +550,7 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
         .as_str()
         .unwrap_or_default()
         .to_string();
-    // Human-approve the proposal in DB so the stale CAS test specifically exercises Edit Gate Conflict.
+
     let container = AppContainer::build(AppContainerConfig::from_p2a_config(P2aConfig {
         workspace_dir: ws_dir.clone(),
         db_path: db_path.clone(),
@@ -511,19 +558,43 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
     }))
     .ok()
     .unwrap_or_else(|| unreachable!());
-    let mut run = container
+    let run = container
         .services
         .runtime_runs
         .get_run(&proposal_id)
         .ok()
         .flatten()
         .unwrap_or_else(|| unreachable!());
-    let token_id = run.artifact["approval_binding"]["token_id"]
+    let _orig_token_id = run.artifact["approval_binding"]["token_id"]
         .as_str()
         .unwrap_or_default()
         .to_string();
-    run.status = "approved_by_human".to_string();
-    assert!(container.services.runtime_runs.save_run(&run).is_ok());
+    let now2 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_700_000_020);
+    let marked = container
+        .services
+        .runtime_runs
+        .decide_mcp_proposal(DecideMcpProposalRequest {
+            document_id: "replay_doc".to_string(),
+            proposal_id: proposal_id.clone(),
+            decision: McpProposalDecision::MarkApproved {
+                nonce: "e2e-human-nonce-2".to_string(),
+            },
+            reviewer_actor: ApprovalActor::WebUser,
+            expected_document_revision: Some(0),
+            now_epoch_secs: now2,
+        })
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let McpProposalDecisionOutcome::MarkedApproved {
+        approval_token_id: token_id,
+        ..
+    } = marked
+    else {
+        unreachable!();
+    };
     drop(container);
 
     // Commit with wrong/stale expected_document_revision (99 != 0) MUST fail with error!
@@ -532,20 +603,23 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
         &db_path,
         &[
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"cline-compat"}}}),
+            init_notif(),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"p2a_commit_proposal","arguments":{"document_id":"replay_doc","proposal_id":proposal_id,"expected_document_revision":99,"approval_token_id":token_id}}}),
         ],
     );
-    assert!(
-        stale_resps[1].get("error").is_some(),
-        "stale expected_document_revision on MCP commit MUST fail"
+    assert_eq!(stale_resps[1]["result"]["isError"], true);
+    assert_eq!(
+        stale_resps[1]["result"]["structuredContent"]["error"]["legacy_rpc_code"],
+        -32009
     );
 
-    // ECA-7 stdio E2E verification: review, validate_iac, import_iac_preview, compare_sources
+    // ECA-7 stdio E2E verification
     let (eca_resps, _) = run_mcp_session_script(
         &ws_dir,
         &db_path,
         &[
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"eca-e2e"}}}),
+            init_notif(),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"p2a_review_architecture","arguments":{"document_id":"replay_doc","monthly_budget_usd":100.0}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"p2a_validate_iac","arguments":{"document_id":"replay_doc"}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"p2a_import_iac_preview","arguments":{"source_kind":"terraform","content":"resource \"aws_s3_bucket\" \"logs\" { bucket = \"my-logs\" }"}}}),
@@ -577,6 +651,7 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
             &db_path,
             &[
                 json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"eca-e2e"}}}),
+                init_notif(),
                 json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"p2a_preview_finding_autofix","arguments":{"document_id":"replay_doc","finding_id":autofix_fid}}}),
             ],
         );
@@ -673,6 +748,7 @@ fn stdio_e2e_ministack_live_discover_preview_completes_under_watchdog() {
             "method": "initialize",
             "params": { "protocolVersion": "2025-03-26", "clientInfo": { "name": "stdio-async-e2e" } }
         }),
+        init_notif(),
         json!({
             "jsonrpc": "2.0",
             "id": 2,
@@ -691,11 +767,11 @@ fn stdio_e2e_ministack_live_discover_preview_completes_under_watchdog() {
 
     let (resps, _stderr) =
         run_mcp_session_with_watchdog(&ws_dir, &db_path, &reqs, Duration::from_secs(10));
-    assert_eq!(resps.len(), reqs.len());
+    assert_eq!(resps.len(), 3);
 
     if loopback_guard.is_some() {
-        assert!(
-            resps[1].get("error").is_none(),
+        assert_eq!(
+            resps[1]["result"]["isError"], false,
             "p2a_discover_preview against loopback 127.0.0.1:4566 failed: {}",
             resps[1]
         );
@@ -703,7 +779,6 @@ fn stdio_e2e_ministack_live_discover_preview_completes_under_watchdog() {
         assert_eq!(sc["requires_approval"], true);
         assert!(sc["containers"].as_u64().unwrap_or(0) >= 1);
     } else {
-        // Port 4566 was already busy on host; verify non-hanging completion under watchdog.
         assert!(resps[1].get("result").is_some() || resps[1].get("error").is_some());
     }
     assert_eq!(resps[2]["result"]["status"], "shutdown");

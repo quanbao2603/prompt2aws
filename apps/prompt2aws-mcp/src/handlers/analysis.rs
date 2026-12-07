@@ -4,7 +4,7 @@ use p2a_application::{parse_guardrail_policy, RenderArchitectureRequest, SourceC
 use p2a_ports::CancellationCheck;
 use serde_json::{json, Value};
 
-use crate::protocol::rpc_framing::{map_app_err_to_rpc, unix_now_secs};
+use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
 use crate::protocol::McpSession;
 use crate::tools::{
     CompareSourcesArgs, EvaluateGuardrailsArgs, GetDriftReportArgs, PreviewFindingAutofixArgs,
@@ -16,7 +16,7 @@ impl McpSession {
     pub(crate) fn tool_validate_architecture(
         &self,
         args: ValidateArchitectureArgs,
-    ) -> Result<Value, (i32, String)> {
+    ) -> Result<Value, ToolExecError> {
         let doc = self.open_document_or_not_found(&args.document_id)?;
         let mut vopts = RenderArchitectureRequest::default().validator_options;
         vopts.strict_aws = args.strict_aws;
@@ -32,7 +32,7 @@ impl McpSession {
     pub(crate) fn tool_review_architecture(
         &self,
         args: ReviewArchitectureArgs,
-    ) -> Result<Value, (i32, String)> {
+    ) -> Result<Value, ToolExecError> {
         let doc = self.open_document_or_not_found(&args.document_id)?;
         let now = unix_now_secs();
         let bundle = self
@@ -46,7 +46,7 @@ impl McpSession {
                 false,
                 args.include_not_applicable,
             )
-            .map_err(map_app_err_to_rpc)?;
+            .map_err(ToolExecError::from_app_err)?;
         self.audit(
             Some(&doc.meta.id),
             "eca_review_architecture",
@@ -67,7 +67,7 @@ impl McpSession {
     pub(crate) fn tool_evaluate_guardrails(
         &self,
         args: EvaluateGuardrailsArgs,
-    ) -> Result<Value, (i32, String)> {
+    ) -> Result<Value, ToolExecError> {
         let doc = self.open_document_or_not_found(&args.document_id)?;
         let now = unix_now_secs();
         let strict = args.strict.unwrap_or(true);
@@ -82,7 +82,7 @@ impl McpSession {
                 strict,
                 false,
             )
-            .map_err(map_app_err_to_rpc)?;
+            .map_err(ToolExecError::from_app_err)?;
         Ok(json!({
             "document_id": doc.meta.id,
             "document_revision": doc.document_revision,
@@ -101,7 +101,7 @@ impl McpSession {
         source_id: Option<String>,
         content: &str,
         policy: Option<&str>,
-    ) -> Result<(String, SourceComparisonBundle), (i32, String)> {
+    ) -> Result<(String, SourceComparisonBundle), ToolExecError> {
         let doc = self.open_document_or_not_found(document_id)?;
         let resolved_source_id = source_id
             .filter(|s| !s.trim().is_empty())
@@ -118,14 +118,14 @@ impl McpSession {
                 parse_guardrail_policy(policy),
                 &format!("epoch:{now}"),
             )
-            .map_err(map_app_err_to_rpc)?;
+            .map_err(ToolExecError::from_app_err)?;
         Ok((doc.meta.id, comparison))
     }
 
     pub(crate) fn tool_compare_sources(
         &self,
         args: CompareSourcesArgs,
-    ) -> Result<Value, (i32, String)> {
+    ) -> Result<Value, ToolExecError> {
         let (doc_id, comparison) = self.compare_document_with_iac(
             &args.document_id,
             &args.source_kind,
@@ -143,7 +143,7 @@ impl McpSession {
     pub(crate) fn tool_propose_diagram_to_iac(
         &self,
         args: ProposeDiagramToIacArgs,
-    ) -> Result<Value, (i32, String)> {
+    ) -> Result<Value, ToolExecError> {
         let (doc_id, comparison) = self.compare_document_with_iac(
             &args.document_id,
             &args.source_kind,
@@ -161,7 +161,7 @@ impl McpSession {
     pub(crate) fn tool_propose_iac_to_diagram(
         &self,
         args: ProposeIacToDiagramArgs,
-    ) -> Result<Value, (i32, String)> {
+    ) -> Result<Value, ToolExecError> {
         let (doc_id, comparison) = self.compare_document_with_iac(
             &args.document_id,
             &args.source_kind,
@@ -179,7 +179,7 @@ impl McpSession {
     pub(crate) fn tool_get_drift_report(
         &self,
         args: GetDriftReportArgs,
-    ) -> Result<Value, (i32, String)> {
+    ) -> Result<Value, ToolExecError> {
         let (doc_id, comparison) = self.compare_document_with_iac(
             &args.document_id,
             &args.source_kind,
@@ -197,7 +197,7 @@ impl McpSession {
         &self,
         args: PreviewFindingAutofixArgs,
         cancel: &dyn CancellationCheck,
-    ) -> Result<Value, (i32, String)> {
+    ) -> Result<Value, ToolExecError> {
         let doc = self.open_document_or_not_found(&args.document_id)?;
         let snap = self.services.catalog.snapshot();
         let now = unix_now_secs();
@@ -212,7 +212,7 @@ impl McpSession {
                 now,
                 cancel,
             )
-            .map_err(map_app_err_to_rpc)?;
+            .map_err(ToolExecError::from_app_err)?;
         self.audit(
             Some(&doc.meta.id),
             "eca_preview_finding_autofix",
@@ -224,15 +224,36 @@ impl McpSession {
             }),
             now,
         )?;
+
+        let after_layout_summary: Vec<Value> = preview
+            .after_layout
+            .layouts
+            .iter()
+            .map(|l| {
+                json!({
+                    "page_id": l.page_id,
+                    "bounds": l.bounds,
+                    "stats": l.stats,
+                    "quality": l.quality
+                })
+            })
+            .collect();
+        let proposed_pages: Vec<Value> = preview
+            .proposed_document
+            .pages
+            .iter()
+            .map(|p| json!({ "id": p.id, "name": p.name, "topology": p.topology }))
+            .collect();
+
         Ok(json!({
             "document_id": doc.meta.id,
             "document_revision": doc.document_revision,
             "requires_approval": true,
             "committed": preview.committed,
             "auto_fix": preview.auto_fix,
-            "proposed_document": preview.proposed_document,
+            "proposed_pages": proposed_pages,
             "guardrail_preview": preview.guardrail_preview,
-            "after_layout": preview.after_layout,
+            "after_layout_summary": after_layout_summary,
             "edit_gate_fingerprint": preview.edit_gate_fingerprint
         }))
     }

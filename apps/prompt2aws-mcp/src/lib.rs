@@ -14,6 +14,11 @@ pub mod tools;
 
 pub use protocol::{
     json_rpc_line_too_long_error, read_bounded_line, BoundedLine, ExportWriteFn, McpSession,
-    MAX_MCP_LINE_BYTES, MCP_PROTOCOL_VERSION, MCP_TOOL_SCHEMA_VERSION,
+    McpSessionConfig, SessionLifecycleState, MAX_BATCH_ITEMS, MAX_MCP_LINE_BYTES,
+    MAX_RESPONSE_BYTES, MCP_PROTOCOL_VERSION, MCP_RESULT_VERSION, MCP_TOOL_SCHEMA_VERSION,
+    TARGET_PREVIEW_BYTES,
 };
-pub use tools::registered_tools;
+pub use tools::{
+    parse_toolset_spec, registered_tools, registered_tools_for, McpToolAnnotations,
+    McpToolDescriptor, ToolExecutionPolicy, ToolToolset,
+};

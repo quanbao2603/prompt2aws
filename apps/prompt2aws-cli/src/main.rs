@@ -5,7 +5,6 @@
 mod auth_cmd;
 mod commands;
 mod composition;
-mod eca_cmd;
 
 use std::process::ExitCode;
 
@@ -13,15 +12,16 @@ use clap::{Parser, Subcommand};
 
 use crate::commands::ai::{EditArgs, GenerateArgs};
 use crate::commands::discover::DiscoverArgs;
-use crate::commands::iac_sim::{
-    GuardrailsArgs, PriceArgs, ReviewArgs, SimulateArgs, TerraformArgs,
-};
+use crate::commands::eca_iac::IacCommands;
+use crate::commands::eca_review::{GuardrailsArgs, ReviewArgs};
+use crate::commands::eca_sync::SyncCommands;
+use crate::commands::iac_sim::{PriceArgs, SimulateArgs, TerraformArgs};
 use crate::commands::icons::IconsCommands;
 use crate::commands::import_export::{ExportJsonSchemaArgs, ImportCommands};
 use crate::commands::render::{LayoutArgs, RenderArgs};
 use crate::commands::validate::{FingerprintArgs, FormatArgs, ValidateArgs};
 use crate::commands::vision_score::VisionScoreArgs;
-use crate::commands::CliFailure;
+use crate::commands::{CliFailure, GlobalCliArgs};
 use crate::composition::CliRuntimeOptions;
 
 #[derive(Debug, Parser)]
@@ -31,6 +31,8 @@ use crate::composition::CliRuntimeOptions;
     about = "AWS-first semantic architecture CLI (schema, catalog sync, AWS scope validator)"
 )]
 struct Cli {
+    #[command(flatten)]
+    global: GlobalCliArgs,
     #[command(subcommand)]
     command: Commands,
 }
@@ -83,12 +85,12 @@ enum Commands {
     /// Validate or import Terraform HCL, Terraform JSON state/plan, and CloudFormation/CDK templates.
     Iac {
         #[command(subcommand)]
-        command: eca_cmd::IacCommands,
+        command: IacCommands,
     },
     /// Compare diagrams with external IaC sources and generate approval-gated bi-directional proposals.
     Sync {
         #[command(subcommand)]
-        command: eca_cmd::SyncCommands,
+        command: SyncCommands,
     },
     /// Internal benchmark scorer aggregating batch JSON outputs into suite JSON and Markdown reports.
     #[command(hide = true)]
@@ -96,32 +98,31 @@ enum Commands {
 }
 
 fn run(cli: Cli, tokio_rt: &tokio::runtime::Runtime) -> Result<(), CliFailure> {
+    let global = &cli.global;
     match cli.command {
         Commands::Auth { command } => {
-            let runtime = composition::build_cli_runtime(CliRuntimeOptions::for_auth())
-                .map_err(CliFailure::runtime)?;
+            let runtime = composition::build_cli_runtime(CliRuntimeOptions::for_auth(global))?;
             auth_cmd::run_auth_cli(command, runtime.services.secret_store.as_ref())
-                .map_err(CliFailure::runtime)
         }
-        Commands::Validate(args) => commands::validate::run_validate(args),
-        Commands::Layout(args) => commands::render::run_layout(args),
-        Commands::Fingerprint(args) => commands::validate::run_fingerprint(args),
-        Commands::Format(args) => commands::validate::run_format(args),
+        Commands::Validate(args) => commands::validate::run_validate(args, global),
+        Commands::Layout(args) => commands::render::run_layout(args, global),
+        Commands::Fingerprint(args) => commands::validate::run_fingerprint(args, global),
+        Commands::Format(args) => commands::validate::run_format(args, global),
         Commands::ExportJsonSchema(args) => commands::import_export::run_export_json_schema(args),
-        Commands::Icons { command } => commands::icons::run_icons(command),
-        Commands::Render(args) => commands::render::run_render(args),
-        Commands::Import { command } => commands::import_export::run_import(command),
-        Commands::Generate(args) => commands::ai::run_generate(args, tokio_rt),
-        Commands::Edit(args) => commands::ai::run_edit(args, tokio_rt),
-        Commands::Discover(args) => commands::discover::run_discover(args, tokio_rt),
-        Commands::Terraform(args) => commands::iac_sim::run_terraform(args),
-        Commands::Price(args) => commands::iac_sim::run_price(args),
-        Commands::Simulate(args) => commands::iac_sim::run_simulate(args),
-        Commands::Review(args) => commands::iac_sim::run_review(args),
-        Commands::Guardrails(args) => commands::iac_sim::run_guardrails(args),
-        Commands::Iac { command } => commands::iac_sim::run_iac(command),
-        Commands::Sync { command } => commands::iac_sim::run_sync(command),
-        Commands::VisionScore(args) => commands::vision_score::run_vision_score(args),
+        Commands::Icons { command } => commands::icons::run_icons(command, global),
+        Commands::Render(args) => commands::render::run_render(args, global),
+        Commands::Import { command } => commands::import_export::run_import(command, global),
+        Commands::Generate(args) => commands::ai::run_generate(args, global, tokio_rt),
+        Commands::Edit(args) => commands::ai::run_edit(args, global, tokio_rt),
+        Commands::Discover(args) => commands::discover::run_discover(args, global, tokio_rt),
+        Commands::Terraform(args) => commands::iac_sim::run_terraform(args, global),
+        Commands::Price(args) => commands::iac_sim::run_price(args, global),
+        Commands::Simulate(args) => commands::iac_sim::run_simulate(args, global),
+        Commands::Review(args) => commands::eca_review::run_review(args, global),
+        Commands::Guardrails(args) => commands::eca_review::run_guardrails(args, global),
+        Commands::Iac { command } => commands::eca_iac::run_iac(command, global),
+        Commands::Sync { command } => commands::eca_sync::run_sync(command, global),
+        Commands::VisionScore(args) => commands::vision_score::run_vision_score(args, global),
     }
 }
 

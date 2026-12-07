@@ -1,0 +1,71 @@
+//! Read-only & options-aware `AppServices` helper facades (split from `app_services.rs`
+//! to obey Gate 9 LOC limits).
+
+use p2a_ports::{CancellationCheck, CloudPricingPort};
+use p2a_schema::ArchitectureDocument;
+
+use crate::app_services::AppServices;
+use crate::pricing_service::{CostDeltaReport, OnlinePricingOutcome, PricingEstimateOptions};
+use crate::{
+    ApplicationError, DocumentExportRequest, DocumentExportResult, ExportArchitectureRequest,
+    ExportArchitectureResult, ExportArchitectureService, NoIconAssets,
+};
+
+impl AppServices {
+    /// Exports a single page via `ExportArchitectureService`, rejecting explicit non-PNG
+    /// `scale != 1.0` (`SPEC.md §3.7`).
+    pub fn export_architecture_with_scale(
+        &self,
+        doc: &ArchitectureDocument,
+        request: &ExportArchitectureRequest,
+        explicit_scale: Option<f32>,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<ExportArchitectureResult, ApplicationError> {
+        let snap = self.catalog.snapshot();
+        ExportArchitectureService::new(&snap).export_with_explicit_scale(
+            doc,
+            request,
+            explicit_scale,
+            &NoIconAssets,
+            cancel,
+        )
+    }
+
+    /// Exports `doc` as canonical YAML/JSON or multi-page Draw.io XML while enforcing the shared
+    /// non-PNG `scale == 1.0` and default-theme guards (`SPEC.md §3.7`).
+    pub fn export_document_with_scale(
+        &self,
+        doc: &ArchitectureDocument,
+        request: &DocumentExportRequest,
+        scale: f32,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<DocumentExportResult, ApplicationError> {
+        let snap = self.catalog.snapshot();
+        ExportArchitectureService::new(&snap)
+            .export_document_with_scale(doc, request, scale, cancel)
+    }
+
+    /// Computes options-aware before/after cost delta (`--page`, `--what-if`, `--region`).
+    pub fn compute_pricing_delta_with_options(
+        &self,
+        before_doc: &ArchitectureDocument,
+        proposed_doc: &ArchitectureDocument,
+        options: &PricingEstimateOptions,
+    ) -> Result<CostDeltaReport, ApplicationError> {
+        self.pricing
+            .compute_delta_with_options(before_doc, proposed_doc, options)
+    }
+
+    /// Estimates online pricing while rejecting unsupported `--page` or `--what-if` overrides.
+    pub async fn estimate_online_cost_with_options(
+        &self,
+        doc: &ArchitectureDocument,
+        options: &PricingEstimateOptions,
+        pricing_port: &dyn CloudPricingPort,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<OnlinePricingOutcome, ApplicationError> {
+        self.pricing
+            .estimate_online_cost_with_options(doc, options, pricing_port, cancel)
+            .await
+    }
+}

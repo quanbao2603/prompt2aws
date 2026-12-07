@@ -153,7 +153,22 @@ pub struct DecideMcpProposalRequestDto {
     #[serde(default)]
     pub expected_document_revision: Option<u64>,
     #[serde(default)]
+    pub expected_state_revision: Option<u64>,
+    #[serde(default)]
     pub approval_token: Option<ApprovalToken>,
+}
+
+/// Query parameters for `GET /api/v1/mcp-proposals` (`SPEC.md §4.2`).
+#[derive(Debug, Default, Deserialize)]
+pub struct WorkspaceProposalsQuery {
+    #[serde(default)]
+    pub document_id: Option<String>,
+    #[serde(default)]
+    pub include_decided: Option<bool>,
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 /// Query parameters for `GET /api/v1/documents/{id}/review` (ECA-7).

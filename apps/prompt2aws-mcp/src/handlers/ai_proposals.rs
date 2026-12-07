@@ -1,4 +1,4 @@
-//! Approval-gated topology patch proposal & human-approved commit MCP tools (`P0-2`, `P0-3`).
+//! Approval-gated topology patch proposal & human-approved commit MCP tools (`MCP-0`).
 
 use p2a_ai::{extract_and_parse_wire_patch, summarize_topology_patch, TopologyDiffSummary};
 use p2a_application::{
@@ -11,8 +11,9 @@ use p2a_schema::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::protocol::budget::{whitelist_document_summary, whitelist_version_summary};
 use crate::protocol::rpc_framing::{
-    generate_random_nonce, make_hash, map_app_err_to_rpc, unix_now_secs,
+    generate_random_nonce, make_hash, unix_now_secs, ToolExecError,
 };
 use crate::protocol::McpSession;
 use crate::tools::{CommitProposalArgs, ProposeTopologyPatchArgs};
@@ -36,8 +37,9 @@ impl McpSession {
         diff: &TopologyDiffSummary,
         patch_summary: &str,
         now: u64,
-    ) -> Result<String, (i32, String)> {
-        let topo_fp = fingerprint_topology(doc).map_err(|e| (-32000, e.to_string()))?;
+    ) -> Result<String, ToolExecError> {
+        let topo_fp = fingerprint_topology(doc)
+            .map_err(|e| ToolExecError::internal("FINGERPRINT_ERROR", e.to_string()))?;
         let nonce = generate_random_nonce()?;
         let proposal_id = make_hash(
             "mcp_prop",
@@ -62,7 +64,7 @@ impl McpSession {
             nonce,
             self.services.approval_verifier.as_ref(),
         )
-        .map_err(|e| (-32000, e.to_string()))?;
+        .map_err(ToolExecError::from_app_err)?;
 
         let pending = PendingProposal {
             document_id: doc.meta.id.clone(),
@@ -73,12 +75,10 @@ impl McpSession {
             token,
         };
 
-        // Persist pending proposal in SQLite `runtime_runs` (TTL 15m) so it survives MCP restarts
-        // and MUST be explicitly approved by a human in Local Web Canvas or CLI (`P0-2`, `P0-3`).
         let _ = self.services.runtime_runs.purge_expired_runs(now);
         let artifact = serde_json::to_value(&pending).map_err(|e| {
-            (
-                -32000,
+            ToolExecError::internal(
+                "SERIALIZE_ERROR",
                 format!("failed serializing MCP proposal artifact: {e}"),
             )
         })?;
@@ -96,30 +96,30 @@ impl McpSession {
                 created_at_epoch_secs: now,
                 expires_at_epoch_secs: Some(now.saturating_add(900)),
             })
-            .map_err(|e| {
-                (
-                    -32000,
-                    format!("failed persisting pending MCP proposal: {e}"),
-                )
-            })?;
+            .map_err(ToolExecError::from_app_err)?;
         Ok(proposal_id)
     }
 
     pub(crate) fn tool_propose_topology_patch(
         &mut self,
         args: ProposeTopologyPatchArgs,
-    ) -> Result<Value, (i32, String)> {
+    ) -> Result<Value, ToolExecError> {
         let doc = self.open_document_or_not_found(&args.document_id)?;
 
         // 1. Strict wire firewall rejects coordinates, waypoints, or Draw.io XML.
-        let patch =
-            extract_and_parse_wire_patch(&args.patch_json).map_err(|e| (-32602, e.to_string()))?;
+        let patch = extract_and_parse_wire_patch(&args.patch_json)
+            .map_err(|e| ToolExecError::invalid_input("WIRE_FIREWALL_REJECTED", e.to_string()))?;
 
         let page = doc
             .pages
             .iter()
             .find(|p| p.id == patch.target_page_id)
-            .ok_or_else(|| (-32004, format!("page '{}' not found", patch.target_page_id)))?;
+            .ok_or_else(|| {
+                ToolExecError::not_found(
+                    "PAGE_NOT_FOUND",
+                    format!("page '{}' not found", patch.target_page_id),
+                )
+            })?;
         let diff = summarize_topology_patch(page, &patch);
 
         // 2. Edit Gate check
@@ -132,7 +132,12 @@ impl McpSession {
                     "conflict": conflict
                 }));
             }
-            Err(err) => return Err((-32602, err.to_string())),
+            Err(err) => {
+                return Err(ToolExecError::invalid_input(
+                    "PATCH_APPLY_ERROR",
+                    err.to_string(),
+                ))
+            }
         };
 
         // 3. Domain + AWS scope validation against live catalog
@@ -163,7 +168,7 @@ impl McpSession {
             now,
         )?;
 
-        // NEVER return `approval_token` or `token_id` to the MCP agent (eliminates self-approval, P0-2).
+        // NEVER return `approval_token` or `token_id` to the MCP agent.
         Ok(json!({
             "status": "pending_approval",
             "committed": false,
@@ -181,12 +186,12 @@ impl McpSession {
     pub(crate) fn tool_commit_proposal(
         &mut self,
         args: CommitProposalArgs,
-    ) -> Result<Value, (i32, String)> {
+    ) -> Result<Value, ToolExecError> {
         if let Some(provided_token_id) = args.approval_token_id.as_deref() {
             if self.consumed_token_ids.contains(provided_token_id) {
-                return Err((
-                    -32003,
-                    "approval token has already been used (replay rejected)".to_string(),
+                return Err(ToolExecError::policy_denied(
+                    "APPROVAL_TOKEN_REPLAY",
+                    "approval token has already been used (replay rejected)",
                 ));
             }
         }
@@ -203,7 +208,7 @@ impl McpSession {
                 approval_token_id: args.approval_token_id,
                 now_epoch_secs: now,
             })
-            .map_err(map_app_err_to_rpc)?;
+            .map_err(ToolExecError::from_app_err)?;
 
         self.consumed_token_ids
             .insert(outcome.approval_token_id.clone());
@@ -223,8 +228,8 @@ impl McpSession {
         Ok(json!({
             "status": "committed",
             "committed": true,
-            "document": outcome.summary,
-            "version": outcome.version,
+            "document": whitelist_document_summary(&outcome.summary),
+            "version": whitelist_version_summary(&outcome.version),
             "actor": self.actor().audit_label()
         }))
     }

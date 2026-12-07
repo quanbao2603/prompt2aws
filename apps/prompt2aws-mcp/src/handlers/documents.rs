@@ -9,7 +9,12 @@ use p2a_ports::CancellationCheck;
 use p2a_schema::fingerprint_topology;
 use serde_json::{json, Value};
 
-use crate::protocol::rpc_framing::{map_app_err_to_rpc, unix_now_secs};
+use crate::protocol::budget::{
+    decode_cursor, hash_filter_parts, insert_next_cursor, normalize_relative_export_path,
+    paginate_slice, whitelist_document_summary, whitelist_provenance, whitelist_version_summary,
+    DEFAULT_LIST_PAGE_SIZE, MAX_LIST_PAGE_SIZE,
+};
+use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
 use crate::protocol::McpSession;
 use crate::tools::{
     CreateDocumentArgs, ExportArchitectureArgs, GetTopologyArgs, ListDocumentsArgs,
@@ -20,30 +25,61 @@ impl McpSession {
     pub(crate) fn tool_list_documents(
         &self,
         args: ListDocumentsArgs,
-    ) -> Result<Value, (i32, String)> {
-        let docs = self
+    ) -> Result<Value, ToolExecError> {
+        if args.cursor.is_some() && args.offset.is_some() {
+            return Err(ToolExecError::invalid_input(
+                "INVALID_PAGINATION",
+                "cannot combine 'cursor' and 'offset' parameters",
+            ));
+        }
+        let limit = args
+            .limit
+            .unwrap_or(DEFAULT_LIST_PAGE_SIZE)
+            .clamp(1, MAX_LIST_PAGE_SIZE);
+        let filter_hash = hash_filter_parts(&["p2a_list_documents", &limit.to_string()]);
+        let offset = match args.cursor.as_deref() {
+            Some(c) => decode_cursor(c, "p2a_list_documents", &filter_hash)
+                .map_err(|(_, m)| ToolExecError::invalid_input("INVALID_CURSOR", m))?,
+            None => args.offset.unwrap_or(0),
+        };
+
+        let mut docs = self
             .services
             .workspace()
             .list_documents()
-            .map_err(|e| (-32000, e.to_string()))?;
+            .map_err(ToolExecError::from_app_err)?;
+        docs.sort_by(|a, b| a.id.cmp(&b.id));
         let total = docs.len();
-        let offset = args.offset.unwrap_or(0).min(total);
-        let limit = args.limit.unwrap_or(50).clamp(1, 200);
-        let page: Vec<_> = docs.into_iter().skip(offset).take(limit).collect();
-        Ok(json!({
-            "documents": page,
-            "pagination": { "total": total, "offset": offset, "limit": limit }
-        }))
+        let start = offset.min(total);
+        let (page, next_cursor) =
+            paginate_slice(&docs, start, limit, "p2a_list_documents", &filter_hash);
+        let safe_docs: Vec<Value> = page.iter().map(whitelist_document_summary).collect();
+
+        let mut obj = serde_json::Map::new();
+        obj.insert("documents".to_string(), Value::Array(safe_docs));
+        insert_next_cursor(&mut obj, next_cursor.as_deref());
+        obj.insert(
+            "pagination".to_string(),
+            json!({
+                "total": total,
+                "offset": start,
+                "limit": limit,
+                "has_more": next_cursor.is_some(),
+                "next_cursor": next_cursor
+            }),
+        );
+        Ok(Value::Object(obj))
     }
 
-    pub(crate) fn tool_get_topology(&self, args: GetTopologyArgs) -> Result<Value, (i32, String)> {
+    pub(crate) fn tool_get_topology(&self, args: GetTopologyArgs) -> Result<Value, ToolExecError> {
         let doc = self.open_document_or_not_found(&args.document_id)?;
         let page = match args.page_id.as_deref() {
             Some(pid) => doc.pages.iter().find(|p| p.id == pid),
             None => doc.pages.first(),
         }
-        .ok_or_else(|| (-32004, "target page not found".to_string()))?;
-        let topo_fp = fingerprint_topology(&doc).map_err(|e| (-32000, e.to_string()))?;
+        .ok_or_else(|| ToolExecError::not_found("PAGE_NOT_FOUND", "target page not found"))?;
+        let topo_fp = fingerprint_topology(&doc)
+            .map_err(|e| ToolExecError::internal("FINGERPRINT_ERROR", e.to_string()))?;
 
         // Strictly omit layout_overrides and raw projections.drawio XML!
         Ok(json!({
@@ -64,7 +100,7 @@ impl McpSession {
     pub(crate) fn tool_create_document(
         &self,
         args: CreateDocumentArgs,
-    ) -> Result<Value, (i32, String)> {
+    ) -> Result<Value, ToolExecError> {
         let now = unix_now_secs();
         let sample_id = args
             .sample_id
@@ -87,12 +123,12 @@ impl McpSession {
                 &self.actor(),
                 now,
             )
-            .map_err(map_app_err_to_rpc)?;
+            .map_err(ToolExecError::from_app_err)?;
 
         Ok(json!({
             "status": "created",
-            "document": outcome.summary,
-            "version": outcome.version,
+            "document": whitelist_document_summary(&outcome.summary),
+            "version": whitelist_version_summary(&outcome.version),
             "actor": self.actor().audit_label()
         }))
     }
@@ -101,14 +137,20 @@ impl McpSession {
         &self,
         args: ExportArchitectureArgs,
         cancel: &dyn CancellationCheck,
-    ) -> Result<Value, (i32, String)> {
+    ) -> Result<Value, ToolExecError> {
+        let rel_path = normalize_relative_export_path(&args.out_relative_path)?;
         let doc = self.open_document_or_not_found(&args.document_id)?;
         let format = match args.format.trim().to_ascii_lowercase().as_str() {
             "svg" => ExportFormat::Svg,
             "png" => ExportFormat::Png,
             "drawio" => ExportFormat::Drawio,
             "mermaid" => ExportFormat::Mermaid,
-            other => return Err((-32602, format!("unsupported export format '{other}'"))),
+            other => {
+                return Err(ToolExecError::invalid_input(
+                    "UNSUPPORTED_FORMAT",
+                    format!("unsupported export format '{other}'"),
+                ))
+            }
         };
 
         let res = self
@@ -122,12 +164,12 @@ impl McpSession {
                 },
                 cancel,
             )
-            .map_err(map_app_err_to_rpc)?;
+            .map_err(ToolExecError::from_app_err)?;
 
         // Strictly confine output inside workspace allowlist and write atomically.
-        let written_path =
-            (self.export_writer)(Path::new(&args.out_relative_path), &res.output.bytes)
-                .map_err(|e| (-32003, e))?;
+        // Never return absolute OS filesystem paths; return strictly workspace-relative paths.
+        let _written_abs_path = (self.export_writer)(Path::new(&rel_path), &res.output.bytes)
+            .map_err(|e| ToolExecError::policy_denied("PATH_TRAVERSAL_BLOCKED", e))?;
 
         self.audit(
             Some(&doc.meta.id),
@@ -135,7 +177,7 @@ impl McpSession {
             "succeeded",
             json!({
                 "format": res.output.format,
-                "out_relative_path": args.out_relative_path,
+                "relative_path": rel_path,
                 "byte_len": res.output.bytes.len()
             }),
             unix_now_secs(),
@@ -145,8 +187,9 @@ impl McpSession {
             "status": "exported",
             "format": res.output.format,
             "byte_len": res.output.bytes.len(),
-            "output_path": written_path.to_string_lossy(),
-            "provenance": res.output.provenance
+            "relative_path": rel_path,
+            "output_path": rel_path,
+            "provenance": whitelist_provenance(json!(res.output.provenance))
         }))
     }
 
@@ -154,7 +197,7 @@ impl McpSession {
         &self,
         args: RenderLayoutSummaryArgs,
         cancel: &dyn CancellationCheck,
-    ) -> Result<Value, (i32, String)> {
+    ) -> Result<Value, ToolExecError> {
         let doc = self.open_document_or_not_found(&args.document_id)?;
         let mut render_req = RenderArchitectureRequest {
             page_id: args.page_id,
@@ -164,7 +207,7 @@ impl McpSession {
         let rendered = self
             .services
             .render_architecture(&doc, &render_req, cancel)
-            .map_err(map_app_err_to_rpc)?;
+            .map_err(ToolExecError::from_app_err)?;
 
         let pages: Vec<Value> = rendered
             .layouts

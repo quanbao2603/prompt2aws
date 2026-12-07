@@ -57,7 +57,7 @@ fn migration_v3_to_v4_creates_backup_zero_secret_columns_and_rejects_future_vers
     let repo = SqliteRepository::open(&db_path)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 5);
+    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 6);
     assert_eq!(
         repo.migration_version().ok(),
         Some(CURRENT_DB_MIGRATION_VERSION)

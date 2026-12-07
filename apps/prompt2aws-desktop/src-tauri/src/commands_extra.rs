@@ -262,6 +262,49 @@ pub(crate) async fn cmd_decide_mcp_proposal(
 }
 
 #[tauri::command]
+pub(crate) async fn cmd_list_workspace_mcp_proposals(
+    state: State<'_, DesktopAppState>,
+    document_id: Option<String>,
+) -> Result<DesktopIpcResponse, ()> {
+    ipc(&state, move |b| {
+        b.p2a_list_workspace_mcp_proposals(document_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn cmd_preview_workspace_mcp_proposal(
+    state: State<'_, DesktopAppState>,
+    proposal_id: String,
+) -> Result<DesktopIpcResponse, ()> {
+    ipc(&state, move |b| {
+        b.p2a_preview_workspace_mcp_proposal(&proposal_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn cmd_decide_workspace_mcp_proposal(
+    state: State<'_, DesktopAppState>,
+    proposal_id: String,
+    decision: String,
+    expected_document_revision: Option<u64>,
+    expected_state_revision: Option<u64>,
+    approval_token: Option<ApprovalToken>,
+) -> Result<DesktopIpcResponse, ()> {
+    ipc(&state, move |b| {
+        b.p2a_decide_workspace_mcp_proposal(
+            &proposal_id,
+            &decision,
+            expected_document_revision,
+            expected_state_revision,
+            approval_token,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
 pub(crate) async fn cmd_get_version_diff(
     state: State<'_, DesktopAppState>,
     document_id: String,

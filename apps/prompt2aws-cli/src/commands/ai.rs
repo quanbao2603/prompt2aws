@@ -1,7 +1,7 @@
 //! `generate` and `edit` AI CLI subcommands with PolicyPort approval, Edit Gate CAS check,
 //! cryptographic HMAC approval token signing, and persistent audit logging (`AGENTS.md` §7 & §16.0).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use p2a_ai::{NoopProgressSink, SemanticHealConfig};
@@ -16,8 +16,35 @@ use crate::commands::ai_commit::{handle_ai_preview_output, AiPreviewCommitContex
 use crate::commands::ai_long_spec::{resolve_cli_prompt, run_with_deadline_cancel, SpecModeArg};
 use crate::commands::output::load_document;
 use crate::commands::vision_image::load_cli_image_attachment;
-use crate::commands::{unix_now_secs, CliFailure};
-use crate::composition::{self, AiProviderArg, CliRuntime, CliRuntimeOptions};
+use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
+use crate::composition::{self, CliRuntime, CliRuntimeOptions};
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum AiProviderArg {
+    Openai,
+    #[value(alias = "openai_compatible")]
+    OpenaiCompatible,
+    #[value(alias = "anthropic_compatible")]
+    AnthropicCompatible,
+    Gemini,
+    Ollama,
+    Bedrock,
+    Mock,
+}
+
+impl AiProviderArg {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Openai => "openai",
+            Self::OpenaiCompatible => "openai_compatible",
+            Self::AnthropicCompatible => "anthropic_compatible",
+            Self::Gemini => "gemini",
+            Self::Ollama => "ollama",
+            Self::Bedrock => "bedrock",
+            Self::Mock => "mock",
+        }
+    }
+}
 
 #[derive(Debug, Args)]
 pub struct CommonAiArgs {
@@ -45,9 +72,6 @@ pub struct CommonAiArgs {
     /// Preview diff, validation, and layout only without committing or writing files.
     #[arg(long)]
     pub dry_run: bool,
-    /// Optional explicit catalog directory.
-    #[arg(long)]
-    pub catalog: Option<PathBuf>,
     /// Emit machine-readable JSON summary to stdout.
     #[arg(long)]
     pub json_report: bool,
@@ -78,7 +102,7 @@ pub struct GenerateArgs {
 
 #[derive(Debug, Args)]
 pub struct EditArgs {
-    /// Path to the existing .p2a.yaml or .p2a.json document.
+    /// Path to the existing .p2a.yaml or .p2a.json document (or `-` with `--dry-run`).
     pub file: PathBuf,
     /// Edit instruction prompt.
     pub prompt: String,
@@ -107,11 +131,12 @@ fn resolve_cli_provider(
             custom_base_url: common.base_url.clone(),
             aws_region: None,
         })
-        .map_err(|err| CliFailure::runtime(err.to_string()))
+        .map_err(|err| CliFailure::from_application_error(&err))
 }
 
 pub fn run_generate(
     args: GenerateArgs,
+    global: &GlobalCliArgs,
     tokio_rt: &tokio::runtime::Runtime,
 ) -> Result<(), CliFailure> {
     let resolved_prompt = resolve_cli_prompt(args.prompt, args.prompt_file.as_deref())?;
@@ -119,11 +144,18 @@ pub fn run_generate(
         Some(path) => vec![load_cli_image_attachment(path)?],
         None => Vec::new(),
     };
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::for_ai(
-        args.common.catalog.as_deref(),
-        args.common.dry_run,
-    ))
-    .map_err(CliFailure::runtime)?;
+    let runtime =
+        composition::build_cli_runtime(CliRuntimeOptions::for_ai(global, args.common.dry_run))?;
+    if !args.common.dry_run {
+        if let Some(target) = args.out.as_deref() {
+            runtime.prepare_output_file(
+                target,
+                args.common.yes,
+                false,
+                "write generated architecture document",
+            )?;
+        }
+    }
     let resolved = resolve_cli_provider(&runtime, &args.common)?;
     let now = unix_now_secs();
     let req = GenerateTopologyRequest {
@@ -179,7 +211,17 @@ pub fn run_generate(
     })
 }
 
-pub fn run_edit(args: EditArgs, tokio_rt: &tokio::runtime::Runtime) -> Result<(), CliFailure> {
+pub fn run_edit(
+    args: EditArgs,
+    global: &GlobalCliArgs,
+    tokio_rt: &tokio::runtime::Runtime,
+) -> Result<(), CliFailure> {
+    let is_stdin = args.file == Path::new("-");
+    if is_stdin && !args.common.dry_run {
+        return Err(CliFailure::runtime(
+            "cannot commit in-place edit when reading from stdin '-'; pass --dry-run or a file path",
+        ));
+    }
     let image_attachments = match args.common.image.as_deref() {
         Some(path) => vec![load_cli_image_attachment(path)?],
         None => Vec::new(),
@@ -201,11 +243,8 @@ pub fn run_edit(args: EditArgs, tokio_rt: &tokio::runtime::Runtime) -> Result<()
             .map(str::to_string)
             .collect();
     }
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::for_ai(
-        args.common.catalog.as_deref(),
-        args.common.dry_run,
-    ))
-    .map_err(CliFailure::runtime)?;
+    let runtime =
+        composition::build_cli_runtime(CliRuntimeOptions::for_ai(global, args.common.dry_run))?;
     let resolved = resolve_cli_provider(&runtime, &args.common)?;
     let now = unix_now_secs();
     let req = PatchTopologyRequest {
@@ -233,15 +272,15 @@ pub fn run_edit(args: EditArgs, tokio_rt: &tokio::runtime::Runtime) -> Result<()
             &NeverCancelled,
             &NoopProgressSink,
         ))
-        .map_err(|err| CliFailure::runtime(err.to_string()))?;
+        .map_err(|err| CliFailure::from_application_error(&err))?;
 
     handle_ai_preview_output(&AiPreviewCommitContext {
         runtime: &runtime,
         existing_doc: Some(&current_doc),
-        edit_source_path: Some(&args.file),
+        edit_source_path: if is_stdin { None } else { Some(&args.file) },
         preview: &preview,
         source_digest: None,
-        out_path: Some(&args.file),
+        out_path: if is_stdin { None } else { Some(&args.file) },
         yes: args.common.yes,
         dry_run: args.common.dry_run,
         json_report: args.common.json_report,

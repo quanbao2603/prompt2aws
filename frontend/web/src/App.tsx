@@ -174,7 +174,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
               <div className="relative min-h-0 flex-1 overflow-hidden">
                 <ArchitectureCanvas
                   api={api}
-                  document={previews.previewDocument}
+                  document={previews.previewDocument ?? null}
                   layout={previews.previewLayout}
                   theme={theme}
                   resolvedTheme={resolvedTheme}
@@ -362,6 +362,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
             docId={ws.activeDocId}
             currentRevision={ws.revision}
             proposals={mcpInbox.proposals}
+            selectedPreview={mcpInbox.mcpPreview}
             busy={ws.busy}
             onClose={() => mcpInbox.setInboxOpen(false)}
             onRefresh={() => void mcpInbox.refreshProposals()}

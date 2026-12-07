@@ -1,5 +1,5 @@
 //! Contract, cancellation, admission, bounded-response, and secret-hygiene tests
-//! for MCP Tool #26 `p2a_generate_architecture_preview` (`Wave B7-3`).
+//! for MCP tool `p2a_generate_architecture_preview` (`MCP-0`).
 
 use std::sync::Arc;
 
@@ -7,7 +7,7 @@ use p2a_ai::MAX_INPUT_BYTES;
 use p2a_infrastructure::AppContainer;
 use p2a_ports::ApprovalActor;
 use p2a_schema::parse_yaml;
-use prompt2aws_mcp::{ExportWriteFn, McpSession};
+use prompt2aws_mcp::{ExportWriteFn, McpSession, MCP_RESULT_VERSION};
 use serde_json::{json, Value};
 
 const GOLDEN_AWS: &str = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
@@ -40,11 +40,23 @@ fn setup_mcp() -> (
     let ws = container.workspace_fs.clone();
     let writer: ExportWriteFn =
         Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
-    (
-        McpSession::new(Arc::clone(&services), writer),
-        services,
-        dir,
-    )
+    let mut session = McpSession::new(Arc::clone(&services), writer);
+    let _ = call(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": { "clientInfo": { "name": "long-spec-test" } }
+        }),
+    );
+    assert!(session
+        .handle_line(
+            &json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} })
+                .to_string()
+        )
+        .is_none());
+    (session, services, dir)
 }
 
 fn call(session: &mut McpSession, req: Value) -> Value {
@@ -73,7 +85,7 @@ fn mcp_tool_26_preview_persists_runtime_run_bounds_output_and_respects_cancellat
         .iter()
         .any(|t| t["name"] == "p2a_generate_architecture_preview"));
 
-    // 2. Oversized prompt rejected cleanly (-32602).
+    // 2. Oversized prompt rejected cleanly as tool execution error v2 (legacy_rpc_code = -32602).
     let oversized = "x".repeat(MAX_INPUT_BYTES + 1);
     let big_resp = call(
         &mut session,
@@ -87,7 +99,19 @@ fn mcp_tool_26_preview_persists_runtime_run_bounds_output_and_respects_cancellat
             }
         }),
     );
-    assert_eq!(big_resp["error"]["code"], -32602);
+    assert_eq!(big_resp["result"]["isError"], true);
+    assert_eq!(
+        big_resp["result"]["x-p2a-result-version"],
+        MCP_RESULT_VERSION
+    );
+    assert_eq!(
+        big_resp["result"]["structuredContent"]["error"]["code"],
+        "INPUT_TOO_LARGE"
+    );
+    assert_eq!(
+        big_resp["result"]["structuredContent"]["error"]["legacy_rpc_code"],
+        -32602
+    );
 
     // 3. Pre-cancelled request aborts cleanly before provider egress.
     assert!(session
@@ -112,10 +136,14 @@ fn mcp_tool_26_preview_persists_runtime_run_bounds_output_and_respects_cancellat
             }
         }),
     );
-    assert!(cancel_resp.get("error").is_some());
+    assert_eq!(cancel_resp["result"]["isError"], true);
+    assert_eq!(
+        cancel_resp["result"]["structuredContent"]["error"]["code"],
+        "CANCELLED"
+    );
 
-    // 4. Valid mock preview persists pending proposal in runtime_runs, caps <= 256 KiB,
-    //    never auto-commits, and never leaks secrets/approval nonces.
+    // 4. Valid mock preview persists pending proposal in runtime_runs, caps full frame <= 256 KiB,
+    //    never auto-commits, and never leaks secrets, layouts, or approval nonces.
     let ok_resp = call(
         &mut session,
         json!({
@@ -133,6 +161,9 @@ fn mcp_tool_26_preview_persists_runtime_run_bounds_output_and_respects_cancellat
             }
         }),
     );
+    assert_eq!(ok_resp["result"]["isError"], false);
+    assert!(ok_resp.to_string().len() <= 256 * 1024);
+
     let content = &ok_resp["result"]["structuredContent"];
     assert_eq!(content["committed"], false);
     assert_eq!(content["requires_human_approval"], true);
@@ -140,9 +171,10 @@ fn mcp_tool_26_preview_persists_runtime_run_bounds_output_and_respects_cancellat
         .as_str()
         .unwrap_or_default()
         .starts_with("sha256:"));
-    let raw_str = content.to_string();
-    assert!(raw_str.len() <= 256 * 1024);
+    let raw_str = ok_resp.to_string();
     assert!(!raw_str.contains("sk-mcp-secret-1234567890abcd"));
+    assert!(!raw_str.contains("page_layouts"));
+    assert!(!raw_str.contains("layout_overrides"));
     assert!(content.get("approval_token").is_none());
     assert!(content.get("nonce").is_none());
 

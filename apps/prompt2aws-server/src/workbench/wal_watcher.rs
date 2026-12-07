@@ -1,4 +1,4 @@
-//! Cross-process SQLite WAL SSE sync watcher (`WLP-3`, `WLP-C11`).
+//! Cross-process SQLite WAL SSE sync watcher (`WLP-3`, `WLP-C11`, `ADR-013`).
 //!
 //! Strictly uses `p2a-application` port facades inside `tokio::task::spawn_blocking`
 //! (zero `rusqlite`, zero SQL literals, zero `p2a_persistence`/`p2a_infrastructure` imports).
@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{atomic::Ordering, Arc};
 use std::time::Duration;
 
-use p2a_application::{ApplicationError, MCP_PROPOSAL_RUN_KIND};
+use p2a_application::{ApplicationError, ALL_PROPOSAL_KINDS};
+use p2a_ports::ProposalSyncSummary;
 use serde_json::{json, Value};
 use tokio::{sync::watch, task::JoinHandle};
 
@@ -17,27 +18,57 @@ const BASE_POLL_MS: u64 = 2_500;
 const MAX_BACKOFF_MS: u64 = 20_000;
 const IDLE_SLEEP_SECS: u64 = 30;
 const MAX_EVENTS_PER_TICK: usize = 32;
+const SUMMARY_PAGE_SIZE: usize = 200;
+
+/// Digest per `run_id`: `(kind, effective_status, state_revision, is_pre_document_draft)`.
+type ProposalDigestEntry = (String, String, u64, bool);
 
 #[derive(Debug, Default)]
 pub struct WalWatcherState {
     initialized: bool,
     doc_revisions: BTreeMap<String, u64>,
-    proposal_counts: BTreeMap<String, (usize, u64)>,
+    proposal_digests: BTreeMap<String, BTreeMap<String, ProposalDigestEntry>>,
 }
 
-/// Polls `list_documents` and `list_run_sync_summaries` once, capturing an initial baseline
-/// without emitting events or emitting coalesced cross-process change events (`<= 32/tick`).
+fn effective_sync_status(status: &str, expires_at: Option<u64>, now: u64) -> String {
+    if matches!(status, "committed" | "applied" | "rejected" | "deleted") {
+        return status.to_string();
+    }
+    if status == "expired" || expires_at.is_some_and(|e| now >= e) {
+        "expired".to_string()
+    } else {
+        status.to_string()
+    }
+}
+
+fn is_active_inbox_status(effective_status: &str) -> bool {
+    matches!(effective_status, "pending_approval" | "approved_by_human")
+}
+
+/// Polls `list_documents` and paged `list_proposal_sync_summaries_paged` across all 5 proposal
+/// kinds, capturing an initial baseline or emitting coalesced cross-process events (`<= 32/tick`).
 pub async fn poll_wal_once(
     state: &Arc<ServerState>,
     watcher: &mut WalWatcherState,
 ) -> Result<usize, ApplicationError> {
     let services = Arc::clone(&state.services);
-    let (docs, runs) = tokio::task::spawn_blocking(move || {
+    let (docs, summaries) = tokio::task::spawn_blocking(move || {
         let d = services.workspace().list_documents()?;
-        let r = services
-            .runtime_runs
-            .list_run_sync_summaries(MCP_PROPOSAL_RUN_KIND, 500)?;
-        Ok::<_, ApplicationError>((d, r))
+        let mut all_summaries: Vec<ProposalSyncSummary> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..50 {
+            let (page, next_cursor) = services.runtime_runs.list_proposal_sync_summaries_paged(
+                &ALL_PROPOSAL_KINDS,
+                cursor.as_deref(),
+                SUMMARY_PAGE_SIZE,
+            )?;
+            all_summaries.extend(page);
+            match next_cursor {
+                Some(c) if cursor.as_deref() != Some(c.as_str()) => cursor = Some(c),
+                _ => break,
+            }
+        }
+        Ok::<_, ApplicationError>((d, all_summaries))
     })
     .await
     .map_err(|e| ApplicationError::InvalidInput {
@@ -50,25 +81,28 @@ pub async fn poll_wal_once(
         .into_iter()
         .map(|d| (d.id, d.document_revision))
         .collect();
-    let mut next_props: BTreeMap<String, (usize, u64)> = BTreeMap::new();
-    for run in runs {
-        if run.status == "pending_approval" && !run.expires_at_epoch_secs.is_some_and(|e| now >= e)
-        {
-            let e = next_props.entry(run.document_id).or_insert((0, 0));
-            e.0 += 1;
-            e.1 = e.1.max(run.created_at_epoch_secs);
-        }
+    let mut next_digests: BTreeMap<String, BTreeMap<String, ProposalDigestEntry>> = BTreeMap::new();
+    for run in summaries {
+        let eff = effective_sync_status(&run.status, run.expires_at_epoch_secs, now);
+        next_digests
+            .entry(run.target_document_id)
+            .or_default()
+            .insert(
+                run.run_id,
+                (run.kind, eff, run.state_revision, run.is_pre_document_draft),
+            );
     }
+
     if !watcher.initialized {
         watcher.doc_revisions = next_docs;
-        watcher.proposal_counts = next_props;
+        watcher.proposal_digests = next_digests;
         watcher.initialized = true;
         return Ok(0);
     }
 
-    let events = collect_delta_events(state, watcher, &next_docs, &next_props);
+    let events = collect_delta_events(state, watcher, &next_docs, &next_digests);
     watcher.doc_revisions = next_docs;
-    watcher.proposal_counts = next_props;
+    watcher.proposal_digests = next_digests;
     if events.len() > MAX_EVENTS_PER_TICK {
         state.emit_event(
             "external_workspace_changed",
@@ -87,7 +121,7 @@ fn collect_delta_events(
     state: &ServerState,
     w: &WalWatcherState,
     docs: &BTreeMap<String, u64>,
-    props: &BTreeMap<String, (usize, u64)>,
+    digests: &BTreeMap<String, BTreeMap<String, ProposalDigestEntry>>,
 ) -> Vec<(&'static str, Value)> {
     let mut ev = Vec::new();
     for (id, rev) in docs {
@@ -98,18 +132,42 @@ fn collect_delta_events(
             ));
         }
     }
+    for old_id in w.doc_revisions.keys() {
+        if !docs.contains_key(old_id) {
+            ev.push((
+                "document_deleted",
+                json!({ "schema_version": 1, "document_id": old_id }),
+            ));
+        }
+    }
     let keys: BTreeSet<&str> = w
-        .proposal_counts
+        .proposal_digests
         .keys()
-        .chain(props.keys())
+        .chain(digests.keys())
         .map(String::as_str)
         .collect();
     for id in keys {
-        let curr = props.get(id).copied().unwrap_or((0, 0));
-        if curr != w.proposal_counts.get(id).copied().unwrap_or((0, 0)) {
+        let curr = digests.get(id);
+        let prev = w.proposal_digests.get(id);
+        if curr != prev {
+            let pending_count = curr
+                .map(|m| {
+                    m.values()
+                        .filter(|(_, st, _, _)| is_active_inbox_status(st))
+                        .count()
+                })
+                .unwrap_or(0);
+            let is_pre_document_draft = curr
+                .map(|m| m.values().any(|(_, _, _, pre)| *pre))
+                .unwrap_or(false);
             ev.push((
                 "mcp_proposals_changed",
-                json!({ "schema_version": 1, "document_id": id, "pending_count": curr.0 }),
+                json!({
+                    "schema_version": 1,
+                    "document_id": id,
+                    "pending_count": pending_count,
+                    "is_pre_document_draft": is_pre_document_draft
+                }),
             ));
         }
     }

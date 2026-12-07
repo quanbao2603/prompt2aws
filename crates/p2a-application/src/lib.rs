@@ -6,6 +6,8 @@
 
 pub mod ai_service;
 pub mod app_services;
+mod app_services_proposals;
+mod app_services_read;
 pub mod catalog_metadata;
 pub mod catalog_service;
 pub mod cloud_service;
@@ -19,7 +21,12 @@ pub mod model_profile_types;
 pub mod policy;
 pub mod pricing_service;
 pub mod render_export_service;
+pub mod runtime_run_decisions;
+pub mod runtime_run_kind_decisions;
+pub mod runtime_run_mcp;
 pub mod runtime_run_preview;
+mod runtime_run_preview_kinds;
+pub mod runtime_run_queries;
 pub mod runtime_run_service;
 pub mod runtime_run_types;
 pub mod sample_service;
@@ -45,7 +52,8 @@ pub use cloud_service::{
     DiscoveryMergeSummary, DiscoveryPreview, DiscoveryProvenance,
 };
 pub use drift_sync::{
-    DriftComparePathOutcome, DriftComparePathRequest, DriftSyncApplyOutcome, DriftSyncApplyRequest,
+    DriftCompareDirectionalRequest, DriftComparePathOutcome, DriftComparePathRequest,
+    DriftRecoveryItem, DriftRecoveryOutcome, DriftSyncApplyOutcome, DriftSyncApplyRequest,
     DriftSyncDirection, DRIFT_SYNC_PROPOSAL_RUN_KIND,
 };
 pub use error::ApplicationError;
@@ -67,10 +75,11 @@ pub use p2a_export::{
 pub use p2a_well_architected::AutoFixPlan;
 pub use policy::DefaultApprovalPolicy;
 pub use pricing_service::{
-    compare_pricing_reports, compute_cost_delta, estimate_architecture_cost_offline,
-    estimate_offline_for_page, estimate_online_cost, CostDeltaReport, NodeCostLine,
-    OnlinePricingOutcome, PricingDiscrepancy, PricingEstimateOptions, PricingReport,
-    PricingService, PricingWhatIfNodeOverride, OFFLINE_PRICE_SNAPSHOT_DATE, OFFLINE_PRICE_TTL_DAYS,
+    compare_pricing_reports, compute_cost_delta, compute_cost_delta_with_options,
+    estimate_architecture_cost_offline, estimate_offline_for_page, estimate_online_cost,
+    estimate_online_cost_with_options, CostDeltaReport, NodeCostLine, OnlinePricingOutcome,
+    PricingDiscrepancy, PricingEstimateOptions, PricingReport, PricingService,
+    PricingWhatIfNodeOverride, OFFLINE_PRICE_SNAPSHOT_DATE, OFFLINE_PRICE_TTL_DAYS,
     PRICING_ENGINE_VERSION,
 };
 pub use render_export_service::{
@@ -79,9 +88,13 @@ pub use render_export_service::{
     ImportArchitectureService, LayoutService, RenderArchitectureRequest, RenderArchitectureResult,
 };
 pub use runtime_run_service::{
-    CommitHumanApprovedProposalRequest, DecideMcpProposalRequest, McpProposalCommittedOutcome,
-    McpProposalDecision, McpProposalDecisionOutcome, McpProposalInboxItem,
-    McpProposalPreviewBundle, RuntimeRunService, MCP_PROPOSAL_RUN_KIND,
+    CommitHumanApprovedProposalRequest, CreateDeleteRequestProposal, CreateRestoreRequestProposal,
+    CreateTypedMcpProposalRequest, DecideMcpProposalRequest, DecideProposalCasRequest,
+    DeleteImpactPreviewInfo, DriftSyncPreviewInfo, McpProposalAppliedOutcome,
+    McpProposalCommittedOutcome, McpProposalDecision, McpProposalDecisionOutcome,
+    McpProposalInboxItem, McpProposalPreviewBundle, ProposalInspectionSummary, ProposalSubtype,
+    RestoreSnapshotPreviewInfo, RuntimeRunService, ALL_PROPOSAL_KINDS, MCP_DELETE_REQUEST_RUN_KIND,
+    MCP_PROPOSAL_RUN_KIND, MCP_RESTORE_REQUEST_RUN_KIND,
 };
 pub use sample_service::{
     CreateFromSampleRequest, ImportYamlOrJsonOutcome, ImportYamlOrJsonRequest,

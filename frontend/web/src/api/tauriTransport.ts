@@ -197,6 +197,23 @@ export class TauriTransport implements TransportPort {
     if (method === "POST" && pathname === "/api/v1/discovery/preview") {
       unsupported("Cloud discovery preview");
     }
+    if (method === "GET" && pathname === "/api/v1/mcp-proposals") {
+      return inv("cmd_list_workspace_mcp_proposals", { documentId: sp.get("document_id") ?? null });
+    }
+    const wsPreview = pathname.match(/^\/api\/v1\/mcp-proposals\/([^/]+)\/preview$/);
+    if (method === "GET" && wsPreview) {
+      return inv("cmd_preview_workspace_mcp_proposal", { proposalId: decodeURIComponent(wsPreview[1]) });
+    }
+    const wsDecide = pathname.match(/^\/api\/v1\/mcp-proposals\/([^/]+)\/decide$/);
+    if (method === "POST" && wsDecide) {
+      return inv("cmd_decide_workspace_mcp_proposal", {
+        proposalId: decodeURIComponent(wsDecide[1]),
+        decision: body.decision,
+        expectedDocumentRevision: body.expected_document_revision ?? null,
+        expectedStateRevision: body.expected_state_revision ?? null,
+        approvalToken: body.approval_token ?? null
+      });
+    }
 
     const docMatch = pathname.match(/^\/api\/v1\/documents\/([^/]+)(\/.*)?$/);
     if (docMatch) {

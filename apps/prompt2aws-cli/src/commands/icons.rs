@@ -6,7 +6,8 @@ use clap::Subcommand;
 use p2a_ports::NeverCancelled;
 use p2a_schema::catalog::CatalogCounts;
 
-use crate::commands::CliFailure;
+use crate::commands::input::resolve_and_check_no_reparse;
+use crate::commands::{CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
 
 #[derive(Debug, Subcommand)]
@@ -39,16 +40,9 @@ pub enum IconsCommands {
         /// Maximum number of results to display.
         #[arg(long, default_value_t = 10)]
         limit: usize,
-        /// Optional explicit catalog directory.
-        #[arg(long)]
-        catalog: Option<PathBuf>,
     },
     /// Display loaded catalog origin, capability mode, counts, and curated rule coverage.
-    Info {
-        /// Optional explicit catalog directory.
-        #[arg(long)]
-        catalog: Option<PathBuf>,
-    },
+    Info,
 }
 
 struct SyncReportView<'a> {
@@ -100,17 +94,23 @@ fn print_sync_report(report: &SyncReportView<'_>) {
 }
 
 fn run_icons_sync_command(
+    global: &GlobalCliArgs,
     target_dir: Option<&Path>,
     archive: Option<&Path>,
     url: Option<&str>,
 ) -> Result<(), CliFailure> {
+    if let Some(dir) = target_dir {
+        let cwd = std::env::current_dir()
+            .map_err(|err| CliFailure::runtime(format!("failed resolving cwd: {err}")))?;
+        let _ = resolve_and_check_no_reparse(dir, &cwd)?;
+    }
     if let Some(local_archive) = archive {
         let dest = match target_dir {
             Some(dir) => dir.to_path_buf(),
             None => composition::resolve_default_icon_cache_dir().map_err(CliFailure::runtime)?,
         };
         let summary = composition::sync_icons_from_local_archive(local_archive, &dest)
-            .map_err(CliFailure::from)?;
+            .map_err(CliFailure::runtime)?;
         let destination = summary.target_dir.display().to_string();
         print_sync_report(&SyncReportView {
             unchanged: summary.unchanged,
@@ -133,13 +133,13 @@ fn run_icons_sync_command(
         }
     }
 
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::for_icon_sync(target_dir))
-        .map_err(CliFailure::runtime)?;
+    let runtime =
+        composition::build_cli_runtime(CliRuntimeOptions::for_icon_sync(global, target_dir))?;
     let summary = runtime
         .services
         .catalog
         .sync_official_icons(&NeverCancelled)
-        .map_err(|err| CliFailure::runtime(err.to_string()))?;
+        .map_err(|err| CliFailure::from_application_error(&err))?;
     let snap = runtime.services.catalog.snapshot();
     let uncovered = snap.uncovered_service_ids();
 
@@ -156,22 +156,16 @@ fn run_icons_sync_command(
     Ok(())
 }
 
-pub fn run_icons(command: IconsCommands) -> Result<(), CliFailure> {
+pub fn run_icons(command: IconsCommands, global: &GlobalCliArgs) -> Result<(), CliFailure> {
     match command {
         IconsCommands::Sync { archive, url, out } => {
-            run_icons_sync_command(Some(&out), archive.as_deref(), url.as_deref())
+            run_icons_sync_command(global, Some(&out), archive.as_deref(), url.as_deref())
         }
         IconsCommands::Update { archive, url } => {
-            run_icons_sync_command(None, archive.as_deref(), url.as_deref())
+            run_icons_sync_command(global, None, archive.as_deref(), url.as_deref())
         }
-        IconsCommands::Search {
-            query,
-            limit,
-            catalog,
-        } => {
-            let runtime =
-                composition::build_cli_runtime(CliRuntimeOptions::read_only(catalog.as_deref()))
-                    .map_err(CliFailure::runtime)?;
+        IconsCommands::Search { query, limit } => {
+            let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
             let hits = runtime.services.catalog.search(&query, limit);
             if hits.is_empty() {
                 println!("No catalog entries matched '{query}'.");
@@ -187,10 +181,8 @@ pub fn run_icons(command: IconsCommands) -> Result<(), CliFailure> {
             }
             Ok(())
         }
-        IconsCommands::Info { catalog } => {
-            let runtime =
-                composition::build_cli_runtime(CliRuntimeOptions::read_only(catalog.as_deref()))
-                    .map_err(CliFailure::runtime)?;
+        IconsCommands::Info => {
+            let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
             let registry = runtime.services.catalog.snapshot();
             let c = registry.catalog();
             let uncovered = registry.uncovered_service_ids();
@@ -207,7 +199,7 @@ pub fn run_icons(command: IconsCommands) -> Result<(), CliFailure> {
                 "coverage_status": format!("{:?}", registry.coverage_status()),
             });
             let pretty = serde_json::to_string_pretty(&payload)
-                .map_err(|err| format!("failed to format info JSON: {err}"))?;
+                .map_err(|err| CliFailure::runtime(format!("failed to format info JSON: {err}")))?;
             println!("{pretty}");
             Ok(())
         }

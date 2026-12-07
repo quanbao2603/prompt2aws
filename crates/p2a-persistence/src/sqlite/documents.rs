@@ -2,6 +2,7 @@
 
 use p2a_ports::{
     AuditEventRecord, DocumentRepository, DocumentSummary, DocumentVersionRecord, PortError,
+    ProposalTerminalReceipt, RunCasSpec,
 };
 use p2a_schema::{parse_json, ArchitectureDocument};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -9,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::error::{persistence_error_codes, PersistenceError};
 
 use super::audit::{insert_audit_row, prepare_redacted_audit_row};
-use super::runs::apply_run_status_cas;
+use super::runs::{apply_run_delete_cas_v6, apply_run_status_cas_v6, insert_terminal_receipt_row};
 use super::versions::insert_version_record_row;
 use super::{prepare_document, PreparedDocument, SqliteRepository};
 
@@ -57,9 +58,145 @@ impl SqliteRepository {
                 insert_audit_row(conn, ev)?;
             }
             if let Some((run_id, expected_status, new_status, run_updated_at)) = run_cas {
-                apply_run_status_cas(conn, run_id, expected_status, new_status, run_updated_at)?;
+                let changed = conn.execute(
+                    "UPDATE runtime_runs
+                     SET status = ?1,
+                         state_revision = state_revision + 1,
+                         document_id = ?2,
+                         updated_at_epoch_secs = ?3
+                     WHERE run_id = ?4 AND target_document_id = ?2 AND status = ?5",
+                    params![
+                        new_status,
+                        &prepared.canonical.meta.id,
+                        run_updated_at as i64,
+                        run_id,
+                        expected_status,
+                    ],
+                )?;
+                if changed != 1 {
+                    return Err(PersistenceError::coded(
+                        persistence_error_codes::CONFLICT,
+                        format!(
+                            "runtime_runs CAS conflict on run '{run_id}': expected status '{expected_status}' (updated {changed} row(s))"
+                        ),
+                    ));
+                }
             }
             Ok(build_document_summary(prepared, updated_at))
+        })
+    }
+
+    pub fn commit_document_change_with_cas_v6(
+        &self,
+        doc: &ArchitectureDocument,
+        expected_rev: Option<u64>,
+        version_snapshot: Option<&DocumentVersionRecord>,
+        audit_event: Option<&AuditEventRecord>,
+        run_cas: Option<RunCasSpec<'_>>,
+    ) -> Result<DocumentSummary, PortError> {
+        let prepared = prepare_document(doc).map_err(PortError::from)?;
+        validate_revision_increment(
+            &prepared.canonical.meta.id,
+            prepared.canonical.document_revision,
+            expected_rev,
+        )?;
+        let legacy_tuple = run_cas
+            .as_ref()
+            .map(|c| (c.run_id, c.expected_status, c.new_status, c.now_epoch_secs));
+        let updated_at = resolve_commit_timestamp(version_snapshot, audit_event, legacy_tuple);
+        let prepared_audit = match audit_event {
+            Some(ev) => Some(prepare_redacted_audit_row(ev).map_err(PortError::from)?),
+            None => None,
+        };
+
+        self.with_immediate_tx(|conn| {
+            check_document_revision_cas(conn, &prepared.canonical.meta.id, expected_rev)?;
+            upsert_document_row(conn, &prepared, updated_at)?;
+            if let Some(ver) = version_snapshot {
+                insert_version_record_row(conn, &prepared, ver)?;
+            }
+            if let Some(ref ev) = prepared_audit {
+                insert_audit_row(conn, ev)?;
+            }
+            if let Some(ref spec) = run_cas {
+                apply_run_status_cas_v6(
+                    conn,
+                    spec.run_id,
+                    &prepared.canonical.meta.id,
+                    spec.expected_status,
+                    spec.expected_state_revision,
+                    spec.new_status,
+                    spec.now_epoch_secs,
+                )?;
+                if let Some(receipt) = spec.terminal_receipt {
+                    insert_terminal_receipt_row(conn, receipt)?;
+                }
+            }
+            Ok(build_document_summary(prepared, updated_at))
+        })
+    }
+
+    pub fn delete_document_with_receipt_atomic(
+        &self,
+        expected_revision: u64,
+        id: &str,
+        audit_event: &AuditEventRecord,
+        run_cas: Option<RunCasSpec<'_>>,
+        receipt: &ProposalTerminalReceipt,
+    ) -> Result<(), PortError> {
+        let prepared_audit = prepare_redacted_audit_row(audit_event).map_err(PortError::from)?;
+        self.with_immediate_tx(|conn| {
+            let existing_rev: Option<i64> = conn
+                .query_row(
+                    "SELECT document_revision FROM documents WHERE id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
+            match existing_rev {
+                None => {
+                    return Err(PersistenceError::coded(
+                        persistence_error_codes::NOT_FOUND,
+                        format!("document '{id}' not found"),
+                    ));
+                }
+                Some(actual) if actual as u64 != expected_revision => {
+                    return Err(PersistenceError::coded(
+                        persistence_error_codes::CONFLICT,
+                        format!(
+                            "optimistic concurrency conflict deleting '{id}': expected revision {expected_revision}, actual {actual}"
+                        ),
+                    ));
+                }
+                Some(_) => {}
+            }
+
+            if let Some(ref spec) = run_cas {
+                apply_run_delete_cas_v6(
+                    conn,
+                    spec.run_id,
+                    id,
+                    spec.expected_status,
+                    spec.expected_state_revision,
+                    spec.new_status,
+                    spec.now_epoch_secs,
+                )?;
+            }
+            insert_terminal_receipt_row(conn, receipt)?;
+            insert_audit_row(conn, &prepared_audit)?;
+
+            let affected = conn.execute(
+                "DELETE FROM documents WHERE id = ?1 AND document_revision = ?2",
+                params![id, expected_revision as i64],
+            )?;
+            if affected == 0 {
+                return Err(PersistenceError::coded(
+                    persistence_error_codes::CONFLICT,
+                    format!("document '{id}' revision changed concurrently during delete"),
+                ));
+            }
+            Ok(())
         })
     }
 }
@@ -187,13 +324,49 @@ impl DocumentRepository for SqliteRepository {
                 ));
             }
 
-            // Idempotent cleanup of runtime_runs (audit_events intentionally retained).
+            // Audit events intentionally retained; runtime_runs cascade via FK ON DELETE CASCADE.
             conn.execute(
                 "DELETE FROM runtime_runs WHERE document_id = ?1",
                 params![id],
             )?;
             Ok(())
         })
+    }
+
+    fn commit_document_change_with_cas_v6(
+        &self,
+        doc: &ArchitectureDocument,
+        expected_rev: Option<u64>,
+        version_snapshot: Option<&DocumentVersionRecord>,
+        audit_event: Option<&AuditEventRecord>,
+        run_cas: Option<RunCasSpec<'_>>,
+    ) -> Result<DocumentSummary, PortError> {
+        SqliteRepository::commit_document_change_with_cas_v6(
+            self,
+            doc,
+            expected_rev,
+            version_snapshot,
+            audit_event,
+            run_cas,
+        )
+    }
+
+    fn delete_document_with_receipt_atomic(
+        &self,
+        expected_revision: u64,
+        id: &str,
+        audit_event: &AuditEventRecord,
+        run_cas: Option<RunCasSpec<'_>>,
+        receipt: &ProposalTerminalReceipt,
+    ) -> Result<(), PortError> {
+        SqliteRepository::delete_document_with_receipt_atomic(
+            self,
+            expected_revision,
+            id,
+            audit_event,
+            run_cas,
+            receipt,
+        )
     }
 }
 

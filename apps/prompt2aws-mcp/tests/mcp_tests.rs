@@ -1,12 +1,16 @@
-//! Contract, security, approval-replay, and audit tests for `prompt2aws-mcp` (`phase-6` §4).
+//! Contract, security, approval-replay, and audit tests for `prompt2aws-mcp` (`MCP-0`).
 
 use std::sync::Arc;
 
-use p2a_application::AppServices;
+use p2a_application::{
+    AppServices, DecideMcpProposalRequest, McpProposalDecision, McpProposalDecisionOutcome,
+};
 use p2a_infrastructure::AppContainer;
 use p2a_ports::ApprovalActor;
 use p2a_schema::{fingerprint_topology, parse_yaml};
-use prompt2aws_mcp::{ExportWriteFn, McpSession, MCP_PROTOCOL_VERSION, MCP_TOOL_SCHEMA_VERSION};
+use prompt2aws_mcp::{
+    ExportWriteFn, McpSession, MCP_PROTOCOL_VERSION, MCP_RESULT_VERSION, MCP_TOOL_SCHEMA_VERSION,
+};
 use serde_json::{json, Value};
 
 const GOLDEN_AWS: &str = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
@@ -52,20 +56,49 @@ fn call(session: &mut McpSession, req: Value) -> Value {
         .unwrap_or_else(|| unreachable!())
 }
 
+fn init_ready(session: &mut McpSession, client_name: &str) -> Value {
+    let init = call(
+        session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": MCP_PROTOCOL_VERSION, "clientInfo": { "name": client_name, "version": "1.0" } }
+        }),
+    );
+    assert!(session
+        .handle_line(
+            &json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} })
+                .to_string()
+        )
+        .is_none());
+    init
+}
+
+fn assert_tool_error(resp: &Value, expected_legacy_code: Option<i32>) {
+    assert_eq!(
+        resp["result"]["isError"], true,
+        "expected isError=true: {resp}"
+    );
+    assert_eq!(resp["result"]["x-p2a-result-version"], MCP_RESULT_VERSION);
+    assert_eq!(
+        resp["result"]["structuredContent"]["x-p2a-result-version"],
+        MCP_RESULT_VERSION
+    );
+    if let Some(code) = expected_legacy_code {
+        assert_eq!(
+            resp["result"]["structuredContent"]["error"]["legacy_rpc_code"], code,
+            "unexpected legacy_rpc_code in {resp}"
+        );
+    }
+}
+
 #[test]
 fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
     let (mut session, services, topo_fp, ver0_id) = setup_session();
 
     // 1. Initialize captures clientInfo.name for mcp-agent:<client> audit trail.
-    let init = call(
-        &mut session,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": { "clientInfo": { "name": "claude-code", "version": "1.0" } }
-        }),
-    );
+    let init = init_ready(&mut session, "claude-code");
     assert_eq!(init["result"]["protocolVersion"], MCP_PROTOCOL_VERSION);
 
     // 2. Malformed JSON & unknown method return proper JSON-RPC errors.
@@ -104,11 +137,13 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
             "params": { "name": "p2a_get_topology", "arguments": { "document_id": "golden_aws_workload_discovery" } }
         }),
     );
+    assert_eq!(topo["result"]["isError"], false);
+    assert_eq!(topo["result"]["x-p2a-result-version"], MCP_RESULT_VERSION);
     let topo_str = topo.to_string();
     assert!(!topo_str.contains("layout_overrides"));
     assert!(!topo_str.contains("<mxCell"));
 
-    // 5. Wire firewall rejects coordinates in p2a_propose_topology_patch.
+    // 5. Wire firewall rejects coordinates in p2a_propose_topology_patch (tool execution error v2).
     let bad_patch = call(
         &mut session,
         json!({
@@ -124,9 +159,13 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
             }
         }),
     );
-    assert!(bad_patch.get("error").is_some());
+    assert_tool_error(&bad_patch, Some(-32602));
+    assert_eq!(
+        bad_patch["result"]["structuredContent"]["error"]["code"],
+        "WIRE_FIREWALL_REJECTED"
+    );
 
-    // 6. Valid proposal returns pending_approval (NO approval_token/token_id leaked to agent, P0-2).
+    // 6. Valid proposal returns pending_approval (NO approval_token/token_id/signature leaked).
     let valid_patch = json!({
         "patch_kind": "topology",
         "patch_version": 1,
@@ -180,7 +219,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
     let proposal_id = sc["proposal_id"].as_str().unwrap_or_default().to_string();
     assert!(!proposal_id.is_empty());
 
-    // 7. Agent attempting self-approval on `pending_approval` (without token or with forged token) MUST BE REJECTED!
+    // 7. Agent attempting self-approval on `pending_approval` MUST BE REJECTED!
     let self_approve_no_tok = call(
         &mut session,
         json!({
@@ -197,10 +236,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
             }
         }),
     );
-    assert!(
-        self_approve_no_tok.get("error").is_some(),
-        "MCP self-approval on pending_approval MUST be rejected"
-    );
+    assert_tool_error(&self_approve_no_tok, Some(-32003));
 
     let self_approve_forged = call(
         &mut session,
@@ -219,13 +255,10 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
             }
         }),
     );
-    assert!(
-        self_approve_forged.get("error").is_some(),
-        "forged token self-approval MUST be rejected"
-    );
+    assert_tool_error(&self_approve_forged, Some(-32003));
 
-    // 7b. Even if status is flipped to approved_by_human, a tampered HMAC signature MUST BE REJECTED!
-    let mut run = services
+    // 7b. Even if status is approved_by_human, a tampered HMAC signature MUST BE REJECTED!
+    let run = services
         .runtime_runs
         .get_run(&proposal_id)
         .ok()
@@ -243,9 +276,11 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
     assert!(!valid_token_id.is_empty());
     assert!(!orig_sig.is_empty());
 
-    run.status = "approved_by_human".to_string();
-    run.artifact["approval_binding"]["signature"] = Value::String("00".repeat(32));
-    assert!(services.runtime_runs.save_run(&run).is_ok());
+    let mut tampered_run = run.clone();
+    tampered_run.run_id = format!("{proposal_id}_tampered");
+    tampered_run.status = "approved_by_human".to_string();
+    tampered_run.artifact["approval_binding"]["signature"] = Value::String("00".repeat(32));
+    assert!(services.runtime_runs.save_run(&tampered_run).is_ok());
 
     let forged_sig_commit = call(
         &mut session,
@@ -257,21 +292,42 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
                 "name": "p2a_commit_proposal",
                 "arguments": {
                     "document_id": "golden_aws_workload_discovery",
-                    "proposal_id": proposal_id,
+                    "proposal_id": tampered_run.run_id,
                     "expected_document_revision": 0,
                     "approval_token_id": valid_token_id
                 }
             }
         }),
     );
-    assert!(
-        forged_sig_commit.get("error").is_some(),
-        "tampered HMAC signature MUST be rejected"
-    );
+    assert_tool_error(&forged_sig_commit, Some(-32003));
 
-    // Restore authentic signed token for human-approved commit.
-    run.artifact["approval_binding"]["signature"] = Value::String(orig_sig);
-    assert!(services.runtime_runs.save_run(&run).is_ok());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_700_000_010);
+
+    // Legitimately mark the authentic proposal as approved_by_human via human reviewer CAS.
+    let marked = services
+        .runtime_runs
+        .decide_mcp_proposal(DecideMcpProposalRequest {
+            document_id: "golden_aws_workload_discovery".to_string(),
+            proposal_id: proposal_id.clone(),
+            decision: McpProposalDecision::MarkApproved {
+                nonce: "test-human-nonce-1".to_string(),
+            },
+            reviewer_actor: ApprovalActor::WebUser,
+            expected_document_revision: Some(0),
+            now_epoch_secs: now,
+        })
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let McpProposalDecisionOutcome::MarkedApproved {
+        approval_token_id: valid_token_id,
+        ..
+    } = marked
+    else {
+        unreachable!();
+    };
 
     // Mismatched approval_token_id MUST be rejected even when status == approved_by_human.
     let wrong_tok_id = call(
@@ -291,7 +347,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
             }
         }),
     );
-    assert!(wrong_tok_id.get("error").is_some());
+    assert_tool_error(&wrong_tok_id, Some(-32003));
 
     // 8. Human-approved proposal (`approved_by_human` + signed token) commits cleanly once & tags mcp-agent:claude-code.
     let committed = call(
@@ -311,6 +367,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
             }
         }),
     );
+    assert_eq!(committed["result"]["isError"], false);
     assert_eq!(committed["result"]["structuredContent"]["committed"], true);
     assert_eq!(
         committed["result"]["structuredContent"]["actor"],
@@ -335,9 +392,9 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
             }
         }),
     );
-    assert!(replay.get("error").is_some());
+    assert_tool_error(&replay, Some(-32003));
 
-    // 10. Path traversal in p2a_export_architecture MUST be blocked, while workspace path succeeds.
+    // 10. Path traversal in p2a_export_architecture MUST be blocked, while workspace path succeeds with relative_path.
     let escape = call(
         &mut session,
         json!({
@@ -354,7 +411,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
             }
         }),
     );
-    assert!(escape.get("error").is_some());
+    assert_tool_error(&escape, Some(-32003));
 
     let safe_export = call(
         &mut session,
@@ -375,6 +432,14 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
     assert_eq!(
         safe_export["result"]["structuredContent"]["status"],
         "exported"
+    );
+    assert_eq!(
+        safe_export["result"]["structuredContent"]["relative_path"],
+        "exports/golden.svg"
+    );
+    assert_eq!(
+        safe_export["result"]["structuredContent"]["output_path"],
+        "exports/golden.svg"
     );
 
     // 11. Restore version requires human approval first (NO approval_token returned to agent!).
@@ -402,8 +467,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
     let restore_prop_id = rsc["proposal_id"].as_str().unwrap_or_default().to_string();
     assert!(!restore_prop_id.is_empty());
 
-    // Self-approval attempt on pending_approval restore request MUST be rejected!
-    let mut restore_run = services
+    let restore_run = services
         .runtime_runs
         .get_run(&restore_prop_id)
         .ok()
@@ -430,11 +494,33 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
             }
         }),
     );
-    assert!(restore_self.get("error").is_some());
+    assert_tool_error(&restore_self, Some(-32003));
 
-    // After human marks restore request approved_by_human, commit succeeds once and rejects replay!
-    restore_run.status = "approved_by_human".to_string();
-    assert!(services.runtime_runs.save_run(&restore_run).is_ok());
+    let restore_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_700_000_020);
+    let restore_marked = services
+        .runtime_runs
+        .decide_mcp_proposal(DecideMcpProposalRequest {
+            document_id: "golden_aws_workload_discovery".to_string(),
+            proposal_id: restore_prop_id.clone(),
+            decision: McpProposalDecision::MarkApproved {
+                nonce: "test-human-nonce-2".to_string(),
+            },
+            reviewer_actor: ApprovalActor::WebUser,
+            expected_document_revision: Some(1),
+            now_epoch_secs: restore_now,
+        })
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let McpProposalDecisionOutcome::MarkedApproved {
+        approval_token_id: restore_tok_id,
+        ..
+    } = restore_marked
+    else {
+        unreachable!();
+    };
     let restore_ok = call(
         &mut session,
         json!({
@@ -485,7 +571,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
             }
         }),
     );
-    assert!(restore_replay.get("error").is_some());
+    assert_tool_error(&restore_replay, Some(-32003));
 
     // 12. Verify audit_events distinguishes mcp-agent:claude-code cleanly.
     let events = services
@@ -495,7 +581,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
         .unwrap_or_else(|| unreachable!());
     assert!(events.iter().any(|e| e.actor == "mcp-agent:claude-code"));
 
-    // 13. Pagination, notifications/cancelled, and graceful shutdown (Refactor R8).
+    // 13. Pagination, notifications/cancelled, and graceful shutdown.
     let paged = call(
         &mut session,
         json!({
@@ -513,7 +599,6 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
         1
     );
 
-    // notifications/cancelled returns None (JSON-RPC notification).
     assert!(session
         .handle_line(
             &json!({
@@ -525,7 +610,6 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
         )
         .is_none());
 
-    // Graceful shutdown transitions session and blocks further calls.
     let shut = call(
         &mut session,
         json!({ "jsonrpc": "2.0", "id": 14, "method": "shutdown" }),
@@ -536,7 +620,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
         &mut session,
         json!({ "jsonrpc": "2.0", "id": 15, "method": "ping" }),
     );
-    assert!(after_shut.get("error").is_some());
+    assert_eq!(after_shut["error"]["code"], -32600);
 }
 
 #[test]
@@ -549,7 +633,6 @@ fn mcp_read_bounded_line_enforces_limit_and_recovers_stream() {
 
     assert_eq!(MAX_MCP_LINE_BYTES, 4 * 1024 * 1024);
 
-    // Build a stream with: normal line -> oversized line -> next valid line.
     let mut raw = Vec::new();
     raw.extend_from_slice(b"{\"id\":1}\r\n");
     raw.extend_from_slice(&[b'x'; 128]);
@@ -597,6 +680,7 @@ fn mcp_cancelled_request_id_propagates_to_tool_dispatch() {
     let writer: ExportWriteFn =
         Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
     let mut session = McpSession::new(container.services(), writer);
+    init_ready(&mut session, "cancel-test");
 
     // Pre-cancel requestId 777 via MCP notification, then send tools/call with id 777.
     assert!(session
@@ -622,15 +706,11 @@ fn mcp_cancelled_request_id_propagates_to_tool_dispatch() {
             }
         }),
     );
-    assert!(
-        reply.get("error").is_some(),
-        "pre-cancelled request must return cancellation error: {reply}"
+    assert_tool_error(&reply, Some(-32000));
+    assert_eq!(
+        reply["result"]["structuredContent"]["error"]["code"],
+        "CANCELLED"
     );
-    assert!(reply["error"]["message"]
-        .as_str()
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .contains("cancel"));
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -638,15 +718,7 @@ fn mcp_cancelled_request_id_propagates_to_tool_dispatch() {
 #[test]
 fn mcp_preview_finding_autofix_never_commits_or_leaks_secrets() {
     let (mut session, services, _topo_fp, _ver0_id) = setup_session();
-    let _ = call(
-        &mut session,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": { "clientInfo": { "name": "autofix-test", "version": "1.0" } }
-        }),
-    );
+    init_ready(&mut session, "autofix-test");
 
     let review = call(
         &mut session,
@@ -696,6 +768,7 @@ fn mcp_preview_finding_autofix_never_commits_or_leaks_secrets() {
     assert!(sc.get("approval_token").is_none());
     assert!(sc.get("token_id").is_none());
     assert!(!preview.to_string().contains("\"signature\""));
+    assert!(!preview.to_string().contains("layout_overrides"));
     assert!(sc["auto_fix"]["patch"]["operations"]
         .as_array()
         .is_some_and(|ops| !ops.is_empty()));
@@ -717,15 +790,7 @@ fn mcp_preview_finding_autofix_never_commits_or_leaks_secrets() {
 #[test]
 fn mcp_discover_preview_validates_profile_loopback_and_feature_gate_without_committing() {
     let (mut session, services, _topo_fp, _ver0_id) = setup_session();
-    let _ = call(
-        &mut session,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": { "clientInfo": { "name": "b4-1a-discovery-test", "version": "1.0" } }
-        }),
-    );
+    init_ready(&mut session, "b4-1a-discovery-test");
 
     // 1. tools/list schema exposes profile, requested_services, ministack_endpoint
     let tools = call(
@@ -755,10 +820,13 @@ fn mcp_discover_preview_validates_profile_loopback_and_feature_gate_without_comm
             }
         }),
     );
-    assert!(bad_profile["error"]["message"]
-        .as_str()
-        .unwrap_or_default()
-        .contains("INVALID_PROFILE"));
+    assert_tool_error(&bad_profile, Some(-32602));
+    assert!(
+        bad_profile["result"]["structuredContent"]["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("INVALID_PROFILE")
+    );
 
     // 3. Non-loopback ministack_endpoint rejected with POLICY_DENIED; malformed with INVALID_URL
     let bad_ssrf = call(
@@ -776,7 +844,8 @@ fn mcp_discover_preview_validates_profile_loopback_and_feature_gate_without_comm
             }
         }),
     );
-    assert!(bad_ssrf["error"]["message"]
+    assert_tool_error(&bad_ssrf, Some(-32003));
+    assert!(bad_ssrf["result"]["structuredContent"]["error"]["message"]
         .as_str()
         .unwrap_or_default()
         .contains("POLICY_DENIED"));
@@ -796,7 +865,8 @@ fn mcp_discover_preview_validates_profile_loopback_and_feature_gate_without_comm
             }
         }),
     );
-    assert!(bad_url["error"]["message"]
+    assert_tool_error(&bad_url, Some(-32602));
+    assert!(bad_url["result"]["structuredContent"]["error"]["message"]
         .as_str()
         .unwrap_or_default()
         .contains("INVALID_URL"));
@@ -853,9 +923,12 @@ fn mcp_discover_preview_validates_profile_loopback_and_feature_gate_without_comm
                 }
             }),
         );
-        assert!(aws_disabled["error"]["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("aws-live"));
+        assert_tool_error(&aws_disabled, Some(-32602));
+        assert!(
+            aws_disabled["result"]["structuredContent"]["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("aws-live")
+        );
     }
 }

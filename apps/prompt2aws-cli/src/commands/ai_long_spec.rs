@@ -1,9 +1,7 @@
 //! `--prompt-file`, `--spec-mode`, Ctrl-C/deadline cancellation, and long-spec JSON report
 //! helpers for `prompt2aws generate` (`Wave B7-3`).
 
-use std::fs::{self, File};
-use std::io::Read as _;
-use std::path::{Component, Path};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +12,7 @@ use p2a_application::{
 };
 use p2a_ports::AtomicCancelFlag;
 
+use crate::commands::input::read_safe_prompt_file;
 use crate::commands::CliFailure;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
@@ -89,133 +88,6 @@ fn enforce_prompt_limits(text: &str) -> Result<(), CliFailure> {
     Ok(())
 }
 
-fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        meta.file_type().is_symlink()
-            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_symlink()
-    }
-}
-
-fn read_safe_prompt_file(path: &Path) -> Result<String, CliFailure> {
-    let raw_str = path.to_string_lossy();
-    if raw_str.trim().is_empty() || raw_str.chars().any(|c| c.is_control()) {
-        return Err(CliFailure::validation(
-            "--prompt-file path must be non-empty and free of control characters",
-        ));
-    }
-    if path.is_absolute() || raw_str.starts_with('\\') || raw_str.starts_with('/') {
-        return Err(CliFailure::validation(
-            "--prompt-file must be a workspace-relative path",
-        ));
-    }
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(_) | Component::RootDir => {
-                return Err(CliFailure::validation(
-                    "--prompt-file must be a workspace-relative path",
-                ));
-            }
-            Component::ParentDir => {
-                return Err(CliFailure::validation(format!(
-                    "path traversal ('..') rejected in --prompt-file '{}'",
-                    path.display()
-                )));
-            }
-            Component::Normal(seg) => {
-                if let Some(s) = seg.to_str() {
-                    if s.starts_with('.') {
-                        return Err(CliFailure::validation(format!(
-                            "hidden file/directory '{s}' rejected in --prompt-file"
-                        )));
-                    }
-                }
-            }
-            Component::CurDir => {}
-        }
-    }
-
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    if !matches!(ext.as_str(), "md" | "txt") {
-        return Err(CliFailure::validation(format!(
-            "unsupported --prompt-file extension '.{ext}'; only .md and .txt are allowed"
-        )));
-    }
-
-    // Unconditionally walk every Normal segment from cwd and block symlinks / NTFS reparse points.
-    let cwd = std::env::current_dir()
-        .and_then(fs::canonicalize)
-        .map_err(|e| CliFailure::runtime(format!("failed resolving working directory: {e}")))?;
-    let mut cursor = cwd.clone();
-    for comp in path.components() {
-        if let Component::Normal(seg) = comp {
-            cursor.push(seg);
-            let seg_meta = fs::symlink_metadata(&cursor).map_err(|err| {
-                CliFailure::validation(format!(
-                    "cannot access --prompt-file '{}': {err}",
-                    path.display()
-                ))
-            })?;
-            if is_reparse_or_symlink(&seg_meta) {
-                return Err(CliFailure::validation(format!(
-                    "symlink/junction escape rejected at '{}'",
-                    cursor.display()
-                )));
-            }
-        }
-    }
-
-    let meta = fs::symlink_metadata(&cursor).map_err(|err| {
-        CliFailure::validation(format!(
-            "cannot access --prompt-file '{}': {err}",
-            path.display()
-        ))
-    })?;
-    if is_reparse_or_symlink(&meta) || !meta.is_file() {
-        return Err(CliFailure::validation(format!(
-            "--prompt-file '{}' must be a regular non-symlink file",
-            path.display()
-        )));
-    }
-    let canon = fs::canonicalize(&cursor).map_err(|err| {
-        CliFailure::validation(format!("failed canonicalizing --prompt-file: {err}"))
-    })?;
-    if !canon.starts_with(&cwd) {
-        return Err(CliFailure::validation(
-            "--prompt-file escapes working directory",
-        ));
-    }
-    if meta.len() > MAX_INPUT_BYTES as u64 {
-        return Err(CliFailure::validation(format!(
-            "--prompt-file '{}' exceeds {MAX_INPUT_BYTES} byte limit",
-            path.display()
-        )));
-    }
-
-    let file = File::open(&canon)
-        .map_err(|err| CliFailure::validation(format!("failed opening --prompt-file: {err}")))?;
-    let mut buf = Vec::new();
-    file.take((MAX_INPUT_BYTES + 1) as u64)
-        .read_to_end(&mut buf)
-        .map_err(|err| CliFailure::validation(format!("failed reading --prompt-file: {err}")))?;
-    if buf.len() > MAX_INPUT_BYTES {
-        return Err(CliFailure::validation(format!(
-            "--prompt-file exceeds {MAX_INPUT_BYTES} byte limit"
-        )));
-    }
-    String::from_utf8(buf).map_err(|_| CliFailure::validation("--prompt-file must be valid UTF-8"))
-}
-
 pub(super) fn run_with_deadline_cancel<F, Fut>(
     tokio_rt: &tokio::runtime::Runtime,
     deadline_ms: Option<u64>,
@@ -238,7 +110,7 @@ where
         if let Some(t) = timer_task {
             t.abort();
         }
-        res.map_err(|err| CliFailure::runtime(err.to_string()))
+        res.map_err(|err| CliFailure::from_application_error(&err))
     })
 }
 

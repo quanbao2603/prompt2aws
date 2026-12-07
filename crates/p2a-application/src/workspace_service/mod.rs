@@ -10,6 +10,7 @@ mod container_builder;
 mod document_lifecycle;
 mod element_builder;
 mod history;
+mod import_replace;
 mod move_parent;
 mod pages;
 mod version_diff;
@@ -30,7 +31,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use p2a_ports::{
     ApprovalActor, AuditEventRecord, AuditLogPort, DocumentRepository, DocumentSummary,
-    DocumentVersionRecord, DocumentVersionSummary, PolicyPort, VersionRepository,
+    DocumentVersionRecord, DocumentVersionSummary, PolicyPort, RunCasSpec, VersionRepository,
 };
 use p2a_schema::{
     canonicalize_document, fingerprint_full, fingerprint_topology, ArchitectureDocument,
@@ -225,6 +226,7 @@ impl<'a> WorkspaceDocumentService<'a> {
 
     /// Atomically commits a document mutation + immutable version snapshot + redacted audit event
     /// + `runtime_runs` status CAS in ONE persistence transaction (`P0-3`, `P1-5`).
+    #[allow(dead_code)]
     pub(crate) fn commit_document_atomic_with_run_cas(
         &self,
         mut spec: AtomicCommitSpec<'_>,
@@ -239,6 +241,76 @@ impl<'a> WorkspaceDocumentService<'a> {
             parent_version_id: parent_ver,
             ..spec
         })
+    }
+
+    /// Atomically commits a document mutation + immutable version snapshot + redacted audit event
+    /// + DB v6 `runtime_runs` `state_revision` CAS + `proposal_terminal_receipts` (`ADR-013`).
+    pub(crate) fn commit_document_atomic_with_v6_run_cas(
+        &self,
+        mut spec: AtomicCommitSpec<'_>,
+        run_cas: RunCasSpec<'_>,
+    ) -> Result<(DocumentSummary, DocumentVersionSummary), ApplicationError> {
+        let canonical = canonicalize_document(spec.document);
+        let parent_ver = spec
+            .parent_version_id
+            .take()
+            .or_else(|| self.latest_version_id(&canonical.meta.id));
+        let full_fp = fingerprint_full(&canonical)?;
+        let version_id = compute_version_id(
+            &canonical.meta.id,
+            canonical.document_revision,
+            &full_fp,
+            spec.now_epoch_secs,
+        );
+        if let Some(obj) = spec.audit_details.as_object_mut() {
+            obj.entry("version_id".to_string())
+                .or_insert_with(|| serde_json::Value::String(version_id.clone()));
+        }
+        let actor_label = spec.actor.audit_label();
+        let ver_record = DocumentVersionRecord {
+            version_id: Some(version_id.clone()),
+            parent_version_id: parent_ver.clone(),
+            actor: actor_label.clone(),
+            summary: spec.summary.to_string(),
+            created_at_epoch_secs: spec.now_epoch_secs,
+        };
+        let audit_event = AuditEventRecord {
+            event_id: next_audit_event_id(
+                Some(&canonical.meta.id),
+                &actor_label,
+                spec.audit_action,
+                spec.now_epoch_secs,
+            ),
+            document_id: Some(canonical.meta.id.clone()),
+            actor: actor_label.clone(),
+            action: spec.audit_action.to_string(),
+            status: "succeeded".to_string(),
+            details_redacted: spec.audit_details,
+            created_at_epoch_secs: spec.now_epoch_secs,
+        };
+        let saved = self
+            .docs
+            .commit_document_change_with_cas_v6(
+                &canonical,
+                spec.expected_revision,
+                Some(&ver_record),
+                Some(&audit_event),
+                Some(run_cas),
+            )
+            .map_err(ApplicationError::Port)?;
+
+        let ver_summary = DocumentVersionSummary {
+            version_id,
+            document_id: saved.id.clone(),
+            document_revision: saved.document_revision,
+            parent_version_id: parent_ver,
+            actor: actor_label,
+            summary: spec.summary.to_string(),
+            topology_fingerprint: saved.topology_fingerprint.clone(),
+            full_fingerprint: saved.full_fingerprint.clone(),
+            created_at_epoch_secs: spec.now_epoch_secs,
+        };
+        Ok((saved, ver_summary))
     }
 
     pub(super) fn latest_version_id(&self, document_id: &str) -> Option<String> {

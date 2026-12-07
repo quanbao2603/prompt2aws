@@ -66,6 +66,16 @@ pub struct DocumentExportResult {
     pub validation_gate: &'static str,
 }
 
+pub fn validate_document_export_scale(scale: f32) -> Result<(), ApplicationError> {
+    if !scale.is_finite() || (scale - 1.0).abs() > f32::EPSILON {
+        return Err(ApplicationError::InvalidInput {
+            code: "UNSUPPORTED_OPTION",
+            message: "scale factor is supported only for png exports".to_string(),
+        });
+    }
+    Ok(())
+}
+
 pub(crate) fn run_document_export(
     catalog: &CatalogRegistry,
     doc: &ArchitectureDocument,
@@ -74,6 +84,15 @@ pub(crate) fn run_document_export(
 ) -> Result<DocumentExportResult, ApplicationError> {
     if cancel.is_cancelled() {
         return Err(ApplicationError::Port(PortError::cancelled()));
+    }
+    if req.format == CanonicalExportFormat::DrawioMultipage
+        && req.theme != p2a_schema::layout::ThemePreset::AwsOfficial
+    {
+        return Err(ApplicationError::InvalidInput {
+            code: "UNSUPPORTED_OPTION",
+            message: "drawio_multipage currently supports only the default aws-official theme"
+                .to_string(),
+        });
     }
 
     let validator = ArchitectureValidator::new(catalog);

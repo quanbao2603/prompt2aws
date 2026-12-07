@@ -13,7 +13,7 @@ use p2a_ai::benchmark::{
     VisionBenchmarkManifest, VisionBenchmarkSuiteReport, VisionGroundTruth,
 };
 
-use crate::commands::CliFailure;
+use crate::commands::{CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
 
 #[derive(Debug, Args)]
@@ -47,9 +47,8 @@ pub struct VisionScoreArgs {
     pub endpoint: Option<String>,
 }
 
-pub fn run_vision_score(args: VisionScoreArgs) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::read_only(None))
-        .map_err(CliFailure::runtime)?;
+pub fn run_vision_score(args: VisionScoreArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
+    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
 
     let manifest_raw = fs::read_to_string(&args.manifest).map_err(|err| {
         CliFailure::validation(format!(
@@ -115,12 +114,8 @@ pub fn run_vision_score(args: VisionScoreArgs) -> Result<(), CliFailure> {
         .map_err(|err| CliFailure::runtime(format!("failed serializing suite report: {err}")))?;
     json_pretty.push('\n');
 
-    runtime
-        .write_file_atomic(&args.out_json, json_pretty.as_bytes())
-        .map_err(CliFailure::runtime)?;
-    runtime
-        .write_file_atomic(&args.out_md, markdown.as_bytes())
-        .map_err(CliFailure::runtime)?;
+    runtime.write_file_atomic(&args.out_json, json_pretty.as_bytes())?;
+    runtime.write_file_atomic(&args.out_md, markdown.as_bytes())?;
 
     let summary = serde_json::json!({
         "suite_id": suite_report.suite_id,

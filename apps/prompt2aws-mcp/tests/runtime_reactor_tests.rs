@@ -306,6 +306,12 @@ fn assert_discover_preview_completes(mut session: McpSession) {
         }),
     );
     assert!(init.get("result").is_some());
+    assert!(session
+        .handle_line(
+            &json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} })
+                .to_string()
+        )
+        .is_none());
 
     let reply = call_session(
         &mut session,
@@ -323,8 +329,8 @@ fn assert_discover_preview_completes(mut session: McpSession) {
             }
         }),
     );
-    assert!(
-        reply.get("error").is_none(),
+    assert_eq!(
+        reply["result"]["isError"], false,
         "unexpected error from p2a_discover_preview: {reply}"
     );
     let sc = &reply["result"]["structuredContent"];

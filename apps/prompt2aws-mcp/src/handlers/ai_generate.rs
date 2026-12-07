@@ -1,8 +1,8 @@
-//! Tool #26 (`p2a_generate_architecture_preview`) for single- and multi-page PRD preview (`B7-3`).
+//! Tool `p2a_generate_architecture_preview` for single- and multi-page PRD preview (`MCP-0`).
 //!
 //! Enforces bounded prompt limits, `AiEgressPolicy`, session `CancellationCheck`,
-//! durable 15m `runtime_runs` persistence, `<= 256 KiB` paginated JSON response,
-//! and zero exposure of raw prompt transcripts or approval secrets.
+//! durable 15m `runtime_runs` persistence, `<= 256 KiB` final serialized frame target,
+//! and zero exposure of raw prompt transcripts, geometry layouts, or approval secrets.
 
 use p2a_ai::{
     NoopProgressSink, SemanticHealConfig, SemanticHealStatus, MAX_INPUT_BYTES, MAX_INPUT_CHARS,
@@ -14,28 +14,36 @@ use p2a_application::{
 use p2a_ports::CancellationCheck;
 use serde_json::{json, Value};
 
-use crate::protocol::rpc_framing::{map_app_err_to_rpc, unix_now_secs};
+use crate::protocol::budget::{
+    measure_tool_frame_bytes, whitelist_provenance, TARGET_PREVIEW_BYTES,
+};
+use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
 use crate::protocol::McpSession;
 use crate::tools::GenerateArchitecturePreviewArgs;
 
-pub const MAX_MCP_PREVIEW_JSON_BYTES: usize = 256 * 1024;
+pub const MAX_MCP_PREVIEW_JSON_BYTES: usize = TARGET_PREVIEW_BYTES;
 
 impl McpSession {
     pub(crate) fn tool_generate_architecture_preview(
         &mut self,
         args: GenerateArchitecturePreviewArgs,
         cancel: &dyn CancellationCheck,
-    ) -> Result<Value, (i32, String)> {
+    ) -> Result<Value, ToolExecError> {
         if cancel.is_cancelled() {
-            return Err((-32000, "MCP tool call cancelled by client".to_string()));
+            return Err(ToolExecError::cancelled());
         }
         if args.prompt.trim().is_empty() {
-            return Err((-32602, "prompt must not be empty".to_string()));
+            return Err(ToolExecError::invalid_input(
+                "EMPTY_PROMPT",
+                "prompt must not be empty",
+            ));
         }
         if args.prompt.len() > MAX_INPUT_BYTES || args.prompt.chars().count() > MAX_INPUT_CHARS {
-            return Err((
-                -32602,
-                format!("INPUT_TOO_LARGE: prompt exceeds {MAX_INPUT_BYTES} bytes / {MAX_INPUT_CHARS} chars"),
+            return Err(ToolExecError::invalid_input(
+                "INPUT_TOO_LARGE",
+                format!(
+                    "INPUT_TOO_LARGE: prompt exceeds {MAX_INPUT_BYTES} bytes / {MAX_INPUT_CHARS} chars"
+                ),
             ));
         }
         let spec_mode = parse_mcp_spec_mode(args.spec_mode.as_deref())?;
@@ -50,7 +58,7 @@ impl McpSession {
                 model: args.model,
                 ..Default::default()
             })
-            .map_err(map_app_err_to_rpc)?;
+            .map_err(ToolExecError::from_app_err)?;
 
         let now = unix_now_secs();
         let doc_id = args
@@ -104,13 +112,13 @@ impl McpSession {
                 cancel,
                 &NoopProgressSink,
             ))
-            .map_err(map_app_err_to_rpc)?;
+            .map_err(ToolExecError::from_app_err)?;
 
         if preview.status == SemanticHealStatus::ReadyForApproval {
             self.services
                 .runtime_runs
                 .save_long_spec_preview(&preview)
-                .map_err(map_app_err_to_rpc)?;
+                .map_err(ToolExecError::from_app_err)?;
         }
 
         let page_count = preview
@@ -141,14 +149,14 @@ impl McpSession {
     }
 }
 
-fn parse_mcp_spec_mode(raw: Option<&str>) -> Result<LongSpecMode, (i32, String)> {
+fn parse_mcp_spec_mode(raw: Option<&str>) -> Result<LongSpecMode, ToolExecError> {
     match raw.unwrap_or("auto").trim().to_ascii_lowercase().as_str() {
         "" | "auto" => Ok(LongSpecMode::Auto),
         "standard" => Ok(LongSpecMode::Standard),
         "single_page" | "single-page" => Ok(LongSpecMode::SinglePage),
         "multi_page" | "multi-page" => Ok(LongSpecMode::MultiPage),
-        other => Err((
-            -32602,
+        other => Err(ToolExecError::invalid_input(
+            "INVALID_SPEC_MODE",
             format!("invalid spec_mode '{other}'; expected auto|standard|single_page|multi_page"),
         )),
     }
@@ -158,15 +166,15 @@ fn build_bounded_mcp_preview_json(
     preview: &AiProposalPreview,
     source_digest: &str,
     page_index: Option<usize>,
-) -> Result<Value, (i32, String)> {
+) -> Result<Value, ToolExecError> {
     let total_pages = preview
         .proposed_document
         .as_ref()
         .map_or(0, |d| d.pages.len());
     if let Some(idx) = page_index {
         if total_pages > 0 && idx >= total_pages {
-            return Err((
-                -32602,
+            return Err(ToolExecError::invalid_input(
+                "PAGE_INDEX_OUT_OF_RANGE",
                 format!("page_index {idx} out of range (total_pages={total_pages})"),
             ));
         }
@@ -189,12 +197,11 @@ fn build_bounded_mcp_preview_json(
         page_index,
         total_pages,
     );
-    let encoded_len = serde_json::to_vec(&payload).map_or(usize::MAX, |v| v.len());
-    if encoded_len <= MAX_MCP_PREVIEW_JSON_BYTES {
+    if measure_tool_frame_bytes(&payload) <= MAX_MCP_PREVIEW_JSON_BYTES {
         return Ok(payload);
     }
 
-    // Automatically paginate to page 0 when full multi-page payload exceeds 256 KiB.
+    // Automatically paginate to page 0 when full multi-page frame exceeds 256 KiB.
     if page_index.is_none() && total_pages > 0 {
         payload = build_preview_frame(
             preview,
@@ -204,14 +211,12 @@ fn build_bounded_mcp_preview_json(
             total_pages,
         );
         payload["paginated"] = json!(true);
-        if serde_json::to_vec(&payload).map_or(usize::MAX, |v| v.len())
-            <= MAX_MCP_PREVIEW_JSON_BYTES
-        {
+        if measure_tool_frame_bytes(&payload) <= MAX_MCP_PREVIEW_JSON_BYTES {
             return Ok(payload);
         }
     }
 
-    // Final compact fallback keeping summary + coverage + proposal metadata strictly <= 256 KiB.
+    // Final compact fallback keeping summary + coverage + whitelisted provenance <= 256 KiB frame.
     Ok(json!({
         "status": preview.status,
         "committed": false,
@@ -226,9 +231,10 @@ fn build_bounded_mcp_preview_json(
         "prompt_redactions": preview.provenance.prompt_redactions,
         "total_pages": total_pages,
         "paginated": true,
+        "truncated": true,
         "blueprint_summary": blueprint_summary,
         "coverage_report": preview.coverage_report,
-        "long_spec_provenance": preview.long_spec_provenance,
+        "long_spec_provenance": whitelist_provenance(json!(preview.long_spec_provenance)),
     }))
 }
 
@@ -244,8 +250,16 @@ fn build_preview_frame(
             .proposed_document
             .as_ref()
             .and_then(|d| d.pages.get(idx))
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "direction": p.direction,
+                    "profiles": p.profiles,
+                    "topology": p.topology,
+                })
+            })
     });
-    let selected_layout = page_index.and_then(|idx| preview.page_layouts.get(idx));
     let mut obj = json!({
         "status": preview.status,
         "committed": false,
@@ -261,17 +275,15 @@ fn build_preview_frame(
         "total_pages": total_pages,
         "blueprint_summary": blueprint_summary,
         "coverage_report": preview.coverage_report,
-        "long_spec_provenance": preview.long_spec_provenance,
+        "long_spec_provenance": whitelist_provenance(json!(preview.long_spec_provenance)),
         "validation_errors": preview.validation.errors().count(),
         "validation_warnings": preview.validation.warnings().count(),
     });
     if let Some(idx) = page_index {
         obj["page_index"] = json!(idx);
         obj["page"] = json!(selected_page);
-        obj["page_layout"] = json!(selected_layout);
     } else {
         obj["blueprint"] = json!(preview.blueprint);
-        obj["page_layouts"] = json!(preview.page_layouts);
     }
     obj
 }

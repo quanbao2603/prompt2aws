@@ -8,7 +8,7 @@ use p2a_schema::{canonicalize_document, ArchitectureDocument};
 
 use super::{
     compare_pricing_reports, estimate_architecture_cost_offline, round2, NodeCostLine,
-    OnlinePricingOutcome, PricingReport, PRICING_ENGINE_VERSION,
+    OnlinePricingOutcome, PricingEstimateOptions, PricingReport, PRICING_ENGINE_VERSION,
 };
 use crate::ApplicationError;
 
@@ -99,6 +99,26 @@ impl OnlineAccum {
             self.unpriced_node_ids.push(node.id.clone());
         }
     }
+}
+
+/// Options-aware online pricing entrypoint rejecting unsupported `--page` or `--what-if` overrides.
+pub async fn estimate_online_cost_with_options(
+    doc: &ArchitectureDocument,
+    options: &PricingEstimateOptions,
+    pricing_port: &dyn CloudPricingPort,
+    cancel: &dyn CancellationCheck,
+) -> Result<OnlinePricingOutcome, ApplicationError> {
+    if options
+        .page_id
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || !options.what_if_overrides.is_empty()
+    {
+        return Err(ApplicationError::Port(PortError::not_supported(
+            "UNSUPPORTED_CAPABILITY: online pricing does not support --page or --what-if overrides",
+        )));
+    }
+    estimate_online_cost(doc, options.region.as_deref(), pricing_port, cancel).await
 }
 
 /// Queries `CloudPricingPort` per unique AWS service in `doc`, substituting live quotes onto

@@ -10,23 +10,21 @@ use p2a_layout::{render_debug_svg, LayoutOptions, LayoutResult};
 use p2a_ports::NeverCancelled;
 use p2a_schema::layout::ThemePreset;
 
-use crate::commands::output::{load_document, write_output_artifact};
-use crate::commands::CliFailure;
+use crate::commands::input::{load_document_from_target, InputTargetArgs};
+use crate::commands::output::write_output_artifact;
+use crate::commands::{CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
 
 #[derive(Debug, Args)]
 pub struct LayoutArgs {
-    /// Path to the architecture document file.
-    pub file: PathBuf,
+    #[command(flatten)]
+    pub target: InputTargetArgs,
     /// Specific page ID to lay out (defaults to all pages).
     #[arg(long)]
     pub page: Option<String>,
     /// Enforce strict AWS scope validation before layout.
     #[arg(long)]
     pub strict_aws: bool,
-    /// Optional explicit catalog directory containing catalog.generated.json + assets.
-    #[arg(long)]
-    pub catalog: Option<PathBuf>,
     /// Emit LayoutResult JSON to stdout.
     #[arg(long)]
     pub json: bool,
@@ -36,12 +34,15 @@ pub struct LayoutArgs {
     /// Write an opt-in debug wireframe SVG to the specified file path (not production export).
     #[arg(long)]
     pub debug_svg: Option<PathBuf>,
+    /// Approve overwriting existing --debug-svg or writing outside workspace.
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct RenderArgs {
-    /// Path to the architecture document file.
-    pub file: PathBuf,
+    #[command(flatten)]
+    pub target: InputTargetArgs,
     /// Output format.
     #[arg(long, value_enum, default_value_t = CliExportFormat::Svg)]
     pub format: CliExportFormat,
@@ -51,6 +52,9 @@ pub struct RenderArgs {
     /// Output file path (defaults to stdout for text formats).
     #[arg(long)]
     pub out: Option<PathBuf>,
+    /// Approve overwriting existing --out or writing outside workspace.
+    #[arg(long)]
+    pub yes: bool,
     /// PNG raster scale in 1..=4.
     #[arg(long, default_value_t = 1.0)]
     pub scale: f32,
@@ -60,9 +64,6 @@ pub struct RenderArgs {
     /// Enforce strict AWS scope validation before rendering.
     #[arg(long)]
     pub strict_aws: bool,
-    /// Optional explicit catalog directory containing catalog.generated.json + assets.
-    #[arg(long)]
-    pub catalog: Option<PathBuf>,
     /// Emit a machine-readable JSON report alongside the artifact.
     #[arg(long)]
     pub json_report: bool,
@@ -105,26 +106,15 @@ impl From<ThemePresetArg> for ThemePreset {
 }
 
 fn map_layout_app_error(err: ApplicationError) -> CliFailure {
-    match err {
-        ApplicationError::ValidationBlocked { report } => {
-            for issue in report.errors() {
-                eprintln!(
-                    "ERROR   [{}] @ {}: {}",
-                    issue.code, issue.path, issue.message
-                );
-            }
-            CliFailure::validation(format!(
-                "validation blocked layout with {} error(s)",
-                report.errors().count()
-            ))
+    if let ApplicationError::ValidationBlocked { report } = &err {
+        for issue in report.errors() {
+            eprintln!(
+                "ERROR   [{}] @ {}: {}",
+                issue.code, issue.path, issue.message
+            );
         }
-        ApplicationError::Layout(e) => CliFailure::runtime(format!("[{}] {}", e.error_code(), e)),
-        ApplicationError::Export(e) => CliFailure::runtime(format!("[{}] {}", e.error_code(), e)),
-        ApplicationError::PageNotFound { page_id } => CliFailure::validation(format!(
-            "requested page '{page_id}' was not found in the document"
-        )),
-        other => CliFailure::runtime(format!("[{}] {}", other.error_code(), other)),
     }
+    CliFailure::from_application_error(&err)
 }
 
 fn emit_layout_stdout(
@@ -180,11 +170,17 @@ fn emit_layout_stdout(
     Ok(())
 }
 
-pub fn run_layout(args: LayoutArgs) -> Result<(), CliFailure> {
-    let doc = load_document(&args.file).map_err(CliFailure::runtime)?;
-    let runtime =
-        composition::build_cli_runtime(CliRuntimeOptions::read_only(args.catalog.as_deref()))
-            .map_err(CliFailure::runtime)?;
+pub fn run_layout(args: LayoutArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
+    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let approved_svg = match args.debug_svg.as_deref() {
+        Some(path) => {
+            Some(runtime.prepare_output_file(path, args.yes, false, "write debug SVG")?)
+        }
+        None => None,
+    };
+    let input_target = args.target.resolve()?;
+    let doc = load_document_from_target(input_target)?;
+
     let mut request = RenderArchitectureRequest {
         page_id: args.page,
         layout_options: LayoutOptions::default(),
@@ -198,21 +194,21 @@ pub fn run_layout(args: LayoutArgs) -> Result<(), CliFailure> {
         .render_architecture(&doc, &request, &NeverCancelled)
         .map_err(map_layout_app_error)?;
 
-    for warning in rendered.validation.warnings() {
-        eprintln!(
-            "WARNING [{}] @ {}: {}",
-            warning.code, warning.path, warning.message
-        );
+    if !runtime.is_quiet() {
+        for warning in rendered.validation.warnings() {
+            eprintln!(
+                "WARNING [{}] @ {}: {}",
+                warning.code, warning.path, warning.message
+            );
+        }
     }
 
-    if let Some(svg_path) = args.debug_svg.as_deref() {
+    if let Some(svg_path) = approved_svg.as_deref() {
         let first = rendered.layouts.first().ok_or_else(|| {
             CliFailure::runtime("document produced zero pages for debug SVG output")
         })?;
         let svg_text = render_debug_svg(first);
-        runtime
-            .write_file_atomic(svg_path, svg_text.as_bytes())
-            .map_err(CliFailure::runtime)?;
+        runtime.write_file_atomic(svg_path, svg_text.as_bytes())?;
     }
 
     let hard_violations: usize = rendered
@@ -230,11 +226,16 @@ pub fn run_layout(args: LayoutArgs) -> Result<(), CliFailure> {
     Ok(())
 }
 
-pub fn run_render(args: RenderArgs) -> Result<(), CliFailure> {
-    let doc = load_document(&args.file).map_err(CliFailure::runtime)?;
-    let runtime =
-        composition::build_cli_runtime(CliRuntimeOptions::read_only(args.catalog.as_deref()))
-            .map_err(CliFailure::runtime)?;
+pub fn run_render(args: RenderArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
+    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let approved_out = match args.out.as_deref() {
+        Some(path) => {
+            Some(runtime.prepare_output_file(path, args.yes, false, "write rendered output")?)
+        }
+        None => None,
+    };
+    let input_target = args.target.resolve()?;
+    let doc = load_document_from_target(input_target)?;
 
     let mut request = ExportArchitectureRequest {
         format: args.format.into(),
@@ -251,33 +252,25 @@ pub fn run_render(args: RenderArgs) -> Result<(), CliFailure> {
     let rendered = runtime
         .services
         .export_architecture(&doc, &request, &NeverCancelled)
-        .map_err(|err| match &err {
-            ApplicationError::ValidationBlocked { report } => {
-                for issue in report.errors() {
-                    eprintln!(
-                        "ERROR   [{}] @ {}: {}",
-                        issue.code, issue.path, issue.message
-                    );
-                }
-                CliFailure::validation(format!(
-                    "validation blocked export with {} error(s)",
-                    report.errors().count()
-                ))
-            }
-            other => CliFailure::runtime(format!("[{}] {other}", other.error_code())),
-        })?;
+        .map_err(map_layout_app_error)?;
 
-    for warning in rendered.validation.warnings() {
-        eprintln!(
-            "WARNING [{}] @ {}: {}",
-            warning.code, warning.path, warning.message
-        );
-    }
-    for warning in &rendered.output.warnings {
-        eprintln!("WARNING [{}]: {}", warning.code, warning.message);
+    if !runtime.is_quiet() {
+        for warning in rendered.validation.warnings() {
+            eprintln!(
+                "WARNING [{}] @ {}: {}",
+                warning.code, warning.path, warning.message
+            );
+        }
+        for warning in &rendered.output.warnings {
+            eprintln!("WARNING [{}]: {}", warning.code, warning.message);
+        }
     }
 
-    write_output_artifact(&runtime, &rendered.output, args.out.as_deref())?;
+    if let Some(target) = approved_out.as_deref() {
+        runtime.write_file_atomic(target, &rendered.output.bytes)?;
+    } else {
+        write_output_artifact(&runtime, &rendered.output, None, args.yes)?;
+    }
 
     if args.json_report {
         let payload = serde_json::json!({

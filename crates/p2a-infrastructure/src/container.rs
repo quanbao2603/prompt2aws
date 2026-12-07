@@ -20,9 +20,9 @@ use p2a_ports::cloud::AwsProfileDiscoveryPort;
 use p2a_ports::{
     AiProviderFactoryPort, AiProviderProbePort, ApprovalTokenVerifierPort, AuditLogPort,
     CatalogSyncPort, ChatHistoryRepository, CloudDiscoveryFactoryPort, CloudPricingPort,
-    DocumentRepository, IacCliValidatorPort, IconAssetResolverPort, ModelProfileMetadataRepository,
-    ModelProfileStore, ModelStorageMode, PolicyPort, RuntimeRunRepository, SecretStore,
-    VersionRepository, WorkspaceIacFilePort,
+    DocumentRepository, DriftIntentRepository, IacCliValidatorPort, IconAssetResolverPort,
+    ModelProfileMetadataRepository, ModelProfileStore, ModelStorageMode, PolicyPort,
+    RuntimeRunRepository, SecretStore, VersionRepository, WorkspaceIacFilePort,
 };
 use p2a_security::{
     load_or_create_workspace_approval_guard, ApprovalTokenGuard, EnvSecretStore,
@@ -202,6 +202,8 @@ impl AppContainer {
             Arc::clone(&repo) as Arc<dyn ChatHistoryRepository>;
         let runs: Arc<dyn RuntimeRunRepository> =
             Arc::clone(&repo) as Arc<dyn RuntimeRunRepository>;
+        let drift_intents: Arc<dyn DriftIntentRepository> =
+            Arc::clone(&repo) as Arc<dyn DriftIntentRepository>;
         let policy: Arc<dyn PolicyPort> = Arc::new(DefaultApprovalPolicy);
         let approval_verifier: Arc<dyn ApprovalTokenVerifierPort> =
             Arc::clone(&token_guard) as Arc<dyn ApprovalTokenVerifierPort>;
@@ -213,15 +215,18 @@ impl AppContainer {
         ));
         let simulation = Arc::new(SimulationService::new(Arc::clone(&catalog_service)));
         let samples = Arc::new(SampleDocumentService::new(Arc::clone(&catalog_service)));
-        let runtime_runs = Arc::new(RuntimeRunService::new(
-            runs,
-            Arc::clone(&docs),
-            Arc::clone(&versions),
-            Arc::clone(&audit),
-            Arc::clone(&policy),
-            Arc::clone(&approval_verifier),
-            Arc::clone(&catalog_service),
-        ));
+        let runtime_runs = Arc::new(
+            RuntimeRunService::new(
+                runs,
+                Arc::clone(&docs),
+                Arc::clone(&versions),
+                Arc::clone(&audit),
+                Arc::clone(&policy),
+                Arc::clone(&approval_verifier),
+                Arc::clone(&catalog_service),
+            )
+            .with_drift_intents(drift_intents),
+        );
 
         let cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort> =
             Arc::new(DefaultCloudDiscoveryFactory::new());
@@ -348,7 +353,7 @@ impl AppContainer {
     }
 }
 
-fn load_initial_catalog(
+pub(crate) fn load_initial_catalog(
     explicit_dir: Option<&Path>,
 ) -> Result<(CatalogRegistry, Option<PathBuf>), InfraError> {
     if let Some(dir) = explicit_dir {

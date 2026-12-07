@@ -1,15 +1,15 @@
-//! Bounded stdio JSON-RPC 2.0 line framing, response redaction, error mapping, and CSPRNG helpers (`P1-6`).
+//! Bounded stdio JSON-RPC 2.0 line framing, ID validation, error mapping, and CSPRNG helpers (`MCP-0`).
 
 use std::io::{self, BufRead};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use p2a_application::ApplicationError;
+use p2a_ports::{PortError, PortErrorCategory};
 use p2a_security_core::Redactor;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-const MAX_RESPONSE_BYTES: usize = 512 * 1024;
-/// Hard per-line framing cap on `stdin` JSON-RPC 2.0 requests (`4 MiB`, `P1-6`, `AGENTS.md` §16.0).
+/// Hard per-line framing cap on `stdin` JSON-RPC 2.0 requests (`4 MiB`).
 pub const MAX_MCP_LINE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Bounded line-reading outcome for `stdio` JSON-RPC framing without unbounded allocation.
@@ -20,10 +20,121 @@ pub enum BoundedLine {
     TooLong,
 }
 
+/// Typed tool execution error mapped into `x-p2a-result-version: 2` (`isError: true`).
+#[derive(Debug, Clone)]
+pub struct ToolExecError {
+    pub code: String,
+    pub message: String,
+    pub retryable: bool,
+    pub legacy_rpc_code: i32,
+}
+
+impl ToolExecError {
+    pub fn new(
+        code: impl Into<String>,
+        message: impl Into<String>,
+        retryable: bool,
+        legacy_rpc_code: i32,
+    ) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            retryable,
+            legacy_rpc_code,
+        }
+    }
+
+    pub fn from_app_err(err: ApplicationError) -> Self {
+        let code = err.error_code().to_string();
+        let retryable = err.is_retryable();
+        let legacy_rpc_code = map_app_err_to_legacy_code(&err);
+        Self {
+            code,
+            message: err.to_string(),
+            retryable,
+            legacy_rpc_code,
+        }
+    }
+
+    pub fn from_port_err(err: PortError) -> Self {
+        Self::from_app_err(ApplicationError::Port(err))
+    }
+
+    pub fn not_found(code: impl Into<String>, msg: impl Into<String>) -> Self {
+        Self::new(code, msg, false, -32004)
+    }
+
+    pub fn conflict(code: impl Into<String>, msg: impl Into<String>) -> Self {
+        Self::new(code, msg, false, -32009)
+    }
+
+    pub fn policy_denied(code: impl Into<String>, msg: impl Into<String>) -> Self {
+        Self::new(code, msg, false, -32003)
+    }
+
+    pub fn invalid_input(code: impl Into<String>, msg: impl Into<String>) -> Self {
+        Self::new(code, msg, false, -32602)
+    }
+
+    pub fn internal(code: impl Into<String>, msg: impl Into<String>) -> Self {
+        Self::new(code, msg, false, -32000)
+    }
+
+    pub fn cancelled() -> Self {
+        Self::new(
+            "CANCELLED",
+            "MCP tool call cancelled by client",
+            false,
+            -32000,
+        )
+    }
+
+    pub fn read_only(tool_name: &str) -> Self {
+        Self::new(
+            "READ_ONLY_MODE",
+            format!("tool '{tool_name}' is blocked in --read-only mode"),
+            false,
+            -32003,
+        )
+    }
+
+    pub fn into_rpc_pair(self) -> (i32, String) {
+        (self.legacy_rpc_code, self.message)
+    }
+}
+
+pub(crate) fn map_app_err_to_legacy_code(err: &ApplicationError) -> i32 {
+    match err {
+        ApplicationError::NotFound { .. } | ApplicationError::PageNotFound { .. } => -32004,
+        ApplicationError::EditGateConflict { .. } | ApplicationError::Conflict { .. } => -32009,
+        ApplicationError::ApprovalRejected { .. } | ApplicationError::ValidationBlocked { .. } => {
+            -32003
+        }
+        ApplicationError::Security(se) => match se.code() {
+            "POLICY_DENIED"
+            | "SECURITY_SSRF_BLOCKED"
+            | "SECURITY_ORIGIN_REJECTED"
+            | "SECURITY_AUTH_TOKEN_INVALID"
+            | "SECURITY_APPROVAL_TOKEN_INVALID"
+            | "SECURITY_APPROVAL_TOKEN_REPLAY" => -32003,
+            "INVALID_URL" | "SECURITY_INVALID_URL" => -32602,
+            _ => -32000,
+        },
+        ApplicationError::InvalidInput { .. } => -32602,
+        ApplicationError::Port(pe) => match pe.category {
+            PortErrorCategory::NotFound => -32004,
+            PortErrorCategory::Conflict => -32009,
+            PortErrorCategory::PolicyDenied => -32003,
+            PortErrorCategory::NotSupported
+            | PortErrorCategory::NotConfigured
+            | PortErrorCategory::InvalidInput => -32602,
+            _ => -32000,
+        },
+        _ => -32000,
+    }
+}
+
 /// Reads one newline-delimited UTF-8 line from `reader` using strictly `O(max_bytes)` RAM.
-///
-/// If a line exceeds `max_bytes`, discards the remainder of that line up to `\n` (or EOF)
-/// without buffering it and returns [`BoundedLine::TooLong`] so subsequent lines remain framed.
 pub fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result<BoundedLine> {
     let mut buf: Vec<u8> = Vec::new();
     let mut exceeded = false;
@@ -87,93 +198,49 @@ pub fn json_rpc_line_too_long_error(max_bytes: usize) -> String {
     )
 }
 
-pub(crate) fn json_rpc_error(id: Value, code: i32, message: &str) -> String {
+pub(crate) fn json_rpc_error_value(id: Value, code: i32, message: &str) -> Value {
+    let (safe_msg, _) = Redactor::new().redact_text(message);
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "error": {
             "code": code,
-            "message": message
+            "message": safe_msg
         }
     })
-    .to_string()
 }
 
-pub(crate) fn format_rpc_reply(req_id: Value, result: Result<Value, (i32, String)>) -> String {
-    let redactor = Redactor::new();
-    match result {
-        Ok(mut val) => {
-            redact_mcp_response_strings(&redactor, &mut val);
-            let serialized = json!({
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": val
-            })
-            .to_string();
-            if serialized.len() > MAX_RESPONSE_BYTES {
-                json_rpc_error(req_id, -32000, "MCP response exceeded bounded byte limit")
-            } else {
-                serialized
-            }
-        }
-        Err((code, msg)) => {
-            let (safe_msg, _) = redactor.redact_text(&msg);
-            json_rpc_error(req_id, code, &safe_msg)
-        }
+pub(crate) fn json_rpc_error(id: Value, code: i32, message: &str) -> String {
+    json_rpc_error_value(id, code, message).to_string()
+}
+
+/// Validates MCP 2025-03-26 JSON-RPC request ID (`string` or `integer`, never `null`/float/object).
+pub(crate) fn is_valid_request_id(id: &Value) -> bool {
+    match id {
+        Value::String(_) => true,
+        Value::Number(n) => n.is_i64() || n.is_u64(),
+        _ => false,
     }
 }
 
-pub(crate) fn redact_mcp_response_strings(redactor: &Redactor, val: &mut Value) {
-    match val {
-        Value::String(s) => {
-            let (clean, _) = redactor.redact_text(s);
-            *s = clean;
-        }
-        Value::Array(arr) => {
-            for item in arr {
-                redact_mcp_response_strings(redactor, item);
-            }
-        }
-        Value::Object(map) => {
-            for v in map.values_mut() {
-                redact_mcp_response_strings(redactor, v);
-            }
-        }
-        _ => {}
+/// Preserves exact JSON type distinction (`1` -> `"n:1"` vs `"1"` -> `"s:\"1\""`).
+pub(crate) fn request_id_key(id: &Value) -> String {
+    match id {
+        Value::Number(n) => format!("n:{n}"),
+        Value::String(s) => format!("s:{s:?}"),
+        other => other.to_string(),
     }
-}
-
-pub(crate) fn map_app_err_to_rpc(err: ApplicationError) -> (i32, String) {
-    let code = match &err {
-        ApplicationError::NotFound { .. } | ApplicationError::PageNotFound { .. } => -32004,
-        ApplicationError::EditGateConflict { .. } | ApplicationError::Conflict { .. } => -32009,
-        ApplicationError::ApprovalRejected { .. } | ApplicationError::ValidationBlocked { .. } => {
-            -32003
-        }
-        ApplicationError::InvalidInput { .. } => -32602,
-        ApplicationError::Port(pe) => match pe.category {
-            p2a_ports::PortErrorCategory::NotFound => -32004,
-            p2a_ports::PortErrorCategory::Conflict => -32009,
-            p2a_ports::PortErrorCategory::PolicyDenied => -32003,
-            p2a_ports::PortErrorCategory::NotSupported
-            | p2a_ports::PortErrorCategory::NotConfigured
-            | p2a_ports::PortErrorCategory::InvalidInput => -32602,
-            _ => -32000,
-        },
-        _ => -32000,
-    };
-    (code, err.to_string())
 }
 
 pub(crate) fn parse_args<T: serde::de::DeserializeOwned>(val: Value) -> Result<T, (i32, String)> {
     serde_json::from_value(val).map_err(|e| (-32602, format!("invalid tool arguments: {e}")))
 }
 
-pub(crate) fn generate_random_nonce() -> Result<String, (i32, String)> {
+pub(crate) fn generate_random_nonce() -> Result<String, ToolExecError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|err| {
-        (
-            -32000,
+        ToolExecError::internal(
+            "CSPRNG_ERROR",
             format!("OS CSPRNG failed while generating approval nonce: {err}"),
         )
     })?;

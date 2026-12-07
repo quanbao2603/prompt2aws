@@ -6,9 +6,10 @@ mod offline;
 mod online;
 
 pub use offline::{
-    compute_cost_delta, estimate_architecture_cost_offline, estimate_offline_for_page,
+    compute_cost_delta, compute_cost_delta_with_options, estimate_architecture_cost_offline,
+    estimate_offline_for_page,
 };
-pub use online::estimate_online_cost;
+pub use online::{estimate_online_cost, estimate_online_cost_with_options};
 
 use std::collections::BTreeMap;
 
@@ -160,6 +161,16 @@ impl PricingService {
         compute_cost_delta(before_doc, proposed_doc, region_override)
     }
 
+    /// Computes before/after monthly cost delta using identical page, region, and what-if options.
+    pub fn compute_delta_with_options(
+        &self,
+        before_doc: &ArchitectureDocument,
+        proposed_doc: &ArchitectureDocument,
+        options: &PricingEstimateOptions,
+    ) -> Result<CostDeltaReport, ApplicationError> {
+        compute_cost_delta_with_options(before_doc, proposed_doc, options)
+    }
+
     /// Estimates monthly AWS cost via `CloudPricingPort` while preserving the offline baseline
     /// and reporting per-node live quote coverage and transparent discrepancy (`P1-3`).
     pub async fn estimate_online_cost(
@@ -170,6 +181,17 @@ impl PricingService {
         cancel: &dyn CancellationCheck,
     ) -> Result<OnlinePricingOutcome, ApplicationError> {
         estimate_online_cost(doc, region_override, pricing_port, cancel).await
+    }
+
+    /// Online cloud pricing estimate that rejects unsupported `--page` or `--what-if` overrides.
+    pub async fn estimate_online_cost_with_options(
+        &self,
+        doc: &ArchitectureDocument,
+        options: &PricingEstimateOptions,
+        pricing_port: &dyn CloudPricingPort,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<OnlinePricingOutcome, ApplicationError> {
+        estimate_online_cost_with_options(doc, options, pricing_port, cancel).await
     }
 }
 

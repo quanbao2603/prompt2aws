@@ -104,6 +104,46 @@ impl SampleDocumentService {
         Ok((spec, canonicalize_document(&doc)))
     }
 
+    /// Creates a new persisted workspace document strictly via `expected_revision = None`
+    /// (fails with `PortErrorCategory::Conflict` if `document_id` already exists).
+    pub fn create_from_sample_create_only(
+        &self,
+        ws: &WorkspaceDocumentService<'_>,
+        req: CreateFromSampleRequest,
+        actor: &ApprovalActor,
+        now_epoch_secs: u64,
+    ) -> Result<SampleDocumentOutcome, ApplicationError> {
+        let (spec, mut doc) = Self::parse_sample(&req.sample_id)?;
+        if let Some(id) = req.document_id.filter(|s| !s.trim().is_empty()) {
+            doc.meta.id = id;
+        }
+        if let Some(title) = req.title.filter(|s| !s.trim().is_empty()) {
+            doc.meta.title = title;
+        }
+        if spec.is_example {
+            ensure_example_tags(&mut doc, spec.key);
+        }
+        doc.document_revision = 0;
+        let doc = canonicalize_document(&doc);
+        let save_summary = if spec.is_example {
+            format!("Created AWS example ({})", spec.key)
+        } else {
+            "Created new blank AWS project".to_string()
+        };
+        let (summary, version) =
+            ws.save_document(None, &doc, actor, &save_summary, now_epoch_secs)?;
+        let snap = self.catalog.snapshot();
+        let rendered = LayoutService::new(&snap)
+            .render_architecture(&doc, &RenderArchitectureRequest::default())?;
+        Ok(SampleDocumentOutcome {
+            document: doc,
+            summary,
+            version,
+            rendered,
+            is_example: spec.is_example,
+        })
+    }
+
     /// Creates or resets a persisted workspace document from a built-in AWS template or blank canvas.
     pub fn create_from_sample(
         &self,

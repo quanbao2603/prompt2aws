@@ -1,4 +1,4 @@
-//! `terraform`, `price`, `simulate`, `review`, `guardrails`, `iac`, and `sync` CLI subcommands.
+//! `terraform`, `price`, and `simulate` CLI subcommands (`CLI-0`).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -7,10 +7,9 @@ use clap::{Args, ValueEnum};
 use p2a_application::IacTargetFormat;
 use p2a_ports::NeverCancelled;
 
-use crate::commands::output::load_document;
-use crate::commands::CliFailure;
+use crate::commands::input::{load_document_from_target, InputTargetArgs};
+use crate::commands::{CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
-use crate::eca_cmd;
 
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
 pub enum IacOutputFormatArg {
@@ -32,8 +31,8 @@ impl IacOutputFormatArg {
 
 #[derive(Debug, Args)]
 pub struct TerraformArgs {
-    /// Path to the architecture document file.
-    pub file: PathBuf,
+    #[command(flatten)]
+    pub target: InputTargetArgs,
     /// Target output directory for generated IaC files (omit or use --dry-run to preview).
     #[arg(long)]
     pub out: Option<PathBuf>,
@@ -53,8 +52,8 @@ pub struct TerraformArgs {
 
 #[derive(Debug, Args)]
 pub struct PriceArgs {
-    /// Path to the architecture document file.
-    pub file: PathBuf,
+    #[command(flatten)]
+    pub target: InputTargetArgs,
     /// Optional AWS region override.
     #[arg(long)]
     pub region: Option<String>,
@@ -65,8 +64,8 @@ pub struct PriceArgs {
 
 #[derive(Debug, Args)]
 pub struct SimulateArgs {
-    /// Path to the architecture document file.
-    pub file: PathBuf,
+    #[command(flatten)]
+    pub target: InputTargetArgs,
     /// Deterministic RNG seed.
     #[arg(long, default_value_t = 42)]
     pub seed: u64,
@@ -81,40 +80,23 @@ pub struct SimulateArgs {
     pub json: bool,
 }
 
-#[derive(Debug, Args)]
-pub struct ReviewArgs {
-    /// Path to `.p2a.yaml` or `.p2a.json`.
-    pub file: PathBuf,
-    /// Optional monthly USD budget threshold.
-    #[arg(long)]
-    pub budget: Option<f64>,
-    /// Output format (markdown or json).
-    #[arg(long, value_enum, default_value_t = eca_cmd::ReviewFormat::Markdown)]
-    pub format: eca_cmd::ReviewFormat,
-    /// Include NotApplicable rules explicitly for full audit trail.
-    #[arg(long)]
-    pub include_na: bool,
-}
-
-#[derive(Debug, Args)]
-pub struct GuardrailsArgs {
-    /// Path to `.p2a.yaml` or `.p2a.json`.
-    pub file: PathBuf,
-    /// Enforce strict blocking on Critical and High findings.
-    #[arg(long)]
-    pub strict: bool,
-    /// Optional monthly USD budget threshold.
-    #[arg(long)]
-    pub budget: Option<f64>,
-    /// Emit JSON report.
-    #[arg(long)]
-    pub json: bool,
-}
-
-pub fn run_terraform(args: TerraformArgs) -> Result<(), CliFailure> {
-    let doc = load_document(&args.file)?;
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::read_only(None))
-        .map_err(CliFailure::runtime)?;
+pub fn run_terraform(args: TerraformArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
+    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let approved_dir = if !args.dry_run {
+        match args.out.as_deref() {
+            Some(dir) => Some(runtime.prepare_output_dir(
+                dir,
+                args.yes,
+                true,
+                "write Terraform HCL bundle",
+            )?),
+            None => None,
+        }
+    } else {
+        None
+    };
+    let input_target = args.target.resolve()?;
+    let doc = load_document_from_target(input_target)?;
     let bundle = runtime
         .services
         .iac
@@ -124,24 +106,15 @@ pub fn run_terraform(args: TerraformArgs) -> Result<(), CliFailure> {
             args.format.to_target_format(),
             Default::default(),
         )
-        .map_err(|err| CliFailure::validation(err.to_string()))?;
+        .map_err(|err| CliFailure::from_application_error(&err))?;
 
-    if let Some(dir) = args.out.as_deref() {
-        if !args.dry_run {
-            if !args.yes {
-                return Err(CliFailure::validation(
-                    "writing Terraform HCL files requires explicit --yes approval (never runs apply)",
-                ));
-            }
-            let staged_files: BTreeMap<String, Vec<u8>> = bundle
-                .files
-                .iter()
-                .map(|(fname, content)| (fname.clone(), content.as_bytes().to_vec()))
-                .collect();
-            runtime
-                .write_directory_staged(dir, &staged_files)
-                .map_err(CliFailure::runtime)?;
-        }
+    if let Some(dir) = approved_dir.as_deref() {
+        let staged_files: BTreeMap<String, Vec<u8>> = bundle
+            .files
+            .iter()
+            .map(|(fname, content)| (fname.clone(), content.as_bytes().to_vec()))
+            .collect();
+        runtime.write_directory_staged(dir, &staged_files)?;
     }
     if args.json_report || args.out.is_none() {
         let report = serde_json::json!({
@@ -159,15 +132,15 @@ pub fn run_terraform(args: TerraformArgs) -> Result<(), CliFailure> {
     Ok(())
 }
 
-pub fn run_price(args: PriceArgs) -> Result<(), CliFailure> {
-    let doc = load_document(&args.file)?;
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::read_only(None))
-        .map_err(CliFailure::runtime)?;
+pub fn run_price(args: PriceArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
+    let input_target = args.target.resolve()?;
+    let doc = load_document_from_target(input_target)?;
+    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
     let report = runtime
         .services
         .pricing
         .estimate_offline(&doc, args.region.as_deref())
-        .map_err(|err| CliFailure::runtime(err.to_string()))?;
+        .map_err(|err| CliFailure::from_application_error(&err))?;
     if args.json {
         let pretty = serde_json::to_string_pretty(&report)
             .map_err(|err| CliFailure::runtime(err.to_string()))?;
@@ -189,10 +162,10 @@ pub fn run_price(args: PriceArgs) -> Result<(), CliFailure> {
     Ok(())
 }
 
-pub fn run_simulate(args: SimulateArgs) -> Result<(), CliFailure> {
-    let doc = load_document(&args.file)?;
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::read_only(None))
-        .map_err(CliFailure::runtime)?;
+pub fn run_simulate(args: SimulateArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
+    let input_target = args.target.resolve()?;
+    let doc = load_document_from_target(input_target)?;
+    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
     let sim_cfg = serde_json::from_value(serde_json::json!({
         "page_id": serde_json::Value::Null,
         "seed": args.seed,
@@ -205,7 +178,7 @@ pub fn run_simulate(args: SimulateArgs) -> Result<(), CliFailure> {
         .services
         .simulation
         .simulate_architecture(&doc, &sim_cfg, Default::default(), &NeverCancelled)
-        .map_err(|err| CliFailure::validation(err.to_string()))?;
+        .map_err(|err| CliFailure::from_application_error(&err))?;
     let run = outcome.run;
     if args.json {
         let pretty = serde_json::to_string_pretty(&run)
@@ -223,59 +196,4 @@ pub fn run_simulate(args: SimulateArgs) -> Result<(), CliFailure> {
         );
     }
     Ok(())
-}
-
-pub fn run_review(args: ReviewArgs) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::read_only(None))
-        .map_err(CliFailure::runtime)?;
-    eca_cmd::handle_review(
-        &runtime.services,
-        &args.file,
-        args.budget,
-        args.format,
-        args.include_na,
-    )
-    .map_err(CliFailure::validation)
-}
-
-pub fn run_guardrails(args: GuardrailsArgs) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::read_only(None))
-        .map_err(CliFailure::runtime)?;
-    let passed = eca_cmd::handle_guardrails(
-        &runtime.services,
-        &args.file,
-        args.strict,
-        args.budget,
-        args.json,
-    )
-    .map_err(CliFailure::validation)?;
-    if !passed {
-        return Err(CliFailure::validation(
-            "architecture guardrails check blocked due to open findings",
-        ));
-    }
-    Ok(())
-}
-
-pub fn run_iac(command: eca_cmd::IacCommands) -> Result<(), CliFailure> {
-    let iac_cli_binary = match &command {
-        eca_cmd::IacCommands::Validate { terraform_cli, .. } => terraform_cli.clone(),
-        eca_cmd::IacCommands::Import { .. } => None,
-    };
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::for_iac(iac_cli_binary))
-        .map_err(CliFailure::runtime)?;
-    let passed = eca_cmd::handle_iac_command(&runtime.services, command, &|target, bytes| {
-        runtime.write_file_atomic(target, bytes)
-    })
-    .map_err(CliFailure::validation)?;
-    if !passed {
-        return Err(CliFailure::validation("IaC validation failed"));
-    }
-    Ok(())
-}
-
-pub fn run_sync(command: eca_cmd::SyncCommands) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::read_only(None))
-        .map_err(CliFailure::runtime)?;
-    eca_cmd::handle_sync_command(&runtime.services, command).map_err(CliFailure::validation)
 }

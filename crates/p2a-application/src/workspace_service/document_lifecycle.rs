@@ -2,7 +2,8 @@
 
 use p2a_ports::{
     ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalToken, ApprovalTokenVerifierPort,
-    DocumentSummary, PortError, ProposedAction,
+    AuditEventRecord, DocumentSummary, PortError, ProposalTerminalReceipt, ProposedAction,
+    RunCasSpec,
 };
 use p2a_schema::{fingerprint_full, fingerprint_topology, ArchitectureDocument};
 
@@ -233,6 +234,104 @@ impl<'a> WorkspaceDocumentService<'a> {
             }),
             now_epoch_secs,
         )?;
+        Ok(summary)
+    }
+
+    /// Atomically deletes a document along with its terminal receipt, audit event, and `runtime_runs`
+    /// `state_revision` CAS inside ONE SQLite `BEGIN IMMEDIATE` transaction (`ADR-013`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn delete_document_with_receipt_atomic(
+        &self,
+        expected_revision: u64,
+        document_id: &str,
+        actor: &ApprovalActor,
+        approval_token: &ApprovalToken,
+        verifier: &dyn ApprovalTokenVerifierPort,
+        run_cas: RunCasSpec<'_>,
+        receipt: &ProposalTerminalReceipt,
+        now_epoch_secs: u64,
+    ) -> Result<DocumentSummary, ApplicationError> {
+        if matches!(
+            actor,
+            ApprovalActor::McpAgent { .. } | ApprovalActor::AiAssistant
+        ) {
+            return Err(ApplicationError::ApprovalRejected {
+                reason: "MCP/AI agents cannot approve or execute delete_document".to_string(),
+            });
+        }
+        let Some(doc) = self
+            .docs
+            .get_document(document_id)
+            .map_err(ApplicationError::Port)?
+        else {
+            return Err(ApplicationError::Port(PortError::not_found(format!(
+                "document '{document_id}' not found"
+            ))));
+        };
+        let fp = delete_document_fingerprint(&doc);
+        if doc.document_revision != expected_revision {
+            return Err(ApplicationError::EditGateConflict {
+                expected_revision,
+                actual_revision: doc.document_revision,
+                expected_fingerprint: fp.clone(),
+                actual_fingerprint: fp,
+            });
+        }
+        let summary = DocumentSummary {
+            id: doc.meta.id.clone(),
+            title: doc.meta.title.clone(),
+            schema_version: doc.schema_version,
+            spec_revision: doc.spec_revision.clone(),
+            document_revision: doc.document_revision,
+            topology_fingerprint: fp.clone(),
+            full_fingerprint: fingerprint_full(&doc).unwrap_or_default(),
+            updated_at_epoch_secs: now_epoch_secs,
+        };
+        let delete_proposal_id = delete_document_proposal_id(document_id, expected_revision);
+        verifier
+            .verify_and_consume(
+                approval_token,
+                &delete_proposal_id,
+                ApprovalAction::DeleteDocument,
+                &approval_token.actor,
+                document_id,
+                expected_revision,
+                &fp,
+                now_epoch_secs,
+            )
+            .map_err(|err| ApplicationError::ApprovalRejected {
+                reason: err.message,
+            })?;
+
+        let actor_label = actor.audit_label();
+        let audit_event = AuditEventRecord {
+            event_id: super::next_audit_event_id(
+                Some(document_id),
+                &actor_label,
+                "delete_document",
+                now_epoch_secs,
+            ),
+            document_id: Some(document_id.to_string()),
+            actor: actor_label,
+            action: "delete_document".to_string(),
+            status: "succeeded".to_string(),
+            details_redacted: serde_json::json!({
+                "expected_revision": expected_revision,
+                "proposal_id": run_cas.run_id,
+                "delete_binding_id": delete_proposal_id,
+                "fingerprint": fp
+            }),
+            created_at_epoch_secs: now_epoch_secs,
+        };
+        self.docs
+            .delete_document_with_receipt_atomic(
+                expected_revision,
+                document_id,
+                &audit_event,
+                Some(run_cas),
+                receipt,
+            )
+            .map_err(ApplicationError::Port)?;
         Ok(summary)
     }
 }

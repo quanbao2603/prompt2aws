@@ -1002,7 +1002,7 @@ fn ai_chat_history_v3_redacts_secrets_prunes_100_fifo_clears_and_cascades() {
         repo.migration_version().ok(),
         Some(CURRENT_DB_MIGRATION_VERSION)
     );
-    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 5);
+    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 6);
     let expected_backup =
         db_path.with_extension(format!("sqlite.bak-pre-v{CURRENT_DB_MIGRATION_VERSION}"));
     assert!(

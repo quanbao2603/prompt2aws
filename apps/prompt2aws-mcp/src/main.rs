@@ -12,8 +12,8 @@ use std::sync::Arc;
 use clap::Parser;
 use p2a_infrastructure::{log_redacted_stderr, AppContainer, AppContainerConfig, P2aConfig};
 use prompt2aws_mcp::{
-    json_rpc_line_too_long_error, read_bounded_line, BoundedLine, ExportWriteFn, McpSession,
-    MAX_MCP_LINE_BYTES,
+    json_rpc_line_too_long_error, parse_toolset_spec, read_bounded_line, BoundedLine,
+    ExportWriteFn, McpSession, McpSessionConfig, MAX_MCP_LINE_BYTES,
 };
 
 #[derive(Debug, Parser)]
@@ -32,10 +32,24 @@ struct McpArgs {
     /// Optional synced AWS icon catalog directory.
     #[arg(long)]
     catalog: Option<PathBuf>,
+    /// Enforce pre-dispatch read-only execution policy (blocks workspace/DB mutations).
+    #[arg(long, default_value_t = false)]
+    read_only: bool,
+    /// Enabled toolsets (`all` or comma-separated: core,workbench,eca,ai,lifecycle).
+    #[arg(long, default_value = "all")]
+    toolsets: String,
 }
 
 fn main() -> ExitCode {
     let args = McpArgs::parse();
+    let enabled_toolsets = match parse_toolset_spec(&args.toolsets) {
+        Ok(set) => set,
+        Err(err) => {
+            log_redacted_stderr("ERROR", "mcp", &err);
+            return ExitCode::from(2);
+        }
+    };
+
     let mut cfg = P2aConfig::default().with_env_overrides();
     if let Some(ws) = args.workspace {
         cfg.workspace_dir = ws;
@@ -79,10 +93,14 @@ fn main() -> ExitCode {
     };
 
     log_redacted_stderr("INFO", "mcp", "prompt2aws-mcp stdio transport ready");
-    let mut session = McpSession::with_runtime_handle(
+    let mut session = McpSession::with_config(
         container.services(),
         export_writer,
-        runtime.handle().clone(),
+        Some(runtime.handle().clone()),
+        McpSessionConfig {
+            read_only: args.read_only,
+            enabled_toolsets,
+        },
     );
     let stdin = io::stdin();
     let mut stdin_lock = stdin.lock();

@@ -6,6 +6,7 @@ use thiserror::Error;
 pub mod persistence_error_codes {
     pub const DB_OPEN_FAILED: &str = "PERSISTENCE_DB_OPEN_FAILED";
     pub const MIGRATION_FAILED: &str = "PERSISTENCE_MIGRATION_FAILED";
+    pub const MIGRATION_REQUIRED: &str = "PERSISTENCE_MIGRATION_REQUIRED";
     pub const FUTURE_MIGRATION: &str = "PERSISTENCE_FUTURE_MIGRATION";
     pub const CONFLICT: &str = "PERSISTENCE_CONFLICT";
     pub const NOT_FOUND: &str = "PERSISTENCE_NOT_FOUND";
@@ -64,6 +65,9 @@ impl From<PersistenceError> for PortError {
         match err.code() {
             persistence_error_codes::CONFLICT => PortError::conflict(err.to_string()),
             persistence_error_codes::NOT_FOUND => PortError::not_found(err.to_string()),
+            persistence_error_codes::MIGRATION_REQUIRED => {
+                PortError::migration_required(err.to_string())
+            }
             persistence_error_codes::PATH_TRAVERSAL => PortError::policy_denied(err.to_string()),
             persistence_error_codes::LOCK_BUSY => PortError::new(
                 port_error_codes::INTERNAL,

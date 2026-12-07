@@ -1,6 +1,7 @@
 //! Catalog, IaC starter/validation, review, drift, pricing, simulation, chat & model IPC.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use p2a_application::{
@@ -12,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
-    unix_now, unix_now_millis, DesktopIpcBridge, DesktopIpcResponse, API_CONTRACT_VERSION,
+    next_random_nonce, unix_now, unix_now_millis, DesktopIpcBridge, DesktopIpcResponse,
+    API_CONTRACT_VERSION,
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -150,8 +152,15 @@ impl DesktopIpcBridge {
                 strict,
                 include_not_applicable,
             )?;
+            static DESKTOP_WAF_RUN_SEQ: AtomicU64 = AtomicU64::new(1);
+            let seq = DESKTOP_WAF_RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+            let nonce_suffix: String = next_random_nonce()
+                .unwrap_or_else(|_| format!("{seq:08x}"))
+                .chars()
+                .take(8)
+                .collect();
             self.services.runtime_runs.save_run(&RuntimeRunRecord {
-                run_id: format!("waf_{}_{}", doc.meta.id, now),
+                run_id: format!("waf_{}_{}_{}_{}", doc.meta.id, now, seq, nonce_suffix),
                 document_id: doc.meta.id.clone(),
                 kind: "architecture_findings".to_string(),
                 status: if bundle.review.guardrail_passed {

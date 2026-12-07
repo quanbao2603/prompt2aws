@@ -18,7 +18,7 @@ use p2a_schema::{ArchitectureDocument, ValidationReport};
 use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 use serde::{Deserialize, Serialize};
 
-use crate::document_export::run_document_export;
+use crate::document_export::{run_document_export, validate_document_export_scale};
 pub use crate::document_export::{
     CanonicalExportFormat, DocumentExportRequest, DocumentExportResult,
 };
@@ -280,6 +280,27 @@ impl<'a> ExportArchitectureService<'a> {
         })
     }
 
+    /// Exports `doc` via `export_cancellable` while rejecting non-PNG exports with explicit
+    /// `scale != 1.0` (`SPEC.md §3.7`).
+    pub fn export_with_explicit_scale(
+        &self,
+        doc: &ArchitectureDocument,
+        request: &ExportArchitectureRequest,
+        explicit_scale: Option<f32>,
+        assets: &dyn IconAssetProvider,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<ExportArchitectureResult, ApplicationError> {
+        if let Some(scale) = explicit_scale {
+            if request.format != ExportFormat::Png {
+                crate::document_export::validate_document_export_scale(scale)?;
+            }
+            let mut scaled = request.clone();
+            scaled.png_scale = scale;
+            return self.export_cancellable(doc, &scaled, assets, cancel);
+        }
+        self.export_cancellable(doc, request, assets, cancel)
+    }
+
     /// Exports a whole document in canonical YAML/JSON or multi-page Draw.io format (`WLP-4`).
     ///
     /// Canonical YAML/JSON serializes cleanly on page-less or warning-bearing documents unless
@@ -291,6 +312,18 @@ impl<'a> ExportArchitectureService<'a> {
         req: &DocumentExportRequest,
         cancel: &dyn CancellationCheck,
     ) -> Result<DocumentExportResult, ApplicationError> {
+        run_document_export(self.catalog, doc, req, cancel)
+    }
+
+    /// Exports a whole document while enforcing the shared non-PNG `scale == 1.0` guard (`SPEC.md §3.7`).
+    pub fn export_document_with_scale(
+        &self,
+        doc: &ArchitectureDocument,
+        req: &DocumentExportRequest,
+        scale: f32,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<DocumentExportResult, ApplicationError> {
+        validate_document_export_scale(scale)?;
         run_document_export(self.catalog, doc, req, cancel)
     }
 }

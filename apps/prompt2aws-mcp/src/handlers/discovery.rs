@@ -7,7 +7,8 @@ use p2a_ports::cloud::is_valid_aws_profile_name;
 use p2a_ports::{CancellationCheck, CloudDiscoveryTargetRequest, DiscoveryRequest};
 use serde_json::{json, Value};
 
-use crate::protocol::rpc_framing::{map_app_err_to_rpc, unix_now_secs};
+use crate::protocol::budget::whitelist_provenance;
+use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
 use crate::protocol::McpSession;
 use crate::tools::DiscoverPreviewArgs;
 
@@ -16,15 +17,15 @@ impl McpSession {
         &mut self,
         args: DiscoverPreviewArgs,
         cancel: &dyn CancellationCheck,
-    ) -> Result<Value, (i32, String)> {
+    ) -> Result<Value, ToolExecError> {
         let target = canonicalize_discovery_target(args.target.as_deref())
-            .map_err(map_app_err_to_rpc)?
+            .map_err(ToolExecError::from_app_err)?
             .to_string();
         if let Some(ref p) = args.profile {
             if !is_valid_aws_profile_name(p) {
-                return Err((
-                    -32602,
-                    "INVALID_PROFILE: expected [A-Za-z0-9_.-]{1,64} without '..'".to_string(),
+                return Err(ToolExecError::invalid_input(
+                    "INVALID_PROFILE",
+                    "INVALID_PROFILE: expected [A-Za-z0-9_.-]{1,64} without '..'",
                 ));
             }
         }
@@ -33,7 +34,7 @@ impl McpSession {
             .as_deref()
             .map(validate_loopback_http_endpoint)
             .transpose()
-            .map_err(map_app_err_to_rpc)?;
+            .map_err(ToolExecError::from_app_err)?;
         let region = args
             .region
             .filter(|r| !r.trim().is_empty())
@@ -48,7 +49,7 @@ impl McpSession {
                 .services
                 .workspace()
                 .open_document(mid)
-                .map_err(|e| (-32000, e.to_string()))?,
+                .map_err(ToolExecError::from_app_err)?,
             None => None,
         };
         let target_req = CloudDiscoveryTargetRequest {
@@ -70,7 +71,7 @@ impl McpSession {
                 &doc_id,
                 cancel,
             ))
-            .map_err(map_app_err_to_rpc)?;
+            .map_err(ToolExecError::from_app_err)?;
 
         self.audit(
             Some(&doc_id),
@@ -86,7 +87,7 @@ impl McpSession {
         Ok(json!({
             "requires_approval": preview.requires_approval,
             "scan_id": preview.provenance.scan_id,
-            "provenance": preview.provenance,
+            "provenance": whitelist_provenance(json!(preview.provenance)),
             "partial_failures": preview.partial_failures,
             "truncated_at_limit": preview.provenance.truncated_at_limit,
             "unknown_resource_ids": preview.unknown_resource_ids,

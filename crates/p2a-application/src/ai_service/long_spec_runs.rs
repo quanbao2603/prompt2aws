@@ -1,6 +1,8 @@
-//! Durable `runtime_runs` persistence & atomic commit for multi-page `long_spec_preview` (`B7-C07`).
+//! Durable `runtime_runs` persistence & atomic commit for multi-page `long_spec_preview` (`B7-C07`, `ADR-013`).
 
-use p2a_ports::{DocumentVersionSummary, RuntimeRunRecord};
+use p2a_ports::{
+    ApprovalActor, DocumentVersionSummary, PortErrorCategory, ProposalRecord, RuntimeRunRecord,
+};
 use p2a_security_core::ApprovalTokenGuard;
 
 use super::types::{
@@ -16,25 +18,74 @@ impl RuntimeRunService {
         &self,
         preview: &AiProposalPreview,
     ) -> Result<(), ApplicationError> {
-        let artifact = serde_json::json!({ "preview": preview });
-        self.runs
-            .save_run(&RuntimeRunRecord {
-                run_id: preview.provenance.proposal_id.clone(),
-                document_id: preview.provenance.document_id.clone(),
-                kind: LONG_SPEC_PREVIEW_RUN_KIND.to_string(),
-                document_revision: preview.provenance.base_document_revision,
-                fingerprint: preview.provenance.base_topology_fingerprint.clone(),
-                engine_version: preview
-                    .long_spec_provenance
-                    .as_ref()
-                    .map(|p| p.prompt_contract_version.clone())
-                    .unwrap_or_else(|| "p2a-long-spec/1".to_string()),
-                status: "pending_approval".to_string(),
-                artifact,
-                created_at_epoch_secs: preview.provenance.created_at_epoch_secs,
-                expires_at_epoch_secs: Some(preview.provenance.expires_at_epoch_secs),
-            })
-            .map_err(ApplicationError::Port)
+        self.save_long_spec_preview_with_actor(preview, None)
+    }
+
+    /// Persists a multi-page preview with explicit proposer actor attribution (`MCP-1` / `ADR-013`).
+    pub fn save_long_spec_preview_with_actor(
+        &self,
+        preview: &AiProposalPreview,
+        proposer_actor: Option<&ApprovalActor>,
+    ) -> Result<(), ApplicationError> {
+        let mut artifact = serde_json::json!({ "preview": preview });
+        if let (Some(actor), Some(obj)) = (proposer_actor, artifact.as_object_mut()) {
+            obj.insert(
+                "proposer_actor".to_string(),
+                serde_json::Value::String(actor.audit_label()),
+            );
+        }
+        let doc_exists = self
+            .docs
+            .get_document(&preview.provenance.document_id)
+            .ok()
+            .flatten()
+            .is_some();
+        let is_pre_document_draft = !doc_exists && preview.provenance.base_document_revision == 0;
+        let engine_version = preview
+            .long_spec_provenance
+            .as_ref()
+            .map(|p| p.prompt_contract_version.clone())
+            .unwrap_or_else(|| "p2a-long-spec/1".to_string());
+
+        let record = ProposalRecord {
+            run_id: preview.provenance.proposal_id.clone(),
+            target_document_id: preview.provenance.document_id.clone(),
+            document_id: if is_pre_document_draft {
+                None
+            } else {
+                Some(preview.provenance.document_id.clone())
+            },
+            is_pre_document_draft,
+            kind: LONG_SPEC_PREVIEW_RUN_KIND.to_string(),
+            document_revision: preview.provenance.base_document_revision,
+            fingerprint: preview.provenance.base_topology_fingerprint.clone(),
+            engine_version: engine_version.clone(),
+            status: "pending_approval".to_string(),
+            state_revision: 0,
+            artifact: artifact.clone(),
+            created_at_epoch_secs: preview.provenance.created_at_epoch_secs,
+            expires_at_epoch_secs: Some(preview.provenance.expires_at_epoch_secs),
+            updated_at_epoch_secs: None,
+        };
+        match self.runs.save_proposal(&record) {
+            Ok(()) => Ok(()),
+            Err(err) if err.category == PortErrorCategory::NotSupported => self
+                .runs
+                .save_run(&RuntimeRunRecord {
+                    run_id: preview.provenance.proposal_id.clone(),
+                    document_id: preview.provenance.document_id.clone(),
+                    kind: LONG_SPEC_PREVIEW_RUN_KIND.to_string(),
+                    document_revision: preview.provenance.base_document_revision,
+                    fingerprint: preview.provenance.base_topology_fingerprint.clone(),
+                    engine_version,
+                    status: "pending_approval".to_string(),
+                    artifact,
+                    created_at_epoch_secs: preview.provenance.created_at_epoch_secs,
+                    expires_at_epoch_secs: Some(preview.provenance.expires_at_epoch_secs),
+                })
+                .map_err(ApplicationError::Port),
+            Err(err) => Err(ApplicationError::Port(err)),
+        }
     }
 
     /// Reloads a pending `long_spec_preview` from `runtime_runs`, rejecting expired/finalized runs.
@@ -44,39 +95,72 @@ impl RuntimeRunService {
         document_id: &str,
         now_epoch_secs: u64,
     ) -> Result<AiProposalPreview, ApplicationError> {
-        let run = self
-            .runs
-            .get_run(proposal_id)?
-            .ok_or_else(|| ApplicationError::NotFound {
-                code: "PROPOSAL_NOT_FOUND",
-                message: format!("long-spec proposal '{proposal_id}' not found"),
-            })?;
-        if run.kind != LONG_SPEC_PREVIEW_RUN_KIND || run.document_id != document_id {
+        let (preview, _is_draft) =
+            self.load_long_spec_preview_with_meta(proposal_id, document_id, now_epoch_secs)?;
+        Ok(preview)
+    }
+
+    fn load_long_spec_preview_with_meta(
+        &self,
+        proposal_id: &str,
+        document_id: &str,
+        now_epoch_secs: u64,
+    ) -> Result<(AiProposalPreview, bool), ApplicationError> {
+        let (kind, target_doc_id, status, expires_at, artifact, is_draft) =
+            match self.runs.get_proposal(proposal_id) {
+                Ok(Some(rec)) => (
+                    rec.kind,
+                    rec.target_document_id,
+                    rec.status,
+                    rec.expires_at_epoch_secs,
+                    rec.artifact,
+                    rec.is_pre_document_draft,
+                ),
+                Ok(None) => {
+                    return Err(ApplicationError::NotFound {
+                        code: "PROPOSAL_NOT_FOUND",
+                        message: format!("long-spec proposal '{proposal_id}' not found"),
+                    });
+                }
+                Err(err) if err.category == PortErrorCategory::NotSupported => {
+                    let run = self.runs.get_run(proposal_id)?.ok_or_else(|| {
+                        ApplicationError::NotFound {
+                            code: "PROPOSAL_NOT_FOUND",
+                            message: format!("long-spec proposal '{proposal_id}' not found"),
+                        }
+                    })?;
+                    (
+                        run.kind,
+                        run.document_id,
+                        run.status,
+                        run.expires_at_epoch_secs,
+                        run.artifact,
+                        false,
+                    )
+                }
+                Err(err) => return Err(ApplicationError::Port(err)),
+            };
+
+        if kind != LONG_SPEC_PREVIEW_RUN_KIND || target_doc_id != document_id {
             return Err(ApplicationError::NotFound {
                 code: "PROPOSAL_NOT_FOUND",
                 message: format!("long-spec proposal '{proposal_id}' does not belong to document"),
             });
         }
-        if run.status != "pending_approval" {
+        if status != "pending_approval" {
             return Err(ApplicationError::Conflict {
                 code: "PROPOSAL_ALREADY_DECIDED",
-                message: format!(
-                    "long-spec proposal already finalized (status='{}')",
-                    run.status
-                ),
+                message: format!("long-spec proposal already finalized (status='{status}')"),
             });
         }
-        if run
-            .expires_at_epoch_secs
-            .is_some_and(|exp| now_epoch_secs >= exp)
-        {
+        if expires_at.is_some_and(|exp| now_epoch_secs >= exp) {
             return Err(ApplicationError::InvalidInput {
                 code: "PROPOSAL_EXPIRED",
                 message: "long-spec proposal expired".to_string(),
             });
         }
         let raw_preview =
-            run.artifact
+            artifact
                 .get("preview")
                 .cloned()
                 .ok_or_else(|| ApplicationError::InvalidInput {
@@ -84,10 +168,12 @@ impl RuntimeRunService {
                     message: "missing preview payload in persisted long_spec_preview run"
                         .to_string(),
                 })?;
-        serde_json::from_value(raw_preview).map_err(|e| ApplicationError::InvalidInput {
-            code: "CORRUPT_PROPOSAL",
-            message: format!("corrupt persisted long_spec_preview payload: {e}"),
-        })
+        let preview =
+            serde_json::from_value(raw_preview).map_err(|e| ApplicationError::InvalidInput {
+                code: "CORRUPT_PROPOSAL",
+                message: format!("corrupt persisted long_spec_preview payload: {e}"),
+            })?;
+        Ok((preview, is_draft))
     }
 
     /// Atomically commits a persisted `long_spec_preview` (`pending_approval -> committed`) via CAS.
@@ -97,7 +183,16 @@ impl RuntimeRunService {
         proposal_id: &str,
         req: &CommitProposalRequest,
     ) -> Result<(CommitProposalResult, DocumentVersionSummary), ApplicationError> {
-        let preview = self.load_long_spec_preview(proposal_id, document_id, req.now_epoch_secs)?;
+        let (preview, is_draft) =
+            self.load_long_spec_preview_with_meta(proposal_id, document_id, req.now_epoch_secs)?;
+        if is_draft && self.docs.get_document(document_id)?.is_some() {
+            return Err(ApplicationError::Conflict {
+                code: "DOC_ALREADY_EXISTS",
+                message: format!(
+                    "cannot commit pre-document starter proposal '{proposal_id}': document '{document_id}' already exists"
+                ),
+            });
+        }
         let snap = self.catalog.snapshot();
         let ai_svc = AiArchitectureService::new(&snap, self.policy.as_ref());
         let ws = self.workspace();

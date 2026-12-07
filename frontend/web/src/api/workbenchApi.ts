@@ -50,10 +50,10 @@ export interface WorkbenchApiPort {
   ): Promise<SimulationRun>;
   getDiscoveryTargets(): Promise<DiscoveryTargetsResponse>;
   runDiscoveryPreview(options: RunDiscoveryPreviewOptions): Promise<DiscoveryPreviewResponse>;
-  listMcpProposals(docId: string): Promise<McpProposalListResponseDto>;
-  previewMcpProposal(docId: string, proposalId: string): Promise<McpProposalPreviewDto>;
+  listMcpProposals(docId: string | null): Promise<McpProposalListResponseDto>;
+  previewMcpProposal(docId: string | null, proposalId: string): Promise<McpProposalPreviewDto>;
   decideMcpProposal(
-    docId: string,
+    docId: string | null,
     proposalId: string,
     payload: McpDecideRequestDto
   ): Promise<McpDecideResponseDto>;
@@ -139,28 +139,30 @@ export function createWorkbenchApi(transport: TransportPort): WorkbenchApiPort {
     },
 
     listMcpProposals(docId) {
-      return transport.requestJson<McpProposalListResponseDto>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/mcp-proposals`,
-        { timeoutMs: CRUD_TIMEOUT_MS }
-      );
+      const path = docId
+        ? `/api/v1/documents/${encodeURIComponent(docId)}/mcp-proposals`
+        : "/api/v1/mcp-proposals";
+      return transport.requestJson<McpProposalListResponseDto>(path, { timeoutMs: CRUD_TIMEOUT_MS });
     },
 
     previewMcpProposal(docId, proposalId) {
-      return transport.requestJson<McpProposalPreviewDto>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/mcp-proposals/${encodeURIComponent(proposalId)}/preview`,
-        { timeoutMs: CRUD_TIMEOUT_MS }
-      );
+      const pid = encodeURIComponent(proposalId);
+      const path = docId
+        ? `/api/v1/documents/${encodeURIComponent(docId)}/mcp-proposals/${pid}/preview`
+        : `/api/v1/mcp-proposals/${pid}/preview`;
+      return transport.requestJson<McpProposalPreviewDto>(path, { timeoutMs: CRUD_TIMEOUT_MS });
     },
 
     decideMcpProposal(docId, proposalId, payload) {
-      return transport.requestJson<McpDecideResponseDto>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/mcp-proposals/${encodeURIComponent(proposalId)}/decide`,
-        {
-          method: "POST",
-          timeoutMs: CRUD_TIMEOUT_MS,
-          body: JSON.stringify(payload)
-        }
-      );
+      const pid = encodeURIComponent(proposalId);
+      const path = docId
+        ? `/api/v1/documents/${encodeURIComponent(docId)}/mcp-proposals/${pid}/decide`
+        : `/api/v1/mcp-proposals/${pid}/decide`;
+      return transport.requestJson<McpDecideResponseDto>(path, {
+        method: "POST",
+        timeoutMs: CRUD_TIMEOUT_MS,
+        body: JSON.stringify(payload)
+      });
     }
   };
 }

@@ -6,12 +6,13 @@ use std::path::Path;
 use p2a_ai::SemanticHealStatus;
 use p2a_application::{
     AiArchitectureService, AiProposalPreview, AppServices, CommitProposalRequest,
-    CommitProposalResult,
+    CommitProposalResult, ProposalAuditEvent, ProposalProvenance,
 };
 use p2a_ports::{ApprovalActor, AuditEventRecord, ProposedAction};
 use p2a_schema::{fingerprint_topology, to_canonical_yaml, ArchitectureDocument};
 
 use crate::commands::ai_long_spec::attach_long_spec_report_fields;
+use crate::commands::input::is_stdin_consumed;
 use crate::commands::output::{
     build_ai_starter_document, load_document, print_proposal_diagnostics,
 };
@@ -41,6 +42,38 @@ fn generate_cli_event_id() -> Result<String, CliFailure> {
     Ok(format!("cli_evt_{}", hex::encode(bytes)))
 }
 
+fn redacted_provenance_json(prov: &ProposalProvenance) -> serde_json::Value {
+    serde_json::json!({
+        "proposal_id": prov.proposal_id,
+        "document_id": prov.document_id,
+        "page_id": prov.page_id,
+        "base_document_revision": prov.base_document_revision,
+        "base_topology_fingerprint": prov.base_topology_fingerprint,
+        "base_full_fingerprint": prov.base_full_fingerprint,
+        "provider_id": prov.provider_id,
+        "model_id": prov.model_id,
+        "request_id": prov.request_id,
+        "capabilities": prov.capabilities,
+        "created_at_epoch_secs": prov.created_at_epoch_secs,
+        "expires_at_epoch_secs": prov.expires_at_epoch_secs,
+        "prompt_redactions": prov.prompt_redactions,
+    })
+}
+
+fn redacted_audit_event_json(evt: &ProposalAuditEvent) -> serde_json::Value {
+    serde_json::json!({
+        "proposal_id": evt.proposal_id,
+        "action": evt.action,
+        "actor": evt.actor,
+        "document_id": evt.document_id,
+        "from_revision": evt.from_revision,
+        "to_revision": evt.to_revision,
+        "topology_fingerprint": evt.topology_fingerprint,
+        "provider_id": evt.provider_id,
+        "model_id": evt.model_id,
+    })
+}
+
 fn evaluate_policy_and_confirm(
     services: &AppServices,
     preview: &AiProposalPreview,
@@ -62,7 +95,7 @@ fn evaluate_policy_and_confirm(
         .policy
         .evaluate_approval(&ApprovalActor::CliUser, &proposed_action);
     if decision.is_denied() {
-        return Err(CliFailure::validation(
+        return Err(CliFailure::approval_required(
             "approval policy denied committing this AI proposal",
         ));
     }
@@ -70,6 +103,11 @@ fn evaluate_policy_and_confirm(
     let approved = if !decision.requires_approval() || yes {
         true
     } else {
+        if is_stdin_consumed() {
+            return Err(CliFailure::approval_required(
+                "stdin was already consumed; pass --yes to approve committing this proposal",
+            ));
+        }
         eprint!("Apply this AI proposal? [y/N]: ");
         let _ = io::stderr().flush();
         let mut answer = String::new();
@@ -79,7 +117,7 @@ fn evaluate_policy_and_confirm(
         matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
     };
     if !approved {
-        return Err(CliFailure::validation(
+        return Err(CliFailure::approval_required(
             "proposal cancelled by user; nothing committed",
         ));
     }
@@ -91,12 +129,7 @@ fn resolve_edit_gate_base_doc(
 ) -> Result<ArchitectureDocument, CliFailure> {
     match (ctx.edit_source_path, ctx.existing_doc) {
         (Some(source_path), Some(pre_doc)) => {
-            let live_disk_doc = load_document(source_path).map_err(|err| {
-                CliFailure::validation(format!(
-                    "Edit Gate failed re-reading '{}' from disk before commit: {err}",
-                    source_path.display()
-                ))
-            })?;
+            let live_disk_doc = load_document(source_path)?;
             let live_disk_fp = fingerprint_topology(&live_disk_doc).map_err(|err| {
                 CliFailure::runtime(format!(
                     "failed computing live disk topology fingerprint: {err}"
@@ -105,7 +138,7 @@ fn resolve_edit_gate_base_doc(
             if live_disk_doc.document_revision != pre_doc.document_revision
                 || live_disk_fp != ctx.preview.provenance.base_topology_fingerprint
             {
-                return Err(CliFailure::validation(format!(
+                return Err(CliFailure::conflict(format!(
                     "Edit Gate Conflict: '{}' was modified on disk while AI proposal was in progress",
                     source_path.display()
                 )));
@@ -141,7 +174,6 @@ fn record_cli_commit_audit(
                 "topology_fingerprint": committed.audit_event.topology_fingerprint,
                 "provider_id": committed.audit_event.provider_id,
                 "model_id": committed.audit_event.model_id,
-                "token_nonce": committed.audit_event.token_nonce,
                 "explicit_cli_yes": ctx.yes,
                 "output_path": ctx.out_path.map(|p| p.display().to_string()),
             }),
@@ -165,14 +197,15 @@ fn sum_trace_tokens(traces: &[p2a_ai::HealRoundTrace]) -> u32 {
 
 pub(super) fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Result<(), CliFailure> {
     let services = ctx.runtime.services.as_ref();
-    print_proposal_diagnostics(ctx.preview);
+    print_proposal_diagnostics(ctx.preview, ctx.runtime.is_quiet());
     let cumulative_tokens = sum_trace_tokens(&ctx.preview.traces);
+    let safe_provenance = redacted_provenance_json(&ctx.preview.provenance);
 
     if ctx.preview.status != SemanticHealStatus::ReadyForApproval {
         if ctx.json_report {
             let report = serde_json::json!({
                 "status": ctx.preview.status,
-                "provenance": ctx.preview.provenance,
+                "provenance": safe_provenance,
                 "rounds_used": ctx.preview.rounds_used,
                 "validation_errors": ctx.preview.validation.errors().count(),
                 "proposed_document": ctx.preview.proposed_document,
@@ -196,7 +229,7 @@ pub(super) fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Resu
         if ctx.json_report {
             let mut report = serde_json::json!({
                 "status": ctx.preview.status,
-                "provenance": ctx.preview.provenance,
+                "provenance": safe_provenance,
                 "rounds_used": ctx.preview.rounds_used,
                 "diff": ctx.preview.diff,
                 "proposed_document": ctx.preview.proposed_document,
@@ -217,11 +250,14 @@ pub(super) fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Resu
     }
 
     evaluate_policy_and_confirm(services, ctx.preview, ctx.yes)?;
+    let _write_lock = ctx
+        .runtime
+        .acquire_write_lock("cli-user", ctx.now_epoch_secs, 60)?;
     let base_doc = resolve_edit_gate_base_doc(ctx)?;
 
     let token = services
         .issue_signed_ai_token(ctx.preview, ApprovalActor::CliUser)
-        .map_err(|err| CliFailure::validation(err.to_string()))?;
+        .map_err(|err| CliFailure::from_application_error(&err))?;
     let snap = services.catalog.snapshot();
     let ai_svc = AiArchitectureService::new(&snap, services.policy.as_ref());
     let committed = ai_svc
@@ -241,14 +277,12 @@ pub(super) fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Resu
             },
             services.approval_verifier.as_ref(),
         )
-        .map_err(|err| CliFailure::validation(err.to_string()))?;
+        .map_err(|err| CliFailure::from_application_error(&err))?;
 
     let yaml = to_canonical_yaml(&committed.document)
         .map_err(|err| CliFailure::runtime(format!("failed serializing document: {err}")))?;
     if let Some(target) = ctx.out_path {
-        ctx.runtime
-            .write_file_atomic(target, yaml.as_bytes())
-            .map_err(CliFailure::runtime)?;
+        ctx.runtime.write_file_atomic(target, yaml.as_bytes())?;
     } else if !ctx.json_report {
         print!("{yaml}");
     }
@@ -257,10 +291,10 @@ pub(super) fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Resu
     if ctx.json_report {
         let mut report = serde_json::json!({
             "status": ctx.preview.status,
-            "provenance": ctx.preview.provenance,
+            "provenance": safe_provenance,
             "rounds_used": ctx.preview.rounds_used,
             "diff": ctx.preview.diff,
-            "audit_event": committed.audit_event,
+            "audit_event": redacted_audit_event_json(&committed.audit_event),
             "committed": true,
         });
         attach_long_spec_report_fields(&mut report, ctx.preview, ctx.source_digest);

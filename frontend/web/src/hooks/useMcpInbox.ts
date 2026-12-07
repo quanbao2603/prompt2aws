@@ -58,12 +58,11 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
   activeDocIdRef.current = activeDocId;
   const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const refreshProposals = useCallback(async (docIdOverride?: string) => {
-    const targetId = docIdOverride ?? activeDocIdRef.current;
-    if (!targetId || typeof api.listMcpProposals !== "function") { setProposals([]); return; }
+  const refreshProposals = useCallback(async () => {
+    if (typeof api.listMcpProposals !== "function") { setProposals([]); return; }
     try {
-      const res = await api.listMcpProposals(targetId);
-      if (activeDocIdRef.current === targetId) setProposals(res.proposals ?? []);
+      const res = await api.listMcpProposals(null);
+      setProposals(res.proposals ?? []);
     } catch { /* Background refresh errors are suppressed; user actions report errors. */ }
   }, [api]);
 
@@ -71,8 +70,7 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
     setMcpPreview(null);
     setExternalUpdate(null);
     if (reloadTimerRef.current !== null) { clearTimeout(reloadTimerRef.current); reloadTimerRef.current = null; }
-    if (!activeDocId) { setProposals([]); return; }
-    void refreshProposals(activeDocId);
+    void refreshProposals();
   }, [activeDocId, refreshProposals]);
 
   useEffect(() => {
@@ -82,10 +80,10 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
   }, [activeDocId, activeRevision, externalUpdate]);
 
   useEffect(() => {
-    if (!sseDegraded || !activeDocId) return undefined;
-    const id = setInterval(() => { void refreshProposals(activeDocId); }, 10_000);
+    if (!sseDegraded) return undefined;
+    const id = setInterval(() => { void refreshProposals(); }, 10_000);
     return () => clearInterval(id);
-  }, [sseDegraded, activeDocId, refreshProposals]);
+  }, [sseDegraded, refreshProposals]);
 
   useEffect(() => () => { if (reloadTimerRef.current !== null) clearTimeout(reloadTimerRef.current); }, []);
 
@@ -107,67 +105,78 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
       }
       return;
     }
-    if (env.event === "document_deleted" && eventDocId === latestDocRef.current.docId) {
-      setExternalUpdate(null); setMcpPreview(null); setProposals([]);
+    if (env.event === "document_deleted") {
+      if (eventDocId && eventDocId === latestDocRef.current.docId) {
+        setExternalUpdate(null); setMcpPreview(null);
+        void refreshAll();
+      }
+      void refreshProposals();
       return;
     }
-    if ((env.event === "mcp_proposals_changed" || env.event === "mcp_proposal_decided") && (!eventDocId || eventDocId === activeDocIdRef.current)) {
+    if (env.event === "mcp_proposals_changed" || env.event === "mcp_proposal_decided") {
       if (reloadTimerRef.current !== null) clearTimeout(reloadTimerRef.current);
       reloadTimerRef.current = setTimeout(() => { reloadTimerRef.current = null; void refreshProposals(); }, 250);
     }
-  }, [latestDocRef, refreshProposals]);
+  }, [latestDocRef, refreshAll, refreshProposals]);
 
   const previewProposal = useCallback(async (proposalId: string) => {
-    const docId = activeDocIdRef.current;
-    if (!docId) return;
+    const item = proposals.find((p) => p.proposal_id === proposalId);
+    const targetDoc = item && !item.is_pre_document_draft && item.document_id === activeDocIdRef.current ? item.document_id : null;
     setBusy(true);
     try {
-      const res = await api.previewMcpProposal(docId, proposalId);
+      const res = await api.previewMcpProposal(targetDoc, proposalId);
       onClearOtherPreviews();
-      setMcpPreview(res); setInboxOpen(false); setActiveTab("canvas"); triggerFit();
+      setMcpPreview(res);
+      if (res.proposed_document && res.preview_kind !== "delete_impact") {
+        setInboxOpen(false); setActiveTab("canvas"); triggerFit();
+      }
     } catch (err) { showError(err); } finally { setBusy(false); }
-  }, [api, onClearOtherPreviews, setActiveTab, setBusy, showError, triggerFit]);
+  }, [api, onClearOtherPreviews, proposals, setActiveTab, setBusy, showError, triggerFit]);
 
   const approveProposal = useCallback(async (proposalId: string) => {
-    const docId = activeDocIdRef.current;
-    if (!docId) return;
-    const status = proposals.find((p) => p.proposal_id === proposalId)?.status ?? (mcpPreview?.proposal_id === proposalId ? mcpPreview.status : undefined);
-    const expectedRev = latestDocRef.current.revision;
+    const item = proposals.find((p) => p.proposal_id === proposalId);
+    const activeId = activeDocIdRef.current;
+    const itemDocId = item?.document_id ?? mcpPreview?.document_id ?? activeId;
+    const targetDoc = item && !item.is_pre_document_draft && itemDocId === activeId && activeId ? activeId : null;
+    const status = item?.status ?? (mcpPreview?.proposal_id === proposalId ? mcpPreview.status : undefined);
+    const expectedRev = itemDocId === activeId ? latestDocRef.current.revision : (item?.base_revision ?? mcpPreview?.base_revision);
     setBusy(true);
     try {
       if (status !== "approved_by_human") {
-        await api.decideMcpProposal(docId, proposalId, { decision: "mark_approved", expected_document_revision: expectedRev });
+        await api.decideMcpProposal(targetDoc, proposalId, { decision: "mark_approved", expected_document_revision: expectedRev });
       }
-      const res = await api.decideMcpProposal(docId, proposalId, { decision: "approve", expected_document_revision: expectedRev });
+      const res = await api.decideMcpProposal(targetDoc, proposalId, { decision: "approve", expected_document_revision: expectedRev });
       setMcpPreview(null); setInboxOpen(false); setExternalUpdate(null); setRedoStack([]);
-      const targetId = res.summary?.id ?? res.document?.meta?.id ?? docId;
-      await refreshAll(targetId);
-      await refreshProposals(targetId);
+      const nextId = res.deleted ? (itemDocId === activeId ? undefined : (activeId || undefined)) : (res.summary?.id ?? res.document?.meta?.id ?? res.document_id ?? (activeId || undefined));
+      await refreshAll(nextId);
+      await refreshProposals();
       setActiveTab("canvas");
-      showInfo(`Approved & committed MCP proposal "${proposalId}".`);
+      showInfo(res.deleted ? `Deleted document via proposal "${proposalId}".` : `Approved & committed proposal "${proposalId}".`);
     } catch (err) {
-      if (!onRevisionConflict?.(err, { source: "mcp_commit", docId, expectedRevision: expectedRev })) {
+      if (!onRevisionConflict?.(err, { source: "mcp_commit", docId: itemDocId || activeId, expectedRevision: expectedRev ?? 0 })) {
         showError(isAlreadyDecidedProposalError(err) ? new ApiClientError(err.status, err.code, "Proposal was already committed/decided.") : err);
       }
     } finally { setBusy(false); }
   }, [api, latestDocRef, mcpPreview, onRevisionConflict, proposals, refreshAll, refreshProposals, setActiveTab, setBusy, setRedoStack, showError, showInfo]);
 
   const rejectProposal = useCallback(async (proposalId: string) => {
-    const docId = activeDocIdRef.current;
-    if (!docId) return;
-    const expectedRev = latestDocRef.current.revision;
+    const item = proposals.find((p) => p.proposal_id === proposalId);
+    const activeId = activeDocIdRef.current;
+    const itemDocId = item?.document_id ?? activeId;
+    const targetDoc = item && !item.is_pre_document_draft && itemDocId === activeId && activeId ? activeId : null;
+    const expectedRev = itemDocId === activeId ? latestDocRef.current.revision : item?.base_revision;
     setBusy(true);
     try {
-      await api.decideMcpProposal(docId, proposalId, { decision: "reject", expected_document_revision: expectedRev });
+      await api.decideMcpProposal(targetDoc, proposalId, { decision: "reject", expected_document_revision: expectedRev });
       setMcpPreview((prev) => (prev?.proposal_id === proposalId ? null : prev));
-      await refreshProposals(docId);
+      await refreshProposals();
       showInfo(`Rejected MCP proposal "${proposalId}".`);
     } catch (err) {
-      if (!onRevisionConflict?.(err, { source: "mcp_commit", docId, expectedRevision: expectedRev })) {
+      if (!onRevisionConflict?.(err, { source: "mcp_commit", docId: itemDocId || activeId, expectedRevision: expectedRev ?? 0 })) {
         showError(isAlreadyDecidedProposalError(err) ? new ApiClientError(err.status, err.code, "Proposal was already committed/decided.") : err);
       }
     } finally { setBusy(false); }
-  }, [api, latestDocRef, onRevisionConflict, refreshProposals, setBusy, showError, showInfo]);
+  }, [api, latestDocRef, onRevisionConflict, proposals, refreshProposals, setBusy, showError, showInfo]);
 
   const dismissExternalUpdate = useCallback(() => setExternalUpdate(null), []);
   const reloadExternalUpdate = useCallback(async () => {
@@ -183,7 +192,7 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
     [mcpPreview, activePageId, fallbackLayout]
   );
   const mcpPreviewOverlay = useMemo(() => {
-    if (!mcpPreview || !mcpPreview.proposed_document || !mcpPreviewLayout) return undefined;
+    if (!mcpPreview || !mcpPreview.proposed_document || !mcpPreviewLayout || mcpPreview.preview_kind === "delete_impact") return undefined;
     const expired = mcpPreview.status === "expired" || (typeof mcpPreview.expires_at_epoch_secs === "number" && mcpPreview.expires_at_epoch_secs <= Math.floor(Date.now() / 1000));
     return {
       active: true,

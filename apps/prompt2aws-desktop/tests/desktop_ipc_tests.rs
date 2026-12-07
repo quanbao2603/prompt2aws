@@ -572,3 +572,146 @@ async fn desktop_ipc_ai_propose_commit_and_redacted_chat_history() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn desktop_v6_workspace_inbox_cas_and_repeated_review_runs(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_test_dir("v6_workspace_inbox");
+    let container = AppContainer::in_memory_with_workspace(&dir)?;
+    let bridge = DesktopIpcBridge::from_container(&container);
+
+    let sample =
+        bridge.cmd_create_from_sample("ha_three_tier", None, Some("V6 Desktop Doc".to_string()));
+    assert!(sample.ok);
+    let doc: ArchitectureDocument = serde_json::from_value(
+        sample
+            .data
+            .as_ref()
+            .map(|d| d["document"].clone())
+            .unwrap_or_default(),
+    )?;
+
+    // Repeated same-second cmd_review_document calls must not collide on waf_* run_id.
+    assert!(
+        bridge
+            .cmd_review_document(&doc.meta.id, None, false, false)
+            .ok
+    );
+    assert!(
+        bridge
+            .cmd_review_document(&doc.meta.id, None, false, false)
+            .ok
+    );
+
+    // Create a pre-doc proposal + delete request proposal via RuntimeRunService.
+    let mut pre_doc = doc.clone();
+    pre_doc.meta.id = "desktop_pre_doc".to_string();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_800_000_000);
+    container
+        .services()
+        .runtime_runs
+        .create_typed_mcp_proposal(p2a_application::CreateTypedMcpProposalRequest {
+            proposal_id: "desk_pre_1".to_string(),
+            document_id: "desktop_pre_doc".to_string(),
+            subtype: p2a_application::ProposalSubtype::GeneratePreview,
+            is_pre_document_draft: true,
+            base_document_revision: 0,
+            base_topology_fingerprint: String::new(),
+            proposer_actor: p2a_ports::ApprovalActor::McpAgent {
+                client: "cursor".to_string(),
+            },
+            proposed_document: pre_doc,
+            diff: serde_json::json!({"summary": "Desktop pre-doc"}),
+            approval_binding: None,
+            engine_version: "mcp/1".to_string(),
+            created_at_epoch_secs: now,
+            ttl_secs: 600,
+        })?;
+
+    container
+        .services()
+        .runtime_runs
+        .create_delete_request_proposal(p2a_application::CreateDeleteRequestProposal {
+            proposal_id: "desk_del_1".to_string(),
+            document_id: doc.meta.id.clone(),
+            expected_revision: doc.document_revision,
+            proposer_actor: p2a_ports::ApprovalActor::McpAgent {
+                client: "claude".to_string(),
+            },
+            approval_binding: None,
+            created_at_epoch_secs: now,
+            ttl_secs: 600,
+        })?;
+
+    let ws_list = bridge.p2a_list_workspace_mcp_proposals(None);
+    assert!(
+        ws_list.ok,
+        "list workspace proposals failed: {:?}",
+        ws_list.error_message
+    );
+    let items = ws_list
+        .data
+        .as_ref()
+        .and_then(|d| d["proposals"].as_array())
+        .ok_or("missing proposals array")?;
+    assert_eq!(items.len(), 2);
+
+    let del_prev = bridge.p2a_preview_workspace_mcp_proposal("desk_del_1");
+    assert!(del_prev.ok);
+    assert_eq!(
+        del_prev
+            .data
+            .as_ref()
+            .and_then(|d| d["preview_kind"].as_str()),
+        Some("delete_impact")
+    );
+
+    // Single-step approve without token/binding is blocked by no-self-approval guard.
+    let no_self = bridge.p2a_decide_workspace_mcp_proposal(
+        "desk_del_1",
+        "approve",
+        Some(doc.document_revision),
+        Some(0),
+        None,
+    );
+    assert!(!no_self.ok);
+    assert_eq!(no_self.error_code.as_deref(), Some("APP_APPROVAL_REQUIRED"));
+
+    // Two-step mark_approved (state_revision 0 -> 1), then stale CAS rejected, then state_revision 1 succeeds.
+    let mark = bridge.p2a_decide_workspace_mcp_proposal(
+        "desk_del_1",
+        "mark_approved",
+        Some(doc.document_revision),
+        Some(0),
+        None,
+    );
+    assert!(mark.ok, "mark_approved failed: {:?}", mark.error_message);
+
+    let stale_dec = bridge.p2a_decide_workspace_mcp_proposal(
+        "desk_del_1",
+        "approve",
+        Some(doc.document_revision),
+        Some(0),
+        None,
+    );
+    assert!(!stale_dec.ok);
+
+    let ok_dec = bridge.p2a_decide_workspace_mcp_proposal(
+        "desk_del_1",
+        "approve",
+        Some(doc.document_revision),
+        Some(1),
+        None,
+    );
+    assert!(ok_dec.ok, "decide failed: {:?}", ok_dec.error_message);
+    assert_eq!(
+        ok_dec.data.as_ref().and_then(|d| d["deleted"].as_bool()),
+        Some(true)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

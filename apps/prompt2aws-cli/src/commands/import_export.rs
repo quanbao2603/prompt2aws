@@ -1,6 +1,5 @@
 //! `import` (Draw.io) and `export-json-schema` CLI subcommands.
 
-use std::fs;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
@@ -13,9 +12,10 @@ use p2a_schema::json_schema::{
 };
 use p2a_schema::to_canonical_yaml;
 
+use crate::commands::input::{read_bounded_file_bytes, MAX_DOC_INPUT_BYTES};
 use crate::commands::output::format_schema_error;
-use crate::commands::CliFailure;
-use crate::composition::{self, CliRuntime, CliRuntimeOptions};
+use crate::commands::{CliFailure, GlobalCliArgs};
+use crate::composition::{self, CliRuntimeOptions};
 
 #[derive(Debug, Subcommand)]
 pub enum ImportCommands {
@@ -23,10 +23,10 @@ pub enum ImportCommands {
     Drawio {
         /// Path to the Draw.io file.
         file: PathBuf,
-        /// Output document path (defaults to stdout; overwriting an existing file requires --yes).
+        /// Output document path (defaults to stdout; overwriting an existing file or external write requires --yes).
         #[arg(long)]
         out: Option<PathBuf>,
-        /// Approve overwriting an existing file at --out (AGENTS.md §8).
+        /// Approve overwriting an existing file at --out or writing outside workspace (AGENTS.md §8).
         #[arg(long)]
         yes: bool,
         /// Document id assigned to the imported document.
@@ -38,9 +38,6 @@ pub enum ImportCommands {
         /// Enforce strict AWS scope validation on the imported preview.
         #[arg(long)]
         strict_aws: bool,
-        /// Optional explicit catalog directory.
-        #[arg(long)]
-        catalog: Option<PathBuf>,
         /// Emit a machine-readable JSON report to stderr.
         #[arg(long)]
         json_report: bool,
@@ -66,7 +63,7 @@ pub enum SchemaTarget {
     SimulationRun,
 }
 
-pub fn run_import(command: ImportCommands) -> Result<(), CliFailure> {
+pub fn run_import(command: ImportCommands, global: &GlobalCliArgs) -> Result<(), CliFailure> {
     match command {
         ImportCommands::Drawio {
             file,
@@ -75,15 +72,19 @@ pub fn run_import(command: ImportCommands) -> Result<(), CliFailure> {
             document_id,
             page_name,
             strict_aws,
-            catalog,
             json_report,
         } => {
-            let bytes = fs::read(&file).map_err(|err| {
-                CliFailure::runtime(format!("failed reading '{}': {err}", file.display()))
-            })?;
-            let runtime =
-                composition::build_cli_runtime(CliRuntimeOptions::read_only(catalog.as_deref()))
-                    .map_err(CliFailure::runtime)?;
+            let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+            let approved_out = match out.as_deref() {
+                Some(path) => Some(runtime.prepare_output_file(
+                    path,
+                    yes,
+                    false,
+                    "write imported Draw.io document",
+                )?),
+                None => None,
+            };
+            let bytes = read_bounded_file_bytes(&file, MAX_DOC_INPUT_BYTES, "Draw.io file")?;
             let mut render_req = RenderArchitectureRequest::default();
             render_req.validator_options.strict_aws = strict_aws;
             render_req.validator_options.include_best_practices = true;
@@ -99,20 +100,22 @@ pub fn run_import(command: ImportCommands) -> Result<(), CliFailure> {
                     },
                     render_req.validator_options,
                 )
-                .map_err(|err| CliFailure::runtime(format!("[{}] {err}", err.error_code())))?;
+                .map_err(|err| CliFailure::from_application_error(&err))?;
 
-            for warning in &result.import.warnings {
-                eprintln!("WARNING [{}]: {}", warning.code, warning.message);
-            }
-            for issue in result.validation.warnings() {
-                eprintln!(
-                    "WARNING [{}] @ {}: {}",
-                    issue.code, issue.path, issue.message
-                );
+            if !runtime.is_quiet() {
+                for warning in &result.import.warnings {
+                    eprintln!("WARNING [{}]: {}", warning.code, warning.message);
+                }
+                for issue in result.validation.warnings() {
+                    eprintln!(
+                        "WARNING [{}] @ {}: {}",
+                        issue.code, issue.path, issue.message
+                    );
+                }
             }
 
-            let canonical =
-                to_canonical_yaml(&result.import.document).map_err(format_schema_error)?;
+            let canonical = to_canonical_yaml(&result.import.document)
+                .map_err(|err| CliFailure::validation(format_schema_error(err)))?;
 
             if json_report {
                 let payload = serde_json::json!({
@@ -129,18 +132,9 @@ pub fn run_import(command: ImportCommands) -> Result<(), CliFailure> {
                 eprintln!("{pretty}");
             }
 
-            match out.as_deref() {
+            match approved_out.as_deref() {
                 Some(path) => {
-                    CliRuntime::validate_output_path(path).map_err(CliFailure::runtime)?;
-                    if path.exists() && !yes {
-                        return Err(CliFailure::validation(format!(
-                            "import preview requires approval (--yes) before overwriting existing '{}'",
-                            path.display()
-                        )));
-                    }
-                    runtime
-                        .write_file_atomic(path, canonical.as_bytes())
-                        .map_err(CliFailure::runtime)?;
+                    runtime.write_file_atomic(path, canonical.as_bytes())?;
                 }
                 None => print!("{canonical}"),
             }
@@ -161,7 +155,8 @@ pub fn run_export_json_schema(args: ExportJsonSchemaArgs) -> Result<(), CliFailu
         SchemaTarget::CuratedRules => curated_rules_json_schema(),
         SchemaTarget::SimulationRun => simulation_run_json_schema(),
     };
-    let json = schema_to_pretty_json(&schema).map_err(format_schema_error)?;
+    let json = schema_to_pretty_json(&schema)
+        .map_err(|err| CliFailure::runtime(format_schema_error(err)))?;
     println!("{json}");
     Ok(())
 }

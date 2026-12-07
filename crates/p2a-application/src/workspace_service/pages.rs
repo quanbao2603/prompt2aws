@@ -170,7 +170,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             .saturating_add(target_page.topology.nodes.len())
             .saturating_add(target_page.topology.edges.len());
 
-        let token_nonce = if element_count > 0 {
+        let _has_approval_token = if element_count > 0 {
             let current_topo_fp = fingerprint_topology(&current)?;
             self.enforce_non_empty_page_delete_approval(
                 document_id,
@@ -182,9 +182,10 @@ impl<'a> WorkspaceDocumentService<'a> {
                 approval_token,
                 verifier,
                 now_epoch_secs,
-            )?
+            )?;
+            true
         } else {
-            None
+            false
         };
 
         let removed_name = target_page.name.clone();
@@ -195,7 +196,6 @@ impl<'a> WorkspaceDocumentService<'a> {
             "page_id": page_id,
             "page_name": removed_name,
             "element_count": element_count,
-            "token_nonce": token_nonce,
         });
         self.commit_page_mutation(
             expected_revision,

@@ -46,12 +46,14 @@ pub use model_profile::{
     ModelStorageMode, SessionModelProfile,
 };
 pub use network::NetworkState;
+pub use p2a_schema::ArchitectureDocument;
 pub use persistence::{
     AuditEventRecord, AuditLogPort, ChatHistoryRepository, ChatMessageRecord, DocumentRepository,
     DocumentSummary, DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary,
-    RuntimeRunRecord, RuntimeRunRepository, RuntimeRunSyncSummary, VersionRepository,
-    WorkspaceIacFileEntry, WorkspaceIacFilePort, MAX_IAC_DIR_DEPTH, MAX_IAC_FILE_BYTES,
-    MAX_IAC_LIST_FILES,
+    DriftIntentRepository, DriftSyncIntentRecord, ProposalQueryFilter, ProposalRecord,
+    ProposalSyncSummary, ProposalTerminalReceipt, RunCasSpec, RunStateCasUpdate, RuntimeRunRecord,
+    RuntimeRunRepository, RuntimeRunSyncSummary, VersionRepository, WorkspaceIacFileEntry,
+    WorkspaceIacFilePort, MAX_IAC_DIR_DEPTH, MAX_IAC_FILE_BYTES, MAX_IAC_LIST_FILES,
 };
 pub use policy::{
     ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalToken, ApprovalTokenVerifierPort,

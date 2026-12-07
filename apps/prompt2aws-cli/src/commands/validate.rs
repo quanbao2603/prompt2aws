@@ -1,7 +1,5 @@
 //! `validate`, `fingerprint`, and `format` CLI subcommands.
 
-use std::path::PathBuf;
-
 use clap::{Args, ValueEnum};
 use p2a_application::RenderArchitectureRequest;
 use p2a_schema::{
@@ -9,20 +7,18 @@ use p2a_schema::{
     to_canonical_yaml, SchemaError,
 };
 
-use crate::commands::output::{format_schema_error, load_document};
-use crate::commands::CliFailure;
+use crate::commands::input::{load_document_from_target, InputTargetArgs};
+use crate::commands::output::format_schema_error;
+use crate::commands::{CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
 
 #[derive(Debug, Args)]
 pub struct ValidateArgs {
-    /// Path to the architecture document file.
-    pub file: PathBuf,
+    #[command(flatten)]
+    pub target: InputTargetArgs,
     /// Enforce strict AWS scope checks (e.g. VPC boundary and catalog_ref required for AWS services).
     #[arg(long)]
     pub strict_aws: bool,
-    /// Optional explicit catalog directory containing catalog.generated.json + assets.
-    #[arg(long)]
-    pub catalog: Option<PathBuf>,
     /// Emit machine-readable JSON report to stdout.
     #[arg(long)]
     pub json: bool,
@@ -30,14 +26,14 @@ pub struct ValidateArgs {
 
 #[derive(Debug, Args)]
 pub struct FingerprintArgs {
-    /// Path to the architecture document file.
-    pub file: PathBuf,
+    #[command(flatten)]
+    pub target: InputTargetArgs,
 }
 
 #[derive(Debug, Args)]
 pub struct FormatArgs {
-    /// Path to the architecture document file.
-    pub file: PathBuf,
+    #[command(flatten)]
+    pub target: InputTargetArgs,
     /// Target output format.
     #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
     pub format: OutputFormat,
@@ -49,11 +45,10 @@ pub enum OutputFormat {
     Json,
 }
 
-pub fn run_validate(args: ValidateArgs) -> Result<(), CliFailure> {
-    let doc = load_document(&args.file)?;
-    let runtime =
-        composition::build_cli_runtime(CliRuntimeOptions::read_only(args.catalog.as_deref()))
-            .map_err(CliFailure::runtime)?;
+pub fn run_validate(args: ValidateArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
+    let input_target = args.target.resolve()?;
+    let doc = load_document_from_target(input_target)?;
+    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
     let mut render_req = RenderArchitectureRequest::default();
     render_req.validator_options.strict_aws = args.strict_aws;
     render_req.validator_options.include_best_practices = true;
@@ -75,8 +70,9 @@ pub fn run_validate(args: ValidateArgs) -> Result<(), CliFailure> {
             "warning_count": report.warnings().count(),
             "issues": report.issues,
         });
-        let pretty = serde_json::to_string_pretty(&payload)
-            .map_err(|err| format!("failed to serialize validation JSON: {err}"))?;
+        let pretty = serde_json::to_string_pretty(&payload).map_err(|err| {
+            CliFailure::runtime(format!("failed to serialize validation JSON: {err}"))
+        })?;
         println!("{pretty}");
         return if report.has_errors() {
             Err(CliFailure::validation(format!(
@@ -88,11 +84,13 @@ pub fn run_validate(args: ValidateArgs) -> Result<(), CliFailure> {
         };
     }
 
-    for warning in report.warnings() {
-        eprintln!(
-            "WARNING [{}] @ {}: {}",
-            warning.code, warning.path, warning.message
-        );
+    if !runtime.is_quiet() {
+        for warning in report.warnings() {
+            eprintln!(
+                "WARNING [{}] @ {}: {}",
+                warning.code, warning.path, warning.message
+            );
+        }
     }
 
     if report.has_errors() {
@@ -118,17 +116,21 @@ pub fn run_validate(args: ValidateArgs) -> Result<(), CliFailure> {
     Ok(())
 }
 
-pub fn run_fingerprint(args: FingerprintArgs) -> Result<(), CliFailure> {
-    let doc = load_document(&args.file)?;
+pub fn run_fingerprint(args: FingerprintArgs, _global: &GlobalCliArgs) -> Result<(), CliFailure> {
+    let input_target = args.target.resolve()?;
+    let doc = load_document_from_target(input_target)?;
     let report = p2a_schema::validate_document(&doc);
     if report.has_errors() {
         return Err(CliFailure::validation(format_schema_error(
             SchemaError::ValidationFailed { report },
         )));
     }
-    let topo = fingerprint_topology(&doc).map_err(format_schema_error)?;
-    let layout = fingerprint_layout(&doc).map_err(format_schema_error)?;
-    let full = fingerprint_full(&doc).map_err(format_schema_error)?;
+    let topo = fingerprint_topology(&doc)
+        .map_err(|err| CliFailure::validation(format_schema_error(err)))?;
+    let layout =
+        fingerprint_layout(&doc).map_err(|err| CliFailure::validation(format_schema_error(err)))?;
+    let full =
+        fingerprint_full(&doc).map_err(|err| CliFailure::validation(format_schema_error(err)))?;
     let payload = serde_json::json!({
         "document_id": doc.meta.id,
         "document_revision": doc.document_revision,
@@ -137,13 +139,14 @@ pub fn run_fingerprint(args: FingerprintArgs) -> Result<(), CliFailure> {
         "full_fingerprint": full,
     });
     let pretty = serde_json::to_string_pretty(&payload)
-        .map_err(|err| format!("failed to format fingerprint JSON: {err}"))?;
+        .map_err(|err| CliFailure::runtime(format!("failed to format fingerprint JSON: {err}")))?;
     println!("{pretty}");
     Ok(())
 }
 
-pub fn run_format(args: FormatArgs) -> Result<(), CliFailure> {
-    let doc = load_document(&args.file)?;
+pub fn run_format(args: FormatArgs, _global: &GlobalCliArgs) -> Result<(), CliFailure> {
+    let input_target = args.target.resolve()?;
+    let doc = load_document_from_target(input_target)?;
     let report = p2a_schema::validate_document(&doc);
     if report.has_errors() {
         return Err(CliFailure::validation(format_schema_error(
@@ -154,7 +157,7 @@ pub fn run_format(args: FormatArgs) -> Result<(), CliFailure> {
         OutputFormat::Yaml => to_canonical_yaml(&doc),
         OutputFormat::Json => to_canonical_json(&doc),
     }
-    .map_err(format_schema_error)?;
+    .map_err(|err| CliFailure::validation(format_schema_error(err)))?;
     print!("{rendered}");
     Ok(())
 }

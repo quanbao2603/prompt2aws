@@ -8,6 +8,7 @@
 //! `tokio::task::spawn_blocking` (`AGENTS.md` §3.2 & §12).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, Query, State};
@@ -96,8 +97,12 @@ pub async fn review_document_handler(
             .map_err(ApiError::from_app)?;
 
         // Persist non-destructive audit/review artifact into local SQLite runtime_runs.
+        static WAF_RUN_SEQ: AtomicU64 = AtomicU64::new(1);
         let fp = fingerprint_topology(&doc_for_review).unwrap_or_default();
-        let run_id = format!("waf_{}_{}", doc.meta.id, now);
+        let seq = WAF_RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nonce = generate_random_nonce().unwrap_or_else(|_| format!("{seq:08x}"));
+        let short_nonce: String = nonce.chars().take(8).collect();
+        let run_id = format!("waf_{}_{}_{}_{}", doc.meta.id, now, seq, short_nonce);
         services
             .runtime_runs
             .save_run(&RuntimeRunRecord {

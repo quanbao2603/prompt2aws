@@ -176,6 +176,22 @@ impl WorkspaceProjectStore {
         Ok(Self { root: canonical })
     }
 
+    /// Opens an existing workspace directory and canonicalizes its root WITHOUT creating it.
+    pub fn open_existing(root: &Path) -> Result<Self, PersistenceError> {
+        if !root.is_dir() {
+            return Err(PersistenceError::coded(
+                persistence_error_codes::NOT_FOUND,
+                format!(
+                    "workspace root '{}' does not exist or is not a directory",
+                    root.display()
+                ),
+            ));
+        }
+        let canonical = fs::canonicalize(root)
+            .map_err(|err| io_err(format!("failed canonicalizing workspace root: {err}")))?;
+        Ok(Self { root: canonical })
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

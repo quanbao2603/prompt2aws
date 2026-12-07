@@ -4,10 +4,13 @@
 //! - Interactive input uses masked terminal prompt (`rpassword`), or reads piped stdin cleanly.
 //! - NEVER echoes, prints, or logs raw secret material to stdout or stderr.
 
-use std::io::{self, BufRead, IsTerminal as _, Write};
+use std::io::{self, BufRead, Write};
 
 use clap::{Subcommand, ValueEnum};
 use p2a_ports::{SecretKey, SecretStore, SecretString};
+
+use crate::commands::input::{read_bounded_secret, read_bounded_secret_from_reader};
+use crate::commands::CliFailure;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum AuthProviderArg {
@@ -65,30 +68,25 @@ pub enum AuthCommands {
 }
 
 /// Executes `prompt2aws auth` using the real OS Keyring + Env layered store.
-pub fn run_auth_cli(cmd: AuthCommands, store: &dyn SecretStore) -> Result<(), String> {
+pub fn run_auth_cli(cmd: AuthCommands, store: &dyn SecretStore) -> Result<(), CliFailure> {
     let mut out = io::stdout().lock();
     let mut err = io::stderr().lock();
     match cmd {
         AuthCommands::Set { provider } => {
-            let secret = if io::stdin().is_terminal() {
-                let prompt = format!("Enter {} API key (input hidden): ", provider.as_str());
-                rpassword::prompt_password(&prompt)
-                    .map_err(|e| format!("failed reading masked credential from terminal: {e}"))?
-            } else {
-                let mut line = String::new();
-                io::stdin()
-                    .lock()
-                    .read_line(&mut line)
-                    .map_err(|e| format!("failed reading credential from stdin: {e}"))?;
-                line
-            };
+            let prompt = format!("Enter {} API key (input hidden): ", provider.as_str());
+            let secret = read_bounded_secret(&prompt)?;
             let trimmed = secret.trim();
             if trimmed.is_empty() {
-                return Err("API key must not be empty".to_string());
+                return Err(CliFailure::runtime("API key must not be empty"));
             }
             store
                 .set_secret(&provider.secret_key(), &SecretString::new(trimmed))
-                .map_err(|e| format!("failed saving {} credential: {e}", provider.as_str()))?;
+                .map_err(|e| {
+                    CliFailure::runtime(format!(
+                        "failed saving {} credential: {e}",
+                        provider.as_str()
+                    ))
+                })?;
             let _ = writeln!(
                 out,
                 "Stored {} API key securely in OS keyring (service: prompt2aws).",
@@ -96,7 +94,8 @@ pub fn run_auth_cli(cmd: AuthCommands, store: &dyn SecretStore) -> Result<(), St
             );
             Ok(())
         }
-        other => run_auth_with_io(other, store, io::empty(), &mut out, &mut err),
+        other => run_auth_with_io(other, store, io::empty(), &mut out, &mut err)
+            .map_err(CliFailure::runtime),
     }
 }
 
@@ -110,10 +109,7 @@ pub fn run_auth_with_io<R: BufRead, W1: Write, W2: Write>(
 ) -> Result<(), String> {
     match cmd {
         AuthCommands::Set { provider } => {
-            let mut raw = String::new();
-            input
-                .read_line(&mut raw)
-                .map_err(|e| format!("failed reading credential: {e}"))?;
+            let raw = read_bounded_secret_from_reader(&mut input)?;
             let trimmed = raw.trim();
             if trimmed.is_empty() {
                 return Err("API key must not be empty".to_string());

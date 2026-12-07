@@ -2,7 +2,7 @@
 
 use p2a_ports::{
     ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort,
-    DocumentVersionSummary, PortError, ProposedAction,
+    DocumentVersionSummary, PortError, ProposedAction, RunCasSpec,
 };
 use p2a_schema::layout::LayoutOverrides;
 use p2a_schema::profiles::DocumentProfiles;
@@ -114,6 +114,42 @@ impl<'a> WorkspaceDocumentService<'a> {
         now_epoch_secs: u64,
         run_cas: Option<(&str, &str, &str, u64)>,
     ) -> Result<RestoreVersionResult, ApplicationError> {
+        let v6_cas = run_cas.map(|(id, exp, new_st, ts)| RunCasSpec {
+            run_id: id,
+            expected_status: exp,
+            expected_state_revision: 0,
+            new_status: new_st,
+            now_epoch_secs: ts,
+            terminal_receipt: None,
+        });
+        self.restore_version_with_v6_cas(
+            document_id,
+            version_id,
+            expected_revision,
+            actor,
+            approval_token,
+            verifier,
+            now_epoch_secs,
+            v6_cas,
+            None,
+        )
+    }
+
+    /// DB v6 non-destructive restore supporting typed `mcp_restore_request` proposal binding
+    /// (`proposal_id = run_id` OR legacy `version_id`), `state_revision` CAS, and terminal receipt.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_version_with_v6_cas(
+        &self,
+        document_id: &str,
+        version_id: &str,
+        expected_revision: u64,
+        actor: &ApprovalActor,
+        approval_token: &ApprovalToken,
+        verifier: &dyn ApprovalTokenVerifierPort,
+        now_epoch_secs: u64,
+        run_cas: Option<RunCasSpec<'_>>,
+        proposal_run_id: Option<&str>,
+    ) -> Result<RestoreVersionResult, ApplicationError> {
         let Some(current) = self
             .docs
             .get_document(document_id)
@@ -144,39 +180,80 @@ impl<'a> WorkspaceDocumentService<'a> {
         };
         let target_version_revision = target_snapshot.meta.document_revision;
 
-        self.verify_restore_approval(&RestoreApprovalCheck {
-            document_id,
-            version_id,
-            expected_revision,
-            target_version_revision,
-            live_fp: &live_fp,
-            actor,
-            approval_token,
-            verifier,
-            now_epoch_secs,
-        })?;
+        self.verify_restore_approval(
+            &RestoreApprovalCheck {
+                document_id,
+                version_id,
+                expected_revision,
+                target_version_revision,
+                live_fp: &live_fp,
+                actor,
+                approval_token,
+                verifier,
+                now_epoch_secs,
+            },
+            proposal_run_id,
+        )?;
 
         let mut restored = target_snapshot.document;
         restored.meta.id = document_id.to_string();
         restored.document_revision = expected_revision.saturating_add(1);
         let document = canonicalize_document(&restored);
         let summary_text = format!("Restored snapshot '{version_id}'");
-        let (_doc_summary, version) = self.commit_document_atomic_with_audit(AtomicCommitSpec {
-            expected_revision: Some(expected_revision),
-            document: &document,
-            actor,
-            summary: &summary_text,
+        let full_fp = p2a_schema::fingerprint_full(&document)?;
+        let computed_ver_id = super::compute_version_id(
+            &document.meta.id,
+            document.document_revision,
+            &full_fp,
+            now_epoch_secs,
+        );
+        let actor_label = actor.audit_label();
+        let ver_record = p2a_ports::DocumentVersionRecord {
+            version_id: Some(computed_ver_id.clone()),
             parent_version_id: Some(version_id.to_string()),
-            audit_action: "restore_version",
-            audit_details: serde_json::json!({
+            actor: actor_label.clone(),
+            summary: summary_text.clone(),
+            created_at_epoch_secs: now_epoch_secs,
+        };
+        let audit_event = p2a_ports::AuditEventRecord {
+            event_id: super::next_audit_event_id(
+                Some(&document.meta.id),
+                &actor_label,
+                "restore_version",
+                now_epoch_secs,
+            ),
+            document_id: Some(document.meta.id.clone()),
+            actor: actor_label.clone(),
+            action: "restore_version".to_string(),
+            status: "succeeded".to_string(),
+            details_redacted: serde_json::json!({
                 "restored_from_version_id": version_id,
                 "target_version_revision": target_version_revision,
                 "new_revision": document.document_revision,
-                "token_nonce": approval_token.nonce
+                "new_version_id": computed_ver_id
             }),
-            run_cas,
-            now_epoch_secs,
-        })?;
+            created_at_epoch_secs: now_epoch_secs,
+        };
+        self.docs
+            .commit_document_change_with_cas_v6(
+                &document,
+                Some(expected_revision),
+                Some(&ver_record),
+                Some(&audit_event),
+                run_cas,
+            )
+            .map_err(ApplicationError::Port)?;
+        let version = DocumentVersionSummary {
+            version_id: computed_ver_id,
+            document_id: document.meta.id.clone(),
+            document_revision: document.document_revision,
+            parent_version_id: Some(version_id.to_string()),
+            actor: actor_label,
+            summary: summary_text,
+            topology_fingerprint: fingerprint_topology(&document)?,
+            full_fingerprint: full_fp,
+            created_at_epoch_secs: now_epoch_secs,
+        };
         Ok(RestoreVersionResult {
             document,
             version,
@@ -280,6 +357,7 @@ impl<'a> WorkspaceDocumentService<'a> {
     fn verify_restore_approval(
         &self,
         ctx: &RestoreApprovalCheck<'_>,
+        proposal_run_id: Option<&str>,
     ) -> Result<(), ApplicationError> {
         let decision = self.policy.evaluate_approval(
             ctx.actor,
@@ -305,9 +383,13 @@ impl<'a> WorkspaceDocumentService<'a> {
             });
         }
         if decision.requires_approval() {
+            let expected_proposal_id = match proposal_run_id {
+                Some(run_id) if ctx.approval_token.proposal_id == run_id => run_id,
+                _ => ctx.version_id,
+            };
             if let Err(err) = ctx.verifier.verify_and_consume(
                 ctx.approval_token,
-                ctx.version_id,
+                expected_proposal_id,
                 ApprovalAction::RestoreVersion,
                 ctx.actor,
                 ctx.document_id,

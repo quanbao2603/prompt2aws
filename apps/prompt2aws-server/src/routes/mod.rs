@@ -43,7 +43,9 @@ use crate::workbench::{
     },
     import::{import_drawio_handler, import_yaml_handler},
     mcp_approvals::{
-        decide_mcp_proposal_handler, list_mcp_proposals_handler, preview_mcp_proposal_handler,
+        decide_mcp_proposal_handler, decide_workspace_mcp_proposal_handler,
+        list_mcp_proposals_handler, list_workspace_mcp_proposals_handler,
+        preview_mcp_proposal_handler, preview_workspace_mcp_proposal_handler,
     },
     models::{
         delete_session_model_handler, get_byok_status_handler, list_session_models_handler,
@@ -257,6 +259,15 @@ fn build_api_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
         .route("/session/models/{id}", delete(delete_session_model_handler))
         .route("/discovery/targets", get(discovery_targets_handler))
         .route("/discovery/preview", post(discovery_preview_handler))
+        .route("/mcp-proposals", get(list_workspace_mcp_proposals_handler))
+        .route(
+            "/mcp-proposals/{pid}/preview",
+            get(preview_workspace_mcp_proposal_handler),
+        )
+        .route(
+            "/mcp-proposals/{pid}/decide",
+            post(decide_workspace_mcp_proposal_handler),
+        )
         .route(
             "/workspace/iac-files",
             get(drift_sync::list_workspace_iac_files_handler),

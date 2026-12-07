@@ -2,7 +2,7 @@
 
 use base64::Engine as _;
 use p2a_application::{
-    ApplicationError, CanonicalExportFormat, DecideMcpProposalRequest, DocumentExportRequest,
+    ApplicationError, CanonicalExportFormat, DecideProposalCasRequest, DocumentExportRequest,
     ExportFormat, McpProposalDecision, McpProposalDecisionOutcome, MAX_IAC_PREVIEW_BYTES,
 };
 use p2a_ports::{ApprovalActor, ApprovalToken, NeverCancelled};
@@ -15,11 +15,22 @@ use crate::{
 
 impl DesktopIpcBridge {
     pub fn p2a_list_mcp_proposals(&self, document_id: &str) -> DesktopIpcResponse {
+        self.list_proposals_inner(Some(document_id))
+    }
+
+    pub fn p2a_list_workspace_mcp_proposals(
+        &self,
+        document_id: Option<&str>,
+    ) -> DesktopIpcResponse {
+        let filtered = document_id.map(str::trim).filter(|s| !s.is_empty());
+        self.list_proposals_inner(filtered)
+    }
+
+    fn list_proposals_inner(&self, document_id: Option<&str>) -> DesktopIpcResponse {
         DesktopIpcResponse::from_res((|| {
             let proposals =
                 self.services
-                    .runtime_runs
-                    .list_mcp_proposals_inbox(document_id, unix_now(), 50)?;
+                    .list_mcp_proposals_workspace(document_id, unix_now(), 50)?;
             Ok(json!({
                 "api_version": API_CONTRACT_VERSION,
                 "schema_version": 1,
@@ -33,8 +44,20 @@ impl DesktopIpcBridge {
         document_id: &str,
         proposal_id: &str,
     ) -> DesktopIpcResponse {
+        self.preview_proposal_inner(Some(document_id), proposal_id)
+    }
+
+    pub fn p2a_preview_workspace_mcp_proposal(&self, proposal_id: &str) -> DesktopIpcResponse {
+        self.preview_proposal_inner(None, proposal_id)
+    }
+
+    fn preview_proposal_inner(
+        &self,
+        document_id: Option<&str>,
+        proposal_id: &str,
+    ) -> DesktopIpcResponse {
         DesktopIpcResponse::from_res((|| {
-            let bundle = self.services.runtime_runs.preview_mcp_proposal(
+            let bundle = self.services.preview_mcp_proposal_workspace(
                 document_id,
                 proposal_id,
                 unix_now(),
@@ -57,6 +80,43 @@ impl DesktopIpcBridge {
         expected_document_revision: Option<u64>,
         approval_token: Option<ApprovalToken>,
     ) -> DesktopIpcResponse {
+        self.decide_proposal_inner(
+            Some(document_id),
+            proposal_id,
+            decision,
+            expected_document_revision,
+            None,
+            approval_token,
+        )
+    }
+
+    pub fn p2a_decide_workspace_mcp_proposal(
+        &self,
+        proposal_id: &str,
+        decision: &str,
+        expected_document_revision: Option<u64>,
+        expected_state_revision: Option<u64>,
+        approval_token: Option<ApprovalToken>,
+    ) -> DesktopIpcResponse {
+        self.decide_proposal_inner(
+            None,
+            proposal_id,
+            decision,
+            expected_document_revision,
+            expected_state_revision,
+            approval_token,
+        )
+    }
+
+    fn decide_proposal_inner(
+        &self,
+        document_id: Option<&str>,
+        proposal_id: &str,
+        decision: &str,
+        expected_document_revision: Option<u64>,
+        expected_state_revision: Option<u64>,
+        approval_token: Option<ApprovalToken>,
+    ) -> DesktopIpcResponse {
         DesktopIpcResponse::from_res((|| {
             let parsed = match decision.trim().to_ascii_lowercase().as_str() {
                 "reject" => McpProposalDecision::Reject,
@@ -76,13 +136,13 @@ impl DesktopIpcBridge {
             };
             let outcome = self
                 .services
-                .runtime_runs
-                .decide_mcp_proposal(DecideMcpProposalRequest {
-                    document_id: document_id.to_string(),
+                .decide_proposal_cas(DecideProposalCasRequest {
                     proposal_id: proposal_id.to_string(),
+                    document_id: document_id.map(str::to_string),
                     decision: parsed,
                     reviewer_actor: ApprovalActor::WebUser,
                     expected_document_revision,
+                    expected_state_revision,
                     now_epoch_secs: unix_now(),
                 })
                 .map_err(|err| match &err {
@@ -119,6 +179,18 @@ impl DesktopIpcBridge {
                     "document": committed.document,
                     "summary": committed.summary,
                     "version": committed.version
+                }),
+                McpProposalDecisionOutcome::Applied(applied) => json!({
+                    "api_version": API_CONTRACT_VERSION,
+                    "proposal_id": applied.proposal_id,
+                    "kind": applied.kind,
+                    "status": applied.status,
+                    "committed": true,
+                    "deleted": applied.status == "deleted",
+                    "document_id": applied.document_id,
+                    "document_revision": applied.document_revision,
+                    "written_rel_paths": applied.written_rel_paths,
+                    "summary_redacted": applied.summary
                 }),
             })
         })())

@@ -16,14 +16,29 @@ pub fn compute_cost_delta(
     proposed_doc: &ArchitectureDocument,
     region_override: Option<&str>,
 ) -> Result<CostDeltaReport, ApplicationError> {
-    let before = estimate_architecture_cost_offline(before_doc, region_override)?;
-    let proposed = estimate_architecture_cost_offline(proposed_doc, region_override)?;
+    compute_cost_delta_with_options(
+        before_doc,
+        proposed_doc,
+        &PricingEstimateOptions {
+            region: region_override.map(str::to_string),
+            ..Default::default()
+        },
+    )
+}
+
+/// Computes before/after monthly cost delta applying identical `PricingEstimateOptions`
+/// (`--page`, `--what-if`, `--region`) to both baseline and comparison documents (`CLI-5`).
+pub fn compute_cost_delta_with_options(
+    before_doc: &ArchitectureDocument,
+    proposed_doc: &ArchitectureDocument,
+    options: &PricingEstimateOptions,
+) -> Result<CostDeltaReport, ApplicationError> {
+    let before = estimate_offline_for_page(before_doc, options)?;
+    let proposed = estimate_offline_for_page(proposed_doc, options)?;
     let delta =
         ((proposed.total_monthly_usd_est - before.total_monthly_usd_est) * 100.0).round() / 100.0;
     let pct = if before.total_monthly_usd_est > 0.0 {
         ((delta / before.total_monthly_usd_est) * 1000.0).round() / 10.0
-    } else if delta > 0.0 {
-        100.0
     } else {
         0.0
     };

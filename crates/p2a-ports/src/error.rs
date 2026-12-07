@@ -13,6 +13,7 @@ pub mod port_error_codes {
     pub const SIZE_LIMIT: &str = "PORT_SIZE_LIMIT";
     pub const POLICY_DENIED: &str = "PORT_POLICY_DENIED";
     pub const NOT_CONFIGURED: &str = "PORT_NOT_CONFIGURED";
+    pub const MIGRATION_REQUIRED: &str = "PORT_MIGRATION_REQUIRED";
     pub const NOT_SUPPORTED: &str = "PORT_NOT_SUPPORTED";
     pub const CONFLICT: &str = "PORT_CONFLICT";
     pub const NOT_FOUND: &str = "PORT_NOT_FOUND";
@@ -83,6 +84,15 @@ impl PortError {
     pub fn not_configured(message: impl Into<String>) -> Self {
         Self::new(
             port_error_codes::NOT_CONFIGURED,
+            PortErrorCategory::NotConfigured,
+            message,
+            false,
+        )
+    }
+
+    pub fn migration_required(message: impl Into<String>) -> Self {
+        Self::new(
+            port_error_codes::MIGRATION_REQUIRED,
             PortErrorCategory::NotConfigured,
             message,
             false,

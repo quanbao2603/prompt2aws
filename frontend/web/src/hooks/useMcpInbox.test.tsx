@@ -50,7 +50,7 @@ describe("useMcpInbox external_doc_updated defense-in-depth", () => {
       { initialProps: { activeDocId: "doc_1", activeRevision: 1 } }
     );
 
-    await waitFor(() => expect(api.listMcpProposals).toHaveBeenCalledWith("doc_1"));
+    await waitFor(() => expect(api.listMcpProposals).toHaveBeenCalledWith(null));
 
     // External update to r3 arrives while local canvas is at r1 -> banner is shown.
     act(() => {
