@@ -3,6 +3,7 @@
 //! and `format` (`--check` exit 1, `--in-place` exit 2 on `--doc`/`-`).
 
 use std::fs;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -90,6 +91,31 @@ fn cli5_price_terraform_simulate_and_format() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert!(p_wi_json["total_monthly_usd_est"].as_f64().unwrap_or(0.0) >= base_est);
+
+    // Colon `<node_id>[:sku][:qty]` syntax succeeds, and `qty > 10_000` exits `2`.
+    let p_whatif_colon = Command::new(bin)
+        .args(["price"])
+        .arg(&ha_path)
+        .args([
+            "--page",
+            "page_dr",
+            "--what-if",
+            &format!("{first_node_id}::3"),
+            "--json",
+        ])
+        .output()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(p_whatif_colon.status.success());
+
+    let p_whatif_over = Command::new(bin)
+        .args(["price"])
+        .arg(&ha_path)
+        .args(["--what-if", &format!("{first_node_id}::10001"), "--json"])
+        .output()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(p_whatif_over.status.code(), Some(2));
 
     let p_cmp = Command::new(bin)
         .args(["price"])
@@ -207,6 +233,41 @@ fn cli5_price_terraform_simulate_and_format() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(fmt_in_place_doc.status.code(), Some(2));
+
+    // `format - --check` compares raw stdin against canonical formatting (`exit 1` when unformatted, `0` when canonical).
+    let mut stdin_unformatted = Command::new(bin)
+        .args(["format", "-", "--check"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    if let Some(mut stdin) = stdin_unformatted.stdin.take() {
+        assert!(write!(stdin, "\n{ha_yaml}\n").is_ok());
+    }
+    let stdin_fail = stdin_unformatted
+        .wait_with_output()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(stdin_fail.status.code(), Some(1));
+
+    let mut stdin_canonical = Command::new(bin)
+        .args(["format", "-", "--check"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    if let Some(mut stdin) = stdin_canonical.stdin.take() {
+        assert!(write!(stdin, "{ha_yaml}").is_ok());
+    }
+    let stdin_ok = stdin_canonical
+        .wait_with_output()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(stdin_ok.status.success());
 
     let _ = fs::remove_dir_all(&ws);
 }
@@ -421,6 +482,110 @@ fn cli5_review_sarif_autofix_and_sync_workflow() {
         "sync apply failed: {}",
         String::from_utf8_lossy(&apply_ok.stderr)
     );
+
+    // 5. `sync propose` human output + `sync apply` non-JSON `Applied` output for `diagram-to-iac`
+    let create_d2i = Command::new(bin)
+        .args(["--workspace"])
+        .arg(&ws)
+        .args([
+            "docs",
+            "create",
+            "--sample",
+            "ha_three_tier",
+            "--id",
+            "sync-doc-d2i",
+            "--json",
+        ])
+        .output()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(create_d2i.status.success());
+
+    let prop_d2i = Command::new(bin)
+        .args(["--workspace"])
+        .arg(&ws)
+        .args(["sync", "propose", "--doc", "sync-doc-d2i", "--source"])
+        .arg(&tf_file)
+        .args(["--direction", "diagram-to-iac", "--target", "generated.tf"])
+        .output()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(
+        prop_d2i.status.success(),
+        "sync propose human output failed: {}",
+        String::from_utf8_lossy(&prop_d2i.stderr)
+    );
+    let human_prop = String::from_utf8_lossy(&prop_d2i.stdout);
+    assert!(human_prop.contains("Created drift sync proposal 'prop_drift_"));
+    let d2i_id = human_prop
+        .split('\'')
+        .nth(1)
+        .unwrap_or_default()
+        .to_string();
+    assert!(d2i_id.starts_with("prop_drift_"));
+
+    let apply_d2i_human = Command::new(bin)
+        .args(["--workspace"])
+        .arg(&ws)
+        .args(["sync", "apply", &d2i_id, "--yes"])
+        .output()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(
+        apply_d2i_human.status.success(),
+        "sync apply diagram-to-iac non-JSON failed: {}",
+        String::from_utf8_lossy(&apply_d2i_human.stderr)
+    );
+    let apply_stdout = String::from_utf8_lossy(&apply_d2i_human.stdout);
+    assert!(apply_stdout.contains("written=["), "stdout={apply_stdout}");
+
+    // 6. `sync apply` on uninitialized workspace creates ZERO `.prompt2aws` dir
+    let uninit_ws = temp_ws("sync_apply_uninit");
+    let uninit_apply = Command::new(bin)
+        .args(["--workspace"])
+        .arg(&uninit_ws)
+        .args(["sync", "apply", "prop_drift_missing"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(uninit_apply.status.code(), Some(2));
+    assert!(!uninit_ws.join(".prompt2aws").exists());
+    let _ = fs::remove_dir_all(&uninit_ws);
+
+    // 7. `sync propose` symlink / traversal rejection inside workspace
+    let traversal = Command::new(bin)
+        .args(["--workspace"])
+        .arg(&ws)
+        .args([
+            "sync",
+            "propose",
+            "--doc",
+            "sync-doc",
+            "--source",
+            "../outside.tf",
+        ])
+        .output()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(traversal.status.code(), Some(2));
+
+    let link_path = ws.join("symlink_infra.tf");
+    #[cfg(unix)]
+    let link_created = std::os::unix::fs::symlink(&tf_file, &link_path).is_ok();
+    #[cfg(windows)]
+    let link_created = std::os::windows::fs::symlink_file(&tf_file, &link_path).is_ok();
+    if link_created {
+        let sym_out = Command::new(bin)
+            .args(["--workspace"])
+            .arg(&ws)
+            .args(["sync", "propose", "--doc", "sync-doc", "--source"])
+            .arg(&link_path)
+            .output()
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(sym_out.status.code(), Some(2));
+    }
 
     let _ = fs::remove_dir_all(&ws);
 }

@@ -184,7 +184,9 @@ pub(crate) fn classify_rpc_item(
 fn handle_notification(shared: &McpSharedState, method: &str, params: &Value) {
     if method == "notifications/cancelled" {
         if let Some(req_id_val) = params.get("requestId") {
-            shared.cancel_request(req_id_val);
+            if is_valid_request_id(req_id_val) {
+                shared.cancel_request(req_id_val);
+            }
         }
         return;
     }

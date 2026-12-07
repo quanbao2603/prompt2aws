@@ -117,6 +117,14 @@ impl<'a> WorkspaceDocumentService<'a> {
         verifier: &dyn ApprovalTokenVerifierPort,
         now_epoch_secs: u64,
     ) -> Result<DocumentSummary, ApplicationError> {
+        if matches!(
+            actor,
+            ApprovalActor::McpAgent { .. } | ApprovalActor::AiAssistant
+        ) {
+            return Err(ApplicationError::ApprovalRejected {
+                reason: "MCP/AI agents cannot approve or execute delete_document".to_string(),
+            });
+        }
         let Some(doc) = self
             .docs
             .get_document(document_id)

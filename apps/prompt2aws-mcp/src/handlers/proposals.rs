@@ -240,12 +240,15 @@ fn attach_whitelisted_artifact_detail(
 }
 
 fn extract_candidate_document(artifact: &Value) -> Option<ArchitectureDocument> {
-    if let Some(doc_val) = artifact.get("proposed_document") {
-        if let Ok(doc) = serde_json::from_value::<ArchitectureDocument>(doc_val.clone()) {
-            return Some(doc);
-        }
-    }
-    if let Some(doc_val) = artifact.get("preview").and_then(|p| p.get("document")) {
+    let candidates = [
+        artifact.get("proposed_doc"),
+        artifact.get("proposed_document"),
+        artifact
+            .get("preview")
+            .and_then(|p| p.get("proposed_document")),
+        artifact.get("preview").and_then(|p| p.get("document")),
+    ];
+    for doc_val in candidates.into_iter().flatten() {
         if let Ok(doc) = serde_json::from_value::<ArchitectureDocument>(doc_val.clone()) {
             return Some(doc);
         }

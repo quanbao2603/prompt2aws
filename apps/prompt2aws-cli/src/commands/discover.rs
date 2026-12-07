@@ -104,13 +104,14 @@ pub fn run_discover(
         .transpose()
         .map_err(|err| CliFailure::from_application_error(&err))?;
 
-    let needs_db_write = args.save_doc.is_some() && !args.dry_run;
-    let runtime_opts = if needs_db_write {
-        CliRuntimeOptions::workspace_write(global)
-    } else {
-        CliRuntimeOptions::compute_only(global)
-    };
-    let runtime = composition::build_cli_runtime(runtime_opts)?;
+    if let (Some(save_id), false) = (args.save_doc.as_deref(), args.dry_run) {
+        confirm_or_require_yes(
+            args.yes,
+            &format!("Persist discovered architecture to workspace document '{save_id}'?"),
+        )?;
+    }
+
+    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
 
     let existing_doc = match args.merge_into.as_deref() {
         Some(path) => Some(load_document_from_path(path)?),
@@ -182,16 +183,12 @@ pub fn run_discover(
     let mut saved_revision: Option<u64> = None;
     if let (Some(save_id), false) = (args.save_doc.as_deref(), args.dry_run) {
         ensure_not_cancelled_before_commit(&cancel, hit_deadline.load(Ordering::SeqCst))?;
-        confirm_or_require_yes(
-            args.yes,
-            &format!("Persist discovered architecture to workspace document '{save_id}'?"),
-        )?;
-        ensure_not_cancelled_before_commit(&cancel, hit_deadline.load(Ordering::SeqCst))?;
         let now = unix_now_secs();
-        let _lock = runtime.acquire_write_lock("cli-user", now, 60)?;
+        let write_rt = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+        let _lock = write_rt.acquire_write_lock("cli-user", now, 60)?;
         let mut to_save = preview.proposed_document.clone();
         to_save.meta.id = save_id.to_string();
-        let outcome = runtime
+        let outcome = write_rt
             .services
             .import_or_replace_document(
                 to_save,

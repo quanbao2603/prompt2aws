@@ -329,7 +329,17 @@ async fn dispatch_inbound_line(
                         }
                     }
                     if !replies.is_empty() {
-                        let _ = writer.send_reply(Value::Array(replies).to_string()).await;
+                        let s = Value::Array(replies).to_string();
+                        let out = if s.len() > MAX_RESPONSE_BYTES {
+                            json_rpc_error(
+                                Value::Null,
+                                -32000,
+                                "MCP batch response exceeded bounded byte limit",
+                            )
+                        } else {
+                            s
+                        };
+                        let _ = writer.send_reply(out).await;
                     }
                 }
             }

@@ -8,7 +8,10 @@ use p2a_infrastructure::AppContainer;
 use p2a_ports::ApprovalActor;
 use p2a_schema::parse_yaml;
 use prompt2aws_mcp::protocol::logging::{format_log_notification, McpLogLevel};
-use prompt2aws_mcp::{ExportWriteFn, McpSession, McpSessionConfig, MCP_PROTOCOL_VERSION};
+use prompt2aws_mcp::{
+    parse_toolset_spec, ExportWriteFn, McpSession, McpSessionConfig, MCP_PROTOCOL_VERSION,
+    TARGET_PREVIEW_BYTES,
+};
 use serde_json::{json, Value};
 
 const GOLDEN_AWS: &str = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
@@ -284,6 +287,180 @@ fn mcp6_capabilities_prompts_10_resources_zero_mutation_and_logging_levels() {
     .unwrap_or_else(|| unreachable!());
     assert!(!notif.contains("AKIAIOSFODNN7EXAMPLE"));
     assert!(notif.contains("notifications/message"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp6_toolsets_filter_resources_and_prompts_and_large_autofix_respects_budget() {
+    // 1. `--toolsets core` MUST filter ai/eca/workbench/lifecycle resources & prompts
+    let dir = std::env::temp_dir().join(format!("p2a_mcp6_toolset_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let services = container.services();
+    let ws = container.workspace_fs.clone();
+    let writer: ExportWriteFn =
+        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let mut core_only = McpSession::with_config(
+        services.clone(),
+        writer.clone(),
+        None,
+        McpSessionConfig {
+            read_only: false,
+            enabled_toolsets: parse_toolset_spec("core")
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        },
+    );
+    let _ = core_only.handle_line(&json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": { "protocolVersion": MCP_PROTOCOL_VERSION, "clientInfo": { "name": "core-only" } }
+    }).to_string());
+    let _ = core_only.handle_line(
+        &json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} })
+            .to_string(),
+    );
+
+    let mut doc = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let now = now_secs();
+    services
+        .workspace()
+        .save_document(None, &doc, &ApprovalActor::CliUser, "seed", now)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    let (_, rlist) = call_raw(
+        &mut core_only,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/list" }),
+    );
+    let uris: Vec<String> = rlist["result"]["resources"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|r| r["uri"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(!uris.iter().any(|u| u == "p2a://models"));
+    assert!(!uris.iter().any(|u| u.ends_with("/review")));
+    assert!(!uris.iter().any(|u| u.ends_with("/pricing")));
+    assert!(uris.iter().any(|u| u.ends_with("/topology")));
+
+    let (_, tlist) = call_raw(
+        &mut core_only,
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/templates/list" }),
+    );
+    let tpls: Vec<String> = tlist["result"]["resourceTemplates"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|r| r["uriTemplate"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(!tpls.iter().any(|t| t == "p2a://proposals/{id}"));
+    assert!(!tpls.iter().any(|t| t == "p2a://documents/{id}/review"));
+    assert!(tpls.iter().any(|t| t == "p2a://documents/{id}/topology"));
+
+    let (_, blocked_res) = call_raw(
+        &mut core_only,
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": { "uri": "p2a://models" } }),
+    );
+    assert_eq!(blocked_res["error"]["code"], -32601);
+
+    let (_, plist) = call_raw(
+        &mut core_only,
+        json!({ "jsonrpc": "2.0", "id": 5, "method": "prompts/list" }),
+    );
+    assert_eq!(plist["result"]["prompts"].as_array().map(Vec::len), Some(0));
+
+    let (_, blocked_prompt) = call_raw(
+        &mut core_only,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "prompts/get",
+            "params": { "name": "design_from_prd", "arguments": { "prd_summary": "test" } }
+        }),
+    );
+    assert_eq!(blocked_prompt["error"]["code"], -32601);
+
+    // 2. Invalid notifications/cancelled requestId MUST NOT poison valid integer/string IDs
+    assert!(core_only
+        .handle_line(
+            &json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": { "bad": 1 } } }).to_string()
+        )
+        .is_none());
+
+    // 3. Large 2,000-node document p2a_preview_finding_autofix stays <= 256 KiB target
+    let mut full_session =
+        McpSession::with_config(services.clone(), writer, None, McpSessionConfig::default());
+    let _ = full_session.handle_line(
+        &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "protocolVersion": MCP_PROTOCOL_VERSION, "clientInfo": { "name": "full" } }
+        })
+        .to_string(),
+    );
+    let _ = full_session.handle_line(
+        &json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} })
+            .to_string(),
+    );
+
+    let (_, rev) = call_raw(
+        &mut full_session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": { "name": "p2a_review_architecture", "arguments": { "document_id": doc.meta.id } }
+        }),
+    );
+    let fid = rev["result"]["structuredContent"]["bundle"]["review"]["findings"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|f| f["autofix_available"] == true))
+        .and_then(|f| f["finding_id"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    assert!(!fid.is_empty());
+
+    doc.meta.id = "huge_af_doc".to_string();
+    let tpl_node = doc.pages[0].topology.nodes[0].clone();
+    for i in 0..900usize {
+        let mut n = tpl_node.clone();
+        n.id = format!("af_n_{i:04}");
+        n.label = format!("Worker {i}");
+        doc.pages[0].topology.nodes.push(n);
+    }
+    services
+        .workspace()
+        .save_document(None, &doc, &ApprovalActor::CliUser, "huge", now)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    let (af_raw, af_res) = call_raw(
+        &mut full_session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": { "name": "p2a_preview_finding_autofix", "arguments": { "document_id": "huge_af_doc", "finding_id": fid } }
+        }),
+    );
+    assert_eq!(af_res["result"]["isError"], false, "af_res={af_res}");
+    assert_eq!(
+        af_res["result"]["structuredContent"]["proposed_pages_truncated"],
+        true
+    );
+    assert!(
+        af_raw.len() <= TARGET_PREVIEW_BYTES,
+        "large autofix preview frame ({} bytes) exceeded 256 KiB target",
+        af_raw.len()
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

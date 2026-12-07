@@ -1,5 +1,7 @@
 //! MCP `resources/list`, `resources/templates/list`, and strictly zero-mutation `resources/read` (`MCP-6`).
 
+use std::collections::BTreeSet;
+
 use p2a_application::SampleDocumentService;
 use serde_json::{json, Value};
 
@@ -10,49 +12,64 @@ use crate::protocol::budget::{
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
 use crate::protocol::McpExecutionContext;
 use crate::tools::{
-    EstimatePricingArgs, GetProposalArgs, GetTopologyArgs, ListModelProfilesArgs, ListPagesArgs,
-    ListVersionsArgs, ValidateArchitectureArgs,
+    toolsets_filter_key, EstimatePricingArgs, GetProposalArgs, GetTopologyArgs,
+    ListModelProfilesArgs, ListPagesArgs, ListVersionsArgs, ToolToolset, ValidateArchitectureArgs,
 };
 
-const RESOURCE_TEMPLATES: &[(&str, &str, &str)] = &[
+const RESOURCE_TEMPLATES: &[(&str, &str, &str, ToolToolset)] = &[
     (
         "p2a://documents/{id}/topology",
         "Document Semantic Topology",
         "Coordinate-free topology and optional ?page_id=...&section=summary|containers|nodes|edges&cursor=...",
+        ToolToolset::Core,
     ),
     (
         "p2a://documents/{id}/validation",
         "Document Validation Report",
         "4-layer schema, catalog, AWS scope, and best-practice validation issues",
+        ToolToolset::Core,
     ),
     (
         "p2a://documents/{id}/pages",
         "Document Pages Metadata",
         "Page IDs, names, directions, profiles, and element counts",
+        ToolToolset::Core,
     ),
     (
         "p2a://documents/{id}/review",
         "Document Well-Architected Review",
         "Read-only 6-pillar AWS Well-Architected and guardrail report (zero audit/DB writes)",
+        ToolToolset::Eca,
     ),
     (
         "p2a://documents/{id}/pricing",
         "Document Offline Cost Estimate",
         "Deterministic offline monthly USD cost estimate",
+        ToolToolset::Workbench,
     ),
     (
         "p2a://documents/{id}/versions",
         "Document Version History",
         "Immutable version snapshots for a document",
+        ToolToolset::Core,
     ),
     (
         "p2a://proposals/{id}",
         "Proposal Summary & Section Inspection",
         "Whitelisted proposal status and optional ?section=...&cursor=... (never exposes approval tokens)",
+        ToolToolset::Lifecycle,
     ),
 ];
 
 impl McpExecutionContext {
+    fn enabled_toolsets(&self) -> Result<BTreeSet<ToolToolset>, (i32, String)> {
+        self.shared
+            .control
+            .lock()
+            .map(|c| c.enabled_toolsets.clone())
+            .map_err(|_| (-32603, "internal session lock error".to_string()))
+    }
+
     pub(crate) fn handle_resources_list(&self, params: &Value) -> Result<Value, (i32, String)> {
         let limit = match params.get("limit") {
             Some(v) => {
@@ -66,7 +83,9 @@ impl McpExecutionContext {
             }
             None => DEFAULT_LIST_PAGE_SIZE,
         };
-        let filter_hash = hash_filter_parts(&["resources/list", &limit.to_string()]);
+        let enabled = self.enabled_toolsets()?;
+        let ts_key = toolsets_filter_key(&enabled);
+        let filter_hash = hash_filter_parts(&["resources/list", &ts_key, &limit.to_string()]);
         let offset = match params.get("cursor") {
             Some(v) => {
                 let cursor_str = v
@@ -85,37 +104,42 @@ impl McpExecutionContext {
             .map_err(|e| (-32000, e.to_string()))?;
         docs.sort_by(|a, b| a.id.cmp(&b.id));
 
-        let mut resources = vec![
-            json!({
-                "uri": "p2a://catalog/summary",
-                "name": "AWS Catalog Summary",
-                "mimeType": "application/json"
-            }),
-            json!({
+        let mut resources = vec![json!({
+            "uri": "p2a://catalog/summary",
+            "name": "AWS Catalog Summary",
+            "mimeType": "application/json"
+        })];
+        if enabled.contains(&ToolToolset::Core) || enabled.contains(&ToolToolset::Workbench) {
+            resources.push(json!({
                 "uri": "p2a://samples",
                 "name": "Built-in AWS Sample Templates",
                 "mimeType": "application/json"
-            }),
-            json!({
+            }));
+        }
+        if enabled.contains(&ToolToolset::Ai) {
+            resources.push(json!({
                 "uri": "p2a://models",
                 "name": "Configured AI Model Profiles & BYOK Readiness",
                 "mimeType": "application/json"
-            }),
+            }));
+        }
+        let doc_suffixes: &[(&str, ToolToolset)] = &[
+            ("topology", ToolToolset::Core),
+            ("validation", ToolToolset::Core),
+            ("pages", ToolToolset::Core),
+            ("review", ToolToolset::Eca),
+            ("pricing", ToolToolset::Workbench),
+            ("versions", ToolToolset::Core),
         ];
         for d in docs {
-            for suffix in [
-                "topology",
-                "validation",
-                "pages",
-                "review",
-                "pricing",
-                "versions",
-            ] {
-                resources.push(json!({
-                    "uri": format!("p2a://documents/{}/{suffix}", d.id),
-                    "name": format!("{} ({suffix})", d.title),
-                    "mimeType": "application/json"
-                }));
+            for (suffix, req_ts) in doc_suffixes {
+                if enabled.contains(req_ts) {
+                    resources.push(json!({
+                        "uri": format!("p2a://documents/{}/{suffix}", d.id),
+                        "name": format!("{} ({suffix})", d.title),
+                        "mimeType": "application/json"
+                    }));
+                }
             }
         }
 
@@ -131,9 +155,11 @@ impl McpExecutionContext {
         &self,
         _params: &Value,
     ) -> Result<Value, (i32, String)> {
+        let enabled = self.enabled_toolsets()?;
         let templates: Vec<Value> = RESOURCE_TEMPLATES
             .iter()
-            .map(|(uri, name, desc)| {
+            .filter(|(_, _, _, req_ts)| enabled.contains(req_ts))
+            .map(|(uri, name, desc, _)| {
                 json!({
                     "uriTemplate": uri,
                     "name": name,
@@ -150,6 +176,7 @@ impl McpExecutionContext {
             .get("uri")
             .and_then(Value::as_str)
             .ok_or_else(|| (-32602, "missing 'uri' parameter".to_string()))?;
+        let enabled = self.enabled_toolsets()?;
         let (base_uri, query_str) = uri.split_once('?').unwrap_or((uri, ""));
 
         let payload = match base_uri {
@@ -163,14 +190,37 @@ impl McpExecutionContext {
                     "curated_services": snap.rules().services.len()
                 })
             }
-            "p2a://samples" => json!({ "samples": SampleDocumentService::list_sample_keys() }),
-            "p2a://models" => self
-                .tool_list_model_profiles(ListModelProfilesArgs {})
-                .map_err(|e| e.into_rpc_pair())?,
+            "p2a://samples" => {
+                if !(enabled.contains(&ToolToolset::Core)
+                    || enabled.contains(&ToolToolset::Workbench))
+                {
+                    return Err((
+                        -32601,
+                        format!("MCP resource '{uri}' is disabled by --toolsets"),
+                    ));
+                }
+                json!({ "samples": SampleDocumentService::list_sample_keys() })
+            }
+            "p2a://models" => {
+                if !enabled.contains(&ToolToolset::Ai) {
+                    return Err((
+                        -32601,
+                        format!("MCP resource '{uri}' is disabled by --toolsets"),
+                    ));
+                }
+                self.tool_list_model_profiles(ListModelProfilesArgs {})
+                    .map_err(|e| e.into_rpc_pair())?
+            }
             _ if base_uri.starts_with("p2a://documents/") => {
-                self.read_document_resource(base_uri, query_str)?
+                self.read_document_resource(base_uri, query_str, &enabled)?
             }
             _ if base_uri.starts_with("p2a://proposals/") => {
+                if !enabled.contains(&ToolToolset::Lifecycle) {
+                    return Err((
+                        -32601,
+                        format!("MCP resource '{uri}' is disabled by --toolsets"),
+                    ));
+                }
                 let rest = base_uri
                     .strip_prefix("p2a://proposals/")
                     .unwrap_or_default();
@@ -198,6 +248,7 @@ impl McpExecutionContext {
         &self,
         base_uri: &str,
         query_str: &str,
+        enabled: &BTreeSet<ToolToolset>,
     ) -> Result<Value, (i32, String)> {
         let rest = base_uri
             .strip_prefix("p2a://documents/")
@@ -205,6 +256,18 @@ impl McpExecutionContext {
         let Some((raw_id, suffix)) = rest.rsplit_once('/') else {
             return Err((-32004, format!("unknown document resource '{base_uri}'")));
         };
+        let req_ts = match suffix {
+            "topology" | "validation" | "pages" | "versions" => ToolToolset::Core,
+            "review" => ToolToolset::Eca,
+            "pricing" => ToolToolset::Workbench,
+            _ => return Err((-32004, format!("unknown document resource '{base_uri}'"))),
+        };
+        if !enabled.contains(&req_ts) {
+            return Err((
+                -32601,
+                format!("MCP resource '{base_uri}' is disabled by --toolsets"),
+            ));
+        }
         let doc_id = validate_resource_id(raw_id)?;
         let q = parse_query_map(query_str);
 

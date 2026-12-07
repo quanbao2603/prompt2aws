@@ -42,8 +42,9 @@ use crate::ApplicationError;
 
 static AUDIT_EVENT_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Generates a process-unique, monotonically sequenced audit `event_id` so rapid events
-/// emitted within the same epoch second never collide under strict `INSERT INTO audit_events`.
+/// Generates a cross-process unique audit `event_id` by combining a monotonic per-process sequence
+/// number with 128-bit CSPRNG entropy so concurrent processes emitting identical events within the
+/// same second never collide on `audit_events.event_id`.
 pub fn next_audit_event_id(
     document_id: Option<&str>,
     actor: &str,
@@ -51,6 +52,17 @@ pub fn next_audit_event_id(
     now_epoch_secs: u64,
 ) -> String {
     let seq = AUDIT_EVENT_SEQ.fetch_add(1, Ordering::Relaxed);
+    format_audit_event_id(document_id, actor, action, now_epoch_secs, seq)
+}
+
+fn format_audit_event_id(
+    document_id: Option<&str>,
+    actor: &str,
+    action: &str,
+    now_epoch_secs: u64,
+    seq: u64,
+) -> String {
+    let nonce = p2a_security_core::random_nonce_128();
     let mut h = Sha256::new();
     h.update(document_id.unwrap_or("-").as_bytes());
     h.update(b"|");
@@ -61,6 +73,8 @@ pub fn next_audit_event_id(
     h.update(now_epoch_secs.to_le_bytes());
     h.update(b"|");
     h.update(seq.to_le_bytes());
+    h.update(b"|");
+    h.update(nonce);
     let short: String = hex::encode(h.finalize()).chars().take(16).collect();
     format!("evt_{now_epoch_secs}_{seq}_{short}")
 }
@@ -410,5 +424,18 @@ impl<'a> WorkspaceDocumentService<'a> {
                 created_at_epoch_secs: now_epoch_secs,
             })
             .map_err(ApplicationError::Port)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_audit_event_id_is_unique_across_processes_with_identical_inputs() {
+        let a = format_audit_event_id(Some("doc"), "cli", "save", 1_700_000_000, 1);
+        let b = format_audit_event_id(Some("doc"), "cli", "save", 1_700_000_000, 1);
+        assert_ne!(a, b);
+        assert!(a.starts_with("evt_1700000000_1_"));
     }
 }

@@ -230,3 +230,21 @@ impl ApprovalTokenVerifierPort for ApprovalTokenGuard {
         .map_err(|err| PortError::policy_denied(err.to_string()))
     }
 }
+
+/// Generates 128 bits of per-call CSPRNG entropy (OS `getrandom` on native targets; monotonic
+/// counter fallback on single-process `wasm32-unknown-unknown`) for cross-process ID uniqueness.
+pub fn random_nonce_128() -> [u8; 16] {
+    let mut buf = [0u8; 16];
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if getrandom::fill(&mut buf).is_ok() {
+            return buf;
+        }
+    }
+    static FALLBACK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = FALLBACK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let addr = (&raw const buf) as usize as u64;
+    buf[..8].copy_from_slice(&seq.to_le_bytes());
+    buf[8..].copy_from_slice(&addr.to_le_bytes());
+    buf
+}

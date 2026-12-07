@@ -50,7 +50,7 @@ pub(super) fn query_proposals_paged_impl(
             "WITH unified AS (
                 SELECT run_id, target_document_id, document_id, kind, document_revision,
                        fingerprint, engine_version, status, state_revision, artifact_json,
-                       created_at, expires_at, updated_at_epoch_secs
+                       created_at, expires_at, updated_at_epoch_secs, 0 AS is_receipt_row
                 FROM runtime_runs
                 UNION ALL
                 SELECT r.run_id, r.target_document_id, NULL AS document_id, r.kind, 0 AS document_revision,
@@ -64,20 +64,21 @@ pub(super) fn query_proposals_paged_impl(
                            'summary_redacted', r.summary_redacted,
                            'result_metadata', json(r.result_metadata_json)
                        ) AS artifact_json,
-                       r.created_at, NULL AS expires_at, r.decided_at AS updated_at_epoch_secs
+                       r.created_at, NULL AS expires_at, r.decided_at AS updated_at_epoch_secs,
+                       1 AS is_receipt_row
                 FROM proposal_terminal_receipts r
                 WHERE NOT EXISTS (SELECT 1 FROM runtime_runs rr WHERE rr.run_id = r.run_id)
             )
             SELECT run_id, target_document_id, document_id, kind, document_revision,
                    fingerprint, engine_version, status, state_revision, artifact_json,
-                   created_at, expires_at, updated_at_epoch_secs
+                   created_at, expires_at, updated_at_epoch_secs, is_receipt_row
             FROM unified WHERE 1=1",
         );
     } else {
         sql.push_str(
             "SELECT run_id, target_document_id, document_id, kind, document_revision,
                     fingerprint, engine_version, status, state_revision, artifact_json,
-                    created_at, expires_at, updated_at_epoch_secs
+                    created_at, expires_at, updated_at_epoch_secs, 0 AS is_receipt_row
              FROM runtime_runs WHERE 1=1",
         );
     }

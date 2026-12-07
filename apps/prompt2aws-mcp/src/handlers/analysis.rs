@@ -7,6 +7,7 @@ use p2a_ports::CancellationCheck;
 use p2a_schema::{apply_topology_patch, fingerprint_topology, PatchApplyOutcome};
 use serde_json::{json, Value};
 
+use crate::protocol::budget::{measure_tool_frame_bytes, TARGET_PREVIEW_BYTES};
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
 use crate::protocol::McpExecutionContext;
 use crate::tools::{
@@ -283,14 +284,29 @@ impl McpExecutionContext {
                 })
             })
             .collect();
-        let proposed_pages: Vec<Value> = preview
+        let full_pages: Vec<Value> = preview
             .proposed_document
             .pages
             .iter()
             .map(|p| json!({ "id": p.id, "name": p.name, "topology": p.topology }))
             .collect();
+        let page_summaries: Vec<Value> = preview
+            .proposed_document
+            .pages
+            .iter()
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "container_count": p.topology.containers.len(),
+                    "node_count": p.topology.nodes.len(),
+                    "edge_count": p.topology.edges.len(),
+                    "truncated": true
+                })
+            })
+            .collect();
 
-        Ok(json!({
+        let mut payload = json!({
             "status": status,
             "document_id": doc.meta.id,
             "document_revision": doc.document_revision,
@@ -301,10 +317,59 @@ impl McpExecutionContext {
             "state_revision": proposal_id.as_ref().map(|_| 0u64),
             "expires_at_epoch_secs": expires_at,
             "auto_fix": preview.auto_fix,
-            "proposed_pages": proposed_pages,
+            "proposed_pages": full_pages,
+            "proposed_pages_truncated": false,
             "guardrail_preview": preview.guardrail_preview,
             "after_layout_summary": after_layout_summary,
             "edit_gate_fingerprint": preview.edit_gate_fingerprint
-        }))
+        });
+
+        if measure_tool_frame_bytes(&payload) > TARGET_PREVIEW_BYTES {
+            payload["proposed_pages"] = Value::Array(page_summaries);
+            payload["proposed_pages_truncated"] = json!(true);
+            payload["inspect_hint"] = json!(
+                "Proposed topology exceeds frame target; inspect sections via p2a_get_proposal."
+            );
+        }
+        if measure_tool_frame_bytes(&payload) > TARGET_PREVIEW_BYTES {
+            let findings_total = preview.guardrail_preview.proposed_review.findings.len();
+            let findings_preview: Vec<Value> = preview
+                .guardrail_preview
+                .proposed_review
+                .findings
+                .iter()
+                .take(5)
+                .map(|f| json!(f))
+                .collect();
+            payload["guardrail_preview"] = json!({
+                "committed": preview.guardrail_preview.committed,
+                "truncated": true,
+                "proposed_review": {
+                    "guardrail_passed": preview.guardrail_preview.proposed_review.guardrail_passed,
+                    "summary": preview.guardrail_preview.proposed_review.summary,
+                    "findings_total": findings_total,
+                    "findings": findings_preview
+                },
+                "cost_delta": {
+                    "before_total_monthly_usd_est": preview.guardrail_preview.cost_delta.before_estimate.total_monthly_usd_est,
+                    "proposed_total_monthly_usd_est": preview.guardrail_preview.cost_delta.proposed_estimate.total_monthly_usd_est,
+                    "delta_monthly_usd": preview.guardrail_preview.cost_delta.delta_monthly_usd,
+                    "percentage_delta": preview.guardrail_preview.cost_delta.percentage_delta,
+                    "line_items_truncated": true
+                }
+            });
+        }
+        if measure_tool_frame_bytes(&payload) > TARGET_PREVIEW_BYTES {
+            payload["auto_fix"] = json!({
+                "finding_id": preview.auto_fix.finding_id,
+                "rule_id": preview.auto_fix.rule_id,
+                "patch_operation_count": preview.auto_fix.patch.operations.len(),
+                "patch_summary": preview.auto_fix.patch.summary,
+                "truncated": true
+            });
+            payload["guardrail_preview"]["proposed_review"]["findings"] = json!([]);
+        }
+
+        Ok(payload)
     }
 }

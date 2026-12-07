@@ -112,50 +112,78 @@ pub struct SimulateArgs {
     pub json: bool,
 }
 
+fn parse_what_if_quantity(raw_qty: &str) -> Result<f64, CliFailure> {
+    let parsed: f64 = raw_qty.trim().parse().map_err(|err| {
+        CliFailure::runtime(format!("invalid --what-if quantity '{raw_qty}': {err}"))
+    })?;
+    if !parsed.is_finite() || !(0.0..=10_000.0).contains(&parsed) {
+        return Err(CliFailure::runtime(format!(
+            "invalid --what-if quantity '{raw_qty}': must be finite within 0..=10000"
+        )));
+    }
+    Ok(parsed)
+}
+
 fn parse_what_if_overrides(
     specs: &[String],
 ) -> Result<BTreeMap<String, PricingWhatIfNodeOverride>, CliFailure> {
     let mut map: BTreeMap<String, PricingWhatIfNodeOverride> = BTreeMap::new();
     for raw in specs {
-        let (node_part, rest) = raw.split_once('=').ok_or_else(|| {
-            CliFailure::runtime(format!(
-                "invalid --what-if '{raw}': expected NODE_ID=sku:<SKU>|qty:<N>"
-            ))
-        })?;
-        let node_id = node_part.trim();
-        if node_id.is_empty() || rest.trim().is_empty() {
-            return Err(CliFailure::runtime(format!(
-                "invalid --what-if '{raw}': node ID and override value must not be empty"
-            )));
-        }
-        let entry = map.entry(node_id.to_string()).or_default();
-        for part in rest.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some(sku) = part
-                .strip_prefix("sku:")
-                .or_else(|| part.strip_prefix("sku="))
-            {
-                let trimmed = sku.trim();
-                if trimmed.is_empty() {
-                    return Err(CliFailure::runtime(format!(
-                        "invalid --what-if '{raw}': empty sku"
-                    )));
+        if let Some((node_part, rest)) = raw.split_once('=') {
+            let node_id = node_part.trim();
+            if node_id.is_empty() || rest.trim().is_empty() {
+                return Err(CliFailure::runtime(format!(
+                    "invalid --what-if '{raw}': node ID and override value must not be empty"
+                )));
+            }
+            let entry = map.entry(node_id.to_string()).or_default();
+            for part in rest.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(sku) = part
+                    .strip_prefix("sku:")
+                    .or_else(|| part.strip_prefix("sku="))
+                {
+                    let trimmed = sku.trim();
+                    if trimmed.is_empty() {
+                        return Err(CliFailure::runtime(format!(
+                            "invalid --what-if '{raw}': empty sku"
+                        )));
+                    }
+                    entry.sku = Some(trimmed.to_string());
+                } else if let Some(qty) = part
+                    .strip_prefix("qty:")
+                    .or_else(|| part.strip_prefix("qty="))
+                {
+                    entry.quantity = Some(parse_what_if_quantity(qty)?);
+                } else {
+                    entry.sku = Some(part.to_string());
                 }
-                entry.sku = Some(trimmed.to_string());
-            } else if let Some(qty) = part
-                .strip_prefix("qty:")
-                .or_else(|| part.strip_prefix("qty="))
-            {
-                let parsed: f64 = qty.trim().parse().map_err(|err| {
-                    CliFailure::runtime(format!("invalid --what-if quantity '{qty}': {err}"))
-                })?;
-                if !parsed.is_finite() || parsed < 0.0 {
-                    return Err(CliFailure::runtime(format!(
-                        "invalid --what-if quantity '{qty}': must be finite >= 0"
-                    )));
-                }
-                entry.quantity = Some(parsed);
-            } else {
-                entry.sku = Some(part.to_string());
+            }
+        } else {
+            let parts: Vec<&str> = raw.split(':').collect();
+            if parts.len() < 2 || parts.len() > 3 {
+                return Err(CliFailure::runtime(format!(
+                    "invalid --what-if '{raw}': expected NODE_ID=sku:<SKU>|qty:<N> or <node_id>[:sku][:qty]"
+                )));
+            }
+            let node_id = parts[0].trim();
+            if node_id.is_empty() {
+                return Err(CliFailure::runtime(format!(
+                    "invalid --what-if '{raw}': node ID must not be empty"
+                )));
+            }
+            let sku_part = parts[1].trim();
+            let qty_part = parts.get(2).map(|s| s.trim()).unwrap_or("");
+            if sku_part.is_empty() && qty_part.is_empty() {
+                return Err(CliFailure::runtime(format!(
+                    "invalid --what-if '{raw}': specify sku and/or qty"
+                )));
+            }
+            let entry = map.entry(node_id.to_string()).or_default();
+            if !sku_part.is_empty() {
+                entry.sku = Some(sku_part.to_string());
+            }
+            if !qty_part.is_empty() {
+                entry.quantity = Some(parse_what_if_quantity(qty_part)?);
             }
         }
     }

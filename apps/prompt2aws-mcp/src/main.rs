@@ -56,8 +56,15 @@ fn main() -> ExitCode {
     };
 
     let mut cfg = P2aConfig::default().with_env_overrides();
+    let env_db_set = std::env::var_os("P2A_DB_PATH").is_some_and(|v| !v.is_empty());
     if let Some(ws) = args.workspace {
         cfg.workspace_dir = ws;
+        if args.db.is_none() && !env_db_set {
+            cfg.db_path = cfg
+                .workspace_dir
+                .join(".prompt2aws")
+                .join("prompt2aws.sqlite");
+        }
     }
     if let Some(db) = args.db {
         cfg.db_path = db;

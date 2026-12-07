@@ -213,10 +213,13 @@ pub(crate) fn summarize_proposal_record(
             )),
         });
 
+    let is_receipt_row = rec.engine_version == "terminal-receipt/1"
+        && rec.artifact.get("receipt").and_then(|v| v.as_bool()) == Some(true);
+
     ProposalInspectionSummary {
         proposal_id: rec.run_id.clone(),
         target_document_id: rec.target_document_id.clone(),
-        is_pre_document_draft: rec.is_pre_document_draft,
+        is_pre_document_draft: rec.is_pre_document_draft && !is_receipt_row,
         kind: rec.kind.clone(),
         proposal_subtype,
         status: effective_status,

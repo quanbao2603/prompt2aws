@@ -37,21 +37,66 @@ impl P2aConfig {
     /// Applies safe environment variable overrides (`P2A_WORKSPACE_DIR`, `P2A_DB_PATH`, `P2A_CATALOG_DIR`).
     /// Never enables `0.0.0.0` binding automatically.
     pub fn with_env_overrides(mut self) -> Self {
-        if let Ok(ws) = std::env::var("P2A_WORKSPACE_DIR") {
+        self.apply_env_overrides_with(|key| std::env::var(key).ok());
+        self
+    }
+
+    fn apply_env_overrides_with<F>(&mut self, lookup: F)
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let mut workspace_overridden = false;
+        if let Some(ws) = lookup("P2A_WORKSPACE_DIR") {
             if !ws.trim().is_empty() {
                 self.workspace_dir = PathBuf::from(ws);
+                workspace_overridden = true;
             }
         }
-        if let Ok(db) = std::env::var("P2A_DB_PATH") {
-            if !db.trim().is_empty() {
-                self.db_path = PathBuf::from(db);
-            }
+        let explicit_db = lookup("P2A_DB_PATH")
+            .map(|db| db.trim().to_string())
+            .filter(|db| !db.is_empty());
+        if let Some(db) = explicit_db {
+            self.db_path = PathBuf::from(db);
+        } else if workspace_overridden {
+            self.db_path = self
+                .workspace_dir
+                .join(".prompt2aws")
+                .join("prompt2aws.sqlite");
         }
-        if let Ok(cat) = std::env::var("P2A_CATALOG_DIR") {
+        if let Some(cat) = lookup("P2A_CATALOG_DIR") {
             if !cat.trim().is_empty() {
                 self.catalog_dir = Some(PathBuf::from(cat));
             }
         }
-        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_env_overrides_recomputes_db_path_when_only_workspace_dir_is_set() {
+        let mut cfg = P2aConfig::default();
+        cfg.apply_env_overrides_with(|k| match k {
+            "P2A_WORKSPACE_DIR" => Some("/tmp/custom_ws".to_string()),
+            _ => None,
+        });
+        assert_eq!(cfg.workspace_dir, PathBuf::from("/tmp/custom_ws"));
+        assert_eq!(
+            cfg.db_path,
+            PathBuf::from("/tmp/custom_ws")
+                .join(".prompt2aws")
+                .join("prompt2aws.sqlite")
+        );
+
+        let mut cfg2 = P2aConfig::default();
+        cfg2.apply_env_overrides_with(|k| match k {
+            "P2A_WORKSPACE_DIR" => Some("/tmp/custom_ws".to_string()),
+            "P2A_DB_PATH" => Some("/tmp/explicit.sqlite".to_string()),
+            _ => None,
+        });
+        assert_eq!(cfg2.workspace_dir, PathBuf::from("/tmp/custom_ws"));
+        assert_eq!(cfg2.db_path, PathBuf::from("/tmp/explicit.sqlite"));
     }
 }

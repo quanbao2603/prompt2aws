@@ -244,7 +244,7 @@ pub fn read_bounded_stdin_bytes(max_bytes: usize, label: &str) -> Result<Vec<u8>
     Ok(buf)
 }
 
-fn parse_document_bytes(
+pub fn parse_document_bytes(
     bytes: &[u8],
     path_hint: Option<&Path>,
 ) -> Result<ArchitectureDocument, CliFailure> {

@@ -257,7 +257,12 @@ impl CliRuntime {
         let lock = container
             .acquire_write_lock(owner, now_epoch_secs, lease_ttl_secs)
             .map_err(|err| {
-                CliFailure::runtime(format!("failed acquiring workspace lock: {err}"))
+                let text = err.to_string();
+                if text.contains("PERSISTENCE_LOCK_BUSY") || text.contains("PERSISTENCE_CONFLICT") {
+                    CliFailure::conflict(format!("workspace write lock busy: {text}"))
+                } else {
+                    CliFailure::runtime(format!("failed acquiring workspace lock: {text}"))
+                }
             })?;
         Ok(CliWriteLock(lock))
     }

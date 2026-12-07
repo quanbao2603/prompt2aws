@@ -1024,5 +1024,34 @@ fn mcp_long_spec_and_restore_mark_approved_preserve_proposer_actor_binding() -> 
         restore_done,
         McpProposalDecisionOutcome::Committed(_)
     ));
+
+    // 5. BUG-1: A second long_spec_preview with base_document_revision == 0 targeting existing
+    //    rev-0 document MUST be treated create-only and fail with DOC_ALREADY_EXISTS (never overwrite).
+    let mut dup_preview = preview;
+    dup_preview.provenance.proposal_id = "prop_long_dup_rev0".to_string();
+    dup_preview.provenance.base_document_revision = 0;
+    runtime_runs.save_long_spec_preview_with_actor(&dup_preview, Some(&ApprovalActor::WebUser))?;
+    let dup_res = runtime_runs.decide_proposal_cas(
+        DecideProposalCasRequest {
+            proposal_id: "prop_long_dup_rev0".to_string(),
+            document_id: None,
+            decision: McpProposalDecision::ApproveAndCommit {
+                approval_token: None,
+                fallback_nonce: Some("nonce-dup-rev0".to_string()),
+            },
+            reviewer_actor: ApprovalActor::WebUser,
+            expected_document_revision: Some(0),
+            expected_state_revision: Some(0),
+            now_epoch_secs: now + 30,
+        },
+        None,
+    );
+    assert!(matches!(
+        dup_res,
+        Err(ApplicationError::Conflict {
+            code: "DOC_ALREADY_EXISTS",
+            ..
+        })
+    ));
     Ok(())
 }

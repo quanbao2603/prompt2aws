@@ -36,8 +36,28 @@ pub(crate) fn execute_work_sync(work: &QueuedWorkItem) -> Value {
         "resources/read" => {
             wrap_rpc_reply(&work.req_id, work.ctx.handle_resources_read(&work.params))
         }
-        "prompts/list" => wrap_rpc_reply(&work.req_id, handle_prompts_list(&work.params)),
-        "prompts/get" => wrap_rpc_reply(&work.req_id, handle_prompts_get(&work.params)),
+        "prompts/list" => {
+            let res = work
+                .ctx
+                .shared
+                .control
+                .lock()
+                .map(|c| c.enabled_toolsets.clone())
+                .map_err(|_| (-32603, "internal session lock error".to_string()))
+                .and_then(|enabled| handle_prompts_list(&work.params, &enabled));
+            wrap_rpc_reply(&work.req_id, res)
+        }
+        "prompts/get" => {
+            let res = work
+                .ctx
+                .shared
+                .control
+                .lock()
+                .map(|c| c.enabled_toolsets.clone())
+                .map_err(|_| (-32603, "internal session lock error".to_string()))
+                .and_then(|enabled| handle_prompts_get(&work.params, &enabled));
+            wrap_rpc_reply(&work.req_id, res)
+        }
         "tools/call" => execute_sync_tool_call(work),
         other => json_rpc_error_value(
             work.req_id.clone(),

@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use p2a_application::{next_audit_event_id, AppServices};
+use p2a_application::AppServices;
 use p2a_ports::{ApprovalActor, AtomicCancelFlag, AuditEventRecord};
 use p2a_schema::ArchitectureDocument;
 use serde_json::Value;
@@ -137,7 +137,17 @@ impl McpExecutionContext {
         now: u64,
     ) -> Result<(), ToolExecError> {
         let actor_label = self.actor.audit_label();
-        let id = next_audit_event_id(doc_id, &actor_label, action, now);
+        let nonce = crate::protocol::rpc_framing::generate_random_nonce()?;
+        let id = crate::protocol::rpc_framing::make_hash(
+            "aud",
+            &[
+                doc_id.unwrap_or("workspace"),
+                &actor_label,
+                action,
+                &now.to_string(),
+                &nonce,
+            ],
+        );
         let safe_details = whitelist_audit_details(details);
         self.shared
             .services

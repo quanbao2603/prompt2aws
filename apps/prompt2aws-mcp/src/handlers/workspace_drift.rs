@@ -1,14 +1,14 @@
 //! Workspace IaC discovery, directional drift persistence, and whitelisted audit query (`MCP-5`).
 
 use p2a_application::{
-    DriftCompareDirectionalRequest, DriftComparePathRequest, DriftSyncDirection, ProposalSubtype,
-    WorkspaceDocumentService, DRIFT_SYNC_PROPOSAL_RUN_KIND,
+    ApplicationError, DriftCompareDirectionalRequest, DriftComparePathRequest, DriftSyncDirection,
+    ProposalSubtype, WorkspaceDocumentService, DRIFT_SYNC_PROPOSAL_RUN_KIND,
 };
-use p2a_ports::{ApprovalAction, RuntimeRunRecord};
+use p2a_ports::{ApprovalAction, PortErrorCategory, RuntimeRunRecord, MAX_IAC_FILE_BYTES};
 use p2a_schema::{apply_topology_patch, fingerprint_topology, PatchApplyOutcome};
 use serde_json::{json, Value};
 
-use crate::protocol::budget::whitelist_audit_details;
+use crate::protocol::budget::{normalize_relative_export_path, whitelist_audit_details};
 use crate::protocol::rpc_framing::{
     generate_random_nonce, make_hash, unix_now_secs, ToolExecError,
 };
@@ -157,16 +157,43 @@ impl McpExecutionContext {
         &self,
         args: ProposeDiagramToIacArgs,
     ) -> Result<Value, ToolExecError> {
+        let norm_kind = args.source_kind.trim().to_ascii_lowercase();
+        if !matches!(norm_kind.as_str(), "terraform" | "hcl" | "terraform_hcl") {
+            return Err(ToolExecError::invalid_input(
+                "UNSUPPORTED_FORMAT",
+                format!(
+                    "p2a_propose_diagram_to_iac supports only 'terraform' source_kind (got '{}')",
+                    args.source_kind
+                ),
+            ));
+        }
         let doc = self.open_document_or_not_found(&args.document_id)?;
-        let source_rel = args
+        let source_rel = match args
             .source_id
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "main.tf".to_string());
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => {
+                let rel = normalize_relative_export_path(raw)?;
+                if let Err(err) = self
+                    .shared
+                    .services
+                    .workspace_iac
+                    .read_bounded_iac_file(&rel, MAX_IAC_FILE_BYTES)
+                {
+                    if err.category != PortErrorCategory::NotFound {
+                        return Err(ToolExecError::from_app_err(ApplicationError::Port(err)));
+                    }
+                }
+                rel
+            }
+            None => "main.tf".to_string(),
+        };
         let (doc_id, comparison) = self.compare_document_with_iac(
             &args.document_id,
             &args.source_kind,
-            args.source_id,
+            Some(source_rel.clone()),
             &args.content,
             None,
         )?;
@@ -210,7 +237,7 @@ impl McpExecutionContext {
                         "schema_version": 2,
                         "proposer_actor": self.actor.audit_label(),
                         "source_rel_path": source_rel,
-                        "source_kind": args.source_kind,
+                        "source_kind": norm_kind,
                         "source_fingerprint": comparison.drift.source_fingerprint,
                         "direction": "diagram_to_iac",
                         "target_rel_path": source_rel,
@@ -225,6 +252,17 @@ impl McpExecutionContext {
             expires_at = Some(exp);
             status = "pending_approval";
         }
+        self.audit(
+            Some(&doc_id),
+            "mcp_propose_diagram_to_iac",
+            status,
+            json!({
+                "proposal_id": proposal_id,
+                "source_rel_path": source_rel,
+                "operations": comparison.diagram_to_iac_proposal.operations.len()
+            }),
+            now,
+        )?;
         Ok(json!({
             "status": status,
             "document_id": doc_id,

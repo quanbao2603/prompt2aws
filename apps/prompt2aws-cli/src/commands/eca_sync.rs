@@ -12,7 +12,7 @@ use p2a_ports::ApprovalActor;
 use p2a_schema::ArchitectureDocument;
 
 use crate::commands::eca_iac::{read_source_concat_bounded, IacSourceKindArg};
-use crate::commands::input::InputTarget;
+use crate::commands::input::{is_reparse_or_symlink, resolve_and_check_no_reparse, InputTarget};
 use crate::commands::output::{confirm_or_require_yes, load_document_with_global};
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
@@ -187,26 +187,34 @@ fn workspace_relative_source_path(
     }
     let cwd = std::env::current_dir()
         .map_err(|err| CliFailure::runtime(format!("failed resolving cwd: {err}")))?;
-    let abs_source = if source.is_absolute() {
-        source.to_path_buf()
+    let resolved_ws = resolve_and_check_no_reparse(workspace_dir, &cwd)?;
+    let resolved_src = if !source.is_absolute() && resolved_ws.join(source).exists() {
+        resolve_and_check_no_reparse(source, &resolved_ws)?
     } else {
-        let ws_candidate = workspace_dir.join(source);
-        if ws_candidate.exists() {
-            ws_candidate
-        } else {
-            cwd.join(source)
-        }
+        resolve_and_check_no_reparse(source, &cwd)?
     };
-    let canon_ws = fs::canonicalize(workspace_dir).map_err(|err| {
+    let meta = fs::symlink_metadata(&resolved_src).map_err(|err| {
+        CliFailure::runtime(format!(
+            "failed inspecting --source '{}': {err}",
+            source.display()
+        ))
+    })?;
+    if is_reparse_or_symlink(&meta) || !meta.is_file() {
+        return Err(CliFailure::runtime(format!(
+            "--source '{}' must be a regular non-symlink file",
+            source.display()
+        )));
+    }
+    let canon_ws = fs::canonicalize(&resolved_ws).map_err(|err| {
         CliFailure::runtime(format!(
             "failed canonicalizing workspace '{}': {err}",
             workspace_dir.display()
         ))
     })?;
-    let canon_src = fs::canonicalize(&abs_source).map_err(|err| {
+    let canon_src = fs::canonicalize(&resolved_src).map_err(|err| {
         CliFailure::runtime(format!(
             "failed canonicalizing --source '{}': {err}",
-            abs_source.display()
+            source.display()
         ))
     })?;
     let rel = canon_src.strip_prefix(&canon_ws).map_err(|_| {
@@ -304,7 +312,7 @@ pub fn run_sync(command: SyncCommands, global: &GlobalCliArgs) -> Result<(), Cli
             direction,
             target,
             policy,
-            json: _,
+            json,
         } => {
             if let Some(doc_id) = doc.as_deref() {
                 if kind != IacSourceKindArg::Terraform {
@@ -337,25 +345,39 @@ pub fn run_sync(command: SyncCommands, global: &GlobalCliArgs) -> Result<(), Cli
                     )
                     .map_err(|err| CliFailure::from_application_error(&err))?;
 
-                let redacted = serde_json::json!({
-                    "proposal_id": outcome.proposal_id,
-                    "document_id": outcome.document_id,
-                    "document_revision": outcome.document_revision,
-                    "base_topology_fingerprint": outcome.base_topology_fingerprint,
-                    "direction": direction.to_app_direction(),
-                    "source_rel_path": outcome.source_rel_path,
-                    "source_kind": outcome.source_kind,
-                    "source_fingerprint": outcome.source_fingerprint,
-                    "requires_approval": outcome.requires_approval,
-                    "drift": outcome.comparison.drift,
-                    "source_to_diagram_proposal": outcome.comparison.source_to_diagram_proposal,
-                    "diagram_to_iac_proposal": outcome.comparison.diagram_to_iac_proposal,
-                });
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&redacted)
-                        .map_err(|err| CliFailure::runtime(err.to_string()))?
-                );
+                if json {
+                    let redacted = serde_json::json!({
+                        "proposal_id": outcome.proposal_id,
+                        "document_id": outcome.document_id,
+                        "document_revision": outcome.document_revision,
+                        "base_topology_fingerprint": outcome.base_topology_fingerprint,
+                        "direction": direction.to_app_direction(),
+                        "source_rel_path": outcome.source_rel_path,
+                        "source_kind": outcome.source_kind,
+                        "source_fingerprint": outcome.source_fingerprint,
+                        "requires_approval": outcome.requires_approval,
+                        "drift": outcome.comparison.drift,
+                        "source_to_diagram_proposal": outcome.comparison.source_to_diagram_proposal,
+                        "diagram_to_iac_proposal": outcome.comparison.diagram_to_iac_proposal,
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&redacted)
+                            .map_err(|err| CliFailure::runtime(err.to_string()))?
+                    );
+                } else {
+                    println!(
+                        "Created drift sync proposal '{}' for doc='{}' (rev={}, direction={}, source={}, drift_items={}, stale={}, requires_approval={})",
+                        outcome.proposal_id,
+                        outcome.document_id,
+                        outcome.document_revision,
+                        direction.to_app_direction().as_str(),
+                        outcome.source_rel_path,
+                        outcome.comparison.drift.items.len(),
+                        outcome.comparison.drift.stale_candidates.len(),
+                        outcome.requires_approval
+                    );
+                }
                 return Ok(());
             }
 
@@ -375,6 +397,7 @@ pub fn run_sync(command: SyncCommands, global: &GlobalCliArgs) -> Result<(), Cli
                     &format!("epoch:{}", unix_now_secs()),
                 )
                 .map_err(|err| CliFailure::from_application_error(&err))?;
+            let _ = json;
             match direction {
                 SyncDirectionArg::IacToDiagram => {
                     println!(
@@ -403,9 +426,13 @@ pub fn run_sync(command: SyncCommands, global: &GlobalCliArgs) -> Result<(), Cli
             json,
         } => {
             let now = unix_now_secs();
-            let runtime =
-                composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-            let summary = runtime
+            let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+            if !ro.is_db_ready() {
+                return Err(CliFailure::runtime(format!(
+                    "proposal '{proposal_id}' not found (workspace database not initialized)"
+                )));
+            }
+            let summary = ro
                 .services
                 .get_proposal_summary(&proposal_id, doc.as_deref(), now)
                 .map_err(|err| CliFailure::from_application_error(&err))?;
@@ -415,7 +442,7 @@ pub fn run_sync(command: SyncCommands, global: &GlobalCliArgs) -> Result<(), Cli
                     summary.kind
                 )));
             }
-            let preview = runtime
+            let preview = ro
                 .services
                 .preview_mcp_proposal_workspace(doc.as_deref(), &proposal_id, now)
                 .map_err(|err| CliFailure::from_application_error(&err))?;
@@ -454,6 +481,8 @@ pub fn run_sync(command: SyncCommands, global: &GlobalCliArgs) -> Result<(), Cli
                     proposal_id, summary.target_document_id
                 ),
             )?;
+            let runtime =
+                composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
             let _lock = runtime.acquire_write_lock("cli-user", now, 60)?;
             let fallback_nonce = generate_sync_nonce()?;
             let outcome = runtime
@@ -478,11 +507,30 @@ pub fn run_sync(command: SyncCommands, global: &GlobalCliArgs) -> Result<(), Cli
                     serde_json::to_string_pretty(&outcome)
                         .map_err(|err| CliFailure::runtime(err.to_string()))?
                 );
-            } else if let McpProposalDecisionOutcome::Committed(c) = outcome {
-                println!(
-                    "Applied drift sync proposal '{}' -> doc='{}' rev={} version={}",
-                    c.proposal_id, c.summary.id, c.summary.document_revision, c.version.version_id
-                );
+            } else {
+                match outcome {
+                    McpProposalDecisionOutcome::Committed(c) => println!(
+                        "Applied drift sync proposal '{}' -> doc='{}' rev={} version={}",
+                        c.proposal_id,
+                        c.summary.id,
+                        c.summary.document_revision,
+                        c.version.version_id
+                    ),
+                    McpProposalDecisionOutcome::Applied(a) => println!(
+                        "Applied drift sync proposal '{}' (status={}, doc='{}', rev={}, written=[{}])",
+                        a.proposal_id,
+                        a.status,
+                        a.document_id,
+                        a.document_revision,
+                        a.written_rel_paths.join(", ")
+                    ),
+                    McpProposalDecisionOutcome::Rejected { proposal_id } => {
+                        println!("Rejected drift sync proposal '{proposal_id}'.");
+                    }
+                    McpProposalDecisionOutcome::MarkedApproved { proposal_id, .. } => {
+                        println!("Marked drift sync proposal '{proposal_id}' approved.");
+                    }
+                }
             }
             Ok(())
         }

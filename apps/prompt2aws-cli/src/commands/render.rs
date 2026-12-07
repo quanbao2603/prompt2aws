@@ -305,6 +305,17 @@ pub fn run_render(args: RenderArgs, global: &GlobalCliArgs) -> Result<(), CliFai
         ));
     }
 
+    if matches!(
+        args.format,
+        CliExportFormat::SvgZip | CliExportFormat::PngZip | CliExportFormat::Png
+    ) && args.out.is_none()
+        && !args.all_pages
+    {
+        return Err(CliFailure::runtime(
+            "binary output (png, svg-zip, png-zip) requires --out <PATH>",
+        ));
+    }
+
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
     let approved_out = if !args.all_pages {
         match args.out.as_deref() {
@@ -352,7 +363,7 @@ pub fn run_render(args: RenderArgs, global: &GlobalCliArgs) -> Result<(), CliFai
             strict_aws: args.strict_aws,
         };
         let (pages, total_bytes, fidelity, warnings) =
-            export_all_pages_dir(&runtime, &doc, &params, dir, args.yes)?;
+            export_all_pages_dir(&runtime, &doc, &params, dir)?;
         if args.json_report {
             let payload = serde_json::json!({
                 "format": bundle_format,
@@ -389,13 +400,13 @@ pub fn run_render(args: RenderArgs, global: &GlobalCliArgs) -> Result<(), CliFai
             scale: args.scale.unwrap_or(1.0),
             strict_aws: args.strict_aws,
         };
-        let (pages, zip_bytes, fidelity, warnings) = export_zip_bundle(
-            &runtime,
-            &doc,
-            &params,
-            approved_out.as_deref().or(args.out.as_deref()),
-            args.yes,
-        )?;
+        let target = approved_out.as_deref().ok_or_else(|| {
+            CliFailure::runtime(format!(
+                "{bundle_format} output is binary ZIP; pass --out <path>"
+            ))
+        })?;
+        let (pages, zip_bytes, fidelity, warnings) =
+            export_zip_bundle(&runtime, &doc, &params, target)?;
         if args.json_report {
             let payload = serde_json::json!({
                 "format": bundle_format,

@@ -326,16 +326,19 @@ fn cli4_discover_profiles_merge_save_doc_and_ssrf_guard() {
         .iter()
         .any(|n| n.id == existing_first_node_id));
 
-    // 4. `--save-doc` without `--yes` in non-TTY exits 4.
+    // 4. `--save-doc` without `--yes` in non-TTY exits 4 AND leaves zero `.prompt2aws`/SQLite files on fresh workspace.
+    let empty_save_ws = temp_ws("discover_no_yes_zero_db");
     let no_yes = Command::new(bin)
         .args(["--workspace"])
-        .arg(&ws)
+        .arg(&empty_save_ws)
         .args(["discover", "--target", "mock", "--save-doc", "blocked-disc"])
         .stdin(Stdio::null())
         .output()
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(no_yes.status.code(), Some(4));
+    assert!(!empty_save_ws.join(".prompt2aws").exists());
+    let _ = fs::remove_dir_all(&empty_save_ws);
 
     // 5. `--save-doc disc-1 --yes` persists into workspace SQLite DB (`docs list` sees it).
     let save_out = Command::new(bin)

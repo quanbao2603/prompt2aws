@@ -8,8 +8,8 @@ use p2a_schema::{
 };
 
 use crate::commands::input::{
-    load_document_from_path, read_bounded_file_bytes, InputTarget, InputTargetArgs,
-    MAX_DOC_INPUT_BYTES,
+    load_document_from_path, parse_document_bytes, read_bounded_file_bytes,
+    read_bounded_stdin_bytes, InputTarget, InputTargetArgs, MAX_DOC_INPUT_BYTES,
 };
 use crate::commands::output::{format_schema_error, load_document_with_global};
 use crate::commands::{CliFailure, GlobalCliArgs};
@@ -169,20 +169,28 @@ pub fn run_format(args: FormatArgs, global: &GlobalCliArgs) -> Result<(), CliFai
         ));
     }
 
-    let raw_file_text = match input_target {
+    let (doc, raw_file_text) = match input_target {
+        InputTarget::Stdin => {
+            let bytes = read_bounded_stdin_bytes(MAX_DOC_INPUT_BYTES, "document")?;
+            let text = String::from_utf8(bytes).map_err(|err| {
+                CliFailure::validation(format!("stdin document is not valid UTF-8: {err}"))
+            })?;
+            let parsed = parse_document_bytes(text.as_bytes(), None)?;
+            (parsed, Some(text))
+        }
         InputTarget::File(path) if args.check || args.in_place => {
             let bytes = read_bounded_file_bytes(path, MAX_DOC_INPUT_BYTES, "document")?;
-            Some(String::from_utf8(bytes).map_err(|err| {
+            let text = String::from_utf8(bytes).map_err(|err| {
                 CliFailure::validation(format!(
                     "document '{}' is not valid UTF-8: {err}",
                     path.display()
                 ))
-            })?)
+            })?;
+            let parsed = parse_document_bytes(text.as_bytes(), Some(path))?;
+            (parsed, Some(text))
         }
-        _ => None,
+        other => (load_document_with_global(other, global)?, None),
     };
-
-    let doc = load_document_with_global(input_target, global)?;
     let report = p2a_schema::validate_document(&doc);
     if report.has_errors() {
         return Err(CliFailure::validation(format_schema_error(

@@ -425,14 +425,14 @@ impl RuntimeRunService {
 }
 
 pub(crate) fn is_create_only_proposal(
-    ws: &WorkspaceDocumentService<'_>,
+    _ws: &WorkspaceDocumentService<'_>,
     run: &ProposalRecord,
 ) -> Result<bool, ApplicationError> {
     if run.is_pre_document_draft {
         return Ok(true);
     }
     if run.kind == LONG_SPEC_PREVIEW_RUN_KIND && run.document_revision == 0 {
-        return Ok(ws.open_document(&run.target_document_id)?.is_none());
+        return Ok(true);
     }
     Ok(false)
 }

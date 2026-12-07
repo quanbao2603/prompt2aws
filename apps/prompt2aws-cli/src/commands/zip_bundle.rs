@@ -271,17 +271,8 @@ pub fn export_zip_bundle(
     runtime: &CliRuntime,
     doc: &ArchitectureDocument,
     params: &MultiPageBundleParams,
-    out_path: Option<&Path>,
-    yes: bool,
+    approved_path: &Path,
 ) -> Result<(usize, usize, ExportFidelity, Vec<String>), CliFailure> {
-    let target = out_path.ok_or_else(|| {
-        CliFailure::runtime(format!(
-            "{} output is binary ZIP; pass --out <path>",
-            params.bundle_format
-        ))
-    })?;
-    let approved =
-        runtime.prepare_output_file(target, yes, false, "write multi-page ZIP bundle")?;
     let built = build_multipage_files(runtime, doc, params)?;
 
     let mut cursor = Cursor::new(Vec::new());
@@ -301,7 +292,7 @@ pub fn export_zip_bundle(
             .map_err(|err| CliFailure::runtime(format!("ZIP finalize error: {err}")))?;
     }
     let zip_bytes = cursor.into_inner();
-    runtime.write_file_atomic(&approved, &zip_bytes)?;
+    runtime.write_file_atomic(approved_path, &zip_bytes)?;
     Ok((
         built.page_count,
         zip_bytes.len(),
@@ -314,13 +305,10 @@ pub fn export_all_pages_dir(
     runtime: &CliRuntime,
     doc: &ArchitectureDocument,
     params: &MultiPageBundleParams,
-    out_dir: &Path,
-    yes: bool,
+    approved_dir: &Path,
 ) -> Result<(usize, usize, ExportFidelity, Vec<String>), CliFailure> {
-    let approved_dir =
-        runtime.prepare_output_dir(out_dir, yes, false, "write multi-page export directory")?;
     let built = build_multipage_files(runtime, doc, params)?;
-    runtime.write_directory_staged(&approved_dir, &built.files)?;
+    runtime.write_directory_staged(approved_dir, &built.files)?;
     Ok((
         built.page_count,
         built.total_bytes,

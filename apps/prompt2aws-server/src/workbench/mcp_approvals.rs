@@ -274,6 +274,11 @@ async fn decide_proposal_inner(
                 resolved_doc = applied.document_id.clone();
                 if applied.status == "deleted" {
                     deleted_doc = Some(applied.document_id.clone());
+                } else {
+                    state_blocking.record_internal_doc_revision(
+                        &applied.document_id,
+                        applied.document_revision,
+                    );
                 }
             }
             _ => {}

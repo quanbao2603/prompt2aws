@@ -328,5 +328,52 @@ fn mcp5_exact_38_tools_workspace_iac_drift_audit_pricing_and_cfn_cdk() {
     assert!(!audit_raw.contains("token_nonce"));
     assert!(!audit_raw.contains("signature"));
 
+    // 7. p2a_propose_diagram_to_iac rejects path traversal and non-terraform source_kind
+    let (_, bad_path) = call_raw(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 41,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_propose_diagram_to_iac",
+                "arguments": {
+                    "document_id": doc.meta.id,
+                    "source_kind": "terraform",
+                    "source_id": "../escape.tf",
+                    "content": "resource \"aws_sqs_queue\" \"jobs\" { name = \"jobs\" }"
+                }
+            }
+        }),
+    );
+    assert_eq!(bad_path["result"]["isError"], true);
+    assert_eq!(
+        bad_path["result"]["structuredContent"]["error"]["code"],
+        "PATH_TRAVERSAL_BLOCKED"
+    );
+
+    let (_, bad_kind) = call_raw(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_propose_diagram_to_iac",
+                "arguments": {
+                    "document_id": doc.meta.id,
+                    "source_kind": "cloudformation",
+                    "source_id": "infra/template.yaml",
+                    "content": "AWSTemplateFormatVersion: '2010-09-09'"
+                }
+            }
+        }),
+    );
+    assert_eq!(bad_kind["result"]["isError"], true);
+    assert_eq!(
+        bad_kind["result"]["structuredContent"]["error"]["code"],
+        "UNSUPPORTED_FORMAT"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

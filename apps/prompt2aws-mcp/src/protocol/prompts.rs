@@ -3,6 +3,8 @@
 //! Prompts are strictly instructional workflows that guide tool selection and enforce
 //! the Human Approval Gate — they NEVER grant approval tokens or mutate workspace state.
 
+use std::collections::BTreeSet;
+
 use p2a_security_core::Redactor;
 use serde_json::{json, Value};
 
@@ -10,10 +12,12 @@ use crate::protocol::budget::{
     decode_cursor, hash_filter_parts, insert_next_cursor, paginate_slice, DEFAULT_LIST_PAGE_SIZE,
     MAX_LIST_PAGE_SIZE,
 };
+use crate::tools::{toolsets_filter_key, ToolToolset};
 
 struct PromptSpec {
     name: &'static str,
     description: &'static str,
+    toolset: ToolToolset,
     args: &'static [(&'static str, &'static str, bool)],
 }
 
@@ -21,6 +25,7 @@ const MCP_PROMPTS: &[PromptSpec] = &[
     PromptSpec {
         name: "design_from_prd",
         description: "Turn a PRD or feature summary into a validated AWS architecture preview (advisory only; requires human approval before commit).",
+        toolset: ToolToolset::Ai,
         args: &[
             ("prd_summary", "Short PRD or workload requirements summary", true),
             ("document_id", "Optional target document ID for pre-document draft", false),
@@ -29,6 +34,7 @@ const MCP_PROMPTS: &[PromptSpec] = &[
     PromptSpec {
         name: "well_architected_audit",
         description: "Run a read-only 6-pillar AWS Well-Architected & guardrails audit on an existing document.",
+        toolset: ToolToolset::Eca,
         args: &[
             ("document_id", "Target document ID to audit", true),
             ("monthly_budget_usd", "Optional monthly USD budget threshold", false),
@@ -37,6 +43,7 @@ const MCP_PROMPTS: &[PromptSpec] = &[
     PromptSpec {
         name: "guardrail_remediation",
         description: "Review security/cost guardrail violations and preview deterministic 1-click Auto-Fix proposals for human approval.",
+        toolset: ToolToolset::Eca,
         args: &[
             ("document_id", "Target document ID", true),
             ("finding_id", "Optional specific finding ID to remediate first", false),
@@ -45,6 +52,7 @@ const MCP_PROMPTS: &[PromptSpec] = &[
     PromptSpec {
         name: "iac_drift_triage",
         description: "Inspect workspace IaC files and triage bidirectional drift proposals without mutating files or auto-applying.",
+        toolset: ToolToolset::Eca,
         args: &[
             ("document_id", "Target document ID", true),
             ("source_rel_path", "Optional workspace-relative Terraform/CFN path", false),
@@ -53,6 +61,7 @@ const MCP_PROMPTS: &[PromptSpec] = &[
     PromptSpec {
         name: "cost_review",
         description: "Run a read-only offline monthly cost estimation and What-If sensitivity check across document pages.",
+        toolset: ToolToolset::Workbench,
         args: &[
             ("document_id", "Target document ID", true),
             ("page_id", "Optional page ID scope", false),
@@ -61,7 +70,10 @@ const MCP_PROMPTS: &[PromptSpec] = &[
     },
 ];
 
-pub(crate) fn handle_prompts_list(params: &Value) -> Result<Value, (i32, String)> {
+pub(crate) fn handle_prompts_list(
+    params: &Value,
+    enabled: &BTreeSet<ToolToolset>,
+) -> Result<Value, (i32, String)> {
     let limit = match params.get("limit") {
         Some(v) => {
             let raw = v.as_u64().ok_or_else(|| {
@@ -74,7 +86,8 @@ pub(crate) fn handle_prompts_list(params: &Value) -> Result<Value, (i32, String)
         }
         None => DEFAULT_LIST_PAGE_SIZE,
     };
-    let filter_hash = hash_filter_parts(&["prompts/list", &limit.to_string()]);
+    let ts_key = toolsets_filter_key(enabled);
+    let filter_hash = hash_filter_parts(&["prompts/list", &ts_key, &limit.to_string()]);
     let offset = match params.get("cursor") {
         Some(v) => {
             let cursor_str = v
@@ -87,6 +100,7 @@ pub(crate) fn handle_prompts_list(params: &Value) -> Result<Value, (i32, String)
 
     let descriptors: Vec<Value> = MCP_PROMPTS
         .iter()
+        .filter(|p| enabled.contains(&p.toolset))
         .map(|p| {
             let arguments: Vec<Value> = p
                 .args
@@ -109,7 +123,10 @@ pub(crate) fn handle_prompts_list(params: &Value) -> Result<Value, (i32, String)
     Ok(Value::Object(obj))
 }
 
-pub(crate) fn handle_prompts_get(params: &Value) -> Result<Value, (i32, String)> {
+pub(crate) fn handle_prompts_get(
+    params: &Value,
+    enabled: &BTreeSet<ToolToolset>,
+) -> Result<Value, (i32, String)> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -120,6 +137,12 @@ pub(crate) fn handle_prompts_get(params: &Value) -> Result<Value, (i32, String)>
         .iter()
         .find(|p| p.name == name)
         .ok_or_else(|| (-32602, format!("unknown MCP prompt '{name}'")))?;
+    if !enabled.contains(&spec.toolset) {
+        return Err((
+            -32601,
+            format!("MCP prompt '{name}' is disabled by --toolsets"),
+        ));
+    }
 
     let args_obj = params
         .get("arguments")

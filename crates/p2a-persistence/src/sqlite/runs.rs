@@ -485,7 +485,7 @@ pub(super) fn query_proposal_by_id(
         .query_row(
             "SELECT run_id, target_document_id, document_id, kind, document_revision,
                     fingerprint, engine_version, status, state_revision, artifact_json,
-                    created_at, expires_at, updated_at_epoch_secs
+                    created_at, expires_at, updated_at_epoch_secs, 0 AS is_receipt_row
              FROM runtime_runs WHERE run_id = ?1",
             params![run_id],
             map_proposal_row,
@@ -497,10 +497,11 @@ pub(super) fn map_proposal_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Prop
     let doc_id: Option<String> = row.get(2)?;
     let raw: String = row.get(9)?;
     let artifact = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
+    let is_receipt_row = row.get::<_, i64>(13).unwrap_or(0) != 0;
     Ok(ProposalRecord {
         run_id: row.get(0)?,
         target_document_id: row.get(1)?,
-        is_pre_document_draft: doc_id.is_none(),
+        is_pre_document_draft: doc_id.is_none() && !is_receipt_row,
         document_id: doc_id,
         kind: row.get(3)?,
         document_revision: u64::try_from(row.get::<_, i64>(4)?).unwrap_or(0),

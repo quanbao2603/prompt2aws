@@ -115,7 +115,7 @@ fn sample_doc(id: &str) -> Result<ArchitectureDocument, Box<dyn std::error::Erro
 fn five_kind_proposal_lifecycle_human_guard_cas_and_delete_receipt() -> TestResult {
     let dir = std::env::temp_dir().join(format!("p2a_app_v6_life_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let (services, _repo) = build_test_app_services(&dir)?;
+    let (services, repo) = build_test_app_services(&dir)?;
     let now = 1_700_000_000u64;
 
     // 1. Pre-doc draft create via mcp_proposal (GeneratePreview) + mark_approved + MCP commit.
@@ -337,9 +337,35 @@ fn five_kind_proposal_lifecycle_human_guard_cas_and_delete_receipt() -> TestResu
         },
         now + 10_000,
     )?;
-    assert!(paged
+    assert!(paged.iter().any(|p| p.proposal_id == "prop_delete_1"
+        && p.status == "deleted"
+        && !p.is_pre_document_draft));
+    let (raw_paged, _) = repo.query_proposals_paged(&ProposalQueryFilter {
+        document_id: Some("draft_v6_doc".to_string()),
+        include_terminal: true,
+        include_receipts: true,
+        limit: 20,
+        ..Default::default()
+    })?;
+    assert!(raw_paged
         .iter()
-        .any(|p| p.proposal_id == "prop_delete_1" && p.status == "deleted"));
+        .any(|r| r.run_id == "prop_delete_1" && !r.is_pre_document_draft));
+
+    // Direct delete_document_approved must reject MCP/AI agents before touching docs.
+    let agent_del = services.workspace().delete_document_approved(
+        0,
+        "draft_v6_doc",
+        &ApprovalActor::McpAgent {
+            client: "claude".to_string(),
+        },
+        None,
+        services.approval_verifier.as_ref(),
+        now + 14,
+    );
+    assert!(matches!(
+        agent_del,
+        Err(ApplicationError::ApprovalRejected { .. })
+    ));
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
@@ -576,11 +602,12 @@ fn pricing_options_delta_online_capability_and_export_option_guards() -> TestRes
         ));
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
-        if let std::task::Poll::Ready(res) = rt.poll(&mut cx) {
-            assert!(matches!(
+        match rt.poll(&mut cx) {
+            std::task::Poll::Ready(res) => assert!(matches!(
                 res,
                 Err(ApplicationError::Port(pe)) if pe.category == p2a_ports::PortErrorCategory::NotSupported
-            ));
+            )),
+            std::task::Poll::Pending => return Err("expected Poll::Ready".into()),
         }
     }
 
