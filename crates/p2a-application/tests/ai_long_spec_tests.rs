@@ -11,8 +11,10 @@ use std::task::{Context, Poll, Waker};
 use p2a_ai::{LongSpecMode, SemanticHealStatus};
 use p2a_application::{
     summarize_prompt_for_chat, AiArchitectureService, ApplicationError, CatalogService,
-    CommitProposalRequest, DefaultApprovalPolicy, GenerateTopologyRequest, RuntimeRunService,
-    WorkspaceDocumentService, MAX_BOUNDED_CHAT_EXCERPT_BYTES,
+    CommitHumanApprovedProposalRequest, CommitProposalRequest, CreateRestoreRequestProposal,
+    DecideProposalCasRequest, DefaultApprovalPolicy, GenerateTopologyRequest, McpProposalDecision,
+    McpProposalDecisionOutcome, RuntimeRunService, WorkspaceDocumentService,
+    MAX_BOUNDED_CHAT_EXCERPT_BYTES,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
@@ -20,7 +22,8 @@ use p2a_ports::{
     ApprovalActor, AtomicCancelFlag, AuditEventRecord, AuditLogPort, BoxFuture, CancellationCheck,
     DocumentRepository, DocumentSummary, DocumentVersionRecord, DocumentVersionSnapshot,
     DocumentVersionSummary, NetworkState, NeverCancelled, PortError, PortErrorCategory,
-    RuntimeRunRecord, RuntimeRunRepository, RuntimeRunSyncSummary, TokenUsage, VersionRepository,
+    ProposalRecord, RunCasSpec, RunStateCasUpdate, RuntimeRunRecord, RuntimeRunRepository,
+    RuntimeRunSyncSummary, TokenUsage, VersionRepository,
 };
 use p2a_schema::{
     canonicalize_document, fingerprint_full, fingerprint_topology, ArchitectureDocument,
@@ -686,5 +689,340 @@ fn mid_page_failure_short_fast_path_and_bounded_chat_digest() -> TestResult {
     assert!(fast.blueprint.is_none());
     assert!(fast.coverage_report.is_none());
     assert_eq!(fast.page_layouts.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn mcp_long_spec_and_restore_mark_approved_preserve_proposer_actor_binding() -> TestResult {
+    struct V6Wrap {
+        inner: Arc<InMemoryStore>,
+        proposals: Mutex<BTreeMap<String, ProposalRecord>>,
+    }
+    impl V6Wrap {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                inner: InMemoryStore::new(),
+                proposals: Mutex::new(BTreeMap::new()),
+            })
+        }
+    }
+    impl DocumentRepository for V6Wrap {
+        fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
+            self.inner.get_document(id)
+        }
+        fn save_document(
+            &self,
+            expected_revision: Option<u64>,
+            doc: &ArchitectureDocument,
+            updated_at_epoch_secs: u64,
+        ) -> Result<DocumentSummary, PortError> {
+            self.inner
+                .save_document(expected_revision, doc, updated_at_epoch_secs)
+        }
+        fn commit_document_change_atomic(
+            &self,
+            doc: &ArchitectureDocument,
+            expected_rev: Option<u64>,
+            version_snapshot: Option<&DocumentVersionRecord>,
+            audit_event: Option<&AuditEventRecord>,
+            run_cas: Option<(&str, &str, &str, u64)>,
+        ) -> Result<DocumentSummary, PortError> {
+            self.inner.commit_document_change_atomic(
+                doc,
+                expected_rev,
+                version_snapshot,
+                audit_event,
+                run_cas,
+            )
+        }
+        fn commit_document_change_with_cas_v6(
+            &self,
+            doc: &ArchitectureDocument,
+            expected_rev: Option<u64>,
+            version_snapshot: Option<&DocumentVersionRecord>,
+            audit_event: Option<&AuditEventRecord>,
+            run_cas: Option<RunCasSpec<'_>>,
+        ) -> Result<DocumentSummary, PortError> {
+            if let Some(cas) = run_cas {
+                let mut pg = self
+                    .proposals
+                    .lock()
+                    .map_err(|_| PortError::conflict("lock"))?;
+                let rec = pg
+                    .get_mut(cas.run_id)
+                    .ok_or_else(|| PortError::not_found("proposal not found"))?;
+                if rec.status != cas.expected_status
+                    || rec.state_revision != cas.expected_state_revision
+                {
+                    return Err(PortError::conflict("proposal CAS conflict"));
+                }
+                rec.status = cas.new_status.to_string();
+                rec.state_revision = rec.state_revision.saturating_add(1);
+                rec.document_id = Some(doc.meta.id.clone());
+                rec.is_pre_document_draft = false;
+            }
+            self.inner.commit_document_change_atomic(
+                doc,
+                expected_rev,
+                version_snapshot,
+                audit_event,
+                None,
+            )
+        }
+        fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
+            self.inner.list_documents()
+        }
+        fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError> {
+            self.inner.delete_document(expected_revision, id)
+        }
+    }
+    impl VersionRepository for V6Wrap {
+        fn create_version(
+            &self,
+            doc: &ArchitectureDocument,
+            parent_version_id: Option<&str>,
+            actor: &str,
+            summary: &str,
+            created_at_epoch_secs: u64,
+        ) -> Result<DocumentVersionSummary, PortError> {
+            self.inner.create_version(
+                doc,
+                parent_version_id,
+                actor,
+                summary,
+                created_at_epoch_secs,
+            )
+        }
+        fn list_versions(
+            &self,
+            document_id: &str,
+        ) -> Result<Vec<DocumentVersionSummary>, PortError> {
+            self.inner.list_versions(document_id)
+        }
+        fn get_version_snapshot(
+            &self,
+            document_id: &str,
+            version_id: &str,
+        ) -> Result<Option<DocumentVersionSnapshot>, PortError> {
+            self.inner.get_version_snapshot(document_id, version_id)
+        }
+        fn restore_version(
+            &self,
+            expected_revision: u64,
+            version_id: &str,
+            document_id: &str,
+            actor: &str,
+            now_epoch_secs: u64,
+        ) -> Result<(ArchitectureDocument, DocumentVersionSummary), PortError> {
+            self.inner.restore_version(
+                expected_revision,
+                version_id,
+                document_id,
+                actor,
+                now_epoch_secs,
+            )
+        }
+    }
+    impl AuditLogPort for V6Wrap {
+        fn record_event(&self, event: &AuditEventRecord) -> Result<(), PortError> {
+            self.inner.record_event(event)
+        }
+        fn list_events(
+            &self,
+            document_id: Option<&str>,
+            limit: usize,
+        ) -> Result<Vec<AuditEventRecord>, PortError> {
+            self.inner.list_events(document_id, limit)
+        }
+    }
+    impl RuntimeRunRepository for V6Wrap {
+        fn save_run(&self, run: &RuntimeRunRecord) -> Result<(), PortError> {
+            self.inner.save_run(run)
+        }
+        fn get_run(&self, run_id: &str) -> Result<Option<RuntimeRunRecord>, PortError> {
+            self.inner.get_run(run_id)
+        }
+        fn list_runs(
+            &self,
+            document_id: &str,
+            kind: Option<&str>,
+            limit: usize,
+        ) -> Result<Vec<RuntimeRunRecord>, PortError> {
+            self.inner.list_runs(document_id, kind, limit)
+        }
+        fn purge_expired_runs(&self, now_epoch_secs: u64) -> Result<usize, PortError> {
+            self.inner.purge_expired_runs(now_epoch_secs)
+        }
+        fn list_run_sync_summaries(
+            &self,
+            kind: &str,
+            limit: usize,
+        ) -> Result<Vec<RuntimeRunSyncSummary>, PortError> {
+            self.inner.list_run_sync_summaries(kind, limit)
+        }
+        fn save_proposal(&self, record: &ProposalRecord) -> Result<(), PortError> {
+            let mut pg = self
+                .proposals
+                .lock()
+                .map_err(|_| PortError::conflict("lock"))?;
+            if pg.contains_key(&record.run_id) {
+                return Err(PortError::conflict("duplicate proposal"));
+            }
+            pg.insert(record.run_id.clone(), record.clone());
+            Ok(())
+        }
+        fn get_proposal(&self, run_id: &str) -> Result<Option<ProposalRecord>, PortError> {
+            Ok(self
+                .proposals
+                .lock()
+                .map_err(|_| PortError::conflict("lock"))?
+                .get(run_id)
+                .cloned())
+        }
+        fn transition_run_cas(
+            &self,
+            update: RunStateCasUpdate<'_>,
+        ) -> Result<ProposalRecord, PortError> {
+            let mut pg = self
+                .proposals
+                .lock()
+                .map_err(|_| PortError::conflict("lock"))?;
+            let rec = pg
+                .get_mut(update.run_id)
+                .ok_or_else(|| PortError::not_found("proposal not found"))?;
+            if rec.status != update.expected_status
+                || rec.state_revision != update.expected_state_revision
+            {
+                return Err(PortError::conflict("proposal CAS conflict"));
+            }
+            rec.status = update.new_status.to_string();
+            rec.state_revision = rec.state_revision.saturating_add(1);
+            if let Some(art) = update.updated_artifact {
+                rec.artifact = art.clone();
+            }
+            rec.updated_at_epoch_secs = Some(update.now_epoch_secs);
+            Ok(rec.clone())
+        }
+    }
+
+    let registry = CatalogRegistry::from_embedded()?;
+    let catalog = Arc::new(CatalogService::from_embedded()?);
+    let policy = Arc::new(DefaultApprovalPolicy);
+    let ai_svc = AiArchitectureService::new(&registry, policy.as_ref());
+    let store = V6Wrap::new();
+    let verifier = Arc::new(ApprovalTokenGuard::new_random()?);
+    let runtime_runs = RuntimeRunService::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        policy.clone(),
+        verifier.clone(),
+        catalog,
+    );
+
+    let now = 1_700_000_000u64;
+    let preview = poll_ready(ai_svc.generate_topology(
+        &ThreePageMockProvider::new(None),
+        &GenerateTopologyRequest {
+            document_id: "mcp-long-doc".to_string(),
+            user_prompt: three_page_prd(),
+            request_id: "req-mcp-long".to_string(),
+            now_epoch_secs: now,
+            ttl_secs: 900,
+            spec_mode: LongSpecMode::MultiPage,
+            max_pages: Some(3),
+            ..Default::default()
+        },
+        &NeverCancelled,
+    ))??;
+
+    // 1. MCP persists long_spec_preview with proposer_actor = "mcp-agent:claude" (no approval_binding).
+    let mcp_actor = ApprovalActor::McpAgent {
+        client: "claude".to_string(),
+    };
+    runtime_runs.save_long_spec_preview_with_actor(&preview, Some(&mcp_actor))?;
+
+    // 2. CLI human reviewer marks approved -> minted token binds to proposer ("mcp-agent:claude").
+    let marked = runtime_runs.decide_proposal_cas(
+        DecideProposalCasRequest {
+            proposal_id: preview.provenance.proposal_id.clone(),
+            document_id: None,
+            decision: McpProposalDecision::MarkApproved {
+                nonce: "cli-mark-nonce-1".to_string(),
+            },
+            reviewer_actor: ApprovalActor::CliUser,
+            expected_document_revision: Some(0),
+            expected_state_revision: Some(0),
+            now_epoch_secs: now + 5,
+        },
+        None,
+    )?;
+    assert!(matches!(
+        marked,
+        McpProposalDecisionOutcome::MarkedApproved { .. }
+    ));
+
+    // 3. MCP commit_human_approved_proposal by McpAgent("claude") MUST succeed (no actor mismatch).
+    let committed =
+        runtime_runs.commit_human_approved_proposal(CommitHumanApprovedProposalRequest {
+            document_id: "mcp-long-doc".to_string(),
+            proposal_id: preview.provenance.proposal_id.clone(),
+            expected_document_revision: 0,
+            actor: mcp_actor.clone(),
+            approval_token_id: None,
+            now_epoch_secs: now + 10,
+        })?;
+    assert_eq!(committed.document.meta.id, "mcp-long-doc");
+    let v1_id = committed.version.version_id;
+
+    // 4. mcp_restore_request with proposer = McpAgent("claude") -> mark_approved by WebUser -> approve by WebUser.
+    runtime_runs.create_restore_request_proposal(CreateRestoreRequestProposal {
+        proposal_id: "prop_restore_mcp_1".to_string(),
+        document_id: "mcp-long-doc".to_string(),
+        version_id: v1_id,
+        expected_revision: 0,
+        proposer_actor: mcp_actor,
+        approval_binding: None,
+        created_at_epoch_secs: now + 15,
+        ttl_secs: 600,
+    })?;
+    let restore_mark = runtime_runs.decide_proposal_cas(
+        DecideProposalCasRequest {
+            proposal_id: "prop_restore_mcp_1".to_string(),
+            document_id: None,
+            decision: McpProposalDecision::MarkApproved {
+                nonce: "web-mark-nonce-2".to_string(),
+            },
+            reviewer_actor: ApprovalActor::WebUser,
+            expected_document_revision: Some(0),
+            expected_state_revision: Some(0),
+            now_epoch_secs: now + 20,
+        },
+        None,
+    )?;
+    assert!(matches!(
+        restore_mark,
+        McpProposalDecisionOutcome::MarkedApproved { .. }
+    ));
+    let restore_done = runtime_runs.decide_proposal_cas(
+        DecideProposalCasRequest {
+            proposal_id: "prop_restore_mcp_1".to_string(),
+            document_id: None,
+            decision: McpProposalDecision::ApproveAndCommit {
+                approval_token: None,
+                fallback_nonce: None,
+            },
+            reviewer_actor: ApprovalActor::WebUser,
+            expected_document_revision: Some(0),
+            expected_state_revision: Some(1),
+            now_epoch_secs: now + 25,
+        },
+        None,
+    )?;
+    assert!(matches!(
+        restore_done,
+        McpProposalDecisionOutcome::Committed(_)
+    ));
     Ok(())
 }

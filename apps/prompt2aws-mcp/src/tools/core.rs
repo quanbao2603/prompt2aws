@@ -22,6 +22,13 @@ pub struct GetTopologyArgs {
     pub document_id: String,
     #[serde(default)]
     pub page_id: Option<String>,
+    /// Optional section pagination: `summary | containers | nodes | edges` (strips layout_overrides).
+    #[serde(default)]
+    pub section: Option<String>,
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -82,12 +89,22 @@ pub struct CommitProposalArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ExportArchitectureArgs {
     pub document_id: String,
-    /// Target format: `svg | png | drawio | mermaid`.
+    /// Target format: `svg | png | drawio | mermaid | yaml | json | drawio_multipage`.
     pub format: String,
     /// Workspace-relative output path (absolute paths and `..` traversal are rejected).
     pub out_relative_path: String,
     #[serde(default)]
     pub page_id: Option<String>,
+    /// Optional visual theme: `aws_official | minimal_bw | dark` (`aws_official` only for drawio_multipage/yaml/json/mermaid).
+    #[serde(default)]
+    pub theme: Option<String>,
+    /// Optional raster scale factor (`1.0..=4.0`, valid ONLY for `png`; other formats reject `scale != 1.0`).
+    #[serde(default)]
+    pub scale: Option<f32>,
+    #[serde(default)]
+    pub strict_aws: Option<bool>,
+    #[serde(default)]
+    pub block_on_errors: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -108,6 +125,24 @@ pub struct RequestRestoreVersionArgs {
     pub expected_document_revision: u64,
     #[serde(default)]
     pub approval_token_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListPagesArgs {
+    pub document_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DiffVersionArgs {
+    pub document_id: String,
+    pub version_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DuplicateDocumentArgs {
+    pub document_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
@@ -238,6 +273,45 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
                 title: "Request Restore Version".to_string(),
                 read_only_hint: false,
                 destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+        ),
+        build_tool::<ListPagesArgs>(
+            "p2a_list_pages",
+            "List page IDs, names, flow directions, profiles, and element counts for a document (read-only).",
+            vec![ToolToolset::Core],
+            ToolExecutionPolicy::ReadOnlyCompute,
+            McpToolAnnotations {
+                title: "List Document Pages".to_string(),
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+        ),
+        build_tool::<DiffVersionArgs>(
+            "p2a_diff_version",
+            "Compute bounded restore-direction diff summary between a historical version and the live document without exposing full snapshot or layout geometry (read-only).",
+            vec![ToolToolset::Core],
+            ToolExecutionPolicy::ReadOnlyCompute,
+            McpToolAnnotations {
+                title: "Diff Document Version".to_string(),
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+        ),
+        build_tool::<DuplicateDocumentArgs>(
+            "p2a_duplicate_document",
+            "Duplicate an existing architecture document under a new ID at revision 0 without copying runtime_runs.",
+            vec![ToolToolset::Core],
+            ToolExecutionPolicy::MutatesWorkspaceOrDb,
+            McpToolAnnotations {
+                title: "Duplicate Document".to_string(),
+                read_only_hint: false,
+                destructive_hint: false,
                 idempotent_hint: false,
                 open_world_hint: false,
             },

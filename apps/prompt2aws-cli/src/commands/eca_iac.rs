@@ -24,7 +24,7 @@ pub const MAX_IAC_FILES: usize = 200;
 /// Maximum directory traversal depth for IaC directories.
 pub const MAX_IAC_DIR_DEPTH: usize = 6;
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum IacSourceKindArg {
     Terraform,
     Tfjson,

@@ -3,18 +3,20 @@
 use p2a_application::app_services::{
     canonicalize_discovery_target, validate_loopback_http_endpoint,
 };
+use p2a_application::ProposalSubtype;
 use p2a_ports::cloud::is_valid_aws_profile_name;
 use p2a_ports::{CancellationCheck, CloudDiscoveryTargetRequest, DiscoveryRequest};
+use p2a_schema::fingerprint_topology;
 use serde_json::{json, Value};
 
 use crate::protocol::budget::whitelist_provenance;
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
-use crate::protocol::McpSession;
+use crate::protocol::McpExecutionContext;
 use crate::tools::DiscoverPreviewArgs;
 
-impl McpSession {
-    pub(crate) fn tool_discover_preview(
-        &mut self,
+impl McpExecutionContext {
+    pub(crate) async fn tool_discover_preview_async(
+        &self,
         args: DiscoverPreviewArgs,
         cancel: &dyn CancellationCheck,
     ) -> Result<Value, ToolExecError> {
@@ -46,6 +48,7 @@ impl McpSession {
 
         let existing = match args.merge_into_document_id.as_deref() {
             Some(mid) => self
+                .shared
                 .services
                 .workspace()
                 .open_document(mid)
@@ -58,9 +61,10 @@ impl McpSession {
             profile: args.profile,
             ministack_endpoint,
         };
-        let rt_handle = self.resolve_runtime_handle()?;
-        let preview = rt_handle
-            .block_on(self.services.discover_cloud_preview(
+        let preview = self
+            .shared
+            .services
+            .discover_cloud_preview(
                 &target_req,
                 DiscoveryRequest {
                     region,
@@ -70,22 +74,72 @@ impl McpSession {
                 existing.as_ref(),
                 &doc_id,
                 cancel,
-            ))
+            )
+            .await
             .map_err(ToolExecError::from_app_err)?;
+
+        let now = unix_now_secs();
+        let validation = self
+            .shared
+            .services
+            .validator
+            .validate_document_default(&preview.proposed_document);
+        let (proposal_id, expires_at, persisted_status) = if !validation.has_errors() {
+            let (is_pre_doc, base_doc_id, base_rev, base_fp) = match existing.as_ref() {
+                Some(ex) => (
+                    false,
+                    ex.meta.id.clone(),
+                    ex.document_revision,
+                    fingerprint_topology(ex).unwrap_or_else(|_| "empty_topo".to_string()),
+                ),
+                None => (
+                    true,
+                    preview.proposed_document.meta.id.clone(),
+                    0,
+                    fingerprint_topology(&preview.proposed_document)
+                        .unwrap_or_else(|_| "empty_topo".to_string()),
+                ),
+            };
+            let (pid, exp) = self.persist_typed_proposal_record(
+                ProposalSubtype::DiscoveryPreview,
+                is_pre_doc,
+                &base_doc_id,
+                base_rev,
+                &base_fp,
+                preview.proposed_document.clone(),
+                json!({
+                    "target": target,
+                    "scan_id": preview.provenance.scan_id,
+                    "merge_summary": preview.merge_summary
+                }),
+                &format!("Cloud discovery preview ({target})"),
+                now,
+            )?;
+            (Some(pid), exp, "pending_approval")
+        } else {
+            (None, None, "validation_failed")
+        };
 
         self.audit(
             Some(&doc_id),
             "mcp_discover_preview",
-            "requires_approval",
+            persisted_status,
             json!({
                 "target": target,
                 "scan_id": preview.provenance.scan_id,
+                "proposal_id": proposal_id,
                 "unknown_count": preview.unknown_resource_ids.len()
             }),
-            unix_now_secs(),
+            now,
         )?;
         Ok(json!({
+            "status": persisted_status,
+            "committed": false,
             "requires_approval": preview.requires_approval,
+            "proposal_id": proposal_id,
+            "proposal_subtype": proposal_id.as_ref().map(|_| "discovery_preview"),
+            "state_revision": proposal_id.as_ref().map(|_| 0u64),
+            "expires_at_epoch_secs": expires_at,
             "scan_id": preview.provenance.scan_id,
             "provenance": whitelist_provenance(json!(preview.provenance)),
             "partial_failures": preview.partial_failures,

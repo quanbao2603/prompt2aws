@@ -9,10 +9,11 @@ use p2a_application::{AiProposalPreview, ExportOutput};
 use p2a_schema::{ArchitectureDocument, SchemaError};
 
 use crate::commands::input::{
-    is_reparse_or_symlink, is_stdin_consumed, load_document_from_path, resolve_and_check_no_reparse,
+    is_reparse_or_symlink, is_stdin_consumed, load_document_from_path, load_document_from_target,
+    resolve_and_check_no_reparse, InputTarget,
 };
-use crate::commands::CliFailure;
-use crate::composition::CliRuntime;
+use crate::commands::{CliFailure, GlobalCliArgs};
+use crate::composition::{self, CliDbState, CliRuntime, CliRuntimeOptions};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputTargetKind {
@@ -22,6 +23,42 @@ pub enum OutputTargetKind {
 
 pub fn load_document(path: &Path) -> Result<ArchitectureDocument, CliFailure> {
     load_document_from_path(path)
+}
+
+/// Loads an `ArchitectureDocument` from `FILE`, `-` (bounded stdin), or `--doc ID` (`ReadExisting`).
+pub fn load_document_with_global(
+    target: InputTarget<'_>,
+    global: &GlobalCliArgs,
+) -> Result<ArchitectureDocument, CliFailure> {
+    match target {
+        InputTarget::File(_) | InputTarget::Stdin => load_document_from_target(target),
+        InputTarget::Doc(id) => {
+            let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+            match ro.db_state() {
+                CliDbState::Ready { .. } | CliDbState::InMemory => {}
+                CliDbState::NotInitialized => {
+                    return Err(CliFailure::runtime(format!(
+                        "document '{id}' not found (workspace database not initialized)"
+                    )));
+                }
+                CliDbState::MigrationRequired { current, expected } => {
+                    return Err(CliFailure::runtime(format!(
+                        "database schema v{current} requires migration to v{expected}"
+                    )));
+                }
+                CliDbState::FutureMigration { current, expected } => {
+                    return Err(CliFailure::runtime(format!(
+                        "database schema v{current} is newer than supported v{expected}"
+                    )));
+                }
+            }
+            ro.services
+                .workspace()
+                .open_document(id)
+                .map_err(|err| CliFailure::from_application_error(&err))?
+                .ok_or_else(|| CliFailure::runtime(format!("document '{id}' not found")))
+        }
+    }
 }
 
 pub fn format_schema_error(err: SchemaError) -> String {

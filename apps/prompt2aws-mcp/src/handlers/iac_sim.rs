@@ -2,20 +2,24 @@
 
 use std::collections::BTreeMap;
 
-use p2a_application::RenderArchitectureRequest;
+use p2a_application::{
+    IacTargetFormat, PricingEstimateOptions, PricingWhatIfNodeOverride, ProposalSubtype,
+    RenderArchitectureRequest,
+};
 use p2a_ports::CancellationCheck;
+use p2a_schema::fingerprint_topology;
 use p2a_schema::profiles::SimulationMode;
 use serde_json::{json, Value};
 
 use crate::protocol::budget::whitelist_provenance;
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
-use crate::protocol::McpSession;
+use crate::protocol::McpExecutionContext;
 use crate::tools::{
     EstimatePricingArgs, GenerateTerraformArgs, ImportCloudFormationPreviewArgs,
     ImportIacPreviewArgs, RunSimulationArgs, ValidateIacArgs,
 };
 
-impl McpSession {
+impl McpExecutionContext {
     pub(crate) fn tool_generate_terraform(
         &self,
         args: GenerateTerraformArgs,
@@ -23,20 +27,43 @@ impl McpSession {
         let doc = self.open_document_or_not_found(&args.document_id)?;
         let mut vopts = RenderArchitectureRequest::default().validator_options;
         vopts.strict_aws = args.strict_aws;
+        let target_format = match args
+            .format
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            None | Some("terraform" | "hcl") => IacTargetFormat::Terraform,
+            Some("cloudformation" | "cfn") => IacTargetFormat::CloudFormation,
+            Some("cdk" | "cdk_typescript") => IacTargetFormat::CdkTypeScript,
+            Some(other) => {
+                return Err(ToolExecError::invalid_input(
+                    "UNSUPPORTED_FORMAT",
+                    format!("unsupported IaC target format '{other}'; expected terraform, cloudformation, or cdk"),
+                ));
+            }
+        };
         let bundle = self
+            .shared
             .services
             .iac
-            .generate_terraform_bundle(&doc, args.page_id.as_deref(), vopts)
+            .generate_iac_bundle(&doc, args.page_id.as_deref(), target_format, vopts)
             .map_err(ToolExecError::from_app_err)?;
         self.audit(
             Some(&doc.meta.id),
             "mcp_generate_terraform",
             "preview_ready",
-            json!({ "mapped_count": bundle.mapped_resources.len() }),
+            json!({
+                "format": format!("{target_format:?}"),
+                "mapped_count": bundle.mapped_resources.len()
+            }),
             unix_now_secs(),
         )?;
         Ok(json!({
             "requires_approval": bundle.requires_approval,
+            "format": format!("{target_format:?}"),
             "bundle": bundle
         }))
     }
@@ -46,10 +73,43 @@ impl McpSession {
         args: EstimatePricingArgs,
     ) -> Result<Value, ToolExecError> {
         let doc = self.open_document_or_not_found(&args.document_id)?;
+        let mut overrides = BTreeMap::new();
+        for item in args.what_if_overrides {
+            let nid = item.node_id.trim().to_string();
+            if nid.is_empty() {
+                return Err(ToolExecError::invalid_input(
+                    "INVALID_WHAT_IF",
+                    "what_if_overrides node_id must not be empty",
+                ));
+            }
+            if let Some(q) = item.quantity {
+                if !q.is_finite() || !(0.0..=10_000.0).contains(&q) {
+                    return Err(ToolExecError::invalid_input(
+                        "INVALID_WHAT_IF",
+                        "what_if_overrides quantity must be finite and within 0.0..=10000.0",
+                    ));
+                }
+            }
+            overrides.insert(
+                nid,
+                PricingWhatIfNodeOverride {
+                    sku: item.sku,
+                    quantity: item.quantity,
+                },
+            );
+        }
         let report = self
+            .shared
             .services
             .pricing
-            .estimate_offline(&doc, args.region.as_deref())
+            .estimate_offline_with_options(
+                &doc,
+                &PricingEstimateOptions {
+                    region: args.region,
+                    page_id: args.page_id,
+                    what_if_overrides: overrides,
+                },
+            )
             .map_err(ToolExecError::from_app_err)?;
         Ok(json!({ "pricing": report }))
     }
@@ -69,6 +129,7 @@ impl McpSession {
         }))
         .map_err(|e| ToolExecError::invalid_input("INVALID_SIM_CONFIG", e.to_string()))?;
         let outcome = self
+            .shared
             .services
             .simulation
             .simulate_architecture(&doc, &cfg, Default::default(), cancel)
@@ -86,6 +147,7 @@ impl McpSession {
         } else if let Some(doc_id) = args.document_id {
             let doc = self.open_document_or_not_found(&doc_id)?;
             let bundle = self
+                .shared
                 .services
                 .iac
                 .generate_terraform_bundle(&doc, args.page_id.as_deref(), Default::default())
@@ -97,7 +159,7 @@ impl McpSession {
                 "provide either 'hcl_content' or 'document_id' to p2a_validate_iac",
             ));
         }
-        let report = self.services.iac.validate_hcl_offline(&files);
+        let report = self.shared.services.iac.validate_hcl_offline(&files);
         Ok(json!({
             "files_validated": files.len(),
             "report": report
@@ -113,14 +175,23 @@ impl McpSession {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "mcp-iac".to_string());
         let preview = self
+            .shared
             .services
             .governance
             .import_iac_preview(&args.source_kind, &source_id, &args.content)
             .map_err(ToolExecError::from_app_err)?;
-        Ok(json!({
-            "requires_approval": true,
-            "preview": preview
-        }))
+        let preview_val = serde_json::to_value(&preview).unwrap_or(Value::Null);
+        let source_kind = preview.source_kind.clone();
+        let warnings_val = serde_json::to_value(&preview.warnings).unwrap_or(Value::Null);
+        self.persist_iac_preview_response(
+            ProposalSubtype::ImportIac,
+            "import_iac",
+            preview.document,
+            source_kind,
+            warnings_val,
+            preview_val,
+            &source_id,
+        )
     }
 
     pub(crate) fn tool_import_cfn_preview(
@@ -132,13 +203,75 @@ impl McpSession {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "mcp-cfn".to_string());
         let preview = self
+            .shared
             .services
             .governance
             .import_iac_preview("cloudformation", &source_id, &args.template_content)
             .map_err(ToolExecError::from_app_err)?;
+        let preview_val = serde_json::to_value(&preview).unwrap_or(Value::Null);
+        let source_kind = preview.source_kind.clone();
+        let warnings_val = serde_json::to_value(&preview.warnings).unwrap_or(Value::Null);
+        self.persist_iac_preview_response(
+            ProposalSubtype::ImportCfn,
+            "import_cfn",
+            preview.document,
+            source_kind,
+            warnings_val,
+            preview_val,
+            &source_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn persist_iac_preview_response(
+        &self,
+        subtype: ProposalSubtype,
+        subtype_str: &str,
+        doc: p2a_schema::ArchitectureDocument,
+        source_kind: String,
+        warnings_val: Value,
+        preview_val: Value,
+        source_id: &str,
+    ) -> Result<Value, ToolExecError> {
+        let now = unix_now_secs();
+        let validation = self
+            .shared
+            .services
+            .validator
+            .validate_document_default(&doc);
+        let (proposal_id, expires_at, persisted_status) = if !validation.has_errors() {
+            let fp = fingerprint_topology(&doc).unwrap_or_else(|_| "empty_topo".to_string());
+            let doc_id = doc.meta.id.clone();
+            let (pid, exp) = self.persist_typed_proposal_record(
+                subtype,
+                true,
+                &doc_id,
+                0,
+                &fp,
+                doc,
+                json!({
+                    "source_id": source_id,
+                    "source_kind": source_kind,
+                    "warnings": warnings_val
+                }),
+                &format!("IaC import preview ({source_id})"),
+                now,
+            )?;
+            (Some(pid), exp, "pending_approval")
+        } else {
+            (None, None, "validation_failed")
+        };
+
         Ok(json!({
+            "status": persisted_status,
+            "committed": false,
             "requires_approval": true,
-            "preview": preview
+            "proposal_id": proposal_id,
+            "proposal_subtype": proposal_id.as_ref().map(|_| subtype_str),
+            "state_revision": proposal_id.as_ref().map(|_| 0u64),
+            "expires_at_epoch_secs": expires_at,
+            "validation_errors": validation.errors().count(),
+            "preview": preview_val
         }))
     }
 }

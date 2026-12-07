@@ -1,21 +1,30 @@
 //! MCP tool registry assembly, toolset filtering, deduplication, and execution policy (`MCP-0`).
 
+pub mod ai;
 pub mod core;
 pub mod eca;
+pub mod lifecycle;
 pub mod types;
 pub mod workbench;
 
 use std::collections::BTreeSet;
 
+pub use self::ai::{AskArchitectureArgs, ListModelProfilesArgs, ProposeAiEditArgs};
+
 pub use self::core::{
-    CommitProposalArgs, ExportArchitectureArgs, GenerateArchitecturePreviewArgs, GetTopologyArgs,
-    ListDocumentsArgs, ListVersionsArgs, ProposeTopologyPatchArgs, RequestRestoreVersionArgs,
-    SearchCatalogArgs, ValidateArchitectureArgs,
+    CommitProposalArgs, DiffVersionArgs, DuplicateDocumentArgs, ExportArchitectureArgs,
+    GenerateArchitecturePreviewArgs, GetTopologyArgs, ListDocumentsArgs, ListPagesArgs,
+    ListVersionsArgs, ProposeTopologyPatchArgs, RequestRestoreVersionArgs, SearchCatalogArgs,
+    ValidateArchitectureArgs,
 };
 pub use self::eca::{
-    CompareSourcesArgs, EvaluateGuardrailsArgs, GetDriftReportArgs,
-    ImportCloudFormationPreviewArgs, ImportIacPreviewArgs, PreviewFindingAutofixArgs,
-    ProposeDiagramToIacArgs, ProposeIacToDiagramArgs, ReviewArchitectureArgs, ValidateIacArgs,
+    CompareSourcesArgs, CompareWorkspaceDriftArgs, EvaluateGuardrailsArgs, GetDriftReportArgs,
+    ImportCloudFormationPreviewArgs, ImportIacPreviewArgs, ListWorkspaceIacFilesArgs,
+    PreviewFindingAutofixArgs, ProposeDiagramToIacArgs, ProposeIacToDiagramArgs,
+    ReviewArchitectureArgs, ValidateIacArgs,
+};
+pub use self::lifecycle::{
+    GetProposalArgs, ListAuditEventsArgs, ListProposalsArgs, RequestDeleteDocumentArgs,
 };
 pub use self::types::{
     parse_toolset_spec, toolsets_filter_key, McpToolAnnotations, McpToolDescriptor, RegisteredTool,
@@ -23,11 +32,13 @@ pub use self::types::{
 };
 pub use self::workbench::{
     CreateDocumentArgs, DiscoverPreviewArgs, EstimatePricingArgs, GenerateTerraformArgs,
-    RenderLayoutSummaryArgs, RunSimulationArgs,
+    PricingWhatIfArg, RenderLayoutSummaryArgs, RunSimulationArgs,
 };
 
 fn all_registered_tools() -> Vec<RegisteredTool> {
     let mut tools = core::core_registered_tools();
+    tools.extend(lifecycle::lifecycle_registered_tools());
+    tools.extend(ai::ai_registered_tools());
     tools.extend(workbench::workbench_registered_tools());
     tools.extend(eca::eca_registered_tools());
     tools

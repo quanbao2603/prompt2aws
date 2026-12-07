@@ -40,9 +40,16 @@ pub enum IconsCommands {
         /// Maximum number of results to display.
         #[arg(long, default_value_t = 10)]
         limit: usize,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
     },
     /// Display loaded catalog origin, capability mode, counts, and curated rule coverage.
-    Info,
+    Info {
+        /// Emit human-readable summary instead of JSON.
+        #[arg(long)]
+        human: bool,
+    },
 }
 
 struct SyncReportView<'a> {
@@ -164,10 +171,32 @@ pub fn run_icons(command: IconsCommands, global: &GlobalCliArgs) -> Result<(), C
         IconsCommands::Update { archive, url } => {
             run_icons_sync_command(global, None, archive.as_deref(), url.as_deref())
         }
-        IconsCommands::Search { query, limit } => {
+        IconsCommands::Search { query, limit, json } => {
             let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
             let hits = runtime.services.catalog.search(&query, limit);
-            if hits.is_empty() {
+            if json {
+                let items: Vec<_> = hits
+                    .iter()
+                    .map(|e| {
+                        serde_json::json!({
+                            "id": e.id,
+                            "name": e.name,
+                            "full_name": e.full_name,
+                            "slug": e.slug,
+                            "aka": e.aka,
+                            "category": e.category,
+                            "kind": e.kind,
+                        })
+                    })
+                    .collect();
+                let pretty = serde_json::to_string_pretty(&serde_json::json!({
+                    "query": query,
+                    "count": items.len(),
+                    "results": items,
+                }))
+                .map_err(|err| CliFailure::runtime(err.to_string()))?;
+                println!("{pretty}");
+            } else if hits.is_empty() {
                 println!("No catalog entries matched '{query}'.");
             } else {
                 for entry in hits {
@@ -181,26 +210,44 @@ pub fn run_icons(command: IconsCommands, global: &GlobalCliArgs) -> Result<(), C
             }
             Ok(())
         }
-        IconsCommands::Info => {
+        IconsCommands::Info { human } => {
             let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
             let registry = runtime.services.catalog.snapshot();
             let c = registry.catalog();
             let uncovered = registry.uncovered_service_ids();
-            let payload = serde_json::json!({
-                "origin": runtime.catalog_origin(),
-                "asset_mode": registry.asset_mode().as_str(),
-                "offline_rendering_ready": registry.asset_mode().supports_offline_rendering(),
-                "schema_version": c.schema_version,
-                "release_date": c.source.release_date,
-                "content_hash": c.content_hash,
-                "counts": c.counts,
-                "curated_rule_count": registry.rules().services.len(),
-                "uncovered_service_count": uncovered.len(),
-                "coverage_status": format!("{:?}", registry.coverage_status()),
-            });
-            let pretty = serde_json::to_string_pretty(&payload)
-                .map_err(|err| CliFailure::runtime(format!("failed to format info JSON: {err}")))?;
-            println!("{pretty}");
+            if human {
+                println!(
+                    "Catalog origin : {}\nAsset mode     : {}\nOffline ready  : {}\nContent hash   : {}\nCounts         : categories={}, services={}, resources={}, groups={}\nCurated rules  : {} (uncovered={}, {:?})",
+                    runtime.catalog_origin(),
+                    registry.asset_mode().as_str(),
+                    registry.asset_mode().supports_offline_rendering(),
+                    c.content_hash,
+                    c.counts.categories,
+                    c.counts.services,
+                    c.counts.resources,
+                    c.counts.groups,
+                    registry.rules().services.len(),
+                    uncovered.len(),
+                    registry.coverage_status()
+                );
+            } else {
+                let payload = serde_json::json!({
+                    "origin": runtime.catalog_origin(),
+                    "asset_mode": registry.asset_mode().as_str(),
+                    "offline_rendering_ready": registry.asset_mode().supports_offline_rendering(),
+                    "schema_version": c.schema_version,
+                    "release_date": c.source.release_date,
+                    "content_hash": c.content_hash,
+                    "counts": c.counts,
+                    "curated_rule_count": registry.rules().services.len(),
+                    "uncovered_service_count": uncovered.len(),
+                    "coverage_status": format!("{:?}", registry.coverage_status()),
+                });
+                let pretty = serde_json::to_string_pretty(&payload).map_err(|err| {
+                    CliFailure::runtime(format!("failed to format info JSON: {err}"))
+                })?;
+                println!("{pretty}");
+            }
             Ok(())
         }
     }

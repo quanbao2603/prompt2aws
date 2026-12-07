@@ -5,8 +5,12 @@
 
 pub mod ai_generate;
 pub mod ai_proposals;
+pub mod ai_workbench;
 pub mod analysis;
 pub mod discovery;
 pub mod documents;
 pub mod iac_sim;
+pub mod proposals;
+pub mod topology_paging;
 pub mod versions;
+pub mod workspace_drift;

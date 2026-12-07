@@ -31,6 +31,7 @@ const FORBIDDEN_MCP_KEYS: &[&str] = &[
     "layouts",
     "page_layouts",
     "page_layout",
+    "snapshot_document",
 ];
 
 const URL_KEY_NAMES: &[&str] = &["base_url", "url", "endpoint", "ministack_endpoint"];

@@ -110,6 +110,26 @@ pub struct PreviewFindingAutofixArgs {
     pub monthly_budget_usd: Option<f64>,
 }
 
+/// List bounded workspace-relative IaC files (`MCP-5`, read-only).
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ListWorkspaceIacFilesArgs {}
+
+/// Compare a document against a workspace IaC file and persist an approval-gated `drift_sync_proposal` (`MCP-5`).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CompareWorkspaceDriftArgs {
+    pub document_id: String,
+    pub rel_path: String,
+    #[serde(default)]
+    pub source_kind: Option<String>,
+    /// Optional direction: `iac_to_diagram | diagram_to_iac`.
+    #[serde(default)]
+    pub direction: Option<String>,
+    #[serde(default)]
+    pub target_rel_path: Option<String>,
+    #[serde(default)]
+    pub policy: Option<String>,
+}
+
 pub(super) fn eca_registered_tools() -> Vec<RegisteredTool> {
     vec![
         build_tool::<ReviewArchitectureArgs>(
@@ -153,40 +173,40 @@ pub(super) fn eca_registered_tools() -> Vec<RegisteredTool> {
         ),
         build_tool::<ImportIacPreviewArgs>(
             "p2a_import_iac_preview",
-            "Preview importing Terraform HCL or `terraform show -json` state/plan with sensitive-value redaction (always requires_approval=true).",
+            "Preview importing Terraform HCL or `terraform show -json` state/plan with sensitive-value redaction and durable pending_approval proposal persistence (always requires_approval=true).",
             vec![ToolToolset::Eca],
-            ToolExecutionPolicy::ReadOnlyCompute,
+            ToolExecutionPolicy::MutatesWorkspaceOrDb,
             McpToolAnnotations {
                 title: "Import IaC Preview".to_string(),
-                read_only_hint: true,
+                read_only_hint: false,
                 destructive_hint: false,
-                idempotent_hint: true,
+                idempotent_hint: false,
                 open_world_hint: false,
             },
         ),
         build_tool::<ImportCloudFormationPreviewArgs>(
             "p2a_import_cloudformation_preview",
-            "Preview importing CloudFormation YAML/JSON or synthesized AWS CDK templates (always requires_approval=true).",
+            "Preview importing CloudFormation YAML/JSON or synthesized AWS CDK templates and persist durable pending_approval proposal (always requires_approval=true).",
             vec![ToolToolset::Eca],
-            ToolExecutionPolicy::ReadOnlyCompute,
+            ToolExecutionPolicy::MutatesWorkspaceOrDb,
             McpToolAnnotations {
                 title: "Import CloudFormation Preview".to_string(),
-                read_only_hint: true,
+                read_only_hint: false,
                 destructive_hint: false,
-                idempotent_hint: true,
+                idempotent_hint: false,
                 open_world_hint: false,
             },
         ),
         build_tool::<CompareSourcesArgs>(
             "p2a_compare_sources",
-            "Compare canonical diagram against Terraform/CloudFormation/CDK source returning DriftReport + bidirectional proposals (requires_approval=true).",
+            "Compare canonical diagram against Terraform/CloudFormation/CDK source returning DriftReport + durable proposal when patch operations are proposed (requires_approval=true).",
             vec![ToolToolset::Eca],
-            ToolExecutionPolicy::ReadOnlyCompute,
+            ToolExecutionPolicy::MutatesWorkspaceOrDb,
             McpToolAnnotations {
                 title: "Compare Diagram & IaC Sources".to_string(),
-                read_only_hint: true,
+                read_only_hint: false,
                 destructive_hint: false,
-                idempotent_hint: true,
+                idempotent_hint: false,
                 open_world_hint: false,
             },
         ),
@@ -236,6 +256,32 @@ pub(super) fn eca_registered_tools() -> Vec<RegisteredTool> {
             ToolExecutionPolicy::MutatesWorkspaceOrDb,
             McpToolAnnotations {
                 title: "Preview Finding Auto-Fix".to_string(),
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+        ),
+        build_tool::<ListWorkspaceIacFilesArgs>(
+            "p2a_list_workspace_iac_files",
+            "List bounded workspace-relative Terraform/CloudFormation/CDK files inside the allowlisted workspace (max 200 files, max depth 6, read-only).",
+            vec![ToolToolset::Eca],
+            ToolExecutionPolicy::ReadOnlyCompute,
+            McpToolAnnotations {
+                title: "List Workspace IaC Files".to_string(),
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+        ),
+        build_tool::<CompareWorkspaceDriftArgs>(
+            "p2a_compare_workspace_drift",
+            "Compare a document against a workspace IaC file and persist an approval-gated drift_sync_proposal (never auto-applies or exposes approval tokens).",
+            vec![ToolToolset::Eca],
+            ToolExecutionPolicy::MutatesWorkspaceOrDb,
+            McpToolAnnotations {
+                title: "Compare Workspace Drift".to_string(),
                 read_only_hint: false,
                 destructive_hint: false,
                 idempotent_hint: false,

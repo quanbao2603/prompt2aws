@@ -1,7 +1,7 @@
-//! Version history listing and human-approved version restore MCP tools (`MCP-0`).
+//! Version history listing and human-approved version restore MCP tools (`MCP-1`).
 
-use p2a_application::WorkspaceDocumentService;
-use p2a_ports::{ApprovalAction, ApprovalToken, RunCasSpec, RuntimeRunRecord};
+use p2a_application::{CreateRestoreRequestProposal, WorkspaceDocumentService};
+use p2a_ports::{ApprovalAction, ApprovalToken, RunCasSpec};
 use p2a_schema::fingerprint_topology;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -13,8 +13,8 @@ use crate::protocol::budget::{
 use crate::protocol::rpc_framing::{
     generate_random_nonce, make_hash, unix_now_secs, ToolExecError,
 };
-use crate::protocol::{McpSession, MCP_RESTORE_RUN_KIND};
-use crate::tools::{ListVersionsArgs, RequestRestoreVersionArgs};
+use crate::protocol::{McpExecutionContext, MCP_RESTORE_RUN_KIND};
+use crate::tools::{DiffVersionArgs, ListVersionsArgs, RequestRestoreVersionArgs};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingRestore {
@@ -25,7 +25,7 @@ struct PendingRestore {
     token: ApprovalToken,
 }
 
-impl McpSession {
+impl McpExecutionContext {
     pub(crate) fn tool_list_versions(
         &self,
         args: ListVersionsArgs,
@@ -49,6 +49,7 @@ impl McpSession {
         };
 
         let mut versions = self
+            .shared
             .services
             .workspace()
             .list_versions(&args.document_id)
@@ -82,18 +83,19 @@ impl McpSession {
     }
 
     fn execute_approved_restore(
-        &mut self,
+        &self,
         args: &RequestRestoreVersionArgs,
         provided: &str,
         now: u64,
     ) -> Result<Value, ToolExecError> {
-        if self.consumed_token_ids.contains(provided) {
+        if self.is_token_consumed(provided) {
             return Err(ToolExecError::policy_denied(
                 "APPROVAL_TOKEN_REPLAY",
                 "restore approval token already consumed (replay rejected)",
             ));
         }
         let runs = self
+            .shared
             .services
             .runtime_runs
             .list_runs(&args.document_id, Some(MCP_RESTORE_RUN_KIND), 100)
@@ -138,20 +140,21 @@ impl McpSession {
         }
 
         let prop_summary = self
+            .shared
             .services
-            .runtime_runs
             .get_proposal_summary(&run.run_id, Some(&pending.document_id), now)
             .map_err(ToolExecError::from_app_err)?;
         let restored = self
+            .shared
             .services
             .workspace()
             .restore_version_with_v6_cas(
                 &pending.document_id,
                 &pending.version_id,
                 args.expected_document_revision,
-                &self.actor(),
+                &self.actor,
                 &pending.token,
-                self.services.approval_verifier.as_ref(),
+                self.shared.services.approval_verifier.as_ref(),
                 now,
                 Some(RunCasSpec {
                     run_id: &run.run_id,
@@ -165,13 +168,13 @@ impl McpSession {
             )
             .map_err(ToolExecError::from_app_err)?;
 
-        self.consumed_token_ids.insert(provided.to_string());
+        self.mark_token_consumed(provided.to_string());
 
         Ok(json!({
             "status": "restored",
             "version": whitelist_version_summary(&restored.version),
             "target_version_revision": restored.target_version_revision,
-            "actor": self.actor().audit_label()
+            "actor": self.actor.audit_label()
         }))
     }
 
@@ -192,52 +195,42 @@ impl McpSession {
             ],
         );
         let token = WorkspaceDocumentService::issue_signed_action_token(
-            &args.version_id,
+            &proposal_id,
             ApprovalAction::RestoreVersion,
-            self.actor(),
+            self.actor.clone(),
             &args.document_id,
             args.expected_document_revision,
             &topo_fp,
             now,
             900,
             nonce,
-            self.services.approval_verifier.as_ref(),
+            self.shared.services.approval_verifier.as_ref(),
         )
         .map_err(ToolExecError::from_app_err)?;
-        let pending = PendingRestore {
-            document_id: args.document_id.clone(),
-            version_id: args.version_id.clone(),
-            expected_revision: args.expected_document_revision,
-            token,
-        };
-        let artifact = serde_json::to_value(&pending).map_err(|e| {
-            ToolExecError::internal(
-                "SERIALIZE_ERROR",
-                format!("failed serializing MCP restore request: {e}"),
-            )
-        })?;
-        let _ = self.services.runtime_runs.purge_expired_runs(now);
-        self.services
+
+        let _ = self.shared.services.runtime_runs.purge_expired_runs(now);
+        let record = self
+            .shared
+            .services
             .runtime_runs
-            .save_run(&RuntimeRunRecord {
-                run_id: proposal_id.clone(),
+            .create_restore_request_proposal(CreateRestoreRequestProposal {
+                proposal_id: proposal_id.clone(),
                 document_id: args.document_id.clone(),
-                kind: MCP_RESTORE_RUN_KIND.to_string(),
-                document_revision: args.expected_document_revision,
-                fingerprint: topo_fp,
-                engine_version: format!("prompt2aws-mcp/{}", env!("CARGO_PKG_VERSION")),
-                status: "pending_approval".to_string(),
-                artifact,
+                version_id: args.version_id.clone(),
+                expected_revision: args.expected_document_revision,
+                proposer_actor: self.actor.clone(),
+                approval_binding: Some(token),
                 created_at_epoch_secs: now,
-                expires_at_epoch_secs: Some(now.saturating_add(900)),
+                ttl_secs: 900,
             })
             .map_err(ToolExecError::from_app_err)?;
+
         self.audit(
             Some(&args.document_id),
             "mcp_request_restore_version",
             "pending_approval",
             json!({
-                "proposal_id": proposal_id,
+                "proposal_id": record.run_id,
                 "target_version_id": args.version_id
             }),
             now,
@@ -248,7 +241,7 @@ impl McpSession {
             "status": "pending_approval",
             "committed": false,
             "requires_human_approval": true,
-            "proposal_id": proposal_id,
+            "proposal_id": record.run_id,
             "document_id": args.document_id,
             "target_version_id": args.version_id,
             "diff_summary": format!(
@@ -260,7 +253,7 @@ impl McpSession {
     }
 
     pub(crate) fn tool_request_restore_version(
-        &mut self,
+        &self,
         args: RequestRestoreVersionArgs,
     ) -> Result<Value, ToolExecError> {
         let now = unix_now_secs();
@@ -272,5 +265,29 @@ impl McpSession {
             return self.execute_approved_restore(&args, &provided, now);
         }
         self.create_pending_restore_request(&args, topo_fp, now)
+    }
+
+    pub(crate) fn tool_diff_version(&self, args: DiffVersionArgs) -> Result<Value, ToolExecError> {
+        let bundle = self
+            .shared
+            .services
+            .workspace()
+            .diff_version_against_live(
+                &args.document_id,
+                &args.version_id,
+                &self.shared.services.catalog,
+            )
+            .map_err(ToolExecError::from_app_err)?;
+
+        // Strictly omit `snapshot_document` and `page_layouts` (`MCP-3`).
+        Ok(json!({
+            "document_id": bundle.document_id,
+            "live_revision": bundle.live_revision,
+            "version_id": bundle.version_id,
+            "version_revision": bundle.version_revision,
+            "summary": bundle.summary,
+            "pages": bundle.pages,
+            "layout_unavailable_reason": bundle.layout_unavailable_reason
+        }))
     }
 }

@@ -353,13 +353,7 @@ impl RuntimeRunService {
         live_fp: &str,
         nonce: String,
     ) -> Result<McpProposalDecisionOutcome, ApplicationError> {
-        let bound_actor = run
-            .artifact
-            .get("approval_binding")
-            .and_then(|v| v.get("actor"))
-            .cloned()
-            .and_then(|v| serde_json::from_value::<ApprovalActor>(v).ok())
-            .unwrap_or_else(|| meta.reviewer_actor.clone());
+        let bound_actor = resolve_mark_approved_actor(&run.artifact, meta.reviewer_actor);
         let ttl = run
             .expires_at_epoch_secs
             .map(|exp| exp.saturating_sub(meta.now_epoch_secs).clamp(60, 86_400))
@@ -457,5 +451,45 @@ pub(crate) fn resolve_action_for_doc_candidate(
         ApprovalAction::ImportOverwrite
     } else {
         ApprovalAction::CommitAiProposal
+    }
+}
+
+fn resolve_mark_approved_actor(
+    artifact: &serde_json::Value,
+    reviewer_actor: &ApprovalActor,
+) -> ApprovalActor {
+    artifact
+        .get("approval_binding")
+        .and_then(|v| v.get("actor"))
+        .and_then(parse_approval_actor_value)
+        .or_else(|| {
+            artifact
+                .get("proposer_actor")
+                .and_then(parse_approval_actor_value)
+        })
+        .unwrap_or_else(|| reviewer_actor.clone())
+}
+
+fn parse_approval_actor_value(value: &serde_json::Value) -> Option<ApprovalActor> {
+    if let Ok(actor) = serde_json::from_value::<ApprovalActor>(value.clone()) {
+        return Some(actor);
+    }
+    let raw = value.as_str()?.trim();
+    if let Some(client) = raw
+        .strip_prefix("mcp-agent:")
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+    {
+        return Some(ApprovalActor::McpAgent {
+            client: client.to_string(),
+        });
+    }
+    match raw {
+        "cli-user" => Some(ApprovalActor::CliUser),
+        "web-user" => Some(ApprovalActor::WebUser),
+        "canvas-user" => Some(ApprovalActor::CanvasUser),
+        "ai-assistant" => Some(ApprovalActor::AiAssistant),
+        "system" => Some(ApprovalActor::System),
+        _ => None,
     }
 }

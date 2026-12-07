@@ -1,10 +1,9 @@
-//! Binary entrypoint for `prompt2aws-mcp` (strict JSON-RPC 2.0 over `stdio`, logs on `stderr`).
+//! Binary entrypoint for `prompt2aws-mcp` (bounded async JSON-RPC 2.0 over `stdio`, logs on `stderr`).
 //!
 //! Single Composition Root for the MCP binary (`AGENTS.md` §16.0): ONLY `main.rs` imports
 //! `p2a_infrastructure::AppContainer` and injects `Arc<AppServices>` + workspace export writer
 //! into `McpSession`.
 
-use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -12,8 +11,8 @@ use std::sync::Arc;
 use clap::Parser;
 use p2a_infrastructure::{log_redacted_stderr, AppContainer, AppContainerConfig, P2aConfig};
 use prompt2aws_mcp::{
-    json_rpc_line_too_long_error, parse_toolset_spec, read_bounded_line, BoundedLine,
-    ExportWriteFn, McpSession, McpSessionConfig, MAX_MCP_LINE_BYTES,
+    parse_toolset_spec, run_bounded_stdio_transport, ExportWriteFn, McpSession, McpSessionConfig,
+    McpTransportConfig, DEFAULT_DEADLINE_SECS, DEFAULT_MAX_ACTIVE,
 };
 
 #[derive(Debug, Parser)]
@@ -38,6 +37,12 @@ struct McpArgs {
     /// Enabled toolsets (`all` or comma-separated: core,workbench,eca,ai,lifecycle).
     #[arg(long, default_value = "all")]
     toolsets: String,
+    /// Maximum concurrent active tool/resource/prompt workers (`1..=16`).
+    #[arg(long, default_value_t = DEFAULT_MAX_ACTIVE as u16, value_parser = clap::value_parser!(u16).range(1..=16))]
+    max_active: u16,
+    /// Per-request execution deadline in seconds (`5..=600`).
+    #[arg(long, default_value_t = DEFAULT_DEADLINE_SECS, value_parser = clap::value_parser!(u64).range(5..=600))]
+    deadline_secs: u64,
 }
 
 fn main() -> ExitCode {
@@ -92,8 +97,7 @@ fn main() -> ExitCode {
         }
     };
 
-    log_redacted_stderr("INFO", "mcp", "prompt2aws-mcp stdio transport ready");
-    let mut session = McpSession::with_config(
+    let session = McpSession::with_config(
         container.services(),
         export_writer,
         Some(runtime.handle().clone()),
@@ -102,31 +106,19 @@ fn main() -> ExitCode {
             enabled_toolsets,
         },
     );
-    let stdin = io::stdin();
-    let mut stdin_lock = stdin.lock();
-    let mut stdout = io::stdout().lock();
+    log_redacted_stderr("INFO", "mcp", "prompt2aws-mcp stdio transport ready");
 
-    loop {
-        match read_bounded_line(&mut stdin_lock, MAX_MCP_LINE_BYTES) {
-            Ok(BoundedLine::Eof) => break,
-            Ok(BoundedLine::TooLong) => {
-                let err_reply = json_rpc_line_too_long_error(MAX_MCP_LINE_BYTES);
-                if writeln!(stdout, "{err_reply}").is_err() || stdout.flush().is_err() {
-                    break;
-                }
-            }
-            Ok(BoundedLine::Line(line)) => {
-                if let Some(reply) = session.handle_line(&line) {
-                    if writeln!(stdout, "{reply}").is_err() || stdout.flush().is_err() {
-                        break;
-                    }
-                }
-            }
-            Err(err) => {
-                log_redacted_stderr("ERROR", "mcp", &format!("stdin read error: {err}"));
-                break;
-            }
-        }
+    let transport_cfg = McpTransportConfig {
+        max_active: args.max_active as usize,
+        deadline_secs: args.deadline_secs,
+        ..Default::default()
+    };
+    if let Err(err) = runtime.block_on(run_bounded_stdio_transport(
+        session.shared_state(),
+        transport_cfg,
+    )) {
+        log_redacted_stderr("ERROR", "mcp", &format!("stdio transport error: {err}"));
+        return ExitCode::from(1);
     }
     ExitCode::SUCCESS
 }

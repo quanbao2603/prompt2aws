@@ -387,11 +387,16 @@ impl<'a> WorkspaceDocumentService<'a> {
                 Some(run_id) if ctx.approval_token.proposal_id == run_id => run_id,
                 _ => ctx.version_id,
             };
+            let verify_actor = if proposal_run_id.is_some() {
+                &ctx.approval_token.actor
+            } else {
+                ctx.actor
+            };
             if let Err(err) = ctx.verifier.verify_and_consume(
                 ctx.approval_token,
                 expected_proposal_id,
                 ApprovalAction::RestoreVersion,
-                ctx.actor,
+                verify_actor,
                 ctx.document_id,
                 ctx.expected_revision,
                 ctx.live_fp,

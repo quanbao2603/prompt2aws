@@ -6,7 +6,7 @@
         "--workspace",
         "${PWD}",
         "--db",
-        "${PWD}/.prompt2aws/workspace.db"
+        "${PWD}/.prompt2aws/prompt2aws.sqlite"
       ],
       "disabled": false,
       "autoApprove": []

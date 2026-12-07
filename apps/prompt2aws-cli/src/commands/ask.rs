@@ -1,0 +1,198 @@
+//! `ask` read-only AI Q&A CLI subcommand (`CLI-3`, zero DB/chat/run mutations).
+
+use std::path::PathBuf;
+
+use clap::Args;
+use p2a_application::{
+    AskArchitectureRequest, ResolveAiProviderRequest, MAX_ASK_CONTEXT_BYTES, MAX_ASK_PROMPT_BYTES,
+};
+use p2a_ports::{ApprovalActor, CancellationCheck};
+
+use crate::commands::ai::AiProviderArg;
+use crate::commands::input::{read_safe_prompt_file, InputTarget};
+use crate::commands::output::load_document_with_global;
+use crate::commands::progress::{run_cancellable_async, StderrProgressSink};
+use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
+use crate::composition::{self, CliRuntimeOptions};
+
+#[derive(Debug, Args)]
+pub struct AskArgs {
+    /// Document path / `-` (or question when `--doc` is passed).
+    #[arg(value_name = "FILE_OR_QUESTION")]
+    pub first: Option<String>,
+    /// Question when `<FILE>` or `-` is passed as first positional argument.
+    #[arg(value_name = "QUESTION")]
+    pub second: Option<String>,
+    /// Document ID in the local workspace SQLite database.
+    #[arg(long, value_name = "ID")]
+    pub doc: Option<String>,
+    /// Read question from a workspace-relative `.md` or `.txt` file.
+    #[arg(long)]
+    pub prompt_file: Option<PathBuf>,
+    /// Specific page ID to focus on (defaults to first page).
+    #[arg(long)]
+    pub page: Option<String>,
+    /// Comma-separated selected node IDs for targeted context.
+    #[arg(long)]
+    pub select: Option<String>,
+    /// Saved model profile ID (reads persistent DB/keyring via ReadExisting).
+    #[arg(long)]
+    pub profile: Option<String>,
+    /// AI provider adapter (`openai | openai_compatible | anthropic_compatible | gemini | ollama | bedrock | mock`).
+    #[arg(long, value_enum)]
+    pub provider: Option<AiProviderArg>,
+    /// Optional model override.
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Optional cooperative deadline in milliseconds.
+    #[arg(long)]
+    pub deadline_ms: Option<u64>,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+fn split_ask_target_and_question(
+    args: &AskArgs,
+) -> Result<(InputTarget<'_>, Option<String>), CliFailure> {
+    if let Some(doc_id) = args.doc.as_deref() {
+        let trimmed = doc_id.trim();
+        if trimmed.is_empty() {
+            return Err(CliFailure::runtime("--doc <ID> must not be empty"));
+        }
+        if args.second.is_some() {
+            return Err(CliFailure::runtime(
+                "cannot combine --doc with positional <FILE>",
+            ));
+        }
+        return Ok((InputTarget::Doc(trimmed), args.first.clone()));
+    }
+    let Some(first) = args.first.as_deref() else {
+        return Err(CliFailure::runtime(
+            "an input document (<FILE>, '-', or --doc <ID>) is required",
+        ));
+    };
+    let target = if first == "-" {
+        InputTarget::Stdin
+    } else {
+        InputTarget::File(std::path::Path::new(first))
+    };
+    Ok((target, args.second.clone()))
+}
+
+fn resolve_ask_question(
+    inline: Option<String>,
+    prompt_file: Option<&std::path::Path>,
+) -> Result<String, CliFailure> {
+    let raw = match (inline, prompt_file) {
+        (Some(_), Some(_)) => {
+            return Err(CliFailure::runtime(
+                "cannot supply both inline <QUESTION> and --prompt-file",
+            ));
+        }
+        (None, None) => {
+            return Err(CliFailure::runtime(
+                "either <QUESTION> or --prompt-file <PATH> is required",
+            ));
+        }
+        (Some(q), None) => q,
+        (None, Some(path)) => read_safe_prompt_file(path)?,
+    };
+    if raw.trim().is_empty() {
+        return Err(CliFailure::validation("ask question must not be empty"));
+    }
+    if raw.len() > MAX_ASK_PROMPT_BYTES {
+        return Err(CliFailure::validation(format!(
+            "ask question exceeds maximum {MAX_ASK_PROMPT_BYTES} bytes"
+        )));
+    }
+    Ok(raw)
+}
+
+pub fn run_ask(
+    args: AskArgs,
+    global: &GlobalCliArgs,
+    tokio_rt: &tokio::runtime::Runtime,
+) -> Result<(), CliFailure> {
+    if args.profile.is_some() && args.provider.is_some() {
+        return Err(CliFailure::runtime(
+            "cannot combine --profile with --provider override; use --profile or --provider",
+        ));
+    }
+
+    let (target, inline_q) = split_ask_target_and_question(&args)?;
+    let question = resolve_ask_question(inline_q, args.prompt_file.as_deref())?;
+    let doc = load_document_with_global(target, global)?;
+
+    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let resolved = ro
+        .services
+        .models
+        .resolve_provider_for_request(ResolveAiProviderRequest {
+            model_profile_id: args.profile.clone(),
+            provider: args.provider.map(|p| p.as_str().to_string()),
+            model: args.model.clone(),
+            ollama_endpoint: None,
+            custom_base_url: None,
+            aws_region: None,
+        })
+        .map_err(|err| CliFailure::from_application_error(&err))?;
+
+    let selected_nodes: Vec<String> = args
+        .select
+        .as_deref()
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let now = unix_now_secs();
+    let req = AskArchitectureRequest {
+        document_id: doc.meta.id.clone(),
+        page_id: args.page.clone(),
+        question,
+        selected_nodes,
+        selected_containers: Vec::new(),
+        request_id: format!("cli-ask-{now}"),
+        actor: ApprovalActor::CliUser,
+        model_profile_id: args.profile,
+        provider: Some(resolved.provider.provider_id().to_string()),
+        model: resolved.effective_model,
+        max_output_tokens: 2048,
+        max_context_bytes: MAX_ASK_CONTEXT_BYTES,
+    };
+
+    let progress = StderrProgressSink::new(ro.is_quiet());
+    let (resp, _, _) = run_cancellable_async(tokio_rt, args.deadline_ms, |cancel| {
+        let services = &ro.services;
+        let provider = resolved.provider.as_ref();
+        let doc_ref = &doc;
+        let req_ref = &req;
+        let progress_ref = &progress;
+        async move {
+            let cancel_ref: &dyn CancellationCheck = cancel.as_ref();
+            services
+                .ask_architecture_question_with_progress(
+                    provider,
+                    doc_ref,
+                    req_ref,
+                    cancel_ref,
+                    progress_ref,
+                )
+                .await
+        }
+    })?;
+
+    if args.json {
+        let pretty = serde_json::to_string_pretty(&resp)
+            .map_err(|err| CliFailure::runtime(err.to_string()))?;
+        println!("{pretty}");
+    } else {
+        println!("{}", resp.answer_markdown);
+    }
+    Ok(())
+}

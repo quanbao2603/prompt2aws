@@ -11,13 +11,19 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use crate::commands::ai::{EditArgs, GenerateArgs};
+use crate::commands::ask::AskArgs;
 use crate::commands::discover::DiscoverArgs;
+use crate::commands::docs::DocsCommands;
+use crate::commands::doctor::DoctorArgs;
 use crate::commands::eca_iac::IacCommands;
 use crate::commands::eca_review::{GuardrailsArgs, ReviewArgs};
 use crate::commands::eca_sync::SyncCommands;
 use crate::commands::iac_sim::{PriceArgs, SimulateArgs, TerraformArgs};
 use crate::commands::icons::IconsCommands;
 use crate::commands::import_export::{ExportJsonSchemaArgs, ImportCommands};
+use crate::commands::init::InitArgs;
+use crate::commands::models::ModelsCommands;
+use crate::commands::proposals::ProposalsCommands;
 use crate::commands::render::{LayoutArgs, RenderArgs};
 use crate::commands::validate::{FingerprintArgs, FormatArgs, ValidateArgs};
 use crate::commands::vision_score::VisionScoreArgs;
@@ -70,6 +76,13 @@ enum Commands {
     Generate(GenerateArgs),
     /// Surgically edit an existing architecture document via semantic AI patch (preserves layout_overrides).
     Edit(EditArgs),
+    /// Ask a read-only architecture question without generating patches or mutating state.
+    Ask(AskArgs),
+    /// Manage persistent custom AI model profiles and test connectivity.
+    Models {
+        #[command(subcommand)]
+        command: ModelsCommands,
+    },
     /// Read-only AWS / MiniStack resource discovery preview (requires approval before write).
     Discover(DiscoverArgs),
     /// Generate offline deterministic Terraform HCL baseline (never runs terraform apply).
@@ -92,6 +105,21 @@ enum Commands {
         #[command(subcommand)]
         command: SyncCommands,
     },
+    /// Inspect, approve, or reject pending AI/restore/delete/drift proposals.
+    Proposals {
+        #[command(subcommand)]
+        command: ProposalsCommands,
+    },
+    /// Instantiate a built-in canonical AWS sample template (never creates a database).
+    Init(InitArgs),
+    /// Manage persisted workspace documents, versions, diffs, and pages (Git <-> SQLite bridge).
+    #[command(alias = "workspace")]
+    Docs {
+        #[command(subcommand)]
+        command: DocsCommands,
+    },
+    /// Pure read-only workspace, database, catalog, BYOK, AWS profile, and PATH tool diagnostics.
+    Doctor(DoctorArgs),
     /// Internal benchmark scorer aggregating batch JSON outputs into suite JSON and Markdown reports.
     #[command(hide = true)]
     VisionScore(VisionScoreArgs),
@@ -102,7 +130,7 @@ fn run(cli: Cli, tokio_rt: &tokio::runtime::Runtime) -> Result<(), CliFailure> {
     match cli.command {
         Commands::Auth { command } => {
             let runtime = composition::build_cli_runtime(CliRuntimeOptions::for_auth(global))?;
-            auth_cmd::run_auth_cli(command, runtime.services.secret_store.as_ref())
+            auth_cmd::run_auth_cli(command, runtime.services.as_ref(), tokio_rt)
         }
         Commands::Validate(args) => commands::validate::run_validate(args, global),
         Commands::Layout(args) => commands::render::run_layout(args, global),
@@ -114,14 +142,20 @@ fn run(cli: Cli, tokio_rt: &tokio::runtime::Runtime) -> Result<(), CliFailure> {
         Commands::Import { command } => commands::import_export::run_import(command, global),
         Commands::Generate(args) => commands::ai::run_generate(args, global, tokio_rt),
         Commands::Edit(args) => commands::ai::run_edit(args, global, tokio_rt),
+        Commands::Ask(args) => commands::ask::run_ask(args, global, tokio_rt),
+        Commands::Models { command } => commands::models::run_models(command, global, tokio_rt),
         Commands::Discover(args) => commands::discover::run_discover(args, global, tokio_rt),
         Commands::Terraform(args) => commands::iac_sim::run_terraform(args, global),
-        Commands::Price(args) => commands::iac_sim::run_price(args, global),
-        Commands::Simulate(args) => commands::iac_sim::run_simulate(args, global),
+        Commands::Price(args) => commands::iac_sim::run_price(args, global, tokio_rt),
+        Commands::Simulate(args) => commands::iac_sim::run_simulate(args, global, tokio_rt),
         Commands::Review(args) => commands::eca_review::run_review(args, global),
         Commands::Guardrails(args) => commands::eca_review::run_guardrails(args, global),
         Commands::Iac { command } => commands::eca_iac::run_iac(command, global),
         Commands::Sync { command } => commands::eca_sync::run_sync(command, global),
+        Commands::Proposals { command } => commands::proposals::run_proposals(command, global),
+        Commands::Init(args) => commands::init::run_init(args, global),
+        Commands::Docs { command } => commands::docs::run_docs(command, global),
+        Commands::Doctor(args) => commands::doctor::run_doctor(args, global),
         Commands::VisionScore(args) => commands::vision_score::run_vision_score(args, global),
     }
 }

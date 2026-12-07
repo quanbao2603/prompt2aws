@@ -34,6 +34,7 @@ p2a-schema.workspace = true
 rpassword.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 p2a-security.workspace = true

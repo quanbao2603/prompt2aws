@@ -13,8 +13,10 @@ pub mod protocol;
 pub mod tools;
 
 pub use protocol::{
-    json_rpc_line_too_long_error, read_bounded_line, BoundedLine, ExportWriteFn, McpSession,
-    McpSessionConfig, SessionLifecycleState, MAX_BATCH_ITEMS, MAX_MCP_LINE_BYTES,
+    json_rpc_line_too_long_error, read_bounded_line, run_bounded_stdio_transport,
+    run_transport_with_io, BoundedLine, ExportWriteFn, McpExecutionContext, McpSession,
+    McpSessionConfig, McpSharedState, McpTransportConfig, SessionLifecycleState,
+    DEFAULT_DEADLINE_SECS, DEFAULT_MAX_ACTIVE, MAX_BATCH_ITEMS, MAX_MCP_LINE_BYTES,
     MAX_RESPONSE_BYTES, MCP_PROTOCOL_VERSION, MCP_RESULT_VERSION, MCP_TOOL_SCHEMA_VERSION,
     TARGET_PREVIEW_BYTES,
 };

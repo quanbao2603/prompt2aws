@@ -2,15 +2,10 @@
 //! helpers for `prompt2aws generate` (`Wave B7-3`).
 
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
 
 use clap::ValueEnum;
 use p2a_ai::{MAX_INPUT_BYTES, MAX_INPUT_CHARS};
-use p2a_application::{
-    summarize_prompt_for_chat, AiProposalPreview, ApplicationError, LongSpecMode,
-};
-use p2a_ports::AtomicCancelFlag;
+use p2a_application::{summarize_prompt_for_chat, AiProposalPreview, LongSpecMode};
 
 use crate::commands::input::read_safe_prompt_file;
 use crate::commands::CliFailure;
@@ -86,32 +81,6 @@ fn enforce_prompt_limits(text: &str) -> Result<(), CliFailure> {
         )));
     }
     Ok(())
-}
-
-pub(super) fn run_with_deadline_cancel<F, Fut>(
-    tokio_rt: &tokio::runtime::Runtime,
-    deadline_ms: Option<u64>,
-    make_fut: F,
-) -> Result<AiProposalPreview, CliFailure>
-where
-    F: FnOnce(Arc<AtomicCancelFlag>) -> Fut,
-    Fut: std::future::Future<Output = Result<AiProposalPreview, ApplicationError>>,
-{
-    let cancel = Arc::new(AtomicCancelFlag::new());
-    tokio_rt.block_on(async {
-        let timer_task = deadline_ms.map(|ms| {
-            let cancel_tmr = Arc::clone(&cancel);
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(ms.max(1))).await;
-                cancel_tmr.cancel();
-            })
-        });
-        let res = make_fut(Arc::clone(&cancel)).await;
-        if let Some(t) = timer_task {
-            t.abort();
-        }
-        res.map_err(|err| CliFailure::from_application_error(&err))
-    })
 }
 
 pub(super) fn attach_long_spec_report_fields(

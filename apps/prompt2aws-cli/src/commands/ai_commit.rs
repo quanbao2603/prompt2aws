@@ -8,7 +8,7 @@ use p2a_application::{
     AiArchitectureService, AiProposalPreview, AppServices, CommitProposalRequest,
     CommitProposalResult, ProposalAuditEvent, ProposalProvenance,
 };
-use p2a_ports::{ApprovalActor, AuditEventRecord, ProposedAction};
+use p2a_ports::{ApprovalActor, AtomicCancelFlag, AuditEventRecord, ProposedAction};
 use p2a_schema::{fingerprint_topology, to_canonical_yaml, ArchitectureDocument};
 
 use crate::commands::ai_long_spec::attach_long_spec_report_fields;
@@ -16,6 +16,7 @@ use crate::commands::input::is_stdin_consumed;
 use crate::commands::output::{
     build_ai_starter_document, load_document, print_proposal_diagnostics,
 };
+use crate::commands::progress::ensure_not_cancelled_before_commit;
 use crate::commands::CliFailure;
 use crate::composition::CliRuntime;
 
@@ -23,6 +24,8 @@ pub(super) struct AiPreviewCommitContext<'a> {
     pub runtime: &'a CliRuntime,
     pub existing_doc: Option<&'a ArchitectureDocument>,
     pub edit_source_path: Option<&'a Path>,
+    pub target_doc_id: Option<&'a str>,
+    pub save_doc_id: Option<&'a str>,
     pub preview: &'a AiProposalPreview,
     pub source_digest: Option<&'a str>,
     pub out_path: Option<&'a Path>,
@@ -30,6 +33,8 @@ pub(super) struct AiPreviewCommitContext<'a> {
     pub dry_run: bool,
     pub json_report: bool,
     pub now_epoch_secs: u64,
+    pub cancel: Option<&'a AtomicCancelFlag>,
+    pub hit_deadline: bool,
 }
 
 fn generate_cli_event_id() -> Result<String, CliFailure> {
@@ -125,8 +130,35 @@ fn evaluate_policy_and_confirm(
 }
 
 fn resolve_edit_gate_base_doc(
+    services: &AppServices,
     ctx: &AiPreviewCommitContext<'_>,
 ) -> Result<ArchitectureDocument, CliFailure> {
+    if let Some(doc_id) = ctx.target_doc_id {
+        let Some(pre_doc) = ctx.existing_doc else {
+            return Err(CliFailure::runtime(
+                "missing baseline document for --doc edit",
+            ));
+        };
+        let live_doc = services
+            .workspace()
+            .open_document(doc_id)
+            .map_err(|err| CliFailure::from_application_error(&err))?
+            .ok_or_else(|| CliFailure::runtime(format!("document '{doc_id}' not found")))?;
+        let live_fp = fingerprint_topology(&live_doc).map_err(|err| {
+            CliFailure::runtime(format!(
+                "failed computing live DB topology fingerprint: {err}"
+            ))
+        })?;
+        if live_doc.document_revision != pre_doc.document_revision
+            || live_fp != ctx.preview.provenance.base_topology_fingerprint
+        {
+            return Err(CliFailure::conflict(format!(
+                "Edit Gate Conflict: document '{doc_id}' was modified in workspace while AI proposal was in progress"
+            )));
+        }
+        return Ok(live_doc);
+    }
+
     match (ctx.edit_source_path, ctx.existing_doc) {
         (Some(source_path), Some(pre_doc)) => {
             let live_disk_doc = load_document(source_path)?;
@@ -147,7 +179,8 @@ fn resolve_edit_gate_base_doc(
         }
         (None, Some(doc)) => Ok(doc.clone()),
         (_, None) => Ok(build_ai_starter_document(
-            &ctx.preview.provenance.document_id,
+            ctx.save_doc_id
+                .unwrap_or(&ctx.preview.provenance.document_id),
             &ctx.preview.provenance.page_id,
         )),
     }
@@ -249,45 +282,84 @@ pub(super) fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Resu
         return Ok(());
     }
 
+    if let Some(flag) = ctx.cancel {
+        ensure_not_cancelled_before_commit(flag, ctx.hit_deadline)?;
+    }
     evaluate_policy_and_confirm(services, ctx.preview, ctx.yes)?;
+    if let Some(flag) = ctx.cancel {
+        ensure_not_cancelled_before_commit(flag, ctx.hit_deadline)?;
+    }
+
     let _write_lock = ctx
         .runtime
         .acquire_write_lock("cli-user", ctx.now_epoch_secs, 60)?;
-    let base_doc = resolve_edit_gate_base_doc(ctx)?;
-
+    let base_doc = resolve_edit_gate_base_doc(services, ctx)?;
     let token = services
         .issue_signed_ai_token(ctx.preview, ApprovalActor::CliUser)
         .map_err(|err| CliFailure::from_application_error(&err))?;
-    let snap = services.catalog.snapshot();
-    let ai_svc = AiArchitectureService::new(&snap, services.policy.as_ref());
-    let committed = ai_svc
-        .commit_proposal(
-            &base_doc,
-            ctx.preview,
-            &CommitProposalRequest {
-                expected_document_revision: ctx.preview.provenance.base_document_revision,
-                expected_topology_fingerprint: ctx
-                    .preview
-                    .provenance
-                    .base_topology_fingerprint
-                    .clone(),
-                actor: ApprovalActor::CliUser,
-                approval_token: Some(token),
-                now_epoch_secs: ctx.now_epoch_secs,
-            },
-            services.approval_verifier.as_ref(),
-        )
-        .map_err(|err| CliFailure::from_application_error(&err))?;
+
+    let committed = if let (Some(doc_id), None) = (ctx.target_doc_id, ctx.out_path) {
+        let (c, _) = services
+            .commit_approved_proposal(
+                doc_id,
+                ctx.preview,
+                ctx.preview.provenance.base_document_revision,
+                ctx.preview.provenance.base_topology_fingerprint.clone(),
+                ApprovalActor::CliUser,
+                Some(token),
+                ctx.now_epoch_secs,
+            )
+            .map_err(|err| CliFailure::from_application_error(&err))?;
+        c
+    } else {
+        let snap = services.catalog.snapshot();
+        let ai_svc = AiArchitectureService::new(&snap, services.policy.as_ref());
+        let c = ai_svc
+            .commit_proposal(
+                &base_doc,
+                ctx.preview,
+                &CommitProposalRequest {
+                    expected_document_revision: ctx.preview.provenance.base_document_revision,
+                    expected_topology_fingerprint: ctx
+                        .preview
+                        .provenance
+                        .base_topology_fingerprint
+                        .clone(),
+                    actor: ApprovalActor::CliUser,
+                    approval_token: Some(token),
+                    now_epoch_secs: ctx.now_epoch_secs,
+                },
+                services.approval_verifier.as_ref(),
+            )
+            .map_err(|err| CliFailure::from_application_error(&err))?;
+        if let Some(save_id) = ctx.save_doc_id {
+            let mut to_save = c.document.clone();
+            to_save.meta.id = save_id.to_string();
+            services
+                .import_or_replace_document(
+                    to_save,
+                    None,
+                    &ApprovalActor::CliUser,
+                    "Generated via CLI AI",
+                    ctx.now_epoch_secs,
+                )
+                .map_err(|err| CliFailure::from_application_error(&err))?;
+        }
+        c
+    };
 
     let yaml = to_canonical_yaml(&committed.document)
         .map_err(|err| CliFailure::runtime(format!("failed serializing document: {err}")))?;
     if let Some(target) = ctx.out_path {
         ctx.runtime.write_file_atomic(target, yaml.as_bytes())?;
-    } else if !ctx.json_report {
+    } else if ctx.save_doc_id.is_none() && ctx.target_doc_id.is_none() && !ctx.json_report {
         print!("{yaml}");
     }
 
-    record_cli_commit_audit(services, &committed, ctx)?;
+    if ctx.target_doc_id.is_none() || ctx.out_path.is_some() {
+        record_cli_commit_audit(services, &committed, ctx)?;
+    }
+
     if ctx.json_report {
         let mut report = serde_json::json!({
             "status": ctx.preview.status,

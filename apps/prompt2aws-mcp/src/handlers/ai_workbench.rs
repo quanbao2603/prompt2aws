@@ -1,0 +1,269 @@
+//! AI ask, AI surgical edit proposal, and sanitized model profile MCP handlers (`MCP-4`).
+
+use p2a_ai::{
+    AiProgressSink, SemanticHealConfig, SemanticHealStatus, MAX_INPUT_BYTES, MAX_INPUT_CHARS,
+};
+use p2a_application::{
+    AskArchitectureRequest, PatchTopologyRequest, ProposalSubtype, ResolveAiProviderRequest,
+    MAX_ASK_CONTEXT_BYTES, MAX_ASK_PROMPT_BYTES,
+};
+use p2a_ports::CancellationCheck;
+use p2a_schema::{fingerprint_topology, AiSelection};
+use p2a_security_core::Redactor;
+use serde_json::{json, Value};
+
+use crate::protocol::budget::{sanitize_model_url, whitelist_provenance};
+use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
+use crate::protocol::McpExecutionContext;
+use crate::tools::{AskArchitectureArgs, ListModelProfilesArgs, ProposeAiEditArgs};
+
+impl McpExecutionContext {
+    pub(crate) async fn tool_ask_architecture_async(
+        &self,
+        args: AskArchitectureArgs,
+        cancel: &dyn CancellationCheck,
+        progress: &dyn AiProgressSink,
+    ) -> Result<Value, ToolExecError> {
+        if cancel.is_cancelled() {
+            return Err(ToolExecError::cancelled());
+        }
+        if args.question.trim().is_empty() {
+            return Err(ToolExecError::invalid_input(
+                "EMPTY_QUESTION",
+                "question must not be empty",
+            ));
+        }
+        if args.question.len() > MAX_ASK_PROMPT_BYTES {
+            return Err(ToolExecError::invalid_input(
+                "INPUT_TOO_LARGE",
+                format!("question exceeds maximum {MAX_ASK_PROMPT_BYTES} bytes"),
+            ));
+        }
+        let doc = self.open_document_or_not_found(&args.document_id)?;
+        let resolved = self
+            .shared
+            .services
+            .models
+            .resolve_provider_for_request(ResolveAiProviderRequest {
+                model_profile_id: args.model_profile_id,
+                provider: args.provider,
+                model: args.model,
+                ..Default::default()
+            })
+            .map_err(ToolExecError::from_app_err)?;
+        let req_id = format!("mcp_ask_{}", unix_now_secs());
+        let resp = self
+            .shared
+            .services
+            .ask_architecture_question_with_progress(
+                resolved.provider.as_ref(),
+                &doc,
+                &AskArchitectureRequest {
+                    document_id: doc.meta.id.clone(),
+                    page_id: args.page_id,
+                    question: args.question,
+                    selected_nodes: args.selected_nodes,
+                    selected_containers: args.selected_containers,
+                    request_id: req_id,
+                    actor: self.actor.clone(),
+                    model_profile_id: None,
+                    provider: None,
+                    model: resolved.effective_model,
+                    max_output_tokens: args.max_output_tokens.unwrap_or(2048).clamp(64, 16_384),
+                    max_context_bytes: args
+                        .max_context_bytes
+                        .unwrap_or(MAX_ASK_CONTEXT_BYTES)
+                        .clamp(1024, MAX_ASK_CONTEXT_BYTES),
+                },
+                cancel,
+                progress,
+            )
+            .await
+            .map_err(ToolExecError::from_app_err)?;
+
+        let (redacted_answer, _) = Redactor::new().redact_text(&resp.answer_markdown);
+        Ok(json!({
+            "document_id": doc.meta.id,
+            "document_revision": doc.document_revision,
+            "request_id": resp.request_id,
+            "provider_id": resp.provider_id,
+            "model_id": resp.model_id,
+            "answer_markdown": redacted_answer,
+            "prompt_redactions": resp.prompt_redactions,
+            "usage": resp.usage,
+            "read_only": true
+        }))
+    }
+
+    pub(crate) async fn tool_propose_ai_edit_async(
+        &self,
+        args: ProposeAiEditArgs,
+        cancel: &dyn CancellationCheck,
+        progress: &dyn AiProgressSink,
+    ) -> Result<Value, ToolExecError> {
+        if cancel.is_cancelled() {
+            return Err(ToolExecError::cancelled());
+        }
+        if args.prompt.trim().is_empty() {
+            return Err(ToolExecError::invalid_input(
+                "EMPTY_PROMPT",
+                "edit prompt must not be empty",
+            ));
+        }
+        if args.prompt.len() > MAX_INPUT_BYTES || args.prompt.chars().count() > MAX_INPUT_CHARS {
+            return Err(ToolExecError::invalid_input(
+                "INPUT_TOO_LARGE",
+                format!("prompt exceeds {MAX_INPUT_BYTES} bytes / {MAX_INPUT_CHARS} chars"),
+            ));
+        }
+
+        let doc = self.open_document_or_not_found(&args.document_id)?;
+        let page = match args.page_id.as_deref() {
+            Some(pid) => doc.pages.iter().find(|p| p.id == pid),
+            None => doc.pages.first(),
+        }
+        .ok_or_else(|| ToolExecError::not_found("PAGE_NOT_FOUND", "target page not found"))?;
+        let resolved = self
+            .shared
+            .services
+            .models
+            .resolve_provider_for_request(ResolveAiProviderRequest {
+                model_profile_id: args.model_profile_id,
+                provider: args.provider,
+                model: args.model,
+                ..Default::default()
+            })
+            .map_err(ToolExecError::from_app_err)?;
+
+        let now = unix_now_secs();
+        let req_id = format!("mcp_edit_{now}");
+        let mut heal_config = SemanticHealConfig::default();
+        if let Some(rounds) = args.max_heal_rounds {
+            heal_config.max_heal_rounds = rounds.clamp(1, 3);
+        }
+
+        let preview = self
+            .shared
+            .services
+            .patch_topology_with_progress(
+                resolved.provider.as_ref(),
+                &doc,
+                &PatchTopologyRequest {
+                    page_id: page.id.clone(),
+                    user_prompt: args.prompt,
+                    selection: AiSelection {
+                        node_ids: args.selected_nodes,
+                        container_ids: args.selected_containers,
+                        edge_ids: Vec::new(),
+                    },
+                    request_id: req_id,
+                    actor: self.actor.clone(),
+                    now_epoch_secs: now,
+                    ttl_secs: 900,
+                    heal_config,
+                    layout_options: Default::default(),
+                    history_context: Vec::new(),
+                },
+                cancel,
+                progress,
+            )
+            .await
+            .map_err(ToolExecError::from_app_err)?;
+
+        let safe_prov = whitelist_provenance(json!(preview.provenance));
+        let diff_val = serde_json::to_value(&preview.diff).unwrap_or(Value::Null);
+
+        if preview.status == SemanticHealStatus::ReadyForApproval {
+            if let Some(candidate) = preview.proposed_document {
+                let topo_fp = fingerprint_topology(&doc)
+                    .map_err(|e| ToolExecError::internal("FINGERPRINT_ERROR", e.to_string()))?;
+                let summary_text = preview
+                    .diff
+                    .as_ref()
+                    .map(|d| d.patch_summary.as_str())
+                    .unwrap_or("AI surgical topology edit");
+                let (proposal_id, expires_at) = self.persist_typed_proposal_record(
+                    ProposalSubtype::AiEdit,
+                    false,
+                    &doc.meta.id,
+                    doc.document_revision,
+                    &topo_fp,
+                    candidate,
+                    diff_val.clone(),
+                    summary_text,
+                    now,
+                )?;
+                self.audit(
+                    Some(&doc.meta.id),
+                    "mcp_propose_ai_edit",
+                    "pending_approval",
+                    json!({ "proposal_id": proposal_id, "rounds_used": preview.rounds_used }),
+                    now,
+                )?;
+                return Ok(json!({
+                    "status": "pending_approval",
+                    "committed": false,
+                    "requires_human_approval": true,
+                    "proposal_id": proposal_id,
+                    "proposal_subtype": "ai_edit",
+                    "state_revision": 0,
+                    "expires_at_epoch_secs": expires_at,
+                    "document_id": doc.meta.id,
+                    "page_id": page.id,
+                    "base_revision": doc.document_revision,
+                    "rounds_used": preview.rounds_used,
+                    "diff": diff_val,
+                    "validation_warnings": preview.validation.warnings().count(),
+                    "provenance": safe_prov
+                }));
+            }
+        }
+
+        // Validation failure or Edit Gate conflict MUST NOT persist a committable pending proposal.
+        Ok(json!({
+            "status": "validation_failed",
+            "committed": false,
+            "requires_human_approval": false,
+            "persisted": false,
+            "document_id": doc.meta.id,
+            "rounds_used": preview.rounds_used,
+            "conflicts": preview.conflicts,
+            "validation_issues": preview.validation.issues,
+            "provenance": safe_prov
+        }))
+    }
+
+    pub(crate) fn tool_list_model_profiles(
+        &self,
+        _args: ListModelProfilesArgs,
+    ) -> Result<Value, ToolExecError> {
+        let profiles = self
+            .shared
+            .services
+            .models
+            .list_profiles()
+            .map_err(ToolExecError::from_app_err)?;
+        let byok = self.shared.services.models.byok_status();
+        let safe_profiles: Vec<Value> = profiles
+            .into_iter()
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "provider_preset": p.provider_preset,
+                    "protocol": p.protocol,
+                    "model_id": p.model_id,
+                    "base_url": p.base_url.as_deref().map(sanitize_model_url),
+                    "configured": p.has_api_key,
+                    "storage_mode": p.storage_mode
+                })
+            })
+            .collect();
+        Ok(json!({
+            "profiles": safe_profiles,
+            "byok_readiness": {
+                "providers": byok.providers,
+                "openai_compatible_base_url": byok.openai_compatible_base_url.as_deref().map(sanitize_model_url)
+            }
+        }))
+    }
+}

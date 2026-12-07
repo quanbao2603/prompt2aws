@@ -23,7 +23,7 @@ pub struct CreateDocumentArgs {
     pub sample_id: Option<String>,
 }
 
-/// Generate deterministic offline Terraform HCL preview.
+/// Generate deterministic offline IaC baseline preview (`terraform | cloudformation | cdk`).
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GenerateTerraformArgs {
     pub document_id: String,
@@ -31,14 +31,32 @@ pub struct GenerateTerraformArgs {
     pub page_id: Option<String>,
     #[serde(default)]
     pub strict_aws: bool,
+    /// Target format: `terraform | cloudformation | cdk` (default `terraform`).
+    #[serde(default)]
+    pub format: Option<String>,
 }
 
-/// Run offline AWS monthly cost estimate.
+/// Optional per-node What-If SKU or quantity override for `p2a_estimate_pricing`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PricingWhatIfArg {
+    pub node_id: String,
+    #[serde(default)]
+    pub sku: Option<String>,
+    /// Non-negative finite quantity in `0.0..=10_000.0`.
+    #[serde(default)]
+    pub quantity: Option<f64>,
+}
+
+/// Run offline AWS monthly cost estimate with optional page filter and What-If overrides.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct EstimatePricingArgs {
     pub document_id: String,
     #[serde(default)]
     pub region: Option<String>,
+    #[serde(default)]
+    pub page_id: Option<String>,
+    #[serde(default)]
+    pub what_if_overrides: Vec<PricingWhatIfArg>,
 }
 
 /// Run bounded discrete-event simulation.
@@ -164,14 +182,14 @@ pub(super) fn workbench_registered_tools() -> Vec<RegisteredTool> {
         ),
         build_tool::<DiscoverPreviewArgs>(
             "p2a_discover_preview",
-            "Run read-only cloud/MiniStack/mock discovery preview returning merge summary and requires_approval=true (never overwrites).",
+            "Run cloud/MiniStack/mock discovery preview and persist durable pending_approval proposal (requires_approval=true; never auto-commits or returns approval secrets).",
             vec![ToolToolset::Workbench],
-            ToolExecutionPolicy::NetworkReadOnly,
+            ToolExecutionPolicy::MutatesWorkspaceOrDb,
             McpToolAnnotations {
                 title: "Discover Cloud Preview".to_string(),
-                read_only_hint: true,
+                read_only_hint: false,
                 destructive_hint: false,
-                idempotent_hint: true,
+                idempotent_hint: false,
                 open_world_hint: true,
             },
         ),

@@ -7,9 +7,11 @@
 use std::io::{self, BufRead, Write};
 
 use clap::{Subcommand, ValueEnum};
-use p2a_ports::{SecretKey, SecretStore, SecretString};
+use p2a_application::{AppServices, ProbeModelRequest};
+use p2a_ports::{CancellationCheck, SecretKey, SecretStore, SecretString};
 
 use crate::commands::input::{read_bounded_secret, read_bounded_secret_from_reader};
+use crate::commands::progress::run_cancellable_async;
 use crate::commands::CliFailure;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -65,10 +67,36 @@ pub enum AuthCommands {
         #[arg(value_enum)]
         provider: AuthProviderArg,
     },
+    /// Probe live network connectivity for a configured BYOK provider (SSRF-guarded).
+    Test {
+        /// Target AI provider.
+        #[arg(value_enum)]
+        provider: AuthProviderArg,
+        /// Optional model override.
+        #[arg(long)]
+        model: Option<String>,
+        /// Optional custom endpoint base URL.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Optional AWS region (for Bedrock).
+        #[arg(long)]
+        region: Option<String>,
+        /// Optional cooperative deadline in milliseconds.
+        #[arg(long)]
+        deadline_ms: Option<u64>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Executes `prompt2aws auth` using the real OS Keyring + Env layered store.
-pub fn run_auth_cli(cmd: AuthCommands, store: &dyn SecretStore) -> Result<(), CliFailure> {
+pub fn run_auth_cli(
+    cmd: AuthCommands,
+    services: &AppServices,
+    tokio_rt: &tokio::runtime::Runtime,
+) -> Result<(), CliFailure> {
+    let store = services.secret_store.as_ref();
     let mut out = io::stdout().lock();
     let mut err = io::stderr().lock();
     match cmd {
@@ -92,6 +120,55 @@ pub fn run_auth_cli(cmd: AuthCommands, store: &dyn SecretStore) -> Result<(), Cl
                 "Stored {} API key securely in OS keyring (service: prompt2aws).",
                 provider.as_str()
             );
+            Ok(())
+        }
+        AuthCommands::Test {
+            provider,
+            model,
+            base_url,
+            region,
+            deadline_ms,
+            json,
+        } => {
+            let (probe, _, _) = run_cancellable_async(tokio_rt, deadline_ms, |cancel| {
+                let models = &services.models;
+                let proto = provider.as_str().to_string();
+                async move {
+                    let cancel_ref: &dyn CancellationCheck = cancel.as_ref();
+                    models
+                        .probe_provider(
+                            ProbeModelRequest {
+                                profile_id: None,
+                                protocol_or_provider: proto,
+                                model_id: model,
+                                base_url,
+                                aws_region: region,
+                                inline_api_key: None,
+                                use_session_byok_fallback: true,
+                            },
+                            cancel_ref,
+                        )
+                        .await
+                }
+            })?;
+            if json {
+                let pretty = serde_json::to_string_pretty(&probe)
+                    .map_err(|e| CliFailure::runtime(e.to_string()))?;
+                let _ = writeln!(out, "{pretty}");
+            } else {
+                let _ = writeln!(
+                    out,
+                    "Probe {}: ok={} latency={}ms | {}",
+                    probe.provider, probe.ok, probe.latency_ms, probe.message
+                );
+            }
+            if !probe.ok {
+                return Err(CliFailure::runtime(format!(
+                    "provider '{}' probe failed: {}",
+                    provider.as_str(),
+                    probe.message
+                )));
+            }
             Ok(())
         }
         other => run_auth_with_io(other, store, io::empty(), &mut out, &mut err)
@@ -170,6 +247,9 @@ pub fn run_auth_with_io<R: BufRead, W1: Write, W2: Write>(
                 .map_err(|e| format!("failed deleting {} credential: {e}", provider.as_str()))?;
             let _ = writeln!(out, "Removed {} API key.", provider.as_str());
             Ok(())
+        }
+        AuthCommands::Test { .. } => {
+            Err("auth test requires application runtime probe service".to_string())
         }
     }
 }

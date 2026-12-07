@@ -6,7 +6,7 @@
         "--workspace",
         "${workspaceFolder}",
         "--db",
-        "${workspaceFolder}/.prompt2aws/workspace.db"
+        "${workspaceFolder}/.prompt2aws/prompt2aws.sqlite"
       ]
     }
   }

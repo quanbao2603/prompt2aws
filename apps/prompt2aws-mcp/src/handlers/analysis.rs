@@ -1,18 +1,20 @@
 //! Validation, Well-Architected review, Security/Cost guardrails, and IaC drift/sync analysis MCP tools.
 
-use p2a_application::{parse_guardrail_policy, RenderArchitectureRequest, SourceComparisonBundle};
+use p2a_application::{
+    parse_guardrail_policy, ProposalSubtype, RenderArchitectureRequest, SourceComparisonBundle,
+};
 use p2a_ports::CancellationCheck;
+use p2a_schema::{apply_topology_patch, fingerprint_topology, PatchApplyOutcome};
 use serde_json::{json, Value};
 
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
-use crate::protocol::McpSession;
+use crate::protocol::McpExecutionContext;
 use crate::tools::{
     CompareSourcesArgs, EvaluateGuardrailsArgs, GetDriftReportArgs, PreviewFindingAutofixArgs,
-    ProposeDiagramToIacArgs, ProposeIacToDiagramArgs, ReviewArchitectureArgs,
-    ValidateArchitectureArgs,
+    ReviewArchitectureArgs, ValidateArchitectureArgs,
 };
 
-impl McpSession {
+impl McpExecutionContext {
     pub(crate) fn tool_validate_architecture(
         &self,
         args: ValidateArchitectureArgs,
@@ -20,7 +22,11 @@ impl McpSession {
         let doc = self.open_document_or_not_found(&args.document_id)?;
         let mut vopts = RenderArchitectureRequest::default().validator_options;
         vopts.strict_aws = args.strict_aws;
-        let report = self.services.validator.validate_document(&doc, vopts);
+        let report = self
+            .shared
+            .services
+            .validator
+            .validate_document(&doc, vopts);
         Ok(json!({
             "document_id": doc.meta.id,
             "document_revision": doc.document_revision,
@@ -36,6 +42,7 @@ impl McpSession {
         let doc = self.open_document_or_not_found(&args.document_id)?;
         let now = unix_now_secs();
         let bundle = self
+            .shared
             .services
             .governance
             .review_document(
@@ -72,6 +79,7 @@ impl McpSession {
         let now = unix_now_secs();
         let strict = args.strict.unwrap_or(true);
         let bundle = self
+            .shared
             .services
             .governance
             .review_document(
@@ -94,7 +102,7 @@ impl McpSession {
         }))
     }
 
-    fn compare_document_with_iac(
+    pub(crate) fn compare_document_with_iac(
         &self,
         document_id: &str,
         source_kind: &str,
@@ -108,6 +116,7 @@ impl McpSession {
             .unwrap_or_else(|| "mcp-source".to_string());
         let now = unix_now_secs();
         let comparison = self
+            .shared
             .services
             .governance
             .compare_diagram_against_iac(
@@ -126,6 +135,7 @@ impl McpSession {
         &self,
         args: CompareSourcesArgs,
     ) -> Result<Value, ToolExecError> {
+        let doc = self.open_document_or_not_found(&args.document_id)?;
         let (doc_id, comparison) = self.compare_document_with_iac(
             &args.document_id,
             &args.source_kind,
@@ -133,46 +143,58 @@ impl McpSession {
             &args.content,
             args.policy.as_deref(),
         )?;
+        let now = unix_now_secs();
+        let mut proposal_id: Option<String> = None;
+        let mut expires_at: Option<u64> = None;
+        let mut status = "compared";
+        if !comparison
+            .source_to_diagram_proposal
+            .topology_patch
+            .operations
+            .is_empty()
+        {
+            if let Ok(PatchApplyOutcome::Applied { document, .. }) =
+                apply_topology_patch(&doc, &comparison.source_to_diagram_proposal.topology_patch)
+            {
+                if !self
+                    .shared
+                    .services
+                    .validator
+                    .validate_document_default(&document)
+                    .has_errors()
+                {
+                    let fp =
+                        fingerprint_topology(&doc).unwrap_or_else(|_| "empty_topo".to_string());
+                    let (pid, exp) = self.persist_typed_proposal_record(
+                        ProposalSubtype::TopologyPatch,
+                        false,
+                        &doc_id,
+                        doc.document_revision,
+                        &fp,
+                        *document,
+                        json!({
+                            "drift_items": comparison.drift.items.len(),
+                            "in_sync_count": comparison.drift.in_sync_count,
+                            "stale_candidates": comparison.source_to_diagram_proposal.stale_candidates_preserved
+                        }),
+                        "Source comparison IaC -> Diagram proposal",
+                        now,
+                    )?;
+                    proposal_id = Some(pid);
+                    expires_at = exp;
+                    status = "pending_approval";
+                }
+            }
+        }
         Ok(json!({
+            "status": status,
             "document_id": doc_id,
             "requires_approval": true,
+            "proposal_id": proposal_id,
+            "proposal_subtype": proposal_id.as_ref().map(|_| "topology_patch"),
+            "state_revision": proposal_id.as_ref().map(|_| 0u64),
+            "expires_at_epoch_secs": expires_at,
             "comparison": comparison
-        }))
-    }
-
-    pub(crate) fn tool_propose_diagram_to_iac(
-        &self,
-        args: ProposeDiagramToIacArgs,
-    ) -> Result<Value, ToolExecError> {
-        let (doc_id, comparison) = self.compare_document_with_iac(
-            &args.document_id,
-            &args.source_kind,
-            args.source_id,
-            &args.content,
-            None,
-        )?;
-        Ok(json!({
-            "document_id": doc_id,
-            "requires_approval": true,
-            "proposal": comparison.diagram_to_iac_proposal
-        }))
-    }
-
-    pub(crate) fn tool_propose_iac_to_diagram(
-        &self,
-        args: ProposeIacToDiagramArgs,
-    ) -> Result<Value, ToolExecError> {
-        let (doc_id, comparison) = self.compare_document_with_iac(
-            &args.document_id,
-            &args.source_kind,
-            args.source_id,
-            &args.content,
-            None,
-        )?;
-        Ok(json!({
-            "document_id": doc_id,
-            "requires_approval": true,
-            "proposal": comparison.source_to_diagram_proposal
         }))
     }
 
@@ -199,9 +221,10 @@ impl McpSession {
         cancel: &dyn CancellationCheck,
     ) -> Result<Value, ToolExecError> {
         let doc = self.open_document_or_not_found(&args.document_id)?;
-        let snap = self.services.catalog.snapshot();
+        let snap = self.shared.services.catalog.snapshot();
         let now = unix_now_secs();
         let preview = self
+            .shared
             .services
             .governance
             .preview_finding_autofix(
@@ -213,11 +236,33 @@ impl McpSession {
                 cancel,
             )
             .map_err(ToolExecError::from_app_err)?;
+        let (proposal_id, expires_at, status) = if !preview.after_layout.validation.has_errors() {
+            let (pid, exp) = self.persist_typed_proposal_record(
+                ProposalSubtype::Autofix,
+                false,
+                &doc.meta.id,
+                doc.document_revision,
+                &preview.edit_gate_fingerprint,
+                preview.proposed_document.clone(),
+                json!({
+                    "finding_id": preview.auto_fix.finding_id,
+                    "rule_id": preview.auto_fix.rule_id,
+                    "cost_delta": preview.guardrail_preview.cost_delta
+                }),
+                &format!("Auto-fix for finding {}", preview.auto_fix.finding_id),
+                now,
+            )?;
+            (Some(pid), exp, "pending_approval")
+        } else {
+            (None, None, "validation_failed")
+        };
+
         self.audit(
             Some(&doc.meta.id),
             "eca_preview_finding_autofix",
-            "preview_ready",
+            status,
             json!({
+                "proposal_id": proposal_id,
                 "finding_id": preview.auto_fix.finding_id,
                 "rule_id": preview.auto_fix.rule_id,
                 "edit_gate_fingerprint": preview.edit_gate_fingerprint
@@ -246,10 +291,15 @@ impl McpSession {
             .collect();
 
         Ok(json!({
+            "status": status,
             "document_id": doc.meta.id,
             "document_revision": doc.document_revision,
             "requires_approval": true,
             "committed": preview.committed,
+            "proposal_id": proposal_id,
+            "proposal_subtype": proposal_id.as_ref().map(|_| "autofix"),
+            "state_revision": proposal_id.as_ref().map(|_| 0u64),
+            "expires_at_epoch_secs": expires_at,
             "auto_fix": preview.auto_fix,
             "proposed_pages": proposed_pages,
             "guardrail_preview": preview.guardrail_preview,

@@ -1323,6 +1323,7 @@ dependencies = [
  "rpassword",
  "serde_json",
  "tokio",
+ "zip",
 ]
 
 [[package]]

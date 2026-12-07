@@ -7,8 +7,11 @@ use p2a_schema::{
     to_canonical_yaml, SchemaError,
 };
 
-use crate::commands::input::{load_document_from_target, InputTargetArgs};
-use crate::commands::output::format_schema_error;
+use crate::commands::input::{
+    load_document_from_path, read_bounded_file_bytes, InputTarget, InputTargetArgs,
+    MAX_DOC_INPUT_BYTES,
+};
+use crate::commands::output::{format_schema_error, load_document_with_global};
 use crate::commands::{CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
 
@@ -37,6 +40,15 @@ pub struct FormatArgs {
     /// Target output format.
     #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
     pub format: OutputFormat,
+    /// Check if input is already canonically formatted (`exit 1` if formatting differs).
+    #[arg(long)]
+    pub check: bool,
+    /// Rewrite the file atomically in place when formatting differs (rejects `--doc` and `-`).
+    #[arg(long)]
+    pub in_place: bool,
+    /// Confirm overwriting `--in-place` without interactive TTY prompt.
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -47,7 +59,7 @@ pub enum OutputFormat {
 
 pub fn run_validate(args: ValidateArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
     let input_target = args.target.resolve()?;
-    let doc = load_document_from_target(input_target)?;
+    let doc = load_document_with_global(input_target, global)?;
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
     let mut render_req = RenderArchitectureRequest::default();
     render_req.validator_options.strict_aws = args.strict_aws;
@@ -116,9 +128,9 @@ pub fn run_validate(args: ValidateArgs, global: &GlobalCliArgs) -> Result<(), Cl
     Ok(())
 }
 
-pub fn run_fingerprint(args: FingerprintArgs, _global: &GlobalCliArgs) -> Result<(), CliFailure> {
+pub fn run_fingerprint(args: FingerprintArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
     let input_target = args.target.resolve()?;
-    let doc = load_document_from_target(input_target)?;
+    let doc = load_document_with_global(input_target, global)?;
     let report = p2a_schema::validate_document(&doc);
     if report.has_errors() {
         return Err(CliFailure::validation(format_schema_error(
@@ -144,20 +156,82 @@ pub fn run_fingerprint(args: FingerprintArgs, _global: &GlobalCliArgs) -> Result
     Ok(())
 }
 
-pub fn run_format(args: FormatArgs, _global: &GlobalCliArgs) -> Result<(), CliFailure> {
+pub fn run_format(args: FormatArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
+    if args.check && args.in_place {
+        return Err(CliFailure::runtime(
+            "cannot combine --check with --in-place",
+        ));
+    }
     let input_target = args.target.resolve()?;
-    let doc = load_document_from_target(input_target)?;
+    if args.in_place && !matches!(input_target, InputTarget::File(_)) {
+        return Err(CliFailure::runtime(
+            "--in-place requires a file path (cannot modify --doc or stdin '-')",
+        ));
+    }
+
+    let raw_file_text = match input_target {
+        InputTarget::File(path) if args.check || args.in_place => {
+            let bytes = read_bounded_file_bytes(path, MAX_DOC_INPUT_BYTES, "document")?;
+            Some(String::from_utf8(bytes).map_err(|err| {
+                CliFailure::validation(format!(
+                    "document '{}' is not valid UTF-8: {err}",
+                    path.display()
+                ))
+            })?)
+        }
+        _ => None,
+    };
+
+    let doc = load_document_with_global(input_target, global)?;
     let report = p2a_schema::validate_document(&doc);
     if report.has_errors() {
         return Err(CliFailure::validation(format_schema_error(
             SchemaError::ValidationFailed { report },
         )));
     }
+    let orig_fp = fingerprint_topology(&doc)
+        .map_err(|err| CliFailure::validation(format_schema_error(err)))?;
     let rendered = match args.format {
         OutputFormat::Yaml => to_canonical_yaml(&doc),
         OutputFormat::Json => to_canonical_json(&doc),
     }
     .map_err(|err| CliFailure::validation(format_schema_error(err)))?;
+
+    if args.check {
+        let matches = match raw_file_text.as_deref() {
+            Some(raw) => raw == rendered,
+            None => true,
+        };
+        if !matches {
+            return Err(CliFailure::validation(
+                "document is not canonically formatted; run `prompt2aws format --in-place`",
+            ));
+        }
+        return Ok(());
+    }
+
+    if args.in_place {
+        if raw_file_text.as_deref() == Some(rendered.as_str()) {
+            return Ok(());
+        }
+        let InputTarget::File(path) = input_target else {
+            return Err(CliFailure::runtime("--in-place requires a file path"));
+        };
+        let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+        let approved =
+            runtime.prepare_output_file(path, args.yes, false, "format document in place")?;
+        let disk_doc = load_document_from_path(&approved)?;
+        let disk_fp = fingerprint_topology(&disk_doc)
+            .map_err(|err| CliFailure::validation(format_schema_error(err)))?;
+        if disk_fp != orig_fp {
+            return Err(CliFailure::conflict(
+                "EDIT_GATE_CONFLICT: file changed on disk during formatting; aborting",
+            ));
+        }
+        runtime.write_file_atomic(&approved, rendered.as_bytes())?;
+        return Ok(());
+    }
+
     print!("{rendered}");
     Ok(())
 }

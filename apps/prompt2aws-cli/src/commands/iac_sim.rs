@@ -1,13 +1,18 @@
-//! `terraform`, `price`, and `simulate` CLI subcommands (`CLI-0`).
+//! `terraform`, `price`, and `simulate` CLI subcommands (`CLI-0`, `CLI-5`).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use clap::{Args, ValueEnum};
-use p2a_application::IacTargetFormat;
-use p2a_ports::NeverCancelled;
+use p2a_application::{
+    estimate_offline_for_page, ApplicationError, ExportArchitectureRequest, IacTargetFormat,
+    PricingEstimateOptions, PricingWhatIfNodeOverride,
+};
 
-use crate::commands::input::{load_document_from_target, InputTargetArgs};
+use crate::commands::input::{load_document_from_path, InputTargetArgs};
+use crate::commands::output::load_document_with_global;
+use crate::commands::progress::run_cancellable_async;
 use crate::commands::{CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
 
@@ -33,6 +38,12 @@ impl IacOutputFormatArg {
 pub struct TerraformArgs {
     #[command(flatten)]
     pub target: InputTargetArgs,
+    /// Specific page ID to project to IaC (defaults to active/first page).
+    #[arg(long)]
+    pub page: Option<String>,
+    /// Enforce strict AWS scope validation before generating IaC.
+    #[arg(long)]
+    pub strict_aws: bool,
     /// Target output directory for generated IaC files (omit or use --dry-run to preview).
     #[arg(long)]
     pub out: Option<PathBuf>,
@@ -54,6 +65,21 @@ pub struct TerraformArgs {
 pub struct PriceArgs {
     #[command(flatten)]
     pub target: InputTargetArgs,
+    /// Specific page ID to price (defaults to first page; incompatible with `--online`).
+    #[arg(long)]
+    pub page: Option<String>,
+    /// RAM-only What-If override (`NODE_ID=sku:<SKU>`, `NODE_ID=qty:<N>`, or `NODE_ID=sku:<SKU>,qty:<N>`).
+    #[arg(long = "what-if", value_name = "NODE=SPEC")]
+    pub what_if: Vec<String>,
+    /// Compare estimated cost delta against another `.p2a.yaml`/`.p2a.json` baseline/proposed file.
+    #[arg(long, value_name = "FILE")]
+    pub compare: Option<PathBuf>,
+    /// Fetch live online AWS pricing when built with `--features aws-live` (incompatible with `--page` / `--what-if`).
+    #[arg(long)]
+    pub online: bool,
+    /// Optional cooperative deadline in milliseconds for `--online` (`exit 130` on timeout).
+    #[arg(long)]
+    pub deadline_ms: Option<u64>,
     /// Optional AWS region override.
     #[arg(long)]
     pub region: Option<String>,
@@ -66,6 +92,9 @@ pub struct PriceArgs {
 pub struct SimulateArgs {
     #[command(flatten)]
     pub target: InputTargetArgs,
+    /// Specific page ID to simulate (defaults to first page).
+    #[arg(long)]
+    pub page: Option<String>,
     /// Deterministic RNG seed.
     #[arg(long, default_value_t = 42)]
     pub seed: u64,
@@ -75,9 +104,62 @@ pub struct SimulateArgs {
     /// Number of synthetic requests to inject.
     #[arg(long, default_value_t = 200)]
     pub requests: u32,
+    /// Optional cooperative deadline in milliseconds (`exit 130` on timeout).
+    #[arg(long)]
+    pub deadline_ms: Option<u64>,
     /// Emit JSON SimulationRun report.
     #[arg(long)]
     pub json: bool,
+}
+
+fn parse_what_if_overrides(
+    specs: &[String],
+) -> Result<BTreeMap<String, PricingWhatIfNodeOverride>, CliFailure> {
+    let mut map: BTreeMap<String, PricingWhatIfNodeOverride> = BTreeMap::new();
+    for raw in specs {
+        let (node_part, rest) = raw.split_once('=').ok_or_else(|| {
+            CliFailure::runtime(format!(
+                "invalid --what-if '{raw}': expected NODE_ID=sku:<SKU>|qty:<N>"
+            ))
+        })?;
+        let node_id = node_part.trim();
+        if node_id.is_empty() || rest.trim().is_empty() {
+            return Err(CliFailure::runtime(format!(
+                "invalid --what-if '{raw}': node ID and override value must not be empty"
+            )));
+        }
+        let entry = map.entry(node_id.to_string()).or_default();
+        for part in rest.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(sku) = part
+                .strip_prefix("sku:")
+                .or_else(|| part.strip_prefix("sku="))
+            {
+                let trimmed = sku.trim();
+                if trimmed.is_empty() {
+                    return Err(CliFailure::runtime(format!(
+                        "invalid --what-if '{raw}': empty sku"
+                    )));
+                }
+                entry.sku = Some(trimmed.to_string());
+            } else if let Some(qty) = part
+                .strip_prefix("qty:")
+                .or_else(|| part.strip_prefix("qty="))
+            {
+                let parsed: f64 = qty.trim().parse().map_err(|err| {
+                    CliFailure::runtime(format!("invalid --what-if quantity '{qty}': {err}"))
+                })?;
+                if !parsed.is_finite() || parsed < 0.0 {
+                    return Err(CliFailure::runtime(format!(
+                        "invalid --what-if quantity '{qty}': must be finite >= 0"
+                    )));
+                }
+                entry.quantity = Some(parsed);
+            } else {
+                entry.sku = Some(part.to_string());
+            }
+        }
+    }
+    Ok(map)
 }
 
 pub fn run_terraform(args: TerraformArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
@@ -96,15 +178,19 @@ pub fn run_terraform(args: TerraformArgs, global: &GlobalCliArgs) -> Result<(), 
         None
     };
     let input_target = args.target.resolve()?;
-    let doc = load_document_from_target(input_target)?;
+    let doc = load_document_with_global(input_target, global)?;
+    let mut val_opts = ExportArchitectureRequest::default().validator_options;
+    val_opts.strict_aws = args.strict_aws;
+    val_opts.include_best_practices = true;
+
     let bundle = runtime
         .services
         .iac
         .generate_iac_bundle(
             &doc,
-            None,
+            args.page.as_deref(),
             args.format.to_target_format(),
-            Default::default(),
+            val_opts,
         )
         .map_err(|err| CliFailure::from_application_error(&err))?;
 
@@ -132,14 +218,103 @@ pub fn run_terraform(args: TerraformArgs, global: &GlobalCliArgs) -> Result<(), 
     Ok(())
 }
 
-pub fn run_price(args: PriceArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
+pub fn run_price(
+    args: PriceArgs,
+    global: &GlobalCliArgs,
+    tokio_rt: &tokio::runtime::Runtime,
+) -> Result<(), CliFailure> {
+    if args.online && args.compare.is_some() {
+        return Err(CliFailure::runtime(
+            "cannot combine --online with --compare",
+        ));
+    }
+    let what_if_overrides = parse_what_if_overrides(&args.what_if)?;
+    let options = PricingEstimateOptions {
+        region: args.region.clone(),
+        page_id: args.page.clone(),
+        what_if_overrides,
+    };
+
     let input_target = args.target.resolve()?;
-    let doc = load_document_from_target(input_target)?;
+    let doc = load_document_with_global(input_target, global)?;
+    let compare_doc = match args.compare.as_deref() {
+        Some(path) => Some(load_document_from_path(path)?),
+        None => None,
+    };
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
-    let report = runtime
-        .services
-        .pricing
-        .estimate_offline(&doc, args.region.as_deref())
+
+    if let Some(other_doc) = compare_doc.as_ref() {
+        let delta = runtime
+            .services
+            .compute_pricing_delta_with_options(&doc, other_doc, &options)
+            .map_err(|err| CliFailure::from_application_error(&err))?;
+        if args.json {
+            let pretty = serde_json::to_string_pretty(&delta)
+                .map_err(|err| CliFailure::runtime(err.to_string()))?;
+            println!("{pretty}");
+        } else {
+            println!(
+                "Pricing delta ({}, {}): before=${:.2}/mo -> after=${:.2}/mo (delta={:+.2}/mo, {:+.1}%)",
+                delta.before_estimate.region,
+                delta.before_estimate.currency,
+                delta.before_estimate.total_monthly_usd_est,
+                delta.proposed_estimate.total_monthly_usd_est,
+                delta.delta_monthly_usd,
+                delta.percentage_delta
+            );
+            for line in &delta.assumptions_changed {
+                println!("  {line}");
+            }
+        }
+        return Ok(());
+    }
+
+    if args.online {
+        if options
+            .page_id
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty())
+            || !options.what_if_overrides.is_empty()
+        {
+            return Err(CliFailure::runtime(
+                "UNSUPPORTED_OPTION: --online pricing does not support --page or --what-if overrides",
+            ));
+        }
+        let port = runtime.services.cloud_pricing.as_ref().ok_or_else(|| {
+            CliFailure::runtime(
+                "UNSUPPORTED: online AWS pricing port is unavailable (compile with `--features aws-live`)",
+            )
+        })?;
+        let (outcome, _, _) = run_cancellable_async(tokio_rt, args.deadline_ms, |cancel| {
+            let services = &runtime.services;
+            let doc_ref = &doc;
+            let opts_ref = &options;
+            let port_ref = port.as_ref();
+            async move {
+                services
+                    .estimate_online_cost_with_options(doc_ref, opts_ref, port_ref, cancel.as_ref())
+                    .await
+            }
+        })?;
+        if args.json {
+            let pretty = serde_json::to_string_pretty(&outcome)
+                .map_err(|err| CliFailure::runtime(err.to_string()))?;
+            println!("{pretty}");
+        } else {
+            println!(
+                "Online AWS pricing ({}, {}): ${:.2}/mo (offline baseline=${:.2}/mo, quoted={}, fallback={})",
+                outcome.report.region,
+                outcome.report.currency,
+                outcome.report.total_monthly_usd_est,
+                outcome.offline_baseline.total_monthly_usd_est,
+                outcome.live_quoted_nodes.len(),
+                outcome.fallback_nodes.len()
+            );
+        }
+        return Ok(());
+    }
+
+    let report = estimate_offline_for_page(&doc, &options)
         .map_err(|err| CliFailure::from_application_error(&err))?;
     if args.json {
         let pretty = serde_json::to_string_pretty(&report)
@@ -162,23 +337,42 @@ pub fn run_price(args: PriceArgs, global: &GlobalCliArgs) -> Result<(), CliFailu
     Ok(())
 }
 
-pub fn run_simulate(args: SimulateArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
+pub fn run_simulate(
+    args: SimulateArgs,
+    global: &GlobalCliArgs,
+    tokio_rt: &tokio::runtime::Runtime,
+) -> Result<(), CliFailure> {
     let input_target = args.target.resolve()?;
-    let doc = load_document_from_target(input_target)?;
+    let doc = load_document_with_global(input_target, global)?;
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
     let sim_cfg = serde_json::from_value(serde_json::json!({
-        "page_id": serde_json::Value::Null,
+        "page_id": args.page,
         "seed": args.seed,
         "initial_requests": args.requests,
         "max_events": args.max_events,
         "mode": "pure"
     }))
     .map_err(|err| CliFailure::runtime(format!("invalid simulation config: {err}")))?;
-    let outcome = runtime
-        .services
-        .simulation
-        .simulate_architecture(&doc, &sim_cfg, Default::default(), &NeverCancelled)
-        .map_err(|err| CliFailure::from_application_error(&err))?;
+
+    let (outcome, _, _) = run_cancellable_async(tokio_rt, args.deadline_ms, |cancel| {
+        let services = Arc::clone(&runtime.services);
+        let doc_owned = doc.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                services.simulation.simulate_architecture(
+                    &doc_owned,
+                    &sim_cfg,
+                    Default::default(),
+                    cancel.as_ref(),
+                )
+            })
+            .await
+            .map_err(|err| ApplicationError::InvalidInput {
+                code: "SIMULATION_TASK_FAILED",
+                message: format!("simulation task join error: {err}"),
+            })?
+        }
+    })?;
     let run = outcome.run;
     if args.json {
         let pretty = serde_json::to_string_pretty(&run)

@@ -5,7 +5,7 @@
 //! and zero exposure of raw prompt transcripts, geometry layouts, or approval secrets.
 
 use p2a_ai::{
-    NoopProgressSink, SemanticHealConfig, SemanticHealStatus, MAX_INPUT_BYTES, MAX_INPUT_CHARS,
+    AiProgressSink, SemanticHealConfig, SemanticHealStatus, MAX_INPUT_BYTES, MAX_INPUT_CHARS,
 };
 use p2a_application::{
     summarize_prompt_for_chat, AiProposalPreview, GenerateTopologyRequest, LongSpecMode,
@@ -18,16 +18,17 @@ use crate::protocol::budget::{
     measure_tool_frame_bytes, whitelist_provenance, TARGET_PREVIEW_BYTES,
 };
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
-use crate::protocol::McpSession;
+use crate::protocol::McpExecutionContext;
 use crate::tools::GenerateArchitecturePreviewArgs;
 
 pub const MAX_MCP_PREVIEW_JSON_BYTES: usize = TARGET_PREVIEW_BYTES;
 
-impl McpSession {
-    pub(crate) fn tool_generate_architecture_preview(
-        &mut self,
+impl McpExecutionContext {
+    pub(crate) async fn tool_generate_architecture_preview_async(
+        &self,
         args: GenerateArchitecturePreviewArgs,
         cancel: &dyn CancellationCheck,
+        progress: &dyn AiProgressSink,
     ) -> Result<Value, ToolExecError> {
         if cancel.is_cancelled() {
             return Err(ToolExecError::cancelled());
@@ -50,6 +51,7 @@ impl McpSession {
         let chat_summary = summarize_prompt_for_chat(&args.prompt);
 
         let resolved = self
+            .shared
             .services
             .models
             .resolve_provider_for_request(ResolveAiProviderRequest {
@@ -90,7 +92,7 @@ impl McpSession {
             page_name: "Main Architecture".to_string(),
             user_prompt: args.prompt,
             request_id: format!("mcp-gen-{now}"),
-            actor: self.actor(),
+            actor: self.actor.clone(),
             now_epoch_secs: now,
             ttl_secs: 900,
             heal_config: SemanticHealConfig {
@@ -103,21 +105,18 @@ impl McpSession {
             ..Default::default()
         };
 
-        let handle = self.resolve_runtime_handle()?;
-        let services = std::sync::Arc::clone(&self.services);
-        let preview = handle
-            .block_on(services.generate_topology_with_progress(
-                resolved.provider.as_ref(),
-                &req,
-                cancel,
-                &NoopProgressSink,
-            ))
+        let preview = self
+            .shared
+            .services
+            .generate_topology_with_progress(resolved.provider.as_ref(), &req, cancel, progress)
+            .await
             .map_err(ToolExecError::from_app_err)?;
 
         if preview.status == SemanticHealStatus::ReadyForApproval {
-            self.services
+            self.shared
+                .services
                 .runtime_runs
-                .save_long_spec_preview(&preview)
+                .save_long_spec_preview_with_actor(&preview, Some(&self.actor))
                 .map_err(ToolExecError::from_app_err)?;
         }
 

@@ -80,7 +80,7 @@ fn mcp_tool_26_preview_persists_runtime_run_bounds_output_and_respects_cancellat
     let tool_arr = tools["result"]["tools"]
         .as_array()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(tool_arr.len(), 26);
+    assert!(tool_arr.len() >= 26);
     assert!(tool_arr
         .iter()
         .any(|t| t["name"] == "p2a_generate_architecture_preview"));

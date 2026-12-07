@@ -3,25 +3,28 @@
 use std::path::Path;
 
 use p2a_application::{
-    CreateFromSampleRequest, ExportArchitectureRequest, ExportFormat, RenderArchitectureRequest,
+    CanonicalExportFormat, CreateFromSampleRequest, DocumentExportRequest,
+    ExportArchitectureRequest, ExportArchitectureService, ExportFormat, RenderArchitectureRequest,
 };
 use p2a_ports::CancellationCheck;
 use p2a_schema::fingerprint_topology;
-use serde_json::{json, Value};
+use p2a_schema::layout::ThemePreset;
+use serde_json::{json, Map, Value};
 
+use crate::handlers::topology_paging::{paginate_topology_section, summarize_page_metadata};
 use crate::protocol::budget::{
     decode_cursor, hash_filter_parts, insert_next_cursor, normalize_relative_export_path,
     paginate_slice, whitelist_document_summary, whitelist_provenance, whitelist_version_summary,
     DEFAULT_LIST_PAGE_SIZE, MAX_LIST_PAGE_SIZE,
 };
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
-use crate::protocol::McpSession;
+use crate::protocol::McpExecutionContext;
 use crate::tools::{
-    CreateDocumentArgs, ExportArchitectureArgs, GetTopologyArgs, ListDocumentsArgs,
-    RenderLayoutSummaryArgs, SearchCatalogArgs,
+    CreateDocumentArgs, DuplicateDocumentArgs, ExportArchitectureArgs, GetTopologyArgs,
+    ListDocumentsArgs, ListPagesArgs, RenderLayoutSummaryArgs, SearchCatalogArgs,
 };
 
-impl McpSession {
+impl McpExecutionContext {
     pub(crate) fn tool_list_documents(
         &self,
         args: ListDocumentsArgs,
@@ -44,6 +47,7 @@ impl McpSession {
         };
 
         let mut docs = self
+            .shared
             .services
             .workspace()
             .list_documents()
@@ -81,19 +85,71 @@ impl McpSession {
         let topo_fp = fingerprint_topology(&doc)
             .map_err(|e| ToolExecError::internal("FINGERPRINT_ERROR", e.to_string()))?;
 
+        let pages_meta: Vec<Value> = doc.pages.iter().map(summarize_page_metadata).collect();
+        let mut obj = Map::new();
+        obj.insert("document_id".to_string(), json!(doc.meta.id));
+        obj.insert(
+            "document_revision".to_string(),
+            json!(doc.document_revision),
+        );
+        obj.insert("page_id".to_string(), json!(page.id));
+        obj.insert("page_metadata".to_string(), summarize_page_metadata(page));
+        obj.insert("pages".to_string(), Value::Array(pages_meta));
+        obj.insert("topology_fingerprint".to_string(), json!(topo_fp));
+
         // Strictly omit layout_overrides and raw projections.drawio XML!
+        let mut paged = paginate_topology_section(
+            &page.topology,
+            args.section.as_deref(),
+            args.cursor.as_deref(),
+            args.limit,
+            "p2a_get_topology",
+            &[&doc.meta.id, &page.id],
+        )?;
+        obj.append(&mut paged);
+        Ok(Value::Object(obj))
+    }
+
+    pub(crate) fn tool_list_pages(&self, args: ListPagesArgs) -> Result<Value, ToolExecError> {
+        let doc = self.open_document_or_not_found(&args.document_id)?;
+        let pages: Vec<Value> = doc.pages.iter().map(summarize_page_metadata).collect();
         Ok(json!({
             "document_id": doc.meta.id,
             "document_revision": doc.document_revision,
-            "page_id": page.id,
-            "topology_fingerprint": topo_fp,
-            "topology": page.topology
+            "page_count": pages.len(),
+            "pages": pages
+        }))
+    }
+
+    pub(crate) fn tool_duplicate_document(
+        &self,
+        args: DuplicateDocumentArgs,
+    ) -> Result<Value, ToolExecError> {
+        let now = unix_now_secs();
+        let outcome = self
+            .shared
+            .services
+            .samples
+            .save_document_copy(
+                &self.shared.services.workspace(),
+                &args.document_id,
+                args.title.as_deref(),
+                &self.actor,
+                now,
+            )
+            .map_err(ToolExecError::from_app_err)?;
+        Ok(json!({
+            "status": "duplicated",
+            "source_document_id": args.document_id,
+            "document": whitelist_document_summary(&outcome.summary),
+            "version": whitelist_version_summary(&outcome.version),
+            "actor": self.actor.audit_label()
         }))
     }
 
     pub(crate) fn tool_search_catalog(&self, args: SearchCatalogArgs) -> Value {
         let limit = args.limit.unwrap_or(15).clamp(1, 50);
-        let hits = self.services.catalog.search(&args.query, limit);
+        let hits = self.shared.services.catalog.search(&args.query, limit);
         json!({ "results": hits })
     }
 
@@ -109,18 +165,16 @@ impl McpSession {
             .filter(|s| !s.is_empty())
             .unwrap_or("blank")
             .to_string();
-        let ws = self.services.workspace();
         let outcome = self
+            .shared
             .services
-            .samples
-            .create_from_sample(
-                &ws,
+            .create_from_sample_create_only(
                 CreateFromSampleRequest {
                     sample_id,
                     document_id: args.document_id,
                     title: args.title,
                 },
-                &self.actor(),
+                &self.actor,
                 now,
             )
             .map_err(ToolExecError::from_app_err)?;
@@ -129,7 +183,7 @@ impl McpSession {
             "status": "created",
             "document": whitelist_document_summary(&outcome.summary),
             "version": whitelist_version_summary(&outcome.version),
-            "actor": self.actor().audit_label()
+            "actor": self.actor.audit_label()
         }))
     }
 
@@ -140,11 +194,75 @@ impl McpSession {
     ) -> Result<Value, ToolExecError> {
         let rel_path = normalize_relative_export_path(&args.out_relative_path)?;
         let doc = self.open_document_or_not_found(&args.document_id)?;
-        let format = match args.format.trim().to_ascii_lowercase().as_str() {
-            "svg" => ExportFormat::Svg,
-            "png" => ExportFormat::Png,
-            "drawio" => ExportFormat::Drawio,
-            "mermaid" => ExportFormat::Mermaid,
+        let theme = parse_theme_preset(args.theme.as_deref())?;
+        let scale = args.scale.unwrap_or(1.0);
+        let fmt_key = args.format.trim().to_ascii_lowercase();
+        let snap = self.shared.services.catalog.snapshot();
+        let exporter = ExportArchitectureService::new(&snap);
+
+        let output = match fmt_key.as_str() {
+            "yaml" | "json" | "drawio_multipage" => {
+                let canon_fmt = match fmt_key.as_str() {
+                    "yaml" => CanonicalExportFormat::Yaml,
+                    "json" => CanonicalExportFormat::Json,
+                    _ => CanonicalExportFormat::DrawioMultipage,
+                };
+                if theme != ThemePreset::AwsOfficial {
+                    return Err(ToolExecError::invalid_input(
+                        "UNSUPPORTED_OPTION",
+                        format!("format '{fmt_key}' supports only the default aws_official theme"),
+                    ));
+                }
+                let res = exporter
+                    .export_document_with_scale(
+                        &doc,
+                        &DocumentExportRequest {
+                            format: canon_fmt,
+                            theme,
+                            strict_aws: args.strict_aws.unwrap_or(false),
+                            block_on_errors: args.block_on_errors.unwrap_or(false),
+                        },
+                        scale,
+                        cancel,
+                    )
+                    .map_err(ToolExecError::from_app_err)?;
+                res.output
+            }
+            "svg" | "png" | "drawio" | "mermaid" => {
+                let format = match fmt_key.as_str() {
+                    "svg" => ExportFormat::Svg,
+                    "png" => ExportFormat::Png,
+                    "drawio" => ExportFormat::Drawio,
+                    _ => ExportFormat::Mermaid,
+                };
+                if format == ExportFormat::Png {
+                    if !scale.is_finite() || !(1.0..=4.0).contains(&scale) {
+                        return Err(ToolExecError::invalid_input(
+                            "UNSUPPORTED_OPTION",
+                            "png scale factor must be finite and within 1.0..=4.0",
+                        ));
+                    }
+                } else if matches!(format, ExportFormat::Mermaid | ExportFormat::Drawio)
+                    && theme != ThemePreset::AwsOfficial
+                {
+                    return Err(ToolExecError::invalid_input(
+                        "UNSUPPORTED_OPTION",
+                        format!("format '{fmt_key}' supports only the default aws_official theme"),
+                    ));
+                }
+                let assets = self.shared.services.catalog.icon_asset_provider();
+                let mut req = ExportArchitectureRequest {
+                    format,
+                    page_id: args.page_id,
+                    theme,
+                    ..Default::default()
+                };
+                req.validator_options.strict_aws = args.strict_aws.unwrap_or(false);
+                exporter
+                    .export_with_explicit_scale(&doc, &req, Some(scale), &assets, cancel)
+                    .map_err(ToolExecError::from_app_err)?
+                    .output
+            }
             other => {
                 return Err(ToolExecError::invalid_input(
                     "UNSUPPORTED_FORMAT",
@@ -153,22 +271,9 @@ impl McpSession {
             }
         };
 
-        let res = self
-            .services
-            .export_architecture(
-                &doc,
-                &ExportArchitectureRequest {
-                    format,
-                    page_id: args.page_id,
-                    ..Default::default()
-                },
-                cancel,
-            )
-            .map_err(ToolExecError::from_app_err)?;
-
         // Strictly confine output inside workspace allowlist and write atomically.
         // Never return absolute OS filesystem paths; return strictly workspace-relative paths.
-        let _written_abs_path = (self.export_writer)(Path::new(&rel_path), &res.output.bytes)
+        let _written_abs_path = (self.shared.export_writer)(Path::new(&rel_path), &output.bytes)
             .map_err(|e| ToolExecError::policy_denied("PATH_TRAVERSAL_BLOCKED", e))?;
 
         self.audit(
@@ -176,20 +281,24 @@ impl McpSession {
             "mcp_export_architecture",
             "succeeded",
             json!({
-                "format": res.output.format,
+                "format": output.format,
                 "relative_path": rel_path,
-                "byte_len": res.output.bytes.len()
+                "byte_len": output.bytes.len(),
+                "theme": theme,
+                "scale": scale
             }),
             unix_now_secs(),
         )?;
 
         Ok(json!({
             "status": "exported",
-            "format": res.output.format,
-            "byte_len": res.output.bytes.len(),
+            "format": output.format,
+            "byte_len": output.bytes.len(),
+            "theme": theme,
+            "scale": scale,
             "relative_path": rel_path,
             "output_path": rel_path,
-            "provenance": whitelist_provenance(json!(res.output.provenance))
+            "provenance": whitelist_provenance(json!(output.provenance))
         }))
     }
 
@@ -205,6 +314,7 @@ impl McpSession {
         };
         render_req.validator_options.strict_aws = args.strict_aws;
         let rendered = self
+            .shared
             .services
             .render_architecture(&doc, &render_req, cancel)
             .map_err(ToolExecError::from_app_err)?;
@@ -232,5 +342,22 @@ impl McpSession {
             "validation_warnings": rendered.validation.warnings().count(),
             "pages": pages
         }))
+    }
+}
+
+fn parse_theme_preset(raw: Option<&str>) -> Result<ThemePreset, ToolExecError> {
+    match raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        None | Some("aws_official" | "aws-official" | "default") => Ok(ThemePreset::AwsOfficial),
+        Some("minimal_bw" | "minimal-bw") => Ok(ThemePreset::MinimalBw),
+        Some("dark") => Ok(ThemePreset::Dark),
+        Some(other) => Err(ToolExecError::invalid_input(
+            "UNSUPPORTED_OPTION",
+            format!("unknown theme preset '{other}'; expected aws_official, minimal_bw, or dark"),
+        )),
     }
 }
