@@ -1,15 +1,7 @@
 import React from "react";
-import {
-  AlignCenterHorizontal,
-  AlignCenterVertical,
-  AlignEndHorizontal,
-  AlignEndVertical,
-  AlignStartHorizontal,
-  AlignStartVertical,
-  Copy
-} from "lucide-react";
 
 import type { AlignMode } from "../../canvas/clipboardAlign";
+import { IcoAlignCenter, IcoAlignStart, IcoCopy } from "../SvgIcon";
 
 export interface SelectionAlignBarProps {
   selectedCount: number;
@@ -23,13 +15,14 @@ const ALIGN_ACTIONS: ReadonlyArray<{
   label: string;
   short: string;
   Icon: React.FC<{ className?: string }>;
+  cls?: string;
 }> = [
-  { mode: "left", label: "Align Left", short: "Left", Icon: AlignStartVertical },
-  { mode: "center_h", label: "Align Center Horizontal", short: "Center H", Icon: AlignCenterVertical },
-  { mode: "right", label: "Align Right", short: "Right", Icon: AlignEndVertical },
-  { mode: "top", label: "Align Top", short: "Top", Icon: AlignStartHorizontal },
-  { mode: "middle_v", label: "Align Middle Vertical", short: "Middle V", Icon: AlignCenterHorizontal },
-  { mode: "bottom", label: "Align Bottom", short: "Bottom", Icon: AlignEndHorizontal }
+  { mode: "left", label: "Align Left", short: "Left", Icon: IcoAlignStart },
+  { mode: "center_h", label: "Align Center Horizontal", short: "Center H", Icon: IcoAlignCenter },
+  { mode: "right", label: "Align Right", short: "Right", Icon: IcoAlignStart, cls: "rotate-180" },
+  { mode: "top", label: "Align Top", short: "Top", Icon: IcoAlignStart, cls: "rotate-90" },
+  { mode: "middle_v", label: "Align Middle Vertical", short: "Middle V", Icon: IcoAlignCenter, cls: "rotate-90" },
+  { mode: "bottom", label: "Align Bottom", short: "Bottom", Icon: IcoAlignStart, cls: "-rotate-90" }
 ];
 
 export const SelectionAlignBar: React.FC<SelectionAlignBarProps> = ({
@@ -45,12 +38,12 @@ export const SelectionAlignBar: React.FC<SelectionAlignBarProps> = ({
       role="toolbar"
       aria-label="Multi-selection alignment tools"
       data-testid="selection-align-bar"
-      className="p2a-drawer pointer-events-auto absolute top-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border px-2.5 py-1 text-xs shadow-xl backdrop-blur-md"
+      className="p2a-drawer p2a-sh pointer-events-auto absolute top-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border px-2.5 py-1 text-xs"
     >
-      <span className="mr-1 text-[10px] font-semibold text-[var(--p2a-text-muted)]">
+      <span className="mr-1 p2a-xs font-semibold p2a-muted">
         {selectedCount} selected
       </span>
-      {ALIGN_ACTIONS.map(({ mode, label, short, Icon }) => (
+      {ALIGN_ACTIONS.map(({ mode, label, short, Icon, cls }) => (
         <button
           key={mode}
           type="button"
@@ -59,15 +52,15 @@ export const SelectionAlignBar: React.FC<SelectionAlignBarProps> = ({
           title={label}
           data-testid={`align-${mode}`}
           onClick={() => onAlign(mode)}
-          className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-[var(--p2a-text-secondary)] hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)] disabled:opacity-40"
+          className="p2a-btn-card h-6 rounded-full border-transparent bg-transparent px-2 p2a-sm"
         >
-          <Icon className="h-3.5 w-3.5" />
+          <Icon className={`h-3.5 w-3.5${cls ? ` ${cls}` : ""}`} />
           <span className="hidden sm:inline">{short}</span>
         </button>
       ))}
       {onDuplicate ? (
         <>
-          <div className="mx-0.5 h-4 w-px bg-[var(--p2a-border)]" />
+          <div className="mx-0.5 h-4 w-px p2a-bg-b" />
           <button
             type="button"
             disabled={busy}
@@ -75,9 +68,9 @@ export const SelectionAlignBar: React.FC<SelectionAlignBarProps> = ({
             title="Duplicate (Ctrl+D)"
             data-testid="align-duplicate-btn"
             onClick={onDuplicate}
-            className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-[var(--p2a-text-secondary)] hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)] disabled:opacity-40"
+            className="p2a-btn-card h-6 rounded-full border-transparent bg-transparent px-2 p2a-sm"
           >
-            <Copy className="h-3 w-3" />
+            <IcoCopy className="h-3 w-3" />
             <span className="hidden md:inline">Duplicate</span>
           </button>
         </>

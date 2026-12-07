@@ -2,7 +2,7 @@
  * Governance domain API port: Well-Architected review, offline IaC validation, and Drift compare.
  */
 
-import type { TransportPort } from "./transport";
+import { docUrl, postJson, type TransportPort } from "./transport";
 import type {
   AiProposalDto,
   ArchitectureReviewBundle,
@@ -57,25 +57,21 @@ export function createGovernanceApi(transport: TransportPort): GovernanceApiPort
         qs.set("strict", "true");
       }
       const suffix = qs.toString() ? `?${qs.toString()}` : "";
-      return transport.requestJson(
-        `/api/v1/documents/${encodeURIComponent(docId)}/review${suffix}`
-      );
+      return transport.requestJson(docUrl(docId, `/review${suffix}`));
     },
 
     async previewFindingAutofix(docId, findingId, options) {
-      const raw = await transport.requestJson<Record<string, unknown>>(
-        `/api/v1/documents/${encodeURIComponent(docId)}/review/autofix-preview`,
+      const raw = await postJson<Record<string, unknown>>(
+        transport,
+        docUrl(docId, "/review/autofix-preview"),
         {
-          method: "POST",
-          body: JSON.stringify({
-            finding_id: findingId,
-            ...(options?.monthly_budget_usd !== undefined &&
-            Number.isFinite(options.monthly_budget_usd) &&
-            options.monthly_budget_usd > 0
-              ? { monthly_budget_usd: options.monthly_budget_usd }
-              : {}),
-            ...(options?.page_id ? { page_id: options.page_id } : {})
-          })
+          finding_id: findingId,
+          ...(options?.monthly_budget_usd !== undefined &&
+          Number.isFinite(options.monthly_budget_usd) &&
+          options.monthly_budget_usd > 0
+            ? { monthly_budget_usd: options.monthly_budget_usd }
+            : {}),
+          ...(options?.page_id ? { page_id: options.page_id } : {})
         }
       );
       const base = (
@@ -98,17 +94,11 @@ export function createGovernanceApi(transport: TransportPort): GovernanceApiPort
     },
 
     validateIac(docId, files) {
-      return transport.requestJson(`/api/v1/documents/${encodeURIComponent(docId)}/iac/validate`, {
-        method: "POST",
-        body: JSON.stringify(files ? { files } : {})
-      });
+      return postJson(transport, docUrl(docId, "/iac/validate"), files ? { files } : {});
     },
 
     compareDrift(docId, req) {
-      return transport.requestJson(`/api/v1/documents/${encodeURIComponent(docId)}/drift/compare`, {
-        method: "POST",
-        body: JSON.stringify(req)
-      });
+      return postJson(transport, docUrl(docId, "/drift/compare"), req);
     },
 
     async listWorkspaceIacFiles() {
@@ -119,24 +109,15 @@ export function createGovernanceApi(transport: TransportPort): GovernanceApiPort
     },
 
     compareDriftPath(docId, req) {
-      return transport.requestJson(
-        `/api/v1/documents/${encodeURIComponent(docId)}/drift/compare-path`,
-        { method: "POST", body: JSON.stringify(req) }
-      );
+      return postJson(transport, docUrl(docId, "/drift/compare-path"), req);
     },
 
     applyDriftSync(docId, payload) {
-      return transport.requestJson(
-        `/api/v1/documents/${encodeURIComponent(docId)}/drift/sync-apply`,
-        { method: "POST", body: JSON.stringify(payload) }
-      );
+      return postJson(transport, docUrl(docId, "/drift/sync-apply"), payload);
     },
 
     importIacPreview(req) {
-      return transport.requestJson<IacImportPreviewResponse>("/api/v1/import/iac-preview", {
-        method: "POST",
-        body: JSON.stringify(req)
-      });
+      return postJson<IacImportPreviewResponse>(transport, "/api/v1/import/iac-preview", req);
     }
   };
 }

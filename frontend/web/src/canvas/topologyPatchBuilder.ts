@@ -11,14 +11,45 @@ import type {
   TopologyNode,
   TopologyPatchRequestPayload
 } from "../api/types";
-import { hasAncestorInSet } from "./containerPresentation";
+export function collectDescendantContainerIds(
+  rootId: string,
+  containers: readonly TopologyContainer[]
+): Set<string> {
+  const result = new Set<string>([rootId]);
+  let added = true;
+  while (added) {
+    added = false;
+    for (const c of containers) {
+      if (c.parent && result.has(c.parent) && !result.has(c.id)) {
+        result.add(c.id);
+        added = true;
+      }
+    }
+  }
+  return result;
+}
+
+export function hasAncestorInSet(
+  startParentId: string | null | undefined,
+  targetIds: ReadonlySet<string>,
+  parentById: ReadonlyMap<string, string | null>
+): boolean {
+  const visited = new Set<string>();
+  let cur = startParentId ?? null;
+  while (cur && !visited.has(cur)) {
+    if (targetIds.has(cur)) return true;
+    visited.add(cur);
+    cur = parentById.get(cur) ?? null;
+  }
+  return false;
+}
 
 export interface DeleteElementTarget {
   type: "node" | "container" | "edge";
   id: string;
 }
 
-function makeTopologyPatch(
+export function makeTopologyPatch(
   pageId: string,
   expectedRevision: number,
   baseTopologyFingerprint: string,
@@ -103,64 +134,32 @@ export function buildBatchDeleteElementsTopologyPatch(
   cascade = true,
   requestId = `web-del-batch-${Date.now()}`
 ): TopologyPatchRequestPayload {
-  const deletedContainerIds = new Set(
-    items.filter((i) => i.type === "container").map((i) => i.id)
-  );
-  const containerParentById = new Map(pageContainers.map((c) => [c.id, c.parent ?? null]));
-  const nodeParentById = new Map(pageNodes.map((n) => [n.id, n.parent ?? null]));
-
-  const removedElementIds = new Set<string>(deletedContainerIds);
-  for (const c of pageContainers) {
-    if (hasAncestorInSet(c.parent, deletedContainerIds, containerParentById)) {
-      removedElementIds.add(c.id);
-    }
-  }
-  for (const item of items) {
-    if (item.type === "node") removedElementIds.add(item.id);
-  }
-  for (const n of pageNodes) {
-    if (hasAncestorInSet(n.parent, deletedContainerIds, containerParentById)) {
-      removedElementIds.add(n.id);
-    }
-  }
+  const cParent = new Map(pageContainers.map((c) => [c.id, c.parent ?? null]));
+  const nParent = new Map(pageNodes.map((n) => [n.id, n.parent ?? null]));
+  const delC = new Set(items.filter((i) => i.type === "container").map((i) => i.id));
+  const rm = new Set<string>(delC);
+  for (const c of pageContainers) if (hasAncestorInSet(c.parent, delC, cParent)) rm.add(c.id);
+  for (const item of items) if (item.type === "node") rm.add(item.id);
+  for (const n of pageNodes) if (hasAncestorInSet(n.parent, delC, cParent)) rm.add(n.id);
   const edgeById = new Map(pageEdges.map((e) => [e.id, e]));
-
-  const seen = new Set<string>();
-  const operations: TopologyPatchRequestPayload["patch"]["operations"] = [];
+  const seen = new Set<string>(), ops: TopologyPatchRequestPayload["patch"]["operations"] = [];
 
   for (const item of items) {
     const key = `${item.type}:${item.id}`;
     if (seen.has(key)) continue;
     seen.add(key);
-
-    if (item.type === "container") {
-      if (hasAncestorInSet(containerParentById.get(item.id), deletedContainerIds, containerParentById)) {
-        continue;
-      }
-      operations.push({ op: "delete_container", id: item.id, cascade });
-    } else if (item.type === "node") {
-      if (hasAncestorInSet(nodeParentById.get(item.id), deletedContainerIds, containerParentById)) {
-        continue;
-      }
-      operations.push({ op: "delete_node", id: item.id, cascade });
-    } else {
-      const edge = edgeById.get(item.id);
-      if (edge && (removedElementIds.has(edge.from) || removedElementIds.has(edge.to))) {
-        continue;
-      }
-      operations.push({ op: "delete_edge", id: item.id });
+    if (item.type === "edge") {
+      const e = edgeById.get(item.id);
+      if (!e || (!rm.has(e.from) && !rm.has(e.to))) ops.push({ op: "delete_edge", id: item.id });
+    } else if (!hasAncestorInSet((item.type === "container" ? cParent : nParent).get(item.id), delC, cParent)) {
+      ops.push({ op: item.type === "container" ? "delete_container" : "delete_node", id: item.id, cascade });
     }
   }
 
   return makeTopologyPatch(
-    pageId,
-    expectedRevision,
-    baseTopologyFingerprint,
-    operations.length === 1
-      ? `Delete ${items[0].type} ${items[0].id}`
-      : `Delete ${operations.length} elements`,
-    requestId,
-    operations
+    pageId, expectedRevision, baseTopologyFingerprint,
+    ops.length === 1 ? `Delete ${items[0].type} ${items[0].id}` : `Delete ${ops.length} elements`,
+    requestId, ops
   );
 }
 
@@ -248,19 +247,14 @@ export function buildUpdateEdgeTopologyPatch(
   baseTopologyFingerprint: string,
   edgeId: string,
   changes: EdgeChangesPayload,
-  requestId = `web-upd-e-${Date.now()}`
+  requestId = `web-upd-e-${Date.now()}`,
+  summary = `Update edge ${edgeId}`
 ): TopologyPatchRequestPayload {
-  return makeTopologyPatch(
-    pageId,
-    expectedRevision,
-    baseTopologyFingerprint,
-    `Update edge ${edgeId}`,
-    requestId,
-    [{ op: "update_edge", id: edgeId, changes }]
-  );
+  return makeTopologyPatch(pageId, expectedRevision, baseTopologyFingerprint, summary, requestId, [
+    { op: "update_edge", id: edgeId, changes }
+  ]);
 }
 
-/** Builds a semantic `TopologyPatch` atomically swapping an edge's `from` and `to` endpoints. */
 export function buildReverseEdgeTopologyPatch(
   pageId: string,
   expectedRevision: number,
@@ -268,12 +262,8 @@ export function buildReverseEdgeTopologyPatch(
   edge: Pick<TopologyEdge, "id" | "from" | "to">,
   requestId = `web-rev-e-${Date.now()}`
 ): TopologyPatchRequestPayload {
-  return makeTopologyPatch(
-    pageId,
-    expectedRevision,
-    baseTopologyFingerprint,
-    `Reverse edge ${edge.id}`,
-    requestId,
-    [{ op: "update_edge", id: edge.id, changes: { from: edge.to, to: edge.from } }]
+  return buildUpdateEdgeTopologyPatch(
+    pageId, expectedRevision, baseTopologyFingerprint, edge.id,
+    { from: edge.to, to: edge.from }, requestId, `Reverse edge ${edge.id}`
   );
 }

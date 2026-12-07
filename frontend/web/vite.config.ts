@@ -37,73 +37,84 @@ export default defineConfig({
           }
           if (norm.includes("lucide-react")) return "icons-vendor";
           if (
+            norm.includes("PropertiesPanel") ||
+            norm.includes("EdgePropertiesForm") ||
+            norm.includes("CatalogSidebar") ||
+            norm.includes("OutlinePanel") ||
+            norm.includes("LeftPanelDrawer") ||
             norm.includes("PageTabsBar") ||
             norm.includes("SelectionAlignBar") ||
             norm.includes("QuickConnectPicker") ||
-            norm.includes("QuickSearchModal") ||
-            norm.includes("PropertiesPanel") ||
-            norm.includes("EdgePropertiesForm") ||
-            norm.includes("VersionHistoryModal") ||
-            norm.includes("CatalogSidebar") ||
-            norm.includes("LeftPanelDrawer") ||
             norm.includes("WelcomeEmptyState") ||
             norm.includes("DocumentDropdown") ||
             norm.includes("SampleDropdown") ||
-            norm.includes("SpecEditorModal")
+            norm.includes("ExportDropdown")
           ) {
             return "canvas-panels";
           }
           if (
+            norm.includes("ModalShell") ||
+            norm.includes("SpecEditorModal") ||
+            norm.includes("QuickSearchModal") ||
+            norm.includes("VersionHistoryModal") ||
             norm.includes("importClassifier") ||
             norm.includes("iacImportWorkflow") ||
-            norm.includes("IacImportPreviewModal")
+            norm.includes("IacImportPreviewModal") ||
+            norm.includes("McpApprovalInboxModal") ||
+            norm.includes("WorkspaceOverlays") ||
+            norm.includes("ConflictResolutionModal") ||
+            norm.includes("ShortcutsModal") ||
+            norm.includes("ToastStack") ||
+            norm.includes("CanvasPreviewBanner") ||
+            norm.includes("InlineRenameInput")
           ) {
-            return "iac-import";
+            return "workspace-overlays";
           }
-          if (norm.includes("autofixPreview")) return "workbench-views";
-          if (norm.includes("clipboardAlign")) return "clipboard-ops";
+          if (
+            norm.includes("clipboardAlign") ||
+            norm.includes("clipboardSnapshot") ||
+            norm.includes("canvasMutationActions") ||
+            norm.includes("aiArchitectActions") ||
+            norm.includes("mcpInboxActions") ||
+            norm.includes("documentMutationActions") ||
+            norm.includes("topologyPatchBuilder") ||
+            norm.includes("pinPatchBuilder") ||
+            norm.includes("edgeWaypointBuilder") ||
+            norm.includes("documentWriteApi") ||
+            norm.includes("aiApi") ||
+            norm.includes("sseClient") ||
+            norm.includes("artifactDownload")
+          ) {
+            return "lazy-mutations";
+          }
           if (
             norm.endsWith("/src/hooks/useAwsIcon.ts") ||
             norm.endsWith("/src/hooks/useOutsideClick.ts") ||
-            norm.endsWith("/src/hooks/useSessionModels.ts") ||
-            norm.endsWith("/src/hooks/useToastQueue.ts") ||
             norm.endsWith("/src/hooks/useMcpInbox.ts") ||
-            norm.endsWith("/src/hooks/useConflictRecovery.ts") ||
             norm.endsWith("/src/hooks/useVersionHistory.ts") ||
-            norm.endsWith("/src/hooks/useDocumentLifecycleActions.ts") ||
-            norm.endsWith("/src/hooks/usePreviewCoordinator.ts") ||
-            norm.endsWith("/src/hooks/useCanvasEdgeMutations.ts") ||
-            norm.includes("/src/canvas/")
+            norm.endsWith("/src/components/SvgIcon.tsx") ||
+            norm.includes("/src/canvas/viewModel") ||
+            norm.includes("/src/canvas/rustEdgePath") ||
+            norm.includes("/src/canvas/containerPresentation") ||
+            norm.includes("/src/canvas/edgeHandles") ||
+            norm.includes("/src/canvas/docHelpers")
           ) {
             return "canvas-adapter";
           }
           if (norm.includes("tauriTransport") || norm.includes("tauriRouteHandlers")) {
             return "tauri-transport";
           }
-          if (norm.includes("artifactDownload")) return "artifact-download";
-          if (norm.includes("governanceApi") || norm.includes("workbenchApi")) return "workbench-views";
-          if (norm.includes("/src/api/")) return "api-client";
+          if (norm.includes("/src/api/governanceApi") || norm.includes("FindingsView") || norm.includes("DriftView") || norm.includes("autofixPreview")) {
+            return "workbench-governance";
+          }
           if (
+            norm.includes("/src/api/workbenchApi") ||
             norm.includes("WorkbenchRouter") ||
-            norm.includes("/src/components/workbench/") ||
-            norm.includes("/src/components/governance/")
+            norm.includes("/src/components/workbench/")
           ) {
             return "workbench-views";
           }
-          if (
-            norm.includes("AiModelsSidebar") ||
-            norm.includes("AddModelForm") ||
-            norm.includes("ModelCard") ||
-            norm.includes("ProviderPresetPicker")
-          ) {
-            return "ai-models";
-          }
-          if (norm.includes("CanvasPreviewBanner")) return "preview-banner";
-          if (norm.includes("InlineRenameInput")) return "inline-rename";
-          if (norm.includes("McpApprovalInboxModal")) return "mcp-inbox";
-          if (norm.includes("IacImportPreviewModal")) return "iac-import";
-          if (norm.includes("ConflictResolutionModal")) return "conflict-dialog";
-          if (norm.includes("ShortcutsModal")) return "shortcuts-modal";
+          if (norm.includes("/src/api/")) return "api-client";
           if (norm.includes("/src/components/ai/")) return "ai-drawer";
           return undefined;
         }

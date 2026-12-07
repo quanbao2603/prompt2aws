@@ -6,7 +6,7 @@ import { createContext } from "react";
 
 import type { IconLoaderPort } from "../../api/client";
 import type { CatalogServiceMetadata, ResolvedTheme, ThemePreset } from "../../api/types";
-import type { QuickConnectDirection } from "../../canvas/layoutAdapter";
+import type { QuickConnectDirection } from "../../canvas/pinPatchBuilder";
 
 export interface CanvasThemeState {
   theme: ThemePreset;
@@ -16,7 +16,7 @@ export interface CanvasThemeState {
 export const PREVIEW_BADGE_BG: Record<string, string> = {
   added: "bg-emerald-500",
   updated: "bg-amber-500",
-  deleted: "bg-rose-600"
+  deleted: "bg-red-600"
 };
 
 export const PREVIEW_BADGE_LABEL: Record<string, string> = {
@@ -26,9 +26,9 @@ export const PREVIEW_BADGE_LABEL: Record<string, string> = {
 };
 
 export const PREVIEW_RING: Record<string, string> = {
-  added: "ring-2 ring-emerald-400",
-  updated: "ring-2 ring-amber-400",
-  deleted: "ring-2 ring-rose-500/70 opacity-50"
+  added: "p2a-ring outline-emerald-400",
+  updated: "p2a-ring outline-amber-400",
+  deleted: "p2a-del-ring"
 };
 
 export const CanvasIconContext = createContext<IconLoaderPort | null>(null);

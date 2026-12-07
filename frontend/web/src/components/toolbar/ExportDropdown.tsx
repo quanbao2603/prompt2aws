@@ -41,9 +41,9 @@ export const ExportDropdown: React.FC<ExportDropdownProps> = ({
   <div
     role="menu"
     aria-label="Export options"
-    className="p2a-panel absolute right-0 z-50 mt-1 w-56 rounded-lg border py-1 shadow-lg"
+    className="p2a-panel p2a-sh absolute right-0 z-50 mt-1 w-56 rounded-lg border py-1"
   >
-    <div className="px-3 pt-1 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--p2a-text-muted)]">
+    <div className="p2a-sec-hdr px-3 pt-1 pb-0.5">
       Current Page
     </div>
     {CURRENT_PAGE_ITEMS.map((item) => (
@@ -54,14 +54,14 @@ export const ExportDropdown: React.FC<ExportDropdownProps> = ({
           onClose();
           onExport(item.format, item.scale);
         }}
-        className="block w-full px-3 py-1.5 text-left text-xs text-[var(--p2a-text)] hover:bg-[var(--p2a-accent-bg)]"
+        className="p2a-mitem"
       >
         {item.label}
       </button>
     ))}
 
-    <div className="my-1 border-t border-[var(--p2a-border)]" />
-    <div className="px-3 pt-1 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--p2a-text-muted)]">
+    <div className="my-1 border-t p2a-bdr" />
+    <div className="p2a-sec-hdr px-3 pt-1 pb-0.5">
       Project &amp; All Pages
     </div>
     {PROJECT_ITEMS.map((item) => (
@@ -72,7 +72,7 @@ export const ExportDropdown: React.FC<ExportDropdownProps> = ({
           onClose();
           onExport(item.format);
         }}
-        className="block w-full px-3 py-1.5 text-left text-xs text-[var(--p2a-text)] hover:bg-[var(--p2a-accent-bg)]"
+        className="p2a-mitem"
       >
         {item.label}
       </button>
@@ -87,7 +87,7 @@ export const ExportDropdown: React.FC<ExportDropdownProps> = ({
               onClose();
               onExportBundle(item.format, item.scale);
             }}
-            className="block w-full px-3 py-1.5 text-left text-xs text-[var(--p2a-text)] hover:bg-[var(--p2a-accent-bg)]"
+            className="p2a-mitem"
           >
             {item.label}
           </button>

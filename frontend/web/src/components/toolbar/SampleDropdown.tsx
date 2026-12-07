@@ -35,8 +35,8 @@ const EXAMPLE_ITEMS: ReadonlyArray<{ id: Exclude<SampleId, "blank">; title: stri
 ];
 
 export const SampleDropdown: React.FC<SampleDropdownProps> = ({ onClose, onCreateSample }) => (
-  <div className="p2a-panel absolute left-0 z-50 mt-1 w-72 rounded-lg border py-1 shadow-lg">
-    <div className="px-3 pt-1 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--p2a-success-text)]">
+  <div className="p2a-panel p2a-sh absolute left-0 z-50 mt-1 w-72 rounded-lg border py-1">
+    <div className="px-3 pt-1 pb-0.5 p2a-xs font-bold uppercase tracking-wider p2a-tok">
       My Project (Saved on Reload)
     </div>
     <button
@@ -45,15 +45,15 @@ export const SampleDropdown: React.FC<SampleDropdownProps> = ({ onClose, onCreat
         onClose();
         onCreateSample("blank");
       }}
-      className="flex w-full flex-col px-3 py-1.5 text-left text-xs hover:bg-[var(--p2a-success-bg)]"
+      className="flex w-full flex-col px-3 py-1.5 text-left text-xs p2a-hsuc"
     >
-      <span className="font-semibold text-[var(--p2a-success-text)]">+ New Blank Canvas</span>
-      <span className="text-[10px] text-[var(--p2a-text-muted)]">
+      <span className="font-semibold p2a-tok">+ New Blank Canvas</span>
+      <span className="p2a-xs p2a-muted">
         Empty AWS Cloud workspace — persists all edits across reload
       </span>
     </button>
-    <div className="my-1 border-t border-[var(--p2a-border-subtle)]" />
-    <div className="px-3 pt-0.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--p2a-accent-text)]">
+    <div className="my-1 border-t p2a-bdr-s" />
+    <div className="px-3 pt-0.5 pb-0.5 p2a-xs font-bold uppercase tracking-wider p2a-twarn">
       AWS Examples (Auto-reset on Reload)
     </div>
     {EXAMPLE_ITEMS.map((item) => (
@@ -64,10 +64,10 @@ export const SampleDropdown: React.FC<SampleDropdownProps> = ({ onClose, onCreat
           onClose();
           onCreateSample(item.id);
         }}
-        className="flex w-full flex-col px-3 py-1.5 text-left text-xs hover:bg-[var(--p2a-accent-bg)]"
+        className="p2a-mitem flex-col items-start"
       >
-        <span className="font-semibold text-[var(--p2a-text)]">{item.title}</span>
-        <span className="text-[10px] text-[var(--p2a-text-muted)]">{item.subtitle}</span>
+        <span className="font-semibold">{item.title}</span>
+        <span className="p2a-xs p2a-muted">{item.subtitle}</span>
       </button>
     ))}
   </div>

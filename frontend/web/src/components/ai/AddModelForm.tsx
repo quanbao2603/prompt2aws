@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { Eye, EyeOff, Loader2, Plus, Zap } from "lucide-react";
+
+import { IcoEye, IcoLoader, IcoPlus, IcoSparkles } from "../SvgIcon";
 
 import type {
   ByokTestResult,
@@ -8,7 +9,7 @@ import type {
   TestSessionModelInput
 } from "../../api/types";
 import { TestResultBanner } from "./ModelCard";
-import { formatProtocolBadge, PROVIDER_PRESETS } from "./providerPresets";
+import { errText, formatProtocolBadge, PROVIDER_PRESETS } from "./providerPresets";
 import { ProviderPresetPicker } from "./ProviderPresetPicker";
 
 interface AddModelFormProps {
@@ -85,22 +86,15 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
     setFormTestResult(null);
     onStatusMessage(null);
     try {
-      const res = await onTestModel({
+      setFormTestResult(await onTestModel({
         ...(editingProfile && !replaceKeyMode ? { profile_id: editingProfile.id } : {}),
         protocol: activePreset.protocol,
         model_id: modelId.trim() || undefined,
         api_key: apiKey.trim() || undefined,
         base_url: baseUrl.trim() || undefined
-      });
-      setFormTestResult(res);
+      }));
     } catch (err) {
-      setFormTestResult({
-        provider: activePreset.protocol,
-        ok: false,
-        status: "error",
-        message: err instanceof Error ? err.message : String(err),
-        latency_ms: 0
-      });
+      setFormTestResult({ provider: activePreset.protocol, ok: false, status: "error", message: errText(err), latency_ms: 0 });
     } finally {
       setTestingForm(false);
     }
@@ -109,14 +103,11 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedModel = modelId.trim();
-    if (!trimmedModel) {
-      onStatusMessage({ kind: "err", text: "Model ID is required." });
-      return;
-    }
+    if (!trimmedModel) return onStatusMessage({ kind: "err", text: "Model ID is required." });
     setSaving(true);
     onStatusMessage(null);
     try {
-      const payload: SaveSessionModelInput = {
+      const saved = await onSaveModel({
         ...(editingProfile ? { id: editingProfile.id } : {}),
         provider_preset: activePreset.label,
         protocol: activePreset.protocol,
@@ -127,22 +118,15 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
             ? { api_key: apiKey.trim() }
             : {}),
         base_url: baseUrl.trim() || null
-      };
-      const saved = await onSaveModel(payload);
+      });
       setApiKey("");
       setShowApiKey(false);
       setReplaceKeyMode(false);
       setFormTestResult(null);
       if (editingProfile) onCancelEdit?.();
-      onStatusMessage({
-        kind: "ok",
-        text: `${editingProfile ? "Updated" : "Added"} "${saved.model_id}" (${saved.storage_mode === "keyring" ? "OS Keyring" : "server RAM"}).`
-      });
+      onStatusMessage({ kind: "ok", text: `${editingProfile ? "Updated" : "Added"} "${saved.model_id}" (${saved.storage_mode === "keyring" ? "OS Keyring" : "server RAM"}).` });
     } catch (err) {
-      onStatusMessage({
-        kind: "err",
-        text: err instanceof Error ? err.message : String(err)
-      });
+      onStatusMessage({ kind: "err", text: errText(err) });
     } finally {
       setSaving(false);
     }
@@ -160,84 +144,68 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
     }
   };
 
-  const lblCls = "mb-1 block text-[11px] font-medium text-[var(--p2a-text-secondary)]";
-  const inpCls = "p2a-input w-full rounded-lg border px-2.5 py-1.5";
+  const lblCls = "p2a-lbl mb-1";
+  const inpCls = "p2a-input w-full rounded-lg border px-2 py-1.5";
 
   return (
-    <section aria-label={editingProfile ? "Edit Model" : "Add Model"} className="p2a-card rounded-xl border p-3">
-      <div className="mb-2.5 flex items-center justify-between">
-        <h2 className="flex items-center gap-1.5 text-xs font-semibold text-[var(--p2a-text)]">
-          <Plus className="h-3.5 w-3.5 text-[#FF9900]" />
+    <section aria-label={editingProfile ? "Edit Model" : "Add Model"} className="p2a-card rounded-lg border p-3">
+      <div className="mb-2 flex items-center justify-between">
+        <h2 className="flex items-center gap-1.5 text-xs font-semibold p2a-txt">
+          <IcoPlus className="h-3.5 w-3.5 p2a-aws" />
           {editingProfile ? `Edit Model (${editingProfile.model_id})` : "Add Model"}
         </h2>
         <div className="flex items-center gap-1">
-          <span className="rounded-md bg-[var(--p2a-surface-chip)] px-1.5 py-0.5 font-mono text-[9px] font-medium text-[var(--p2a-text-secondary)]">
+          <span className="rounded-md p2a-bg-ch px-1.5 py-0.5 font-mono p2a-xs font-medium p2a-sub">
             {formatProtocolBadge(activePreset.protocol)}
           </span>
           {editingProfile && onCancelEdit ? (
-            <button type="button" data-testid="model-form-cancel-edit" onClick={onCancelEdit} className="p2a-card rounded border px-1.5 py-0.5 text-[10px]">Cancel</button>
+            <button type="button" data-testid="model-form-cancel-edit" onClick={onCancelEdit} className="p2a-card rounded border px-1.5 py-0.5 p2a-xs">Cancel</button>
           ) : null}
         </div>
       </div>
 
-      <form onSubmit={(e) => void handleFormSubmit(e)} className="space-y-2.5">
+      <form onSubmit={(e) => void handleFormSubmit(e)} className="p2a-s2">
         <ProviderPresetPicker value={selectedPresetLabel} onChange={handlePresetChange} />
         <div>
           <label htmlFor="p2a-model-id" className={lblCls}>Model ID</label>
-          <input id="p2a-model-id" aria-label="Model ID" data-testid="model-id-input" type="text" value={modelId} onChange={(e) => setModelId(e.target.value)} placeholder={activePreset.modelPlaceholder} className={`${inpCls} font-mono text-[11px]`} />
+          <input id="p2a-model-id" aria-label="Model ID" data-testid="model-id-input" type="text" value={modelId} onChange={(e) => setModelId(e.target.value)} placeholder={activePreset.modelPlaceholder} className={`${inpCls} font-mono p2a-sm`} />
         </div>
         <div>
-          <label htmlFor="p2a-model-api-key" className="mb-1 flex items-center justify-between text-[11px] font-medium text-[var(--p2a-text-secondary)]">
+          <label htmlFor="p2a-model-api-key" className="mb-1 flex items-center justify-between p2a-sm font-medium p2a-sub">
             <span>API Key</span>
-            <span className="text-[10px] font-normal text-[var(--p2a-text-muted)]">{isOllama ? "Optional (local)" : "Never stored in browser"}</span>
+            <span className="p2a-xs font-normal p2a-muted">{isOllama ? "Optional (local)" : "Never stored in browser"}</span>
           </label>
           {editingProfile?.has_api_key && !replaceKeyMode && !isOllama ? (
-            <div data-testid="model-form-stored-key-row" className="flex items-center justify-between gap-1.5 rounded-lg border border-[var(--p2a-border)] bg-[var(--p2a-surface-subtle)] px-2.5 py-1.5 text-[11px]">
-              <span className="font-medium text-[var(--p2a-success-text)]">Stored key preserved</span>
+            <div data-testid="model-form-stored-key-row" className="flex items-center justify-between gap-1.5 rounded-lg border p2a-bdr p2a-bg-s px-2 py-1.5 p2a-sm">
+              <span className="font-medium p2a-tok">Stored key preserved</span>
               <div className="flex items-center gap-1">
-                <button type="button" data-testid="model-form-replace-key-btn" onClick={() => setReplaceKeyMode(true)} className="p2a-card rounded border px-1.5 py-0.5 text-[10px]">Replace Key</button>
-                <button type="button" data-testid="model-form-delete-key-btn" disabled={saving || busy} onClick={() => void handleDeleteKeyInForm()} className="p2a-btn-danger rounded border px-1.5 py-0.5 text-[10px]">Delete Key</button>
+                <button type="button" data-testid="model-form-replace-key-btn" onClick={() => setReplaceKeyMode(true)} className="p2a-card rounded border px-1.5 py-0.5 p2a-xs">Replace Key</button>
+                <button type="button" data-testid="model-form-delete-key-btn" disabled={saving || busy} onClick={() => void handleDeleteKeyInForm()} className="p2a-btn-danger p2a-ib px-1.5 py-0.5 p2a-xs">Delete Key</button>
               </div>
             </div>
           ) : (
             <div className="relative">
-              <input id="p2a-model-api-key" aria-label="API Key" data-testid="model-apikey-input" type={showApiKey && !isOllama ? "text" : "password"} autoComplete="off" disabled={isOllama} value={isOllama ? "" : apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={isOllama ? "Not required" : "Paste API key"} className={`${inpCls} pr-8 text-xs disabled:opacity-50`} />
-              {!isOllama ? (
-                <button type="button" aria-label={showApiKey ? "Hide secret" : "Reveal secret"} onClick={() => setShowApiKey((v) => !v)} className="absolute top-1/2 right-1.5 -translate-y-1/2 p-1 text-[var(--p2a-text-muted)]">
-                  {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                </button>
-              ) : null}
+              <input id="p2a-model-api-key" aria-label="API Key" data-testid="model-apikey-input" type={showApiKey && !isOllama ? "text" : "password"} autoComplete="off" disabled={isOllama} value={isOllama ? "" : apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={isOllama ? "Not required" : "Paste API key"} className={`${inpCls} pr-8 text-xs disabled:opacity-40`} />
+              {!isOllama ? <button type="button" aria-label={showApiKey ? "Hide secret" : "Reveal secret"} onClick={() => setShowApiKey((v) => !v)} className="absolute top-1/2 right-1.5 -translate-y-1/2 p-1 p2a-muted"><IcoEye className={`h-3.5 w-3.5${showApiKey ? " opacity-50" : ""}`} /></button> : null}
             </div>
           )}
         </div>
         <div>
           <label htmlFor="p2a-model-base-url" className={lblCls}>Base URL</label>
-          <input id="p2a-model-base-url" aria-label="Base URL" data-testid="model-baseurl-input" type="url" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder={activePreset.baseUrlPlaceholder} className={`${inpCls} font-mono text-[10px]`} />
-          <p className="mt-1 text-[10px] text-[var(--p2a-text-muted)]">{activePreset.baseUrlHint}</p>
+          <input id="p2a-model-base-url" aria-label="Base URL" data-testid="model-baseurl-input" type="url" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder={activePreset.baseUrlPlaceholder} className={`${inpCls} font-mono p2a-xs`} />
+          <p className="mt-1 p2a-xs p2a-muted">{activePreset.baseUrlHint}</p>
         </div>
         <div className="flex items-center gap-1.5 pt-1">
-          <button type="button" data-testid="model-form-test" disabled={testingForm || saving || busy} onClick={() => void handleFormTest()} className="p2a-btn-accent inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold disabled:opacity-40">
-            {testingForm ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5" />} Test
+          <button type="button" data-testid="model-form-test" disabled={testingForm || saving || busy} onClick={() => void handleFormTest()} className="p2a-btn-accent p2a-ib px-2.5 py-1.5 p2a-sm">
+            {testingForm ? <IcoLoader className="h-3.5 w-3.5 animate-spin" /> : <IcoSparkles className="h-3.5 w-3.5" />} Test
           </button>
-          <button type="submit" data-testid="model-form-submit" disabled={saving || busy || !modelId.trim()} className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#FF9900] px-3 py-1.5 text-[11px] font-semibold text-slate-950 disabled:opacity-40">
-            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />} {editingProfile ? "Save Changes" : "Add Model"}
+          <button type="submit" data-testid="model-form-submit" disabled={saving || busy || !modelId.trim()} className="p2a-btn-amber flex-1 py-1.5 p2a-sm">
+            {saving ? <IcoLoader className="h-3.5 w-3.5 animate-spin" /> : <IcoPlus className="h-3.5 w-3.5" />} {editingProfile ? "Save Changes" : "Add Model"}
           </button>
         </div>
 
         {formTestResult ? <TestResultBanner result={formTestResult} testId="model-form-test-result" /> : null}
-
-        {externalMessage ? (
-          <p
-            data-testid="model-form-message"
-            className={`text-[10px] font-medium ${
-              externalMessage.kind === "ok"
-                ? "text-[var(--p2a-success-text)]"
-                : "text-[var(--p2a-danger-text)]"
-            }`}
-          >
-            {externalMessage.text}
-          </p>
-        ) : null}
+        {externalMessage ? <p data-testid="model-form-message" className={`p2a-xs font-medium ${externalMessage.kind === "ok" ? "p2a-tok" : "p2a-terr"}`}>{externalMessage.text}</p> : null}
       </form>
     </section>
   );

@@ -70,7 +70,7 @@ export const InlineRenameInput: React.FC<InlineRenameInputProps> = ({
           cancel();
         }
       }}
-      className={`nodrag nopan p2a-input rounded border border-[#FF9900] px-1.5 py-0.5 text-[11px] font-semibold outline-none ${className}`}
+      className={`nodrag nopan p2a-input rounded border p2a-b-aws px-1.5 py-0.5 p2a-sm font-semibold outline-none ${className}`}
     />
   );
 };

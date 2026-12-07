@@ -19,10 +19,26 @@ export interface VersionPreviewSlot {
   onApprove: () => Promise<void>;
 }
 
+const mapPreviewPages = (doc: ArchitectureDocument, layouts: LayoutResult[]) =>
+  (layouts.length ? layouts : doc.pages.map((p) => ({ page_id: p.id }))).map((l, i) => ({
+    id: l.page_id,
+    name: doc.pages.find((p) => p.id === l.page_id)?.name || `Page ${i + 1}`
+  }));
+
 const makeFallbackLayout = (doc: ArchitectureDocument): LayoutResult => ({
   page_id: doc.pages[0]?.id ?? "page_main", bounds: { x: 0, y: 0, w: 600, h: 400 },
   topology_fingerprint: "", full_fingerprint: "", containers: {}, nodes: {}, edges: {}
 });
+
+interface AuxPreviewState {
+  document: ArchitectureDocument;
+  layouts: LayoutResult[];
+  diff?: PreviewDiffSets;
+  title?: string;
+  summary?: string;
+  approveLabel?: string;
+  onApprove?: () => void;
+}
 
 export function usePreviewCoordinator(opts: {
   api: LocalCanvasApiPort;
@@ -34,84 +50,88 @@ export function usePreviewCoordinator(opts: {
   setActiveTab: (tab: WorkbenchTab) => void;
 }) {
   const { api, ws, ai, mcpInbox, conflictRecovery, previewOverlay, setActiveTab } = opts;
-  const [autofixState, setAutofixState] = useState<{ preview: FindingAutoFixPreview; diff: PreviewDiffSets; summary: string } | null>(null);
-  const [discoveryPreview, setDiscoveryPreview] = useState<DiscoveryPreviewResponse | null>(null);
-  const [versionPreview, setVersionPreview] = useState<VersionPreviewSlot | null>(null);
+  const [aux, setAux] = useState<AuxPreviewState | null>(null);
   const [auxPageId, setAuxPageId] = useState("");
   const { clearMcpPreview } = mcpInbox;
   const { clearProposal } = ai;
   const { activeDocId, revision, topoFp, setBusy, setRedoStack, refreshAll, triggerFit, showInfo, showError, handleApproveDiscoveredDoc } = ws;
 
-  const clearNonAiMcp = useCallback(() => { setAutofixState(null); setDiscoveryPreview(null); setVersionPreview(null); setAuxPageId(""); }, []);
+  const clearNonAiMcp = useCallback(() => { setAux(null); setAuxPageId(""); }, []);
   const clearAllPreviews = useCallback(() => { clearProposal(); clearMcpPreview(); clearNonAiMcp(); }, [clearProposal, clearMcpPreview, clearNonAiMcp]);
 
   useEffect(() => { clearNonAiMcp(); }, [activeDocId, clearNonAiMcp]);
-  useEffect(() => { if (ai.isVisualPreview) { clearNonAiMcp(); clearMcpPreview(); } }, [ai.isVisualPreview, clearMcpPreview, clearNonAiMcp]);
+  useEffect(() => { if (ai.isVisualPreview) { clearMcpPreview(); clearNonAiMcp(); } }, [ai.isVisualPreview, clearMcpPreview, clearNonAiMcp]);
   useEffect(() => { if (mcpInbox.mcpPreview) clearNonAiMcp(); }, [mcpInbox.mcpPreview, clearNonAiMcp]);
 
-  const handlePreviewAutofix = useCallback(async (preview: FindingAutoFixPreview) => {
-    clearProposal(); clearMcpPreview(); clearNonAiMcp();
-    const { buildAutofixDiff, formatAutofixDelta } = await import("../canvas/autofixPreview");
-    setAutofixState({ preview, diff: buildAutofixDiff(preview), summary: `${formatAutofixDelta(preview.guardrail_preview?.cost_delta?.delta_monthly_usd ?? 0)} · ${preview.auto_fix.summary}` });
-    setActiveTab("canvas"); triggerFit();
-  }, [clearProposal, clearMcpPreview, clearNonAiMcp, setActiveTab, triggerFit]);
+  const openAux = useCallback((next: AuxPreviewState, pageId = "") => {
+    clearAllPreviews();
+    setAuxPageId(pageId);
+    setAux(next);
+    setActiveTab("canvas");
+    triggerFit();
+  }, [clearAllPreviews, setActiveTab, triggerFit]);
 
-  const handleApproveAutofix = useCallback(async () => {
-    if (!autofixState) return;
-    setBusy(true);
-    try {
-      const { commitAutofixPreview } = await import("../canvas/autofixPreview");
-      const res = await commitAutofixPreview(api, autofixState.preview, activeDocId, revision, topoFp);
-      setAutofixState(null); setRedoStack([]); await refreshAll(res.document.meta.id);
-      showInfo(`Committed fix to "${res.document.meta.title}" (rev ${res.document.document_revision}).`);
-    } catch (err) {
-      if (!conflictRecovery.captureConflict(err, { source: "ai_commit", docId: activeDocId, expectedRevision: revision })) showError(err);
-    } finally { setBusy(false); }
-  }, [api, autofixState, conflictRecovery, activeDocId, revision, topoFp, setBusy, setRedoStack, refreshAll, showInfo, showError]);
+  const handlePreviewAutofix = useCallback(async (preview: FindingAutoFixPreview) => {
+    const { buildAutofixDiff, formatAutofixDelta } = await import("../canvas/autofixPreview");
+    if (!preview.proposed_document) return;
+    openAux({
+      document: preview.proposed_document,
+      layouts: preview.after_layout?.layouts ?? [],
+      diff: buildAutofixDiff(preview),
+      summary: `${formatAutofixDelta(preview.guardrail_preview?.cost_delta?.delta_monthly_usd ?? 0)} · ${preview.auto_fix.summary}`,
+      onApprove: () =>
+        void import("./documentMutationActions").then(({ execApproveAutofix }) =>
+          execApproveAutofix({
+            api, preview, activeDocId, revision, topoFp,
+            clearAutofix: clearNonAiMcp, setRedoStack, refreshAll, setBusy,
+            showInfo, showError, captureConflict: conflictRecovery.captureConflict
+          })
+        )
+    });
+  }, [openAux, api, activeDocId, revision, topoFp, clearNonAiMcp, setRedoStack, refreshAll, setBusy, showInfo, showError, conflictRecovery]);
 
   const handlePreviewDiscovery = useCallback((preview: DiscoveryPreviewResponse) => {
-    clearProposal(); clearMcpPreview(); setAutofixState(null); setVersionPreview(null);
-    setAuxPageId(preview.proposed_document.pages[0]?.id ?? "");
-    setDiscoveryPreview(preview); setActiveTab("canvas"); triggerFit();
-  }, [clearProposal, clearMcpPreview, setActiveTab, triggerFit]);
-
-  const handleApproveDiscovery = useCallback(async () => {
-    if (!discoveryPreview) return;
-    const ok = await handleApproveDiscoveredDoc(discoveryPreview.proposed_document);
-    if (ok !== false) setDiscoveryPreview(null);
-  }, [discoveryPreview, handleApproveDiscoveredDoc]);
+    const doc = preview.proposed_document, t = doc.pages[0]?.topology;
+    openAux({
+      document: doc, layouts: preview.layout_preview ? [preview.layout_preview] : [],
+      title: "Discovery Preview — Not saved yet",
+      summary: `${t?.nodes?.length ?? 0} nodes · ${t?.containers?.length ?? 0} containers · ${preview.provenance?.region ?? "us-east-1"}`,
+      approveLabel: "Approve & Save Discovery",
+      onApprove: preview.requires_approval ? () => void handleApproveDiscoveredDoc(doc).then((ok) => ok !== false && setAux(null)) : undefined
+    }, doc.pages[0]?.id ?? "");
+  }, [openAux, handleApproveDiscoveredDoc]);
 
   const handlePreviewVersion = useCallback((slot: VersionPreviewSlot) => {
-    clearProposal(); clearMcpPreview(); setAutofixState(null); setDiscoveryPreview(null);
-    setAuxPageId(slot.layouts[0]?.page_id ?? slot.document.pages[0]?.id ?? "");
-    setVersionPreview(slot); setActiveTab("canvas"); triggerFit();
-  }, [clearProposal, clearMcpPreview, setActiveTab, triggerFit]);
+    openAux({
+      document: slot.document, layouts: slot.layouts, diff: slot.diff, title: slot.label, summary: slot.summary,
+      approveLabel: "Approve Restore", onApprove: () => void slot.onApprove().then(() => setAux(null))
+    }, slot.layouts[0]?.page_id ?? slot.document.pages[0]?.id ?? "");
+  }, [openAux]);
 
-  const autofixLayout = autofixState?.preview.after_layout?.layouts?.[0] ?? ws.layout;
-  const autofixActive = Boolean(!ai.isVisualPreview && autofixState && autofixLayout && autofixState.preview.proposed_document);
-  const mcpActive = Boolean(!ai.isVisualPreview && !autofixActive && mcpInbox.mcpPreviewOverlay);
-  const discActive = Boolean(!ai.isVisualPreview && !autofixActive && !mcpActive && discoveryPreview);
-  const verActive = Boolean(!ai.isVisualPreview && !autofixActive && !mcpActive && !discActive && versionPreview);
+  let previewDocument = ws.activeDoc, previewLayout = ws.layout, previewDiff: PreviewDiffSets | undefined, activePreviewOverlay: CanvasPreviewOverlay | undefined;
 
-  const aiPages = (ai.proposal?.page_layouts?.length ? ai.proposal.page_layouts.map((l, i) => ({ id: l.page_id, name: ai.proposal?.proposed_document?.pages.find((p) => p.id === l.page_id)?.name || `Page ${i + 1}` })) : (ai.proposal?.proposed_document?.pages ?? []).map((p) => ({ id: p.id, name: p.name })));
-  const verPages = versionPreview ? (versionPreview.layouts.length ? versionPreview.layouts.map((l, i) => ({ id: l.page_id, name: versionPreview.document.pages.find((p) => p.id === l.page_id)?.name || `Page ${i + 1}` })) : versionPreview.document.pages.map((p) => ({ id: p.id, name: p.name }))) : [];
-  const discLayouts = discoveryPreview?.layout_preview ? [discoveryPreview.layout_preview] : [];
-  const dPage = discoveryPreview?.proposed_document.pages[0];
-
-  const activePreviewOverlay: CanvasPreviewOverlay | undefined = ai.isVisualPreview && previewOverlay
-    ? { ...previewOverlay, previewPages: aiPages, activePreviewPageId: ai.activePreviewPageId || aiPages[0]?.id, onSelectPreviewPage: ai.setActivePreviewPageId }
-    : autofixActive && autofixState
-      ? { active: true, summary: autofixState.summary, busy: ws.busy, onApprove: () => void handleApproveAutofix(), onDiscard: () => setAutofixState(null) }
-      : mcpActive ? mcpInbox.mcpPreviewOverlay
-        : discActive && discoveryPreview
-          ? { active: true, title: "Discovery Preview — Not saved yet", summary: `${dPage?.topology?.nodes?.length ?? 0} nodes · ${dPage?.topology?.containers?.length ?? 0} containers · ${discoveryPreview.provenance?.region ?? "us-east-1"}`, approveLabel: "Approve & Save Discovery", busy: ws.busy, onApprove: discoveryPreview.requires_approval ? () => void handleApproveDiscovery() : undefined, onDiscard: () => setDiscoveryPreview(null) }
-          : verActive && versionPreview
-            ? { active: true, title: versionPreview.label, summary: versionPreview.summary, approveLabel: "Approve Restore", busy: ws.busy, previewPages: verPages, activePreviewPageId: auxPageId || verPages[0]?.id, onSelectPreviewPage: setAuxPageId, onApprove: () => void versionPreview.onApprove().then(() => setVersionPreview(null)), onDiscard: () => setVersionPreview(null) }
-            : undefined;
-
-  const previewDocument = ai.isVisualPreview ? ai.proposal!.proposed_document! : autofixActive ? autofixState!.preview.proposed_document : mcpActive ? mcpInbox.mcpPreview!.proposed_document : discActive ? discoveryPreview!.proposed_document : verActive ? versionPreview!.document : ws.activeDoc;
-  const previewLayout = ai.isVisualPreview ? ai.previewLayout : autofixActive ? autofixLayout : mcpActive ? mcpInbox.mcpPreviewLayout : discActive ? (discLayouts[0] ?? ws.layout ?? makeFallbackLayout(discoveryPreview!.proposed_document)) : verActive ? (versionPreview!.layouts.find((l) => l.page_id === auxPageId) ?? versionPreview!.layouts[0] ?? ws.layout ?? makeFallbackLayout(versionPreview!.document)) : ws.layout;
-  const previewDiff = ai.isVisualPreview ? ai.previewDiff : autofixActive ? autofixState?.diff : mcpActive ? mcpInbox.mcpPreviewDiff : verActive ? versionPreview?.diff : undefined;
+  if (ai.isVisualPreview && previewOverlay && ai.proposal?.proposed_document) {
+    const pages = mapPreviewPages(ai.proposal.proposed_document, ai.proposal.page_layouts ?? []);
+    previewDocument = ai.proposal.proposed_document;
+    previewLayout = ai.previewLayout;
+    previewDiff = ai.previewDiff;
+    activePreviewOverlay = { ...previewOverlay, previewPages: pages, activePreviewPageId: ai.activePreviewPageId || pages[0]?.id, onSelectPreviewPage: ai.setActivePreviewPageId };
+  } else if (mcpInbox.mcpPreviewOverlay && mcpInbox.mcpPreview) {
+    previewDocument = mcpInbox.mcpPreview.proposed_document ?? null;
+    previewLayout = mcpInbox.mcpPreviewLayout;
+    previewDiff = mcpInbox.mcpPreviewDiff;
+    activePreviewOverlay = mcpInbox.mcpPreviewOverlay;
+  } else if (aux) {
+    const pages = aux.layouts.length > 1 || aux.title?.startsWith("Version") ? mapPreviewPages(aux.document, aux.layouts) : undefined;
+    previewDocument = aux.document;
+    previewLayout = (auxPageId ? aux.layouts.find((l) => l.page_id === auxPageId) : undefined) ?? aux.layouts[0] ?? ws.layout ?? makeFallbackLayout(aux.document);
+    previewDiff = aux.diff;
+    activePreviewOverlay = {
+      active: true, title: aux.title, summary: aux.summary, approveLabel: aux.approveLabel,
+      busy: ws.busy, onApprove: aux.onApprove, onDiscard: clearNonAiMcp,
+      ...(pages ? { previewPages: pages, activePreviewPageId: auxPageId || pages[0]?.id, onSelectPreviewPage: setAuxPageId } : {})
+    };
+  }
 
   return {
     previewDocument, previewLayout, previewDiff, activePreviewOverlay, isPreviewActive: Boolean(activePreviewOverlay?.active),

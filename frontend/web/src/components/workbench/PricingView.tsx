@@ -1,13 +1,12 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { DollarSign, Download, Save } from "lucide-react";
 
-import { downloadTextFile } from "../../api/artifactDownload";
 import type { DocumentApiPort, WorkbenchApiPort } from "../../api/client";
 import type { ArchitectureDocument, PricingReport, PricingWhatIfOverride } from "../../api/types";
-import { EmptyWorkbenchNotice, errMsg, WorkbenchError } from "./WorkbenchShared";
+import { IcoCheck } from "../SvgIcon";
+import { EmptyWorkbenchNotice, errMsg, JsonDownloadBtn, OptSel, useWorkbenchTask, WorkbenchError } from "./WorkbenchShared";
 
 const REGIONS = ["us-east-1", "us-west-2", "eu-west-1", "ap-southeast-1", "ap-northeast-1"] as const;
-const CLS_SEL = "p2a-input h-7 rounded border px-2 text-xs";
+const CLS_SEL = "p2a-ctl";
 const CLS_TD = "px-3 py-2";
 const ERR_QTY = "PRICING_INVALID_QUANTITY: Quantity must be 0..1,000,000.";
 
@@ -28,9 +27,7 @@ export const PricingWorkbenchView: React.FC<PricingViewProps> = ({
   const [report, setReport] = useState<PricingReport | null>(null);
   const [drafts, setDrafts] = useState<Record<string, { sku: string; quantity: string }>>({});
   const [whatIfActive, setWhatIfActive] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, notice, setNotice, run: runBusy } = useWorkbenchTask();
 
   useEffect(() => {
     setLocalPageId(activePageId ?? document?.pages[0]?.id ?? "");
@@ -72,13 +69,6 @@ export const PricingWorkbenchView: React.FC<PricingViewProps> = ({
     if (!t) return undefined;
     const n = Number(t);
     return !Number.isFinite(n) || n < 0 || n > 1_000_000 ? null : n;
-  };
-
-  const runBusy = async (fn: () => Promise<void>) => {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try { await fn(); } catch (err) { setError(errMsg(err)); } finally { setBusy(false); }
   };
 
   const handleRecalculateWhatIf = () => {
@@ -126,46 +116,40 @@ export const PricingWorkbenchView: React.FC<PricingViewProps> = ({
 
   if (!docId) return <EmptyWorkbenchNotice title="Offline AWS Cost Estimator" />;
   if (!report && error) return <WorkbenchError message={error} />;
-  if (!report) return <div className="p-6 text-sm text-[var(--p2a-text-muted)]">Calculating offline AWS pricing...</div>;
+  if (!report) return <div className="p-6 text-sm p2a-muted">Calculating offline AWS pricing...</div>;
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto bg-[var(--p2a-surface-subtle)] p-5 text-[var(--p2a-text)]">
+    <div className="p2a-view">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="flex items-center gap-2 text-base font-bold">
-              <DollarSign className="h-4 w-4 text-[#FF9900]" />
+              <span className="font-bold p2a-aws">$</span>
               Offline Monthly AWS Cost Estimate
             </h2>
             {whatIfActive || hasDraftEdits ? (
-              <span data-testid="pricing-whatif-badge" className="p2a-btn-accent rounded-full border px-2 py-0.5 text-[10px] font-semibold">
+              <span data-testid="pricing-whatif-badge" className="p2a-btn-accent rounded-full border px-2 py-0.5 p2a-xs font-semibold">
                 What-if (not saved to diagram)
               </span>
             ) : null}
           </div>
-          <p className="text-xs text-[var(--p2a-text-muted)]">
+          <p className="text-xs p2a-muted">
             Region: <strong>{report.region}</strong> · Snapshot: {report.effective_date} · Source: {report.price_source} · Confidence: {report.confidence}
             {effectivePageId ? ` · Page: ${effectivePageId}` : ""}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <select aria-label="Pricing Region" data-testid="pricing-region-select" value={region} disabled={busy} onChange={(e) => { setRegion(e.target.value); void runBusy(() => loadBaseline(e.target.value, effectivePageId)); }} className={CLS_SEL}>
-            {REGIONS.map((r) => <option key={r} value={r} className="p2a-option">{r}</option>)}
-          </select>
+          <OptSel ariaLabel="Pricing Region" testId="pricing-region-select" value={region} disabled={busy} onChange={(r) => { setRegion(r); void runBusy(() => loadBaseline(r, effectivePageId)); }} className={CLS_SEL} options={REGIONS} />
           {document && document.pages.length > 0 ? (
-            <select aria-label="Pricing Page" data-testid="pricing-page-select" value={effectivePageId ?? ""} disabled={busy} onChange={(e) => { setLocalPageId(e.target.value); onSelectPage?.(e.target.value); }} className={CLS_SEL}>
-              {document.pages.map((p) => <option key={p.id} value={p.id} className="p2a-option">{p.name}</option>)}
-            </select>
+            <OptSel ariaLabel="Pricing Page" testId="pricing-page-select" value={effectivePageId ?? ""} disabled={busy} onChange={(id) => { setLocalPageId(id); onSelectPage?.(id); }} className={CLS_SEL} options={document.pages.map((p) => [p.id, p.name] as const)} />
           ) : null}
-          <button type="button" data-testid="pricing-recalc-btn" disabled={busy || !hasDraftEdits} onClick={handleRecalculateWhatIf} className="rounded bg-[#FF9900] px-2.5 py-1 text-xs font-semibold text-slate-950 disabled:opacity-40">
+          <button type="button" data-testid="pricing-recalc-btn" disabled={busy || !hasDraftEdits} onClick={handleRecalculateWhatIf} className="p2a-btn-amber">
             Run What-If
           </button>
           {whatIfActive || hasDraftEdits ? (
             <button type="button" disabled={busy} onClick={() => void runBusy(() => loadBaseline(region, effectivePageId))} className={CLS_SEL}>Reset</button>
           ) : null}
-          <button type="button" aria-label="Download Report JSON" onClick={() => downloadTextFile(`${docId}.pricing.json`, JSON.stringify(report, null, 2), "application/json;charset=utf-8")} className="inline-flex items-center gap-1 rounded bg-[#232F3E] px-2.5 py-1 text-xs font-semibold text-white">
-            <Download className="h-3.5 w-3.5" /> JSON
-          </button>
+          <JsonDownloadBtn filename={`${docId}.pricing.json`} data={report} ariaLabel="Download Report JSON" />
         </div>
       </div>
 
@@ -178,8 +162,8 @@ export const PricingWorkbenchView: React.FC<PricingViewProps> = ({
           ["Estimated Monthly", report.total_monthly_usd_est, true],
           ["Monthly Max", report.total_monthly_usd_max, false]
         ] as const).map(([lbl, val, accent]) => (
-          <div key={lbl} className={`p2a-card rounded-xl p-4 ${accent ? "border-2 border-[#FF9900]" : "border"}`}>
-            <div className={`text-xs ${accent ? "font-semibold text-[var(--p2a-accent-text)]" : "text-[var(--p2a-text-muted)]"}`}>{lbl} ({report.currency})</div>
+          <div key={lbl} className={`p2a-card rounded-xl p-4 ${accent ? "border-2 p2a-b-aws" : "border"}`}>
+            <div className={`text-xs ${accent ? "font-semibold p2a-twarn" : "p2a-muted"}`}>{lbl} ({report.currency})</div>
             <div className="mt-1 text-2xl font-bold">${val.toFixed(2)}</div>
           </div>
         ))}
@@ -187,41 +171,38 @@ export const PricingWorkbenchView: React.FC<PricingViewProps> = ({
 
       <div className="p2a-card overflow-x-auto rounded-xl border">
         <table className="w-full text-left text-xs">
-          <thead className="border-b border-[var(--p2a-border)] bg-[var(--p2a-surface-chip)] text-[var(--p2a-text-secondary)]">
+          <thead className="border-b p2a-bdr p2a-bg-ch p2a-sub">
             <tr>
-              <th className={CLS_TD}>Node</th>
-              <th className={CLS_TD}>Service</th>
-              <th className={CLS_TD}>SKU (What-If)</th>
-              <th className={CLS_TD}>Qty</th>
+              {["Node", "Service", "SKU (What-If)", "Qty"].map((h) => <th key={h} className={CLS_TD}>{h}</th>)}
               <th className={`${CLS_TD} text-right`}>Est / mo</th>
               <th className={CLS_TD}>Assumption</th>
               <th className={`${CLS_TD} text-right`}>Persist</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[var(--p2a-border-subtle)]">
+          <tbody className="text-xs">
             {report.line_items.map((item) => {
               const draft = drafts[item.node_id];
               const skuVal = draft?.sku ?? item.sku ?? "";
               const qtyVal = draft?.quantity ?? (item.quantity != null ? String(item.quantity) : "1");
               const isUnknown = Boolean(item.unknown_sku || unknownSet.has(item.node_id));
               return (
-                <tr key={item.node_id} className="hover:bg-[var(--p2a-surface-hover)]">
+                <tr key={item.node_id} className="border-t p2a-bdr-s p2a-hov">
                   <td className={`${CLS_TD} font-medium`}>{item.label}</td>
-                  <td className={`${CLS_TD} font-mono text-[var(--p2a-text-secondary)]`}>{item.service_key}</td>
+                  <td className={`${CLS_TD} font-mono p2a-sub`}>{item.service_key}</td>
                   <td className="px-3 py-1.5">
-                    <input aria-label={`SKU for ${item.node_id}`} data-testid={`pricing-sku-${item.node_id}`} value={skuVal} placeholder="default" onChange={(e) => setDrafts((p) => ({ ...p, [item.node_id]: { sku: e.target.value, quantity: qtyVal } }))} className="p2a-input w-24 rounded border px-1.5 py-0.5 font-mono text-[11px]" />
+                    <input aria-label={`SKU for ${item.node_id}`} data-testid={`pricing-sku-${item.node_id}`} value={skuVal} placeholder="default" onChange={(e) => setDrafts((p) => ({ ...p, [item.node_id]: { sku: e.target.value, quantity: qtyVal } }))} className="p2a-input w-24 rounded border px-1.5 py-0.5 font-mono p2a-sm" />
                   </td>
                   <td className="px-3 py-1.5">
-                    <input type="number" min="0" max="1000000" step="any" aria-label={`Quantity for ${item.node_id}`} data-testid={`pricing-qty-${item.node_id}`} value={qtyVal} onChange={(e) => setDrafts((p) => ({ ...p, [item.node_id]: { sku: skuVal, quantity: e.target.value } }))} className="p2a-input w-16 rounded border px-1.5 py-0.5 text-right font-mono text-[11px]" />
+                    <input type="number" min="0" max="1000000" step="any" aria-label={`Quantity for ${item.node_id}`} data-testid={`pricing-qty-${item.node_id}`} value={qtyVal} onChange={(e) => setDrafts((p) => ({ ...p, [item.node_id]: { sku: skuVal, quantity: e.target.value } }))} className="p2a-input w-16 rounded border px-1.5 py-0.5 text-right font-mono p2a-sm" />
                   </td>
                   <td className={`${CLS_TD} text-right font-mono font-semibold`}>
-                    {isUnknown ? <span data-testid={`pricing-unknown-badge-${item.node_id}`} className="p2a-badge-danger rounded border px-1.5 py-0.5 text-[10px]">Unknown SKU</span> : `$${item.monthly_usd_est.toFixed(2)}`}
+                    {isUnknown ? <span data-testid={`pricing-unknown-badge-${item.node_id}`} className="p2a-badge-danger rounded border px-1.5 py-0.5 p2a-xs">Unknown SKU</span> : `$${item.monthly_usd_est.toFixed(2)}`}
                   </td>
-                  <td className={`${CLS_TD} text-[var(--p2a-text-muted)]`}>{item.assumption}</td>
+                  <td className={`${CLS_TD} p2a-muted`}>{item.assumption}</td>
                   <td className="px-3 py-1.5 text-right">
                     {api.applyTopologyPatch && document ? (
-                      <button type="button" data-testid={`pricing-save-${item.node_id}`} disabled={busy || !draft} onClick={() => handleSaveNodePricing(item.node_id)} className="p2a-input inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold disabled:opacity-40">
-                        <Save className="h-3 w-3" /> Save SKU/Qty
+                      <button type="button" data-testid={`pricing-save-${item.node_id}`} disabled={busy || !draft} onClick={() => handleSaveNodePricing(item.node_id)} className="p2a-input inline-flex items-center gap-1 rounded border px-2 py-0.5 p2a-xs font-semibold disabled:opacity-40">
+                        <IcoCheck className="h-3 w-3" /> Save SKU/Qty
                       </button>
                     ) : null}
                   </td>

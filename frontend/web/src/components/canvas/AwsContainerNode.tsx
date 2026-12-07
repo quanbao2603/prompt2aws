@@ -1,9 +1,9 @@
 import React, { Suspense, useContext, useState } from "react";
 import { Handle, NodeResizer, Position, type NodeProps } from "@xyflow/react";
-import { Cloud, Layers, Lock, Network, Shield } from "lucide-react";
-
-import { getContainerStyle, type AwsContainerNodeData } from "../../canvas/layoutAdapter";
+import { getContainerStyle } from "../../canvas/containerPresentation";
+import type { AwsContainerNodeData } from "../../canvas/viewModel";
 import { useAwsIcon } from "../../hooks/useAwsIcon";
+import { IcoCloud, IcoLayers, IcoLock, IcoShield } from "../SvgIcon";
 import {
   CanvasIconContext,
   CanvasInlineRenameContext,
@@ -20,11 +20,11 @@ const InlineRenameInput = React.lazy(() =>
 
 function ContainerFallbackIcon({ kind }: { kind: string }) {
   const k = kind.toLowerCase();
-  if (k.includes("cloud")) return <Cloud className="h-3.5 w-3.5 shrink-0" />;
-  if (k.includes("security")) return <Shield className="h-3.5 w-3.5 shrink-0" />;
-  if (k.includes("private")) return <Lock className="h-3.5 w-3.5 shrink-0" />;
-  if (k.includes("vpc") || k.includes("subnet")) return <Network className="h-3.5 w-3.5 shrink-0" />;
-  return <Layers className="h-3.5 w-3.5 shrink-0" />;
+  if (k.includes("cloud")) return <IcoCloud className="h-3.5 w-3.5 shrink-0" />;
+  if (k.includes("security")) return <IcoShield className="h-3.5 w-3.5 shrink-0" />;
+  if (k.includes("private")) return <IcoLock className="h-3.5 w-3.5 shrink-0" />;
+  if (k.includes("vpc") || k.includes("subnet")) return <IcoLayers className="h-3.5 w-3.5 shrink-0" />;
+  return <IcoLayers className="h-3.5 w-3.5 shrink-0" />;
 }
 
 export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) => {
@@ -44,22 +44,22 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
   return (
     <div
       data-preview-status={d.previewStatus ?? undefined}
-      className={`pointer-events-none h-full w-full rounded-sm transition-shadow ${spec.border} ${spec.bg} ${previewRing} ${
-        selected ? "shadow-sm" : "shadow-2xs"
+      className={`pointer-events-none h-full w-full rounded-sm p2a-tr ${spec.cls} ${previewRing} ${
+        selected ? "p2a-sh" : ""
       }`}
     >
       <NodeResizer
         isVisible={Boolean(selected && onResizeContainer)}
         minWidth={160}
         minHeight={96}
-        lineClassName="!border !border-sky-400/85"
-        handleClassName="!h-2 !w-2 !rounded-full !border !border-sky-500 !bg-white"
+        lineClassName="border border-sky-400"
+        handleClassName="h-2 w-2 rounded-full border border-sky-500 bg-white"
         onResizeEnd={(_ev, params) => {
           onResizeContainer?.(id, params.x, params.y, params.width, params.height);
         }}
       />
       <div
-        className={`p2a-container-drag-handle pointer-events-auto flex cursor-grab items-center justify-between gap-2 px-2 py-1 text-xs font-semibold active:cursor-grabbing ${spec.headerBg} ${spec.headerText}`}
+        className="p2a-container-drag-handle p2a-ck-hdr pointer-events-auto flex cursor-grab items-center justify-between gap-2 px-2 py-1 text-xs font-semibold active:cursor-grabbing"
         style={{ minHeight: Math.max(24, Math.min(d.headerHeight || 28, 36)) }}
       >
         <div className="flex min-w-0 items-center gap-1.5">
@@ -105,28 +105,28 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
             </span>
           )}
           {d.subtitle ? (
-            <span className="truncate text-[10px] font-normal opacity-80">({d.subtitle})</span>
+            <span className="truncate p2a-xs font-normal opacity-80">({d.subtitle})</span>
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {d.previewStatus ? (
             <span
               data-preview-badge={d.previewStatus}
-              className={`rounded px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-white ${PREVIEW_BADGE_BG[d.previewStatus] ?? "bg-rose-600"}`}
+              className={`rounded px-1.5 py-0.5 p2a-xs font-bold tracking-wider text-white ${PREVIEW_BADGE_BG[d.previewStatus] ?? "bg-red-600"}`}
             >
               {PREVIEW_BADGE_LABEL[d.previewStatus] ?? "DEL"}
             </span>
           ) : null}
           {!spec.minimalHeader &&
           d.label.trim().toLowerCase() !== spec.badge.trim().toLowerCase() ? (
-            <span className={`rounded px-1.5 py-0.5 text-[9px] uppercase tracking-wider ${spec.badgeBg}`}>
+            <span className={`rounded px-1.5 py-0.5 p2a-xs uppercase tracking-wider ${spec.badgeBg}`}>
               {spec.badge}
             </span>
           ) : null}
         </div>
       </div>
-      <Handle type="target" position={Position.Left} className="!h-1 !w-1 !border-0 !bg-transparent" />
-      <Handle type="source" position={Position.Right} className="!h-1 !w-1 !border-0 !bg-transparent" />
+      <Handle type="target" position={Position.Left} className="h-1 w-1 border-0 bg-transparent" />
+      <Handle type="source" position={Position.Right} className="h-1 w-1 border-0 bg-transparent" />
     </div>
   );
 };

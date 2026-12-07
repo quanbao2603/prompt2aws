@@ -6,6 +6,7 @@
 import { buildAiProposeArgs, dispatchTauriDocumentRoute } from "./tauriRouteHandlers";
 import {
   ApiClientError,
+  createIconCache,
   isTauriRuntime,
   type SseSubscriptionOptions,
   type TransportPort,
@@ -14,8 +15,6 @@ import {
 import type { SseEnvelope } from "./types";
 
 export { isTauriRuntime };
-
-const MAX_ICON_CACHE_ENTRIES = 500;
 
 interface TauriInternals {
   invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -46,12 +45,8 @@ function mapErrorCodeToStatus(code?: string | null): number {
   if (code.endsWith("_NOT_FOUND") || code === "NOT_FOUND") return 404;
   if (code.includes("CONFLICT") || code === "PROPOSAL_ALREADY_COMMITTED") return 409;
   if (code === "APP_APPROVAL_REQUIRED") return 428;
-  if (code.startsWith("SECURITY_") || code === "DESKTOP_PATH_TRAVERSAL" || code === "POLICY_DENIED") {
-    return 403;
-  }
-  if (code.startsWith("VALIDATION_") || code.startsWith("SCHEMA_") || code.startsWith("IAC_") || code === "INVALID_IMAGE") {
-    return 422;
-  }
+  if (/^(?:SECURITY_|DESKTOP_PATH_TRAVERSAL$|POLICY_DENIED$)/.test(code)) return 403;
+  if (/^(?:VALIDATION_|SCHEMA_|IAC_|INVALID_IMAGE$)/.test(code)) return 422;
   return 400;
 }
 
@@ -80,30 +75,20 @@ function parseJsonBody(init?: TransportRequestInit): Record<string, unknown> {
 }
 
 function toSvgDataUrl(res: unknown): string | null {
-  if (typeof res === "string") {
-    if (res.startsWith("data:")) return res;
-    return res.includes("<svg") ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(res)}` : null;
-  }
-  if (!res || typeof res !== "object") return null;
-  const obj = res as { svg?: unknown; data_url?: unknown };
-  if (typeof obj.data_url === "string" && obj.data_url.startsWith("data:")) return obj.data_url;
-  if (typeof obj.svg === "string" && obj.svg.includes("<svg")) {
-    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(obj.svg)}`;
-  }
-  return null;
+  const s = typeof res === "string" ? res : res && typeof res === "object" ? ((res as { data_url?: string; svg?: string }).data_url ?? (res as { svg?: string }).svg) : null;
+  if (typeof s !== "string") return null;
+  if (s.startsWith("data:")) return s;
+  return s.includes("<svg") ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(s)}` : null;
 }
 
 function unsupported(feature: string): never {
-  throw new ApiClientError(
-    501,
-    "DESKTOP_IPC_UNSUPPORTED",
-    `${feature} is not available in offline desktop IPC mode`
-  );
+  throw new ApiClientError(501, "DESKTOP_IPC_UNSUPPORTED", `${feature} is unavailable in desktop IPC mode`);
 }
 
 export class TauriTransport implements TransportPort {
-  private readonly iconCache = new Map<string, string>();
-  private readonly inFlightIcons = new Map<string, Promise<string | null>>();
+  private readonly icons = createIconCache(async (cleaned) =>
+    toSvgDataUrl(await this.invokeCmd<unknown>("cmd_get_catalog_icon", { assetPath: cleaned }))
+  );
 
   private async invokeCmd<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
     const invoke = getTauriInvoke();
@@ -117,95 +102,32 @@ export class TauriTransport implements TransportPort {
     const { pathname, searchParams: sp } = url;
     const body = parseJsonBody(init);
 
-    if (method === "GET" && pathname === "/api/v1/health") return inv("cmd_health");
-    if (pathname === "/api/v1/documents") {
-      if (method === "GET") return inv("cmd_list_documents");
-      if (method === "POST") {
-        return inv("cmd_save_document", {
-          expectedRevision: body.expected_document_revision ?? null,
-          document: body.document,
-          summary: (body.summary as string | undefined) ?? "Saved from desktop canvas"
-        });
-      }
-    }
-    if (method === "POST" && pathname === "/api/v1/documents/from-sample") {
-      return inv("cmd_create_from_sample", {
-        sampleId: body.sample_id,
-        documentId: body.document_id ?? null,
-        title: body.title ?? null
-      });
-    }
-    if (method === "POST" && pathname === "/api/v1/documents/import-yaml") {
-      return inv("cmd_import_yaml", {
-        content: body.content,
-        format: body.format ?? "yaml",
-        save: body.save ?? true,
-        documentIdOverride: body.document_id_override ?? null
-      });
-    }
-    if (method === "POST" && pathname === "/api/v1/documents/generate") {
-      return inv("cmd_ai_propose", buildAiProposeArgs((body.document_id as string) ?? null, true, body));
-    }
-    if (method === "POST" && pathname === "/api/v1/import/drawio") {
-      return inv("cmd_import_drawio", {
-        xml: body.xml,
-        documentId: body.document_id ?? null,
-        pageName: body.page_name ?? null
-      });
-    }
-    if (method === "POST" && pathname === "/api/v1/import/iac-preview") {
-      return inv("cmd_import_iac_preview", {
-        sourceKind: body.source_kind,
-        sourceId: body.source_id ?? null,
-        content: body.content
-      });
-    }
-    if (method === "GET" && pathname === "/api/v1/catalog/search") {
-      return inv("cmd_search_catalog", {
-        query: sp.get("q") ?? "",
-        limit: Number(sp.get("limit") ?? 30)
-      });
-    }
-    if (method === "GET" && pathname === "/api/v1/catalog/metadata") return inv("cmd_get_catalog_metadata");
-    if (method === "POST" && pathname === "/api/v1/catalog/sync") {
-      const res = await inv("cmd_sync_catalog");
-      this.invalidateIcons();
-      return res;
-    }
-    if (pathname === "/api/v1/session/models") {
-      if (method === "GET") return inv("cmd_list_session_models");
-      if (method === "POST") {
-        return inv("cmd_save_session_model", {
-          request: {
-            id: body.id ?? null,
-            provider_preset: body.provider_preset,
-            protocol: body.protocol,
-            model_id: body.model_id,
-            api_key: body.api_key ?? null,
-            base_url: body.base_url ?? null
-          }
-        });
-      }
-    }
-    if (method === "POST" && pathname === "/api/v1/session/models/test") {
-      unsupported("Session model connectivity probing");
-    }
-    const modelDeleteMatch = pathname.match(/^\/api\/v1\/session\/models\/([^/]+)$/);
-    if (method === "DELETE" && modelDeleteMatch) {
-      return inv("cmd_delete_session_model", { id: decodeURIComponent(modelDeleteMatch[1]) });
-    }
-    if (method === "POST" && pathname === "/api/v1/discovery/preview") {
-      unsupported("Cloud discovery preview");
-    }
-    if (method === "GET" && pathname === "/api/v1/mcp-proposals") {
-      return inv("cmd_list_workspace_mcp_proposals", { documentId: sp.get("document_id") ?? null });
-    }
-    const wsPreview = pathname.match(/^\/api\/v1\/mcp-proposals\/([^/]+)\/preview$/);
-    if (method === "GET" && wsPreview) {
-      return inv("cmd_preview_workspace_mcp_proposal", { proposalId: decodeURIComponent(wsPreview[1]) });
-    }
-    const wsDecide = pathname.match(/^\/api\/v1\/mcp-proposals\/([^/]+)\/decide$/);
-    if (method === "POST" && wsDecide) {
+    const routes: Record<string, () => Promise<T>> = {
+      "GET /api/v1/health": () => inv("cmd_health"),
+      "GET /api/v1/documents": () => inv("cmd_list_documents"),
+      "POST /api/v1/documents": () => inv("cmd_save_document", { expectedRevision: body.expected_document_revision ?? null, document: body.document, summary: (body.summary as string | undefined) ?? "Saved from desktop canvas" }),
+      "POST /api/v1/documents/from-sample": () => inv("cmd_create_from_sample", { sampleId: body.sample_id, documentId: body.document_id ?? null, title: body.title ?? null }),
+      "POST /api/v1/documents/import-yaml": () => inv("cmd_import_yaml", { content: body.content, format: body.format ?? "yaml", save: body.save ?? true, documentIdOverride: body.document_id_override ?? null }),
+      "POST /api/v1/documents/generate": () => inv("cmd_ai_propose", buildAiProposeArgs((body.document_id as string) ?? null, true, body)),
+      "POST /api/v1/import/drawio": () => inv("cmd_import_drawio", { xml: body.xml, documentId: body.document_id ?? null, pageName: body.page_name ?? null }),
+      "POST /api/v1/import/iac-preview": () => inv("cmd_import_iac_preview", { sourceKind: body.source_kind, sourceId: body.source_id ?? null, content: body.content }),
+      "GET /api/v1/catalog/search": () => inv("cmd_search_catalog", { query: sp.get("q") ?? "", limit: Number(sp.get("limit") ?? 30) }),
+      "GET /api/v1/catalog/metadata": () => inv("cmd_get_catalog_metadata"),
+      "POST /api/v1/catalog/sync": async () => { const res = await inv<T>("cmd_sync_catalog"); this.invalidateIcons(); return res; },
+      "GET /api/v1/session/models": () => inv("cmd_list_session_models"),
+      "POST /api/v1/session/models": () => inv("cmd_save_session_model", { request: { id: body.id ?? null, provider_preset: body.provider_preset, protocol: body.protocol, model_id: body.model_id, api_key: body.api_key ?? null, base_url: body.base_url ?? null } }),
+      "POST /api/v1/session/models/test": () => unsupported("Session model connectivity probing"),
+      "POST /api/v1/discovery/preview": () => unsupported("Cloud discovery preview"),
+      "GET /api/v1/mcp-proposals": () => inv("cmd_list_workspace_mcp_proposals", { documentId: sp.get("document_id") ?? null })
+    };
+    const exact = routes[`${method} ${pathname}`];
+    if (exact) return exact();
+    const modelDel = method === "DELETE" ? pathname.match(/^\/api\/v1\/session\/models\/([^/]+)$/) : null;
+    if (modelDel) return inv("cmd_delete_session_model", { id: decodeURIComponent(modelDel[1]) });
+    const wsPreview = method === "GET" ? pathname.match(/^\/api\/v1\/mcp-proposals\/([^/]+)\/preview$/) : null;
+    if (wsPreview) return inv("cmd_preview_workspace_mcp_proposal", { proposalId: decodeURIComponent(wsPreview[1]) });
+    const wsDecide = method === "POST" ? pathname.match(/^\/api\/v1\/mcp-proposals\/([^/]+)\/decide$/) : null;
+    if (wsDecide) {
       return inv("cmd_decide_workspace_mcp_proposal", {
         proposalId: decodeURIComponent(wsDecide[1]),
         decision: body.decision,
@@ -238,45 +160,12 @@ export class TauriTransport implements TransportPort {
     unsupported(`Binary IPC route (${method} ${pathname})`);
   }
 
-  async fetchIconDataUrl(assetPath: string): Promise<string | null> {
-    const cleaned = assetPath.replace(/^\/+/, "");
-    if (!cleaned) return null;
-
-    const cached = this.iconCache.get(cleaned);
-    if (cached) {
-      this.iconCache.delete(cleaned);
-      this.iconCache.set(cleaned, cached);
-      return cached;
-    }
-
-    const existing = this.inFlightIcons.get(cleaned);
-    if (existing) return existing;
-
-    const promise = (async (): Promise<string | null> => {
-      try {
-        const res = await this.invokeCmd<unknown>("cmd_get_catalog_icon", { assetPath: cleaned });
-        const dataUrl = toSvgDataUrl(res);
-        if (!dataUrl) return null;
-        if (this.iconCache.size >= MAX_ICON_CACHE_ENTRIES) {
-          const oldest = this.iconCache.keys().next().value;
-          if (oldest !== undefined) this.iconCache.delete(oldest);
-        }
-        this.iconCache.set(cleaned, dataUrl);
-        return dataUrl;
-      } catch {
-        return null;
-      } finally {
-        this.inFlightIcons.delete(cleaned);
-      }
-    })();
-
-    this.inFlightIcons.set(cleaned, promise);
-    return promise;
+  fetchIconDataUrl(assetPath: string): Promise<string | null> {
+    return this.icons.fetch(assetPath);
   }
 
   invalidateIcons(): void {
-    this.iconCache.clear();
-    this.inFlightIcons.clear();
+    this.icons.clear();
   }
 
   subscribeEvents(

@@ -1,10 +1,10 @@
 import React, { useRef, useState } from "react";
-import { AlertTriangle, Cpu, ImagePlus, Loader2, Plus, Sparkles, X } from "lucide-react";
+
+import { IcoAlert, IcoLoader, IcoPlus, IcoSparkles, IcoX } from "../SvgIcon";
 
 import type { AiImageAttachment, SessionModelProfile } from "../../api/types";
 import type { AiMode } from "../../hooks/useAiArchitect";
-import type { ResolvedModelTarget } from "../../hooks/useSessionModels";
-import { MAX_IMAGE_BYTES, resolveImageMime } from "./providerPresets";
+import { MAX_IMAGE_BYTES, resolveImageMime, type ResolvedModelTarget } from "./providerPresets";
 
 export interface AttachedImageState {
   attachment: AiImageAttachment;
@@ -96,7 +96,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   };
 
   return (
-    <div className="shrink-0 border-t border-[var(--p2a-border)] bg-[var(--p2a-surface-header)] px-3 pt-2.5 pb-2.5">
+    <div className="shrink-0 border-t p2a-bdr p2a-bg-h px-3 py-2">
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -114,10 +114,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           setIsDraggingImage(false);
           handleImageFile(e.dataTransfer.files?.[0]);
         }}
-        className={`p2a-card overflow-hidden rounded-2xl border ${
+        className={`p2a-card overflow-hidden rounded-lg border ${
           isDraggingImage
-            ? "border-[#FF9900] bg-[var(--p2a-accent-bg)] ring-2 ring-[#FF9900]/40"
-            : "focus-within:border-[#FF9900]"
+            ? "p2a-b-aws p2a-acc p2a-qc-hit"
+            : "focus-within:border-amber-500"
         }`}
       >
         <input
@@ -134,76 +134,49 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         />
 
         {mode === "generate" ? (
-          <div className="border-b border-[var(--p2a-border-subtle)] px-3 py-1.5">
+          <div className="border-b p2a-bdr-s px-3 py-1.5">
             <input
               type="text"
               aria-label="Architecture Title"
               value={title}
               onChange={(e) => onTitleChange(e.target.value)}
               placeholder="Architecture Title"
-              className="w-full bg-transparent text-[11px] font-medium text-[var(--p2a-text)] focus:outline-none"
+              className="w-full bg-transparent p2a-sm font-medium p2a-txt focus:outline-none"
             />
           </div>
         ) : null}
 
         {attachedImage ? (
-          <div className="flex items-center gap-2 border-b border-[var(--p2a-border-subtle)] bg-[var(--p2a-surface-subtle)] px-2.5 py-1.5">
-            <img
-              src={attachedImage.previewUrl}
-              alt="Attached architecture diagram preview"
-              className="h-8 w-8 shrink-0 rounded-md border border-[var(--p2a-border)] object-cover"
-            />
+          <div className="flex items-center gap-2 border-b p2a-bdr-s p2a-bg-s px-2.5 py-1.5">
+            <img src={attachedImage.previewUrl} alt="Attached architecture diagram preview" className="h-8 w-8 shrink-0 rounded-md border p2a-bdr object-cover" />
             <div className="min-w-0 flex-1">
-              <div className="truncate text-[11px] font-medium text-[var(--p2a-text)]">
-                {attachedImage.fileName}
-              </div>
-              <div
-                data-testid="ai-image-meta"
-                className="text-[10px] text-[var(--p2a-text-muted)]"
-              >
-                {attachedImage.width && attachedImage.height
-                  ? `${attachedImage.width}×${attachedImage.height} · `
-                  : ""}
-                {Math.max(1, Math.round(attachedImage.sizeBytes / 1024))} KiB ·{" "}
-                {attachedImage.attachment.mime_type}
+              <div className="truncate p2a-sm font-medium p2a-txt">{attachedImage.fileName}</div>
+              <div data-testid="ai-image-meta" className="p2a-xs p2a-muted">
+                {attachedImage.width && attachedImage.height ? `${attachedImage.width}×${attachedImage.height} · ` : ""}
+                {Math.max(1, Math.round(attachedImage.sizeBytes / 1024))} KiB · {attachedImage.attachment.mime_type}
               </div>
             </div>
-            <button
-              type="button"
-              aria-label="Clear attached image"
-              onClick={() => { onAttachedImageChange(null); setImageError(null); }}
-              className="rounded-md p-1 text-[var(--p2a-text-muted)] hover:text-[var(--p2a-text)]"
-            >
-              <X className="h-3.5 w-3.5" />
+            <button type="button" aria-label="Clear attached image" onClick={() => { onAttachedImageChange(null); setImageError(null); }} className="rounded-md p-1 p2a-muted p2a-htxt">
+              <IcoX className="h-3.5 w-3.5" />
             </button>
           </div>
         ) : null}
 
-        {attachedImage?.width &&
-        attachedImage.height &&
-        attachedImage.width < 720 &&
-        attachedImage.height < 500 ? (
-          <p data-testid="ai-image-lowres-warning" className="p2a-btn-accent flex items-center gap-1 border-b px-3 py-1 text-[10px]">
-            <AlertTriangle className="h-3 w-3 shrink-0 text-amber-500" />
+        {attachedImage?.width && attachedImage.height && attachedImage.width < 720 && attachedImage.height < 500 ? (
+          <p data-testid="ai-image-lowres-warning" className="p2a-btn-accent flex items-center gap-1 border-b px-3 py-1 p2a-xs">
+            <IcoAlert className="h-3 w-3 shrink-0 text-amber-500" />
             <span>Low-resolution image ({attachedImage.width}×{attachedImage.height}) — thin arrows harder to trace.</span>
           </p>
         ) : null}
 
         {attachedImage && resolvedModel && (resolvedModel.provider === "ollama" || resolvedModel.provider === "bedrock") ? (
-          <p className="p2a-btn-accent border-b px-3 py-1 text-[10px]">Vision works best on OpenAI, Gemini, or Anthropic.</p>
+          <p className="p2a-btn-accent border-b px-3 py-1 p2a-xs">Vision works best on OpenAI, Gemini, or Anthropic.</p>
         ) : null}
 
-        {imageError ? (
-          <p className="p2a-badge-danger border-b px-3 py-1 text-[10px] font-medium">
-            {imageError}
-          </p>
-        ) : null}
+        {imageError ? <p className="p2a-badge-danger border-b px-3 py-1 p2a-xs font-medium">{imageError}</p> : null}
 
         <textarea
-          ref={promptInputRef}
-          aria-label="AI Prompt"
-          rows={3}
-          value={prompt}
+          ref={promptInputRef} aria-label="AI Prompt" rows={3} value={prompt}
           onChange={(e) => onPromptChange(e.target.value)}
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
@@ -212,80 +185,53 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             }
           }}
           placeholder={
-            isDraggingImage
-              ? "Drop diagram image..."
-              : mode === "generate"
-                ? "Describe AWS architecture..."
-                : mode === "ask"
-                  ? hasActiveDoc
-                    ? "Ask a read-only question about this AWS architecture..."
-                    : "Open a document to ask questions..."
+            isDraggingImage ? "Drop diagram image..."
+              : mode === "generate" ? "Describe AWS architecture..."
+                : mode === "ask" ? (hasActiveDoc ? "Ask about this AWS architecture..." : "Open a document first...")
                   : "Describe architecture changes..."
           }
-          className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-xs text-[var(--p2a-text)] focus:outline-none"
+          className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-xs p2a-txt focus:outline-none"
         />
 
-        <div className="flex items-center justify-between gap-1.5 border-t border-[var(--p2a-border-subtle)] bg-[var(--p2a-surface-subtle)] px-2 py-1.5">
+        <div className="flex items-center justify-between gap-1.5 border-t p2a-bdr-s p2a-bg-s px-2 py-1.5">
           <div className="flex min-w-0 flex-1 items-center gap-1">
             <div className="relative min-w-0 flex-1">
-              <Cpu className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--p2a-text-muted)]" />
-              <select aria-label="AI Model" data-testid="ai-model-select" value={resolvedModel?.key ?? ""} onChange={(e) => e.target.value && onSelectModelKey(e.target.value)} className="p2a-input w-full truncate rounded-lg border py-1 pr-1.5 pl-6 text-[11px] font-medium">
+              <IcoSparkles className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 p2a-muted" />
+              <select aria-label="AI Model" data-testid="ai-model-select" value={resolvedModel?.key ?? ""} onChange={(e) => e.target.value && onSelectModelKey(e.target.value)} className="p2a-input w-full truncate rounded-lg border py-1 pr-1.5 pl-6 p2a-sm font-medium">
                 {showBuiltinMock ? <option value="builtin:mock" className="p2a-option">Mock (Offline)</option> : null}
-                {showBuiltinOllama ? <option value="builtin:ollama" className="p2a-option">Ollama — llama3.1:8b (Local)</option> : null}
+                {showBuiltinOllama ? <option value="builtin:ollama" className="p2a-option">Ollama — llama3.1:8b</option> : null}
                 {sessionModels.map((m) => <option key={m.id} value={`profile:${m.id}`} className="p2a-option">{m.model_id} · {m.provider_preset}</option>)}
                 {!resolvedModel ? <option value="" disabled className="p2a-option">No models — click + Models</option> : null}
               </select>
             </div>
-            <button type="button" data-testid="ai-open-models-btn" aria-label="Configure AI Models" onClick={onOpenModels} className="p2a-input inline-flex shrink-0 items-center gap-0.5 rounded-lg border px-1.5 py-1 text-[10px] font-semibold text-[var(--p2a-text-secondary)]">
-              <Plus className="h-3 w-3 text-[#FF9900]" /><span>Models</span>
+            <button type="button" data-testid="ai-open-models-btn" aria-label="Configure AI Models" onClick={onOpenModels} className="p2a-input inline-flex shrink-0 items-center gap-0.5 rounded-lg border px-1.5 py-1 p2a-xs font-semibold p2a-sub">
+              <IcoPlus className="h-3 w-3 p2a-aws" /><span>Models</span>
             </button>
-            <button type="button" aria-label="Upload Diagram Image" onClick={() => imageInputRef.current?.click()} className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${attachedImage ? "border-[#FF9900] bg-[var(--p2a-accent-bg)] text-[#FF9900]" : "p2a-input text-[var(--p2a-text-muted)]"}`}>
-              <ImagePlus className="h-3.5 w-3.5" />
+            <button type="button" aria-label="Upload Diagram Image" onClick={() => imageInputRef.current?.click()} className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${attachedImage ? "p2a-b-aws p2a-acc p2a-aws" : "p2a-input p2a-muted"}`}>
+              <IcoPlus className="h-3.5 w-3.5" />
             </button>
             {mode === "generate" && onOpenSpecEditor ? (
-              <button type="button" data-testid="open-spec-editor-btn" aria-label="Open Long-Spec Editor" onClick={onOpenSpecEditor} className="p2a-input rounded-lg border px-1.5 py-1 text-[10px] font-semibold text-[var(--p2a-text-secondary)]">
-                Spec
-              </button>
+              <button type="button" data-testid="open-spec-editor-btn" aria-label="Open Long-Spec Editor" onClick={onOpenSpecEditor} className="p2a-input rounded-lg border px-1.5 py-1 p2a-xs font-semibold p2a-sub">Spec</button>
             ) : null}
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
             {busy && onCancel ? (
-              <button
-                type="button"
-                data-testid="ai-cancel-btn"
-                onClick={onCancel}
-                className="p2a-btn-danger inline-flex shrink-0 items-center rounded-lg border px-2 py-1 text-[11px] font-semibold"
-              >
-                Stop
-              </button>
+              <button type="button" data-testid="ai-cancel-btn" onClick={onCancel} className="p2a-btn-danger p2a-ib shrink-0 px-2 py-1 p2a-sm">Stop</button>
             ) : null}
             <button
               type="submit"
-              disabled={
-                busy ||
-                !resolvedModel ||
-                (mode === "ask" && !hasActiveDoc) ||
-                (!prompt.trim() && (mode === "ask" || !attachedImage))
-              }
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#FF9900] px-2.5 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
+              disabled={busy || !resolvedModel || (mode === "ask" && !hasActiveDoc) || (!prompt.trim() && (mode === "ask" || !attachedImage))}
+              className="p2a-btn-amber shrink-0 rounded-lg py-1 p2a-sm"
             >
-              {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
-          {mode === "generate" ? (
-            <><span className="sr-only">Generate Preview</span><span aria-hidden="true">Generate</span></>
-          ) : mode === "ask" ? (
-            <><span className="sr-only">Ask AI Question</span><span aria-hidden="true">Ask</span></>
-          ) : (
-            <><span className="sr-only">Propose Semantic Patch</span><span aria-hidden="true">Propose</span></>
-          )}
+              {busy ? <IcoLoader className="h-3 w-3 animate-spin" /> : <IcoSparkles className="h-3 w-3" />}
+              <span className="sr-only">{mode === "generate" ? "Generate Preview" : mode === "ask" ? "Ask AI Question" : "Propose Semantic Patch"}</span>
+              <span aria-hidden="true">{mode === "generate" ? "Generate" : mode === "ask" ? "Ask" : "Propose"}</span>
             </button>
           </div>
         </div>
       </form>
-
-      <p className="mt-1.5 text-center text-[10px] text-[var(--p2a-text-muted)]">
-        Rust-validated · Ctrl+Enter
-      </p>
+      <p className="mt-1.5 text-center p2a-xs p2a-muted">Rust-validated · Ctrl+Enter</p>
     </div>
   );
 };

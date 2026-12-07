@@ -19,21 +19,17 @@ import {
 } from "@xyflow/react";
 
 import type { IntPoint } from "../../api/types";
+import { computeEdgeHandles, type EdgeWaypointHandle } from "../../canvas/edgeHandles";
 import {
-  applyHandleDragWaypoints,
   buildRoundedOrthogonalSvgPath,
   computeArrowTransform,
   computeDragFallbackRoute,
-  computeEdgeHandles,
   computeRustEdgeLabelCenter,
   normalizeOrthogonalPoints,
-  orthogonalizePreviewPoints,
-  snapToGrid,
   type ArrowTransform,
-  type EdgeSide,
-  type EdgeWaypointHandle,
-  type OrthogonalRustEdgeData
-} from "../../canvas/layoutAdapter";
+  type EdgeSide
+} from "../../canvas/rustEdgePath";
+import type { OrthogonalRustEdgeData } from "../../canvas/viewModel";
 import { CanvasInlineRenameContext, CanvasThemeContext } from "./canvasContext";
 
 const InlineRenameInput = React.lazy(() =>
@@ -44,28 +40,16 @@ export const CanvasEdgeRouteContext = createContext<
   ((edgeId: string, waypoints: IntPoint[]) => void) | null
 >(null);
 
-const SIDE_TO_POS: Record<EdgeSide, Position> = {
-  top: Position.Top,
-  right: Position.Right,
-  bottom: Position.Bottom,
-  left: Position.Left
-};
+const stopEvt = (ev: React.SyntheticEvent) => { ev.stopPropagation(); ev.preventDefault(); };
 
+const SIDE_TO_POS: Record<EdgeSide, Position> = { top: Position.Top, right: Position.Right, bottom: Position.Bottom, left: Position.Left };
 const ENTRY_ANGLE: Record<EdgeSide, number> = { left: 0, right: 180, top: 90, bottom: -90 };
-
-const pullBackSide = (x: number, y: number, side: EdgeSide) => ({
-  x: x + (side === "left" ? -3 : side === "right" ? 3 : 0),
-  y: y + (side === "top" ? -3 : side === "bottom" ? 3 : 0)
+const pullBack = (x: number, y: number, s: EdgeSide) => ({
+  x: x + (s === "left" ? -3 : s === "right" ? 3 : 0),
+  y: y + (s === "top" ? -3 : s === "bottom" ? 3 : 0)
 });
-
-const rfPositionToSide = (pos: Position | undefined): EdgeSide =>
-  pos === Position.Top
-    ? "top"
-    : pos === Position.Right
-      ? "right"
-      : pos === Position.Bottom
-        ? "bottom"
-        : "left";
+const rfPosToSide = (p?: Position): EdgeSide =>
+  p === Position.Top ? "top" : p === Position.Right ? "right" : p === Position.Bottom ? "bottom" : "left";
 
 interface DragPreviewState {
   handleKey: string;
@@ -100,16 +84,20 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
 
   const [dragPreview, setDragPreview] = useState<DragPreviewState | null>(null);
   const cleanupDragRef = useRef<(() => void) | null>(null);
+  const wpModRef = useRef<typeof import("../../canvas/edgeWaypointBuilder") | null>(null);
 
+  useEffect(() => {
+    if (selected && !wpModRef.current) {
+      void import("../../canvas/edgeWaypointBuilder").then((m) => { wpModRef.current = m; });
+    }
+  }, [selected]);
   useEffect(() => () => cleanupDragRef.current?.(), []);
 
   const direction = (d.direction ?? "one_way").toLowerCase();
   const showEndArrow = direction !== "none";
   const showStartArrow = direction === "bidirectional";
-
   const isEndpointDragging = Boolean(srcNode?.dragging || tgtNode?.dragging);
-  const normalizedRustPoints =
-    Array.isArray(d.points) && d.points.length >= 2 ? normalizeOrthogonalPoints(d.points) : [];
+  const normalizedRustPoints = Array.isArray(d.points) && d.points.length >= 2 ? normalizeOrthogonalPoints(d.points) : [];
   const useRustRoute = !isEndpointDragging && normalizedRustPoints.length >= 2;
   const activePoints = dragPreview ? dragPreview.points : normalizedRustPoints;
 
@@ -120,17 +108,10 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
   let startArrow: ArrowTransform;
 
   if (useRustRoute) {
-    edgePath = buildRoundedOrthogonalSvgPath(activePoints, {
-      cornerRadius: 8,
-      startPullback: showStartArrow ? 3 : 0,
-      endPullback: showEndArrow ? 3 : 0
-    });
-    const lastIdx = activePoints.length - 1;
-    endArrow = computeArrowTransform(activePoints[lastIdx - 1], activePoints[lastIdx]);
+    edgePath = buildRoundedOrthogonalSvgPath(activePoints, { cornerRadius: 8, startPullback: showStartArrow ? 3 : 0, endPullback: showEndArrow ? 3 : 0 });
+    endArrow = computeArrowTransform(activePoints[activePoints.length - 2], activePoints[activePoints.length - 1]);
     startArrow = computeArrowTransform(activePoints[1], activePoints[0]);
-    const labelCenter = computeRustEdgeLabelCenter(activePoints, dragPreview ? null : d.labelRect);
-    labelX = labelCenter.x;
-    labelY = labelCenter.y;
+    ({ x: labelX, y: labelY } = computeRustEdgeLabelCenter(activePoints, dragPreview ? null : d.labelRect));
   } else {
     const srcAbs = srcNode?.internals?.positionAbsolute;
     const tgtAbs = tgtNode?.internals?.positionAbsolute;
@@ -138,119 +119,47 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
     const sh = srcNode?.measured?.height ?? srcNode?.height ?? 0;
     const tw = tgtNode?.measured?.width ?? tgtNode?.width ?? 0;
     const th = tgtNode?.measured?.height ?? tgtNode?.height ?? 0;
-
-    let srcSide: EdgeSide = rfPositionToSide(sourcePosition);
-    let tgtSide: EdgeSide = rfPositionToSide(targetPosition);
-    let eSrcX = sourceX;
-    let eSrcY = sourceY;
-    let eTgtX = targetX;
-    let eTgtY = targetY;
+    let srcSide = rfPosToSide(sourcePosition), tgtSide = rfPosToSide(targetPosition);
+    let eSrcX = sourceX, eSrcY = sourceY, eTgtX = targetX, eTgtY = targetY;
 
     if (srcAbs && tgtAbs && sw > 0 && sh > 0 && tw > 0 && th > 0) {
-      const routed = computeDragFallbackRoute(
+      ({ srcSide, tgtSide, srcX: eSrcX, srcY: eSrcY, tgtX: eTgtX, tgtY: eTgtY } = computeDragFallbackRoute(
         { x: srcAbs.x, y: srcAbs.y, w: sw, h: sh, isService: srcNode?.type === "awsService" },
         { x: tgtAbs.x, y: tgtAbs.y, w: tw, h: th, isService: tgtNode?.type === "awsService" }
-      );
-      srcSide = routed.srcSide;
-      tgtSide = routed.tgtSide;
-      eSrcX = routed.srcX;
-      eSrcY = routed.srcY;
-      eTgtX = routed.tgtX;
-      eTgtY = routed.tgtY;
+      ));
     }
-
-    const pathStart = showStartArrow ? pullBackSide(eSrcX, eSrcY, srcSide) : { x: eSrcX, y: eSrcY };
-    const pathEnd = showEndArrow ? pullBackSide(eTgtX, eTgtY, tgtSide) : { x: eTgtX, y: eTgtY };
-    const [fallbackPath, fx, fy] = getSmoothStepPath({
-      sourceX: pathStart.x,
-      sourceY: pathStart.y,
-      sourcePosition: SIDE_TO_POS[srcSide],
-      targetX: pathEnd.x,
-      targetY: pathEnd.y,
-      targetPosition: SIDE_TO_POS[tgtSide],
-      borderRadius: 12,
-      offset: 24
+    const pStart = showStartArrow ? pullBack(eSrcX, eSrcY, srcSide) : { x: eSrcX, y: eSrcY };
+    const pEnd = showEndArrow ? pullBack(eTgtX, eTgtY, tgtSide) : { x: eTgtX, y: eTgtY };
+    [edgePath, labelX, labelY] = getSmoothStepPath({
+      sourceX: pStart.x, sourceY: pStart.y, sourcePosition: SIDE_TO_POS[srcSide],
+      targetX: pEnd.x, targetY: pEnd.y, targetPosition: SIDE_TO_POS[tgtSide],
+      borderRadius: 12, offset: 24
     });
-    edgePath = fallbackPath;
-    labelX = fx;
-    labelY = fy;
     endArrow = { x: eTgtX, y: eTgtY, angleDeg: ENTRY_ANGLE[tgtSide] };
     startArrow = { x: eSrcX, y: eSrcY, angleDeg: ENTRY_ANGLE[srcSide] };
   }
 
   const startHandleDrag = (ev: React.PointerEvent<SVGCircleElement>, handle: EdgeWaypointHandle) => {
     if (!onSetEdgeWaypoints || !useRustRoute || ev.button !== 0) return;
-    ev.stopPropagation();
-    ev.preventDefault();
+    stopEvt(ev);
     cleanupDragRef.current?.();
-
-    const basePoints = normalizedRustPoints;
-    const startX = ev.clientX;
-    const startY = ev.clientY;
-    let latestWaypoints: IntPoint[] | null = null;
-
-    const onMove = (moveEv: PointerEvent) => {
-      if (Math.hypot(moveEv.clientX - startX, moveEv.clientY - startY) < 2 && !latestWaypoints) {
-        return;
-      }
-      const flowPt = screenToFlowPosition({ x: moveEv.clientX, y: moveEv.clientY });
-      const snapped: IntPoint = { x: snapToGrid(flowPt.x, 10), y: snapToGrid(flowPt.y, 10) };
-      const waypoints = applyHandleDragWaypoints(basePoints, handle, snapped, 10);
-      const previewPts = orthogonalizePreviewPoints(
-        basePoints[0],
-        waypoints,
-        basePoints[basePoints.length - 1]
-      );
-      latestWaypoints = waypoints;
-      setDragPreview({ handleKey: handle.key, handlePos: snapped, waypoints, points: previewPts });
-    };
-
-    const cleanup = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onCancel);
-      cleanupDragRef.current = null;
-    };
-    const onUp = () => {
-      cleanup();
-      setDragPreview(null);
-      if (latestWaypoints) onSetEdgeWaypoints(id, latestWaypoints);
-    };
-    const onCancel = () => {
-      cleanup();
-      setDragPreview(null);
-    };
-
-    cleanupDragRef.current = cleanup;
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onCancel);
+    const attach = (m: typeof import("../../canvas/edgeWaypointBuilder")) =>
+      m.attachEdgeWaypointDrag({
+        handle, startClientX: ev.clientX, startClientY: ev.clientY, basePoints: normalizedRustPoints,
+        screenToFlow: screenToFlowPosition, onPreview: setDragPreview,
+        onCommit: (wps) => onSetEdgeWaypoints(id, wps), onCleanupRef: cleanupDragRef
+      });
+    if (wpModRef.current) attach(wpModRef.current);
+    else void import("../../canvas/edgeWaypointBuilder").then((m) => { wpModRef.current = m; attach(m); });
   };
 
   const showHandles = Boolean(selected && useRustRoute && onSetEdgeWaypoints);
   const handles = showHandles ? computeEdgeHandles(normalizedRustPoints) : [];
-
   const isPreviewAdded = d.previewStatus === "added";
   const styleObj = typeof d.style === "object" && d.style !== null ? d.style : null;
   const isAnimated = isPreviewAdded || Boolean(styleObj?.animated);
-  const isDashed =
-    isPreviewAdded ||
-    Boolean(styleObj?.dashed) ||
-    d.style === "dashed" ||
-    d.relation === "async" ||
-    d.relation === "event" ||
-    d.relation === "event_trigger" ||
-    d.relation === "publishes";
-
-  const strokeColor = isPreviewAdded
-    ? isDark
-      ? "#34d399"
-      : "#10b981"
-    : selected
-      ? "#FF9900"
-      : isDark
-        ? "#94a3b8"
-        : "#475569";
+  const isDashed = isPreviewAdded || Boolean(styleObj?.dashed) || d.style === "dashed" || ["async", "event", "event_trigger", "publishes"].includes(d.relation ?? "");
+  const strokeColor = isPreviewAdded ? (isDark ? "#34d399" : "#10b981") : selected ? "#FF9900" : isDark ? "#94a3b8" : "#475569";
 
   return (
     <g
@@ -279,11 +188,7 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
           strokeWidth={12}
           data-testid={`edge-rename-hit-${id}`}
           style={{ pointerEvents: "stroke", cursor: "pointer" }}
-          onDoubleClick={(ev) => {
-            ev.stopPropagation();
-            ev.preventDefault();
-            setEditing(true);
-          }}
+          onDoubleClick={(ev) => { stopEvt(ev); setEditing(true); }}
         />
       ) : null}
       {[
@@ -316,8 +221,7 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
             style={{ pointerEvents: "all", cursor: "grab" }}
             onPointerDown={(ev) => startHandleDrag(ev, h)}
             onDoubleClick={(ev) => {
-              ev.stopPropagation();
-              ev.preventDefault();
+              stopEvt(ev);
               cleanupDragRef.current?.();
               setDragPreview(null);
               onSetEdgeWaypoints?.(id, []);
@@ -340,7 +244,7 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
                   initialValue={d.label ?? ""}
                   ariaLabel={`Rename edge ${id}`}
                   testId={`edge-rename-input-${id}`}
-                  className="w-28 text-center text-[10px]"
+                  className="w-28 text-center p2a-xs"
                   style={{ pointerEvents: "auto" }}
                   onCommit={(next) => {
                     setEditing(false);
@@ -354,17 +258,9 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
                 data-edge-label={id}
                 data-label-x={labelX}
                 data-label-y={labelY}
-                onDoubleClick={
-                  canRename
-                    ? (ev) => {
-                        ev.stopPropagation();
-                        ev.preventDefault();
-                        setEditing(true);
-                      }
-                    : undefined
-                }
+                onDoubleClick={canRename ? (ev) => { stopEvt(ev); setEditing(true); } : undefined}
                 style={{ pointerEvents: canRename ? "auto" : "none" }}
-                className={`p2a-drawer rounded-md border px-1.5 py-0.5 text-[10px] font-medium shadow-xs ${canRename ? "cursor-text" : ""}`}
+                className={`p2a-drawer p2a-sh rounded-md border px-1.5 py-0.5 p2a-xs font-medium ${canRename ? "cursor-text" : ""}`}
               >
                 {d.label}
               </div>

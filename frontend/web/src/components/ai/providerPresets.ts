@@ -37,18 +37,18 @@ type PresetTuple = readonly [
 ];
 
 const RAW_PRESETS: readonly PresetTuple[] = [
-  ["Popular", "OpenAI", "openai", "gpt-4.1-mini", `https://api.openai.com${CHAT_SUFFIX}`, "OpenAI HTTPS API", true],
-  ["Popular", "Google", "gemini", "gemini-2.5-flash", "https://generativelanguage.googleapis.com", "Google Gemini API", true],
-  ["Popular", "OpenRouter", OAI_COMP, "anthropic/claude-3.7-sonnet", `https://openrouter.ai/api${CHAT_SUFFIX}`, "OpenRouter gateway", true],
-  ["Popular", "DeepSeek", OAI_COMP, "deepseek-chat", `https://api.deepseek.com${CHAT_SUFFIX}`, "DeepSeek API", true],
-  ["Popular", "Kimi", OAI_COMP, "kimi-k2-0711-preview", `https://api.moonshot.ai${CHAT_SUFFIX}`, "Moonshot Kimi API", true],
-  ["Popular", "MiniMax - International", OAI_COMP, "MiniMax-M1", `https://api.minimax.io${CHAT_SUFFIX}`, "MiniMax Global API", true],
-  ["Popular", "MiniMax - China", OAI_COMP, "MiniMax-M1", `https://api.minimaxi.com${CHAT_SUFFIX}`, "MiniMax China API", true],
-  ["Popular", "Groq", OAI_COMP, "llama-3.3-70b-versatile", `https://api.groq.com/openai${CHAT_SUFFIX}`, "Groq LPU API", true],
-  ["Popular", "Ollama (Local)", "ollama", "llama3.1:8b", "http://127.0.0.1:11434/api/chat", "Local Ollama (no key)", false],
-  ["Popular", "AWS Bedrock", "bedrock", "anthropic.claude-3-7-sonnet-20250219-v1:0", "", "Bedrock model ID", true, undefined, "Optional regional endpoint"],
-  ["Custom", "OpenAI Compatible", OAI_COMP, "", "", "HTTPS / localhost · /v1/chat/completions", false, "e.g. deepseek-chat, gpt-4.1-mini", `https://api.example.com${CHAT_SUFFIX}`],
-  ["Custom", "Anthropic Compatible", "anthropic_compatible", "claude-3-7-sonnet-20250219", "https://api.anthropic.com/v1/messages", "x-api-key + Vision · /v1/messages", true]
+  ["Popular", "OpenAI", "openai", "gpt-4.1-mini", `https://api.openai.com${CHAT_SUFFIX}`, "OpenAI API", true],
+  ["Popular", "Google", "gemini", "gemini-2.5-flash", "https://generativelanguage.googleapis.com", "Gemini API", true],
+  ["Popular", "OpenRouter", OAI_COMP, "anthropic/claude-3.7-sonnet", `https://openrouter.ai/api${CHAT_SUFFIX}`, "OpenRouter", true],
+  ["Popular", "DeepSeek", OAI_COMP, "deepseek-chat", `https://api.deepseek.com${CHAT_SUFFIX}`, "DeepSeek", true],
+  ["Popular", "Kimi", OAI_COMP, "kimi-k2-0711-preview", `https://api.moonshot.ai${CHAT_SUFFIX}`, "Moonshot", true],
+  ["Popular", "MiniMax - International", OAI_COMP, "MiniMax-M1", `https://api.minimax.io${CHAT_SUFFIX}`, "MiniMax", true],
+  ["Popular", "MiniMax - China", OAI_COMP, "MiniMax-M1", `https://api.minimaxi.com${CHAT_SUFFIX}`, "MiniMax CN", true],
+  ["Popular", "Groq", OAI_COMP, "llama-3.3-70b-versatile", `https://api.groq.com/openai${CHAT_SUFFIX}`, "Groq API", true],
+  ["Popular", "Ollama (Local)", "ollama", "llama3.1:8b", "http://127.0.0.1:11434/api/chat", "Local (no key)", false],
+  ["Popular", "AWS Bedrock", "bedrock", "anthropic.claude-3-7-sonnet-20250219-v1:0", "", "Bedrock ID", true, undefined, "Optional endpoint"],
+  ["Custom", "OpenAI Compatible", OAI_COMP, "", "", "HTTPS / localhost · /v1/chat/completions", false, "e.g. deepseek-chat", `https://api.example.com${CHAT_SUFFIX}`],
+  ["Custom", "Anthropic Compatible", "anthropic_compatible", "claude-3-7-sonnet-20250219", "https://api.anthropic.com/v1/messages", "x-api-key · /v1/messages", true]
 ];
 
 export const PROVIDER_PRESETS: readonly ProviderPreset[] = RAW_PRESETS.map(
@@ -107,25 +107,25 @@ export const ASK_TEMPLATES = [
   { label: "Security & SPOF", subtitle: "Exposure & HA gaps", prompt: "Identify SPOFs and exposure risks." }
 ] as const;
 
+export const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
 const STAGE_MESSAGES: Record<string, string> = {
-  analyzing_spec: "Analyzing specification sections...",
-  decomposing_blueprint: "Decomposing multi-page blueprint...",
+  analyzing_spec: "Analyzing spec...",
+  decomposing_blueprint: "Decomposing blueprint...",
   synthesizing_page: "Synthesizing page topology...",
-  auditing_coverage: "Auditing requirement coverage...",
-  parsing: "Parsing semantic patch...",
-  validating: "Validating AWS scopes...",
+  auditing_coverage: "Auditing coverage...",
+  parsing: "Parsing patch...",
+  validating: "Validating scopes...",
   rendering_preview: "Rendering preview...",
-  ready: "Preview ready for approval",
-  failed: "AI proposal failed"
+  ready: "Preview ready",
+  failed: "Proposal failed"
 };
 
 export function formatProgressText(ev: AiProgressEvent): string {
   if (ev.stage === "retrying_provider") {
     if (ev.retry) {
       const { attempt, max_attempts, status_code, delay_ms } = ev.retry;
-      const status = status_code ? ` (HTTP ${status_code})` : "";
-      const delay = delay_ms >= 1000 ? `${Math.round(delay_ms / 1000)}s` : `${delay_ms}ms`;
-      return `Transient error${status}, waiting to retry ${attempt}/${max_attempts} (${delay})...`;
+      return `Transient error${status_code ? ` (HTTP ${status_code})` : ""}, waiting to retry ${attempt}/${max_attempts} (${delay_ms >= 1000 ? `${Math.round(delay_ms / 1000)}s` : `${delay_ms}ms`})...`;
     }
     return ev.message?.trim() || `Retrying ${ev.provider} (${ev.round}/${ev.max_rounds})...`;
   }
@@ -146,15 +146,42 @@ export function pickNextVisibleModelKey(
 }
 
 export const GENERATE_TEMPLATES = [
-  { label: "3-Tier HA Web", subtitle: "CloudFront · ALB · ECS · RDS", title: "3-Tier HA Web App", prompt: "3-tier HA web app in VPC: CloudFront, WAF, ALB, ECS Fargate, Multi-AZ RDS PostgreSQL, Redis, S3." },
-  { label: "Serverless API", subtitle: "API GW · Lambda · DynamoDB", title: "Serverless AWS API", prompt: "Serverless API: CloudFront, API Gateway, Lambda, DynamoDB, Cognito, S3." },
-  { label: "Event-Driven", subtitle: "EventBridge · SQS · SNS", title: "Event-Driven Microservices", prompt: "Event-driven app: API Gateway, EventBridge, SQS, SNS, Lambda, DynamoDB, S3." },
-  { label: "Data Lake", subtitle: "Kinesis · S3 · Glue · Athena", title: "AWS Serverless Data Lake", prompt: "Serverless data lake: Kinesis, S3, Glue ETL, Athena, QuickSight." }
+  { label: "3-Tier HA Web", subtitle: "CF · ALB · ECS · RDS", title: "3-Tier HA Web App", prompt: "3-tier HA web app: CloudFront, WAF, ALB, ECS Fargate, Multi-AZ RDS, Redis, S3." },
+  { label: "Serverless API", subtitle: "APIGW · Lambda · DDB", title: "Serverless AWS API", prompt: "Serverless API: CloudFront, API Gateway, Lambda, DynamoDB, Cognito, S3." },
+  { label: "Event-Driven", subtitle: "EB · SQS · SNS", title: "Event-Driven Microservices", prompt: "Event-driven app: API Gateway, EventBridge, SQS, SNS, Lambda, DynamoDB, S3." },
+  { label: "Data Lake", subtitle: "Kinesis · S3 · Glue", title: "AWS Serverless Data Lake", prompt: "Data lake: Kinesis, S3, Glue, Athena, QuickSight." }
 ] as const;
 
 export const PATCH_TEMPLATES = [
-  { label: "Add CloudFront + WAF", subtitle: "Edge CDN & firewall", prompt: "Add CloudFront and WAF in front of ingress." },
-  { label: "Add Multi-AZ RDS", subtitle: "Private PostgreSQL DB", prompt: "Add Multi-AZ RDS PostgreSQL in private subnet and connect compute." },
-  { label: "Add SQS + Worker", subtitle: "Async queue & Lambda", prompt: "Add SQS and Lambda worker for async processing." },
-  { label: "Add Redis Cache", subtitle: "ElastiCache for app tier", prompt: "Add ElastiCache Redis in private subnet connected to app tier." }
+  { label: "Add CloudFront + WAF", subtitle: "Edge CDN & WAF", prompt: "Add CloudFront and WAF in front of ingress." },
+  { label: "Add Multi-AZ RDS", subtitle: "Private PostgreSQL", prompt: "Add Multi-AZ RDS PostgreSQL in private subnet and connect compute." },
+  { label: "Add SQS + Worker", subtitle: "Queue & Lambda", prompt: "Add SQS and Lambda worker for async processing." },
+  { label: "Add Redis Cache", subtitle: "ElastiCache", prompt: "Add ElastiCache Redis in private subnet connected to app tier." }
 ] as const;
+
+export interface ResolvedModelTarget {
+  key: string;
+  provider: string;
+  model?: string;
+  modelProfileId?: string;
+  label: string;
+}
+
+export function resolveModelSelection(
+  selectedModelKey: string,
+  sessionModels: readonly SessionModelProfile[],
+  hiddenBuiltins: readonly string[]
+): ResolvedModelTarget | null {
+  const showMock = !hiddenBuiltins.includes("builtin:mock"), showOllama = !hiddenBuiltins.includes("builtin:ollama");
+  const toTarget = (p: SessionModelProfile): ResolvedModelTarget => ({
+    key: `profile:${p.id}`, provider: p.protocol, model: p.model_id, modelProfileId: p.id, label: `${p.model_id} · ${p.provider_preset}`
+  });
+  const mockTarget: ResolvedModelTarget = { key: "builtin:mock", provider: "mock", label: "Mock (Offline)" };
+  const ollamaTarget: ResolvedModelTarget = { key: "builtin:ollama", provider: "ollama", model: "llama3.1:8b", label: "Ollama — llama3.1:8b (Local)" };
+  const hit = selectedModelKey.startsWith("profile:") ? sessionModels.find((m) => m.id === selectedModelKey.slice(8)) : undefined;
+  if (hit) return toTarget(hit);
+  if (selectedModelKey === "builtin:ollama" && showOllama) return ollamaTarget;
+  if (selectedModelKey === "builtin:mock" && showMock) return mockTarget;
+  const ready = sessionModels.find((m) => m.has_api_key === true);
+  return ready ? toTarget(ready) : showMock ? mockTarget : showOllama ? ollamaTarget : null;
+}

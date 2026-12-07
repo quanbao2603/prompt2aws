@@ -11,15 +11,12 @@ import type {
   ResolvedTheme,
   ThemePreset
 } from "../../api/types";
-import {
-  buildServiceMetadataIndex,
-  layoutResultToReactFlow,
-  type AlignMode,
-  type DeleteElementTarget,
-  type PinElementTarget,
-  type PreviewDiffSets,
-  type QuickConnectDirection
-} from "../../canvas/layoutAdapter";
+import { buildServiceMetadataIndex } from "../../canvas/containerPresentation";
+import type { QuickConnectDirection } from "../../canvas/pinPatchBuilder";
+import type { DeleteElementTarget } from "../../canvas/topologyPatchBuilder";
+import type { AlignMode } from "../../canvas/clipboardAlign";
+import { layoutResultToReactFlow, type PreviewDiffSets } from "../../canvas/viewModel";
+import type { PinElementTarget } from "../../canvas/pinPatchBuilder";
 import type { SelectedElement } from "../../hooks/useCanvasMutations";
 import {
   CanvasIconContext,

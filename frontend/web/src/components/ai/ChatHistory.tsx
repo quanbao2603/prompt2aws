@@ -1,5 +1,6 @@
 import React from "react";
-import { ArrowUpRight, CheckCircle2, Loader2, Sparkles, XCircle } from "lucide-react";
+
+import { IcoCheck, IcoChevron, IcoLoader, IcoSparkles, IcoX } from "../SvgIcon";
 
 import type { AiProgressEvent, ChatEntry } from "../../api/types";
 import type { AiMode } from "../../hooks/useAiArchitect";
@@ -8,7 +9,7 @@ import { ASK_TEMPLATES, formatProgressText, GENERATE_TEMPLATES, PATCH_TEMPLATES 
 function renderInline(text: string): React.ReactNode[] {
   return text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g).map((p, i) =>
     p.startsWith("`") && p.endsWith("`") && p.length > 2 ? (
-      <code key={i} className="rounded bg-[var(--p2a-surface-subtle)] px-1 font-mono text-[10px]">
+      <code key={i} className="rounded p2a-bg-s px-1 font-mono p2a-xs">
         {p.slice(1, -1)}
       </code>
     ) : p.startsWith("**") && p.endsWith("**") && p.length > 4 ? (
@@ -31,13 +32,13 @@ export const SafeMarkdown: React.FC<{ text: string }> = ({ text }) => {
       for (i += 1; i < lines.length && !lines[i].trimStart().startsWith("```"); i += 1) code.push(lines[i]);
       i += 1;
       blocks.push(
-        <pre key={blocks.length} className="my-1 overflow-x-auto rounded border border-[var(--p2a-border)] bg-[var(--p2a-surface-subtle)] p-1.5 font-mono text-[10px]">
+        <pre key={blocks.length} className="my-1 overflow-x-auto rounded border p2a-bdr p2a-bg-s p-1.5 font-mono p2a-xs">
           <code>{code.join("\n")}</code>
         </pre>
       );
     } else if (/^#{1,3}\s+/.test(trimmed)) {
       blocks.push(
-        <div key={blocks.length} className="mt-1 font-semibold text-[var(--p2a-text)]">
+        <div key={blocks.length} className="mt-1 font-semibold p2a-txt">
           {renderInline(trimmed.replace(/^#{1,3}\s+/, ""))}
         </div>
       );
@@ -46,7 +47,7 @@ export const SafeMarkdown: React.FC<{ text: string }> = ({ text }) => {
       const items: string[] = [];
       while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) items.push(lines[i++].trim().slice(2));
       blocks.push(
-        <ul key={blocks.length} className="my-1 space-y-0.5 pl-3">
+        <ul key={blocks.length} className="p2a-s1 my-1 pl-3">
           {items.map((item, j) => (
             <li key={j} className="break-words">• {renderInline(item)}</li>
           ))}
@@ -56,7 +57,7 @@ export const SafeMarkdown: React.FC<{ text: string }> = ({ text }) => {
       blocks.push(<p key={blocks.length} className="my-0.5 break-words">{renderInline(lines[i++])}</p>);
     }
   }
-  return <div data-testid="safe-markdown" className="space-y-0.5">{blocks}</div>;
+  return <div data-testid="safe-markdown" className="p2a-s1">{blocks}</div>;
 };
 
 const IDLE_COPY = {
@@ -94,13 +95,13 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
       <div className="flex h-full flex-col justify-between gap-4">
         <div>
           <div className="flex flex-col items-center pt-3 pb-4 text-center">
-            <div className="p2a-btn-accent flex h-10 w-10 items-center justify-center rounded-xl border text-[#FF9900]">
-              <Sparkles className="h-5 w-5" />
+            <div className="p2a-btn-accent flex h-10 w-10 items-center justify-center rounded-xl border p2a-aws">
+              <IcoSparkles className="h-5 w-5" />
             </div>
-            <h2 className="mt-2.5 text-[13px] font-semibold text-[var(--p2a-text)]">{heading}</h2>
-            <p className="mt-1 max-w-xs text-[11px] text-[var(--p2a-text-muted)]">{subtitle}</p>
+            <h2 className="mt-2 text-sm font-semibold p2a-txt">{heading}</h2>
+            <p className="mt-1 max-w-xs p2a-sm p2a-muted">{subtitle}</p>
           </div>
-          <div className="mb-2 flex items-center justify-between text-[10px] text-[var(--p2a-text-muted)]">
+          <div className="mb-2 flex items-center justify-between p2a-xs p2a-muted">
             <span className="font-semibold uppercase">Starter Prompts</span>
             <span>Click to fill</span>
           </div>
@@ -113,15 +114,15 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
                 onClick={() =>
                   onFillTemplate(tpl.prompt, "title" in tpl ? tpl.title : undefined)
                 }
-                className="p2a-card group flex flex-col justify-between rounded-xl border p-2.5 text-left transition hover:border-[#FF9900] hover:bg-[var(--p2a-surface-hover)]"
+                className="p2a-card p2a-tr group flex flex-col justify-between rounded-lg border p-2 text-left p2a-hb-aws p2a-hov"
               >
                 <div className="flex items-start justify-between gap-1">
-                  <span className="text-[11px] font-semibold leading-snug text-[var(--p2a-text)]">
+                  <span className="p2a-sm font-semibold leading-snug p2a-txt">
                     {tpl.label}
                   </span>
-                  <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--p2a-text-muted)] transition group-hover:text-[#FF9900]" />
+                  <IcoChevron className="p2a-tr h-3 w-3 shrink-0 -rotate-90 p2a-muted group-hover:text-amber-500" />
                 </div>
-                <span className="mt-1 line-clamp-2 text-[10px] leading-snug text-[var(--p2a-text-muted)]">
+                <span className="mt-1 line-clamp-2 p2a-xs leading-snug p2a-muted">
                   {tpl.subtitle}
                 </span>
               </button>
@@ -129,7 +130,7 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
           </div>
         </div>
 
-        <div className="rounded-xl border border-dashed border-[var(--p2a-border-strong)] bg-[var(--p2a-surface-subtle)] px-3 py-2 text-center text-[10px] text-[var(--p2a-text-muted)]">
+        <div className="rounded-xl border border-dashed p2a-bdr-st p2a-bg-s px-3 py-2 text-center p2a-xs p2a-muted">
           Rust validates changes &amp; previews diffs before commit.
         </div>
       </div>
@@ -140,11 +141,11 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
     progressEvents.length > 0 ? progressEvents[progressEvents.length - 1] : null;
 
   return (
-    <div className="space-y-3">
+    <div className="p2a-s3">
       {chatHistory.length > 0 ? (
-        <div data-testid="ai-chat-history" className="space-y-2">
+        <div data-testid="ai-chat-history" className="p2a-s2">
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-semibold text-[var(--p2a-text-muted)] uppercase">
+            <span className="p2a-xs font-semibold p2a-muted uppercase">
               Conversation ({chatHistory.length})
             </span>
             <button
@@ -153,35 +154,29 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
               aria-label="Clear chat history"
               disabled={busy}
               onClick={onClearHistory}
-              className="rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--p2a-text-muted)] transition hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)] disabled:opacity-40"
+              className="p2a-tr rounded px-1.5 py-0.5 p2a-xs font-medium p2a-muted p2a-hov p2a-htxt disabled:opacity-40"
             >
               Clear
             </button>
           </div>
-          <div className="space-y-2">
+          <div className="p2a-s2">
             {chatHistory.map((item) =>
               item.role === "user" ? (
                 <div key={item.id} className="flex justify-end">
-                  <div className="p2a-btn-accent max-w-[90%] rounded-xl border px-3 py-2 text-[11px]">
-                    <div className="mb-0.5 flex items-center justify-between gap-2 text-[9px] font-semibold uppercase opacity-75">
+                  <div className="p2a-btn-accent max-w-11/12 rounded-lg border px-3 py-2 p2a-sm">
+                    <div className="mb-0.5 flex items-center justify-between gap-2 p2a-xs font-semibold uppercase opacity-75">
                       <span>{item.mode === "generate" ? "Generate" : item.mode === "ask" ? "Ask" : "Patch"}</span>
-                      {item.imageName ? (
-                        <span className="truncate rounded bg-[var(--p2a-surface-input)] px-1 font-mono normal-case text-[var(--p2a-text)]">
-                          img: {item.imageName}
-                        </span>
-                      ) : null}
+                      {item.imageName ? <span className="truncate rounded p2a-sin px-1 font-mono normal-case p2a-txt">img: {item.imageName}</span> : null}
                     </div>
                     <p className="break-words">{item.text}</p>
                   </div>
                 </div>
               ) : (
                 <div key={item.id} className="flex justify-start">
-                  <div className="p2a-card max-w-[94%] rounded-xl border px-3 py-2 text-[11px]">
+                  <div className="p2a-card max-w-11/12 rounded-lg border px-3 py-2 p2a-sm">
                     <div className="mb-1 flex items-center gap-1.5">
-                      <span className={`h-2 w-2 shrink-0 rounded-full ${item.ok === false ? "bg-rose-500" : "bg-emerald-400"}`} />
-                      <span className="rounded bg-[var(--p2a-surface-chip)] px-1.5 py-0.5 font-mono text-[9px] font-semibold text-[var(--p2a-text-secondary)] uppercase">
-                        {item.provider ?? "ai"}
-                      </span>
+                      <span className={`h-2 w-2 shrink-0 rounded-full ${item.ok === false ? "bg-red-500" : "bg-emerald-400"}`} />
+                      <span className="rounded p2a-bg-ch px-1.5 py-0.5 font-mono p2a-xs font-semibold p2a-sub uppercase">{item.provider ?? "ai"}</span>
                     </div>
                     {item.mode === "ask" ? <SafeMarkdown text={item.text} /> : <p className="break-words">{item.text}</p>}
                   </div>
@@ -193,41 +188,22 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
       ) : null}
 
       {busy || progressEvents.length > 0 ? (
-        <div
-          data-testid="ai-progress-feed"
-          className="rounded-xl border border-amber-400/25 bg-[var(--p2a-code-bg)] px-3 py-2 text-[10px] text-slate-100 shadow-xs"
-        >
+        <div data-testid="ai-progress-feed" className="rounded-xl border border-amber-400/25 p2a-code px-3 py-2 p2a-xs text-slate-100">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
               {busy ? (
                 <span className="relative flex h-3 w-3 shrink-0 items-center justify-center">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#FF9900]/50" />
-                  <Loader2 className="relative h-3 w-3 animate-spin text-[#FF9900]" />
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-500/50" />
+                  <IcoLoader className="relative h-3 w-3 animate-spin p2a-aws" />
                 </span>
-              ) : latestProgress?.stage === "failed" ? (
-                <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
-              ) : (
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-              )}
-              <span className="truncate">
-                {latestProgress
-                  ? formatProgressText(latestProgress)
-                  : `Running ${resolvedModelLabel ?? "AI"} AI pipeline...`}
-              </span>
+              ) : latestProgress?.stage === "failed" ? <IcoX className="h-3.5 w-3.5 shrink-0 text-red-400" /> : <IcoCheck className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
+              <span className="truncate">{latestProgress ? formatProgressText(latestProgress) : `Running ${resolvedModelLabel ?? "AI"} AI pipeline...`}</span>
             </span>
-            {latestProgress && latestProgress.max_rounds > 0 ? (
-              <span className="shrink-0 rounded-md bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] text-amber-300">
-                R{latestProgress.round}/{latestProgress.max_rounds}
-              </span>
-            ) : null}
+            {latestProgress && latestProgress.max_rounds > 0 ? <span className="shrink-0 rounded-md bg-slate-800 px-1.5 py-0.5 font-mono p2a-xs text-amber-300">R{latestProgress.round}/{latestProgress.max_rounds}</span> : null}
           </div>
           {progressEvents.length > 1 ? (
-            <div className="mt-1.5 space-y-0.5 border-t border-slate-800 pt-1.5 text-[9px] text-slate-400">
-              {progressEvents.slice(-3, -1).map((ev, idx) => (
-                <div key={`${ev.stage}-${ev.round}-${idx}`} className="truncate">
-                  · {formatProgressText(ev)}
-                </div>
-              ))}
+            <div className="p2a-s1 mt-1.5 border-t border-slate-800 pt-1.5 p2a-xs text-slate-400">
+              {progressEvents.slice(-3, -1).map((ev, idx) => <div key={`${ev.stage}-${ev.round}-${idx}`} className="truncate">· {formatProgressText(ev)}</div>)}
             </div>
           ) : null}
         </div>

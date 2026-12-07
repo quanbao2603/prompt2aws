@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { Check, Code2, Copy, Download, ShieldAlert } from "lucide-react";
 
 import { downloadTextFile } from "../../api/artifactDownload";
 import type { WorkbenchApiPort } from "../../api/client";
 import type { IacTargetFormat, TerraformBundle } from "../../api/types";
+import { IcoAlert, IcoCheck, IcoCode, IcoCopy, IcoDownload } from "../SvgIcon";
 import { EmptyWorkbenchNotice, errMsg, WorkbenchError } from "./WorkbenchShared";
 
 export interface TerraformViewProps {
@@ -64,7 +64,7 @@ export const TerraformWorkbenchView: React.FC<TerraformViewProps> = ({ api, docI
   if (error) return <WorkbenchError message={error} />;
   if (!bundle) {
     return (
-      <div className="p-6 text-sm text-[var(--p2a-text-muted)]">
+      <div className="p-6 text-sm p2a-muted">
         Generating deterministic Terraform HCL...
       </div>
     );
@@ -89,66 +89,41 @@ export const TerraformWorkbenchView: React.FC<TerraformViewProps> = ({ api, docI
     <div className="p2a-panel flex h-full flex-col p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="flex items-center gap-2 text-base font-bold text-[var(--p2a-text)]">
-            <Code2 className="h-4 w-4 text-[#FF9900]" />
+          <h2 className="flex items-center gap-2 text-base font-bold p2a-txt">
+            <IcoCode className="h-4 w-4 p2a-aws" />
             {activeMeta.heading}
           </h2>
-          <p className="text-xs text-[var(--p2a-text-muted)]">
-            Mapped: {bundle.mapped_resources.length} resource(s) · Unmapped:{" "}
-            {bundle.unmapped_ids.length} · Revision r{bundle.provenance.document_revision}
+          <p className="text-xs p2a-muted">
+            Mapped: {bundle.mapped_resources.length} · Unmapped: {bundle.unmapped_ids.length} · r{bundle.provenance.document_revision}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div
-            role="group"
-            aria-label="IaC Target Format"
-            className="inline-flex rounded-lg border border-[var(--p2a-border)] bg-[var(--p2a-surface-subtle)] p-0.5"
-          >
+          <div role="group" aria-label="IaC Target Format" className="inline-flex rounded-lg border p2a-bdr p2a-bg-s p-0.5">
             {IAC_FORMATS.map((opt) => (
               <button
-                key={opt.id}
-                type="button"
-                disabled={loading}
-                aria-pressed={format === opt.id}
-                data-testid={`iac-format-${opt.id}`}
-                onClick={() => setFormat(opt.id)}
-                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
-                  format === opt.id
-                    ? "bg-[#232F3E] text-white shadow-2xs"
-                    : "text-[var(--p2a-text-secondary)] hover:bg-[var(--p2a-surface-hover)]"
-                } disabled:opacity-60`}
+                key={opt.id} type="button" disabled={loading} aria-pressed={format === opt.id}
+                data-testid={`iac-format-${opt.id}`} onClick={() => setFormat(opt.id)}
+                className={`p2a-tr rounded-md px-2 py-1 p2a-sm font-semibold ${format === opt.id ? "p2a-navy" : "p2a-sub p2a-hov"} disabled:opacity-40`}
               >
                 {opt.label}
               </button>
             ))}
           </div>
-          <span className="p2a-btn-accent inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold">
-            <ShieldAlert className="h-3.5 w-3.5" />
-            requires_approval: true (No auto-apply)
+          <span className="p2a-btn-accent inline-flex items-center gap-1 rounded-full border px-2 py-1 p2a-sm font-semibold">
+            <IcoAlert className="h-3.5 w-3.5" />
+            requires_approval: true
           </span>
-          <button
-            type="button"
-            onClick={() => void handleCopy()}
-            className="p2a-card inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs font-medium hover:bg-[var(--p2a-surface-hover)]"
-          >
-            {copied ? (
-              <Check className="h-3.5 w-3.5 text-emerald-500" />
-            ) : (
-              <Copy className="h-3.5 w-3.5" />
-            )}
+          <button type="button" onClick={() => void handleCopy()} className="p2a-btn-card">
+            {copied ? <IcoCheck className="h-3.5 w-3.5 text-emerald-500" /> : <IcoCopy className="h-3.5 w-3.5" />}
             {copied ? "Copied" : "Copy"}
           </button>
-          <button
-            type="button"
-            onClick={() => downloadTextFile(activeFile, content, "text/plain;charset=utf-8")}
-            className="inline-flex items-center gap-1 rounded bg-[#232F3E] px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-700"
-          >
-            <Download className="h-3.5 w-3.5" /> Download {activeFile}
+          <button type="button" onClick={() => downloadTextFile(activeFile, content, "text/plain;charset=utf-8")} className="p2a-btn-navy">
+            <IcoDownload className="h-3.5 w-3.5" /> Download {activeFile}
           </button>
         </div>
       </div>
 
-      <div className="mb-2 flex gap-1 border-b border-[var(--p2a-border)]">
+      <div className="mb-2 flex gap-1 border-b p2a-bdr">
         {fileNames.map((name) => (
           <button
             key={name}
@@ -156,8 +131,8 @@ export const TerraformWorkbenchView: React.FC<TerraformViewProps> = ({ api, docI
             onClick={() => setActiveFile(name)}
             className={`rounded-t-md px-3 py-1.5 font-mono text-xs font-medium ${
               activeFile === name
-                ? "border border-b-0 border-[var(--p2a-border)] bg-slate-900 text-amber-300"
-                : "text-[var(--p2a-text-secondary)] hover:bg-[var(--p2a-surface-hover)]"
+                ? "border border-b-0 p2a-bdr bg-slate-900 text-amber-300"
+                : "p2a-sub p2a-hov"
             }`}
           >
             {name}
@@ -165,7 +140,7 @@ export const TerraformWorkbenchView: React.FC<TerraformViewProps> = ({ api, docI
         ))}
       </div>
 
-      <pre className="min-h-0 flex-1 overflow-auto rounded-lg bg-[var(--p2a-code-bg)] p-4 font-mono text-xs leading-relaxed text-slate-100">
+      <pre className="min-h-0 flex-1 overflow-auto rounded-lg p2a-code p-4 font-mono text-xs leading-relaxed text-slate-100">
         {content}
       </pre>
     </div>

@@ -1,5 +1,7 @@
 import React from "react";
-import { AlertTriangle, Check, Eye, FileCode2, History, Inbox, RefreshCw, Trash2, X } from "lucide-react";
+
+import { ModalShell } from "../ModalShell";
+import { IcoAlert, IcoCheck, IcoCode, IcoEye, IcoHistory, IcoRefresh, IcoTrash } from "../SvgIcon";
 
 import type {
   McpProposalActor,
@@ -30,19 +32,27 @@ function formatActor(actor?: McpProposalActor): string {
   return actor.kind ?? "mcp-agent";
 }
 
+const KIND_LABELS: Record<string, string> = {
+  mcp_delete_request: "delete",
+  delete_impact: "delete",
+  mcp_restore_request: "restore",
+  restore_snapshot: "restore",
+  drift_sync_proposal: "drift",
+  drift_sync: "drift",
+  long_spec_preview: "long-spec"
+};
+
 function formatKindLabel(p: McpProposalSummaryDto): string {
-  if (p.kind === "mcp_delete_request" || p.preview_kind === "delete_impact") return "delete";
-  if (p.kind === "mcp_restore_request" || p.preview_kind === "restore_snapshot") return "restore";
-  if (p.kind === "drift_sync_proposal" || p.preview_kind === "drift_sync") return "drift";
-  if (p.kind === "long_spec_preview") return "long-spec";
-  return p.proposal_subtype ? `patch:${p.proposal_subtype}` : "patch";
+  return KIND_LABELS[p.kind ?? ""] ?? KIND_LABELS[p.preview_kind ?? ""] ?? (p.proposal_subtype ? `patch:${p.proposal_subtype}` : "patch");
 }
 
 function extractDiffCounts(diff?: McpProposalDiffDto | null) {
   if (!diff) return { added: 0, updated: 0, deleted: 0, summary: "", destructive: false };
-  const added = diff.added ?? (diff.added_ids?.length ?? (diff.added_nodes?.length ?? 0) + (diff.added_containers?.length ?? 0) + (diff.added_edges?.length ?? 0));
-  const updated = diff.updated ?? (diff.updated_ids?.length ?? (diff.updated_nodes?.length ?? 0) + (diff.moved_nodes?.length ?? 0) + (diff.updated_containers?.length ?? 0) + (diff.updated_edges?.length ?? 0));
-  const deleted = diff.deleted ?? (diff.deleted_ids?.length ?? (diff.deleted_nodes?.length ?? 0) + (diff.deleted_containers?.length ?? 0) + (diff.deleted_edges?.length ?? 0));
+  const sum = (k: "added" | "updated" | "deleted", arr?: string[], a?: string[], b?: string[], c?: string[], d?: string[]) =>
+    diff[k] ?? (arr?.length ?? (a?.length ?? 0) + (b?.length ?? 0) + (c?.length ?? 0) + (d?.length ?? 0));
+  const added = sum("added", diff.added_ids, diff.added_nodes, diff.added_containers, diff.added_edges);
+  const updated = sum("updated", diff.updated_ids, diff.updated_nodes, diff.moved_nodes, diff.updated_containers, diff.updated_edges);
+  const deleted = sum("deleted", diff.deleted_ids, diff.deleted_nodes, diff.deleted_containers, diff.deleted_edges);
   return { added, updated, deleted, summary: diff.patch_summary ?? diff.summary ?? "", destructive: Boolean(diff.has_destructive_deletes || deleted > 0) };
 }
 
@@ -67,55 +77,36 @@ export const McpApprovalInboxModal: React.FC<McpApprovalInboxModalProps> = ({
 }) => {
   if (!open) return null;
 
+  const B = "rounded border px-1.5 py-0.5";
+  const boxCls = "p2a-card p2a-s1 mt-2 rounded border p-2 p2a-sm";
+
   const nowSecs = Math.floor(Date.now() / 1000);
-
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="MCP Approval Inbox"
-      data-testid="mcp-inbox-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4"
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      ariaLabel="MCP Approval Inbox"
+      closeLabel="Close MCP approval inbox"
+      testId="mcp-inbox-modal"
+      icon={<IcoHistory className="h-4 w-4 p2a-aws" />}
+      title={
+        <>
+          <span>MCP Approval Inbox</span>
+          <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono p2a-xs font-semibold text-white">
+            {docId ? `${docId} r${currentRevision}` : "workspace"}
+          </span>
+        </>
+      }
+      headerRight={
+        <button type="button" disabled={busy} onClick={onRefresh} aria-label="Refresh MCP proposals" className="p2a-cbtn">
+          <IcoRefresh className="h-3 w-3" /> Refresh
+        </button>
+      }
     >
-      <div className="p2a-panel flex max-h-[82vh] w-full max-w-2xl flex-col rounded-xl border shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[var(--p2a-border)] px-4 py-3">
-          <div className="flex items-center gap-2 font-bold">
-            <Inbox className="h-4 w-4 text-[#FF9900]" />
-            <span>MCP Approval Inbox</span>
-            {docId ? (
-              <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
-                {docId} r{currentRevision}
-              </span>
-            ) : (
-              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
-                workspace
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onRefresh}
-              aria-label="Refresh MCP proposals"
-              className="p2a-card inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium disabled:opacity-40"
-            >
-              <RefreshCw className="h-3 w-3" /> Refresh
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close MCP approval inbox"
-              className="rounded p-1 text-[var(--p2a-text-muted)] hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)]"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
 
-        <div className="flex-1 space-y-2.5 overflow-y-auto p-4 text-xs">
+        <div className="p2a-s2 flex-1 overflow-y-auto p-4 text-xs">
           {proposals.length === 0 ? (
-            <p className="py-6 text-center text-[var(--p2a-text-muted)]">
+            <p className="py-6 text-center p2a-muted">
               No pending or recent MCP proposals in this workspace.
             </p>
           ) : (
@@ -141,12 +132,12 @@ export const McpApprovalInboxModal: React.FC<McpApprovalInboxModalProps> = ({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono text-[11px] font-bold">{p.proposal_id}</span>
-                      <span className="rounded border border-[var(--p2a-border)] px-1.5 py-0.5 font-mono text-[10px]">
+                      <span className="font-mono p2a-sm font-bold">{p.proposal_id}</span>
+                      <span className="rounded border p2a-bdr px-1.5 py-0.5 font-mono p2a-xs">
                         {kindLabel}
                       </span>
                       <span
-                        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                        className={`rounded-full border px-2 py-0.5 p2a-xs font-semibold ${
                           isExpired
                             ? "p2a-badge-danger"
                             : statusLabel === "approved_by_human"
@@ -156,21 +147,21 @@ export const McpApprovalInboxModal: React.FC<McpApprovalInboxModalProps> = ({
                       >
                         {statusLabel}
                       </span>
-                      <span className="rounded bg-[var(--p2a-surface-chip)] px-1.5 py-0.5 font-mono text-[10px]">
+                      <span className="rounded p2a-bg-ch px-1.5 py-0.5 font-mono p2a-xs">
                         {formatActor(p.actor)}
                       </span>
                       {p.is_pre_document_draft ? (
-                        <span className="p2a-badge-success rounded border px-1.5 py-0.5 text-[10px] font-semibold">
+                        <span className="p2a-badge-success rounded border px-1.5 py-0.5 p2a-xs font-semibold">
                           New draft
                         </span>
                       ) : null}
                       {!isActiveDoc ? (
-                        <span className="rounded bg-[var(--p2a-surface-chip)] px-1.5 py-0.5 font-mono text-[10px]">
+                        <span className="rounded p2a-bg-ch px-1.5 py-0.5 font-mono p2a-xs">
                           doc:{p.document_id}
                         </span>
                       ) : null}
                     </div>
-                    <div className="flex items-center gap-2 font-mono text-[10px] text-[var(--p2a-text-muted)]">
+                    <div className="flex items-center gap-2 font-mono p2a-xs p2a-muted">
                       <span className={staleRev ? "font-semibold text-amber-500" : ""}>
                         {isActiveDoc ? `base r${p.base_revision} / live r${currentRevision}` : `base r${p.base_revision}`}
                       </span>
@@ -179,87 +170,57 @@ export const McpApprovalInboxModal: React.FC<McpApprovalInboxModalProps> = ({
                   </div>
 
                   {summaryText ? (
-                    <div className="mt-1.5 font-medium text-[var(--p2a-text)]">{summaryText}</div>
+                    <div className="mt-1.5 font-medium p2a-txt">{summaryText}</div>
                   ) : null}
 
                   {!isDelete && !isDrift ? (
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
-                      <span className="p2a-badge-success rounded border px-1.5 py-0.5">+{diff.added} added</span>
-                      <span className="p2a-btn-accent rounded border px-1.5 py-0.5">~{diff.updated} updated</span>
-                      <span className="p2a-badge-danger rounded border px-1.5 py-0.5">-{diff.deleted} deleted</span>
-                      {diff.destructive ? (
-                        <span className="p2a-badge-danger inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-sans">
-                          <AlertTriangle className="h-3 w-3" /> Destructive deletes
-                        </span>
-                      ) : null}
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono p2a-xs">
+                      <span className={`p2a-badge-success ${B}`}>+{diff.added} added</span>
+                      <span className={`p2a-btn-accent ${B}`}>~{diff.updated} updated</span>
+                      <span className={`p2a-badge-danger ${B}`}>-{diff.deleted} deleted</span>
+                      {diff.destructive ? <span className={`p2a-badge-danger inline-flex items-center gap-1 font-sans ${B}`}><IcoAlert className="h-3 w-3" /> Destructive deletes</span> : null}
                     </div>
                   ) : null}
 
                   {previewMatch?.delete_impact ? (
-                    <div className="p2a-badge-danger mt-2 space-y-1 rounded border p-2 text-[11px]">
-                      <div className="font-semibold">
-                        Delete impact: {previewMatch.delete_impact.document_title} (r{previewMatch.delete_impact.expected_revision})
-                      </div>
-                      <div className="font-mono text-[10px]">
-                        {previewMatch.delete_impact.page_count} page(s), {previewMatch.delete_impact.container_count} container(s),{" "}
-                        {previewMatch.delete_impact.node_count} node(s), {previewMatch.delete_impact.edge_count} edge(s)
-                      </div>
+                    <div className="p2a-badge-danger p2a-s1 mt-2 rounded border p-2 p2a-sm">
+                      <div className="font-semibold">Delete impact: {previewMatch.delete_impact.document_title} (r{previewMatch.delete_impact.expected_revision})</div>
+                      <div className="font-mono p2a-xs">{previewMatch.delete_impact.page_count} page(s), {previewMatch.delete_impact.container_count} container(s), {previewMatch.delete_impact.node_count} node(s), {previewMatch.delete_impact.edge_count} edge(s)</div>
                     </div>
                   ) : null}
 
                   {previewMatch?.restore_info ? (
-                    <div className="p2a-card mt-2 space-y-1 rounded border p-2 text-[11px]">
+                    <div className={boxCls}>
                       <div className="inline-flex items-center gap-1 font-semibold">
-                        <History className="h-3 w-3" /> Restore snapshot {previewMatch.restore_info.version_id} (r{previewMatch.restore_info.target_version_revision} -&gt; live r{previewMatch.restore_info.live_revision})
+                        <IcoHistory className="h-3 w-3" /> Restore snapshot {previewMatch.restore_info.version_id} (r{previewMatch.restore_info.target_version_revision} -&gt; live r{previewMatch.restore_info.live_revision})
                       </div>
                     </div>
                   ) : null}
 
                   {previewMatch?.drift_info ? (
-                    <div className="p2a-card mt-2 space-y-1 rounded border p-2 text-[11px]">
+                    <div className={boxCls}>
                       <div className="inline-flex items-center gap-1 font-semibold">
-                        <FileCode2 className="h-3 w-3" /> Drift {previewMatch.drift_info.direction}: {previewMatch.drift_info.source_rel_path} -&gt; {previewMatch.drift_info.target_rel_path}
+                        <IcoCode className="h-3 w-3" /> Drift {previewMatch.drift_info.direction}: {previewMatch.drift_info.source_rel_path} -&gt; {previewMatch.drift_info.target_rel_path}
                       </div>
-                      {previewMatch.drift_info.hcl_preview ? (
-                        <pre className="max-h-28 overflow-auto rounded bg-slate-950/70 p-1.5 font-mono text-[10px] text-slate-100">
-                          {previewMatch.drift_info.hcl_preview}
-                        </pre>
-                      ) : null}
+                      {previewMatch.drift_info.hcl_preview ? <pre className="max-h-28 overflow-auto rounded bg-slate-950 p-1.5 font-mono p2a-xs text-slate-100">{previewMatch.drift_info.hcl_preview}</pre> : null}
                     </div>
                   ) : null}
 
                   {isExpired ? (
-                    <div className="p2a-badge-danger mt-2 rounded border px-2 py-1 text-[11px]">
+                    <div className="p2a-badge-danger mt-2 rounded border px-2 py-1 p2a-sm">
                       Proposal expired — approval is disabled. Re-propose from MCP to continue.
                     </div>
                   ) : null}
 
-                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => onPreview(p.proposal_id)}
-                      className="p2a-card inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium hover:border-[var(--p2a-border-strong)] disabled:opacity-40"
-                    >
-                      <Eye className="h-3 w-3" /> {isDelete ? "Inspect Impact" : "Preview on Canvas"}
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <button type="button" disabled={busy} onClick={() => onPreview(p.proposal_id)} className="p2a-cbtn px-2">
+                      <IcoEye className="h-3 w-3" /> {isDelete ? "Inspect Impact" : "Preview on Canvas"}
                     </button>
-                    <button
-                      type="button"
-                      disabled={busy || isExpired}
-                      onClick={() => onApprove(p.proposal_id)}
-                      className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-40 ${
-                        isDelete ? "bg-rose-600 hover:bg-rose-700" : "bg-emerald-600 hover:bg-emerald-700"
-                      }`}
-                    >
-                      <Check className="h-3 w-3" /> {isDelete ? "Confirm Delete" : "Approve & Commit"}
+                    <button type="button" disabled={busy || isExpired} onClick={() => onApprove(p.proposal_id)} className={`inline-flex items-center gap-1 rounded px-2 py-1 p2a-sm font-semibold text-white disabled:opacity-40 ${isDelete ? "bg-red-600 hover:bg-red-700" : "bg-emerald-600 hover:bg-emerald-700"}`}>
+                      <IcoCheck className="h-3 w-3" /> {isDelete ? "Confirm Delete" : "Approve & Commit"}
                     </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => onReject(p.proposal_id)}
-                      className="p2a-card inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium text-rose-500 hover:border-rose-400 disabled:opacity-40"
-                    >
-                      <Trash2 className="h-3 w-3" /> Reject
+                    <button type="button" disabled={busy} onClick={() => onReject(p.proposal_id)} className="p2a-cbtn p2a-terr px-2">
+                      <IcoTrash className="h-3 w-3" /> Reject
                     </button>
                   </div>
                 </div>
@@ -267,7 +228,6 @@ export const McpApprovalInboxModal: React.FC<McpApprovalInboxModalProps> = ({
             })
           )}
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 };

@@ -40,26 +40,14 @@ function parseSseFrames(
 
   try {
     const parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
-    const hasEnvelopeData =
-      typeof parsed.event === "string" &&
-      parsed.data !== null &&
-      typeof parsed.data === "object" &&
-      !Array.isArray(parsed.data);
-    const envelope: SseEnvelope = hasEnvelopeData
-      ? {
-          schema_version: typeof parsed.schema_version === "number" ? parsed.schema_version : 1,
-          event: parsed.event as string,
-          data: parsed.data as Record<string, unknown>
-        }
-      : {
-          schema_version: typeof parsed.schema_version === "number" ? parsed.schema_version : 1,
-          event: (typeof parsed.event === "string" && parsed.event) || sseEvent || "message",
-          data: parsed
-        };
+    const hasEnv = typeof parsed.event === "string" && parsed.data !== null && typeof parsed.data === "object" && !Array.isArray(parsed.data);
+    const envelope: SseEnvelope = {
+      schema_version: typeof parsed.schema_version === "number" ? parsed.schema_version : 1,
+      event: hasEnv ? (parsed.event as string) : (typeof parsed.event === "string" && parsed.event) || sseEvent || "message",
+      data: (hasEnv ? parsed.data : parsed) as Record<string, unknown>
+    };
     onEvent(envelope);
-    if (envelope.event === "ai_progress" && options?.onAiProgress) {
-      options.onAiProgress(envelope.data as unknown as AiProgressEvent);
-    }
+    if (envelope.event === "ai_progress") options?.onAiProgress?.(envelope.data as unknown as AiProgressEvent);
   } catch {
     // Ignore keep-alive / heartbeat frames.
   }
@@ -123,17 +111,11 @@ export function subscribeSseEvents(
         buffer += decoder.decode(value, { stream: true });
         const frames = buffer.split(/\r?\n\r?\n/);
         buffer = frames.pop() ?? "";
-        for (const frame of frames) {
-          parseSseFrames(frame, onEvent, options);
-        }
+        for (const frame of frames) parseSseFrames(frame, onEvent, options);
       }
-      if (active) {
-        scheduleReconnect();
-      }
+      if (active) scheduleReconnect();
     } catch {
-      if (active) {
-        scheduleReconnect();
-      }
+      if (active) scheduleReconnect();
     }
   };
 
@@ -141,10 +123,7 @@ export function subscribeSseEvents(
 
   return () => {
     active = false;
-    if (retryTimer !== null) {
-      clearTimeout(retryTimer);
-      retryTimer = null;
-    }
+    if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null; }
     controller?.abort();
   };
 }

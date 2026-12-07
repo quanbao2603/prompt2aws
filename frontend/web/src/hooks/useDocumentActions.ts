@@ -16,6 +16,7 @@ import type {
   WorkbenchTab
 } from "../api/types";
 import { isExampleDocumentId } from "../canvas/docHelpers";
+import type { DocMutationCtx } from "./documentMutationActions";
 import type { CaptureConflictFn, ConflictSource } from "./useConflictRecovery";
 import { useDocumentLifecycleActions } from "./useDocumentLifecycleActions";
 import type { CommitDocOptions, LatestDocSnapshot } from "./useWorkspaceDocs";
@@ -71,32 +72,15 @@ export interface UseDocumentActionsOptions {
   onRevisionConflict?: CaptureConflictFn;
 }
 
+const loadDocActions = () => import("./documentMutationActions");
+
 export function useDocumentActions(opts: UseDocumentActionsOptions) {
   const {
-    api,
-    resolvedTheme,
-    activeDocId,
-    documents,
-    latestDocRef,
-    enqueueWrite,
-    syncLatestDocState,
-    commitDocState,
-    setDocuments,
-    setVersions,
-    setRedoStack,
-    setActiveDoc,
-    setRevision,
-    setTopoFp,
-    setCatalogMode,
-    setCatalogRevision,
-    loadDocument,
-    refreshDocLists,
-    refreshAll,
-    onSwitchTab,
-    setBusy,
-    showInfo,
-    showError,
-    onRevisionConflict
+    api, resolvedTheme, activeDocId, documents, latestDocRef, enqueueWrite,
+    syncLatestDocState, commitDocState, setDocuments, setVersions, setRedoStack,
+    setActiveDoc, setRevision, setTopoFp, setCatalogMode, setCatalogRevision,
+    loadDocument, refreshDocLists, refreshAll, onSwitchTab, setBusy, showInfo,
+    showError, onRevisionConflict
   } = opts;
 
   const runBusy = useCallback(
@@ -109,9 +93,7 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
         await fn();
       } catch (err) {
         const ctx = getConflictCtx?.();
-        if (!ctx || !onRevisionConflict?.(err, ctx)) {
-          showError(err);
-        }
+        if (!ctx || !onRevisionConflict?.(err, ctx)) showError(err);
       } finally {
         setBusy(false);
       }
@@ -119,227 +101,68 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
     [setBusy, onRevisionConflict, showError]
   );
 
+  const getCtx = useCallback((): DocMutationCtx => ({
+    api, activeDocId, documents, latestDocRef, syncLatestDocState, commitDocState,
+    setDocuments, setVersions, setRedoStack, setActiveDoc, setRevision, setTopoFp,
+    loadDocument, refreshDocLists, refreshAll, onSwitchTab,
+    isExampleId: isExampleDocumentId, showInfo
+  }), [
+    api, activeDocId, documents, latestDocRef, syncLatestDocState, commitDocState,
+    setDocuments, setVersions, setRedoStack, setActiveDoc, setRevision, setTopoFp,
+    loadDocument, refreshDocLists, refreshAll, onSwitchTab, showInfo
+  ]);
+
   const handleSyncCatalog = useCallback(async () => {
-    try {
-      const res = await api.syncCatalog();
-      setCatalogMode(res.sync.asset_mode);
-      setCatalogRevision((r) => r + 1);
-      await refreshAll();
-      showInfo(
-        `Synced official AWS Architecture Icons (${res.sync.total_icons} icons, release ${res.sync.release_date ?? "latest"}).`
-      );
-    } catch (err) {
-      showError(err);
-    }
+    try { await (await loadDocActions()).execSyncCatalog(api, setCatalogMode, setCatalogRevision, refreshAll, showInfo); }
+    catch (err) { showError(err); }
   }, [api, setCatalogMode, setCatalogRevision, refreshAll, showError, showInfo]);
 
   const handleCreateSample = useCallback(
-    (sampleId: SampleId, customTitle?: string) =>
-      runBusy(async () => {
-        let resolvedTitle = customTitle?.trim() || undefined;
-        if (sampleId === "blank" && !resolvedTitle) {
-          const existingTitles = new Set(documents.map((d) => d.title.trim().toLowerCase()));
-          if (!existingTitles.has("my aws architecture")) {
-            resolvedTitle = "My AWS Architecture";
-          } else {
-            let idx = 2;
-            while (existingTitles.has(`my aws architecture ${idx}`)) idx += 1;
-            resolvedTitle = `My AWS Architecture ${idx}`;
-          }
-        }
-        const res = resolvedTitle
-          ? await api.createFromSample(sampleId, { title: resolvedTitle })
-          : await api.createFromSample(sampleId);
-        commitDocState(
-          res.summary.id,
-          res.document,
-          res.summary.document_revision,
-          res.topology_fingerprint,
-          res.full_fingerprint,
-          res.layouts[0] ?? null,
-          { selectDoc: true, clearSelection: true, fit: true }
-        );
-        onSwitchTab("canvas");
-        await refreshDocLists(res.summary.id);
-        showInfo(
-          sampleId === "blank"
-            ? `Created blank project "${res.summary.title}" — all edits are saved across reload.`
-            : `Loaded AWS example "${res.summary.title}" (auto-resets on reload; click Save Copy to keep edits).`
-        );
-      }),
-    [api, documents, commitDocState, onSwitchTab, refreshDocLists, runBusy, showInfo]
+    (sampleId: SampleId, customTitle?: string) => runBusy(async () => (await loadDocActions()).execCreateSample(getCtx(), sampleId, customTitle)),
+    [getCtx, runBusy]
   );
 
-  const lifecycle = useDocumentLifecycleActions({
-    api,
-    resolvedTheme,
-    activeDocId,
-    documents,
-    latestDocRef,
-    enqueueWrite,
-    commitDocState,
-    setDocuments,
-    setRedoStack,
-    loadDocument,
-    refreshDocLists,
-    refreshAll,
-    onSwitchTab,
-    isExampleId: isExampleDocumentId,
-    runBusy,
-    showInfo
-  });
+  const lifecycle = useDocumentLifecycleActions({ api, resolvedTheme, activeDocId, documents, enqueueWrite, getCtx, refreshAll, onSwitchTab, runBusy, showInfo });
 
   const handleRenameDocument = useCallback(
     (docId: string, nextTitle: string) => {
-      const trimmed = nextTitle.trim();
-      if (!docId || !trimmed) return;
-      return enqueueWrite(() =>
-        runBusy(
-          async () => {
-            const cur = latestDocRef.current;
-            const isCurrent = cur.docId === docId && cur.doc !== null;
-            const sourceDoc = isCurrent && cur.doc ? cur.doc : await api.getDocument(docId);
-            if (sourceDoc.meta.title.trim() === trimmed) return;
-            const expectedRev = isCurrent ? cur.revision : sourceDoc.document_revision;
-            const updatedDoc: ArchitectureDocument = {
-              ...sourceDoc,
-              document_revision: expectedRev + 1,
-              meta: { ...sourceDoc.meta, title: trimmed }
-            };
-            const saved = await api.saveDocument(
-              updatedDoc,
-              expectedRev,
-              `Renamed canvas to "${trimmed}"`
-            );
-            setDocuments((prev) =>
-              prev.map((d) => (d.id === saved.document.id ? saved.document : d))
-            );
-            if (isCurrent) {
-              const committedDoc = { ...updatedDoc, document_revision: saved.document.document_revision };
-              syncLatestDocState(
-                docId,
-                committedDoc,
-                saved.document.document_revision,
-                saved.document.topology_fingerprint,
-                saved.document.full_fingerprint,
-                null
-              );
-              setRedoStack([]);
-              setActiveDoc(committedDoc);
-              setRevision(saved.document.document_revision);
-              setTopoFp(saved.document.topology_fingerprint);
-              setVersions(await api.listVersions(docId));
-            }
-            showInfo(`Renamed canvas to "${saved.document.title}".`);
-          },
-          () => ({
-            source: "page_mutation",
-            docId,
-            expectedRevision: latestDocRef.current.docId === docId ? latestDocRef.current.revision : undefined
-          })
-        )
-      );
+      const t = nextTitle.trim();
+      if (!docId || !t) return;
+      return enqueueWrite(() => runBusy(
+        async () => (await loadDocActions()).execRenameDocument(getCtx(), docId, t),
+        () => ({ source: "page_mutation", docId, expectedRevision: latestDocRef.current.docId === docId ? latestDocRef.current.revision : undefined })
+      ));
     },
-    [
-      api,
-      enqueueWrite,
-      latestDocRef,
-      syncLatestDocState,
-      setDocuments,
-      setRedoStack,
-      setActiveDoc,
-      setRevision,
-      setTopoFp,
-      setVersions,
-      runBusy,
-      showInfo
-    ]
+    [enqueueWrite, getCtx, latestDocRef, runBusy]
   );
 
-  const handleAddPage = useCallback(
-    (name: string, direction?: string) =>
-      enqueueWrite(() => {
-        const cur = latestDocRef.current;
-        if (!cur.docId || !name.trim()) return Promise.resolve();
-        return runBusy(
-          async () => {
-            const res = await api.addPage(cur.docId, cur.revision, name.trim(), direction);
-            const nextLayout = res.layouts.find((l) => l.page_id === res.page_id) ?? res.layouts[0] ?? null;
-            commitDocState(
-              cur.docId,
-              res.document,
-              res.document_revision,
-              res.topology_fingerprint,
-              res.full_fingerprint,
-              nextLayout,
-              { pageId: res.page_id, clearSelection: true, fit: true }
-            );
-            await refreshDocLists(cur.docId);
-            showInfo(`Added page "${name.trim()}".`);
-          },
-          () => ({ source: "page_mutation", docId: cur.docId, expectedRevision: cur.revision })
-        );
-      }),
-    [api, enqueueWrite, latestDocRef, commitDocState, refreshDocLists, runBusy, showInfo]
-  );
-
-  const handleRenamePage = useCallback(
-    (pageId: string, name: string) =>
-      enqueueWrite(() => {
-        const cur = latestDocRef.current;
-        if (!cur.docId || !name.trim()) return Promise.resolve();
-        return runBusy(
-          async () => {
-            const res = await api.renamePage(cur.docId, pageId, cur.revision, name.trim());
-            const keepId = cur.pageId || pageId;
-            const nextLayout = res.layouts.find((l) => l.page_id === keepId) ?? res.layouts[0] ?? null;
-            commitDocState(
-              cur.docId,
-              res.document,
-              res.document_revision,
-              res.topology_fingerprint,
-              res.full_fingerprint,
-              nextLayout,
-              { pageId: keepId }
-            );
-            await refreshDocLists(cur.docId);
-            showInfo(`Renamed page to "${name.trim()}".`);
-          },
-          () => ({ source: "page_mutation", docId: cur.docId, expectedRevision: cur.revision })
-        );
-      }),
-    [api, enqueueWrite, latestDocRef, commitDocState, refreshDocLists, runBusy, showInfo]
-  );
-
-  const handleDeletePage = useCallback(
-    (pageId: string, approved: boolean) =>
+  const runPageOp = useCallback(
+    (fn: (ctx: DocMutationCtx) => Promise<void>) =>
       enqueueWrite(() => {
         const cur = latestDocRef.current;
         if (!cur.docId) return Promise.resolve();
-        return runBusy(
-          async () => {
-            const res = await api.deletePage(cur.docId, pageId, cur.revision, approved);
-            const nextPageId =
-              cur.pageId === pageId
-                ? res.document.pages[0]?.id ?? "page_main"
-                : cur.pageId || res.document.pages[0]?.id || "page_main";
-            const nextLayout = res.layouts.find((l) => l.page_id === nextPageId) ?? res.layouts[0] ?? null;
-            commitDocState(
-              cur.docId,
-              res.document,
-              res.document_revision,
-              res.topology_fingerprint,
-              res.full_fingerprint,
-              nextLayout,
-              { pageId: nextPageId, clearSelection: cur.pageId === pageId, fit: cur.pageId === pageId }
-            );
-            await refreshDocLists(cur.docId);
-            showInfo("Deleted page.");
-          },
-          () => ({ source: "page_mutation", docId: cur.docId, expectedRevision: cur.revision })
-        );
+        return runBusy(() => fn(getCtx()), () => ({ source: "page_mutation", docId: cur.docId, expectedRevision: cur.revision }));
       }),
-    [api, enqueueWrite, latestDocRef, commitDocState, refreshDocLists, runBusy, showInfo]
+    [enqueueWrite, getCtx, latestDocRef, runBusy]
+  );
+
+  const act = useCallback(
+    <A extends unknown[]>(run: (m: typeof import("./documentMutationActions"), ctx: DocMutationCtx, ...args: A) => Promise<void>) =>
+      (...args: A) => runPageOp(async (ctx) => run(await loadDocActions(), ctx, ...args)),
+    [runPageOp]
+  );
+
+  const handleAddPage = useCallback((name: string, direction?: string) => {
+    const t = name.trim();
+    return t ? act((m, ctx) => m.execAddPage(ctx, t, direction))() : Promise.resolve();
+  }, [act]);
+  const handleRenamePage = useCallback((pageId: string, name: string) => {
+    const t = name.trim();
+    return t ? act((m, ctx) => m.execRenamePage(ctx, pageId, t))() : Promise.resolve();
+  }, [act]);
+  const handleDeletePage = useCallback(
+    (pageId: string, approved: boolean) => act((m, ctx) => m.execDeletePage(ctx, pageId, approved))(),
+    [act]
   );
 
   const handleApproveDiscoveredDoc = useCallback(
@@ -347,17 +170,7 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
       let ok = false;
       await runBusy(
         async () => {
-          const existing = documents.find((d) => d.id === doc.meta.id);
-          const saved = await api.saveDocument(
-            doc,
-            existing ? existing.document_revision : null,
-            "Approved AWS discovery preview"
-          );
-          await refreshAll(saved.document.id);
-          onSwitchTab("canvas");
-          showInfo(
-            `Saved discovered architecture "${saved.document.title}" (rev ${saved.document.document_revision}).`
-          );
+          await (await loadDocActions()).execApproveDiscoveredDoc(api, doc, documents, refreshAll, onSwitchTab, showInfo);
           ok = true;
         },
         () => ({
@@ -372,13 +185,7 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
   );
 
   return {
-    handleSyncCatalog,
-    handleCreateSample,
-    handleRenameDocument,
-    handleApproveDiscoveredDoc,
-    handleAddPage,
-    handleRenamePage,
-    handleDeletePage,
-    ...lifecycle
+    handleSyncCatalog, handleCreateSample, handleRenameDocument, handleApproveDiscoveredDoc,
+    handleAddPage, handleRenamePage, handleDeletePage, ...lifecycle
   };
 }

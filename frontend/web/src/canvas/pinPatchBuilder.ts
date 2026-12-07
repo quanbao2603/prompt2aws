@@ -4,6 +4,9 @@
  */
 
 import type { LayoutPatchRequestPayload } from "../api/types";
+import { makeLayoutPatch } from "./edgeWaypointBuilder";
+
+export { makeLayoutPatch };
 
 export type QuickConnectDirection = "top" | "right" | "bottom" | "left";
 
@@ -14,26 +17,6 @@ export interface PinElementTarget {
   y: number;
   w?: number;
   h?: number;
-}
-
-export function makeLayoutPatch(
-  pageId: string,
-  expectedRevision: number,
-  baseFullFingerprint: string,
-  requestId: string,
-  operations: LayoutPatchRequestPayload["patch"]["operations"]
-): LayoutPatchRequestPayload {
-  return {
-    expected_document_revision: expectedRevision,
-    patch: {
-      patch_kind: "layout",
-      patch_version: 1,
-      target_page_id: pageId,
-      base_full_fingerprint: baseFullFingerprint,
-      source: { actor: "canvas", request_id: requestId },
-      operations
-    }
-  };
 }
 
 /** Builds a pure `LayoutPatch` pinning ONLY the explicitly touched nodes/containers. */

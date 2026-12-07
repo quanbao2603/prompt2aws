@@ -1,6 +1,6 @@
 import React from "react";
-import { AlertTriangle } from "lucide-react";
 import type { ArchitectureBlueprintDto, LayoutResult, SpecCoverageReportDto } from "../../api/types";
+import { IcoAlert } from "../SvgIcon";
 
 export interface SpecCoverageSummaryProps {
   coverage?: SpecCoverageReportDto | null;
@@ -32,13 +32,13 @@ export const SpecCoverageSummary: React.FC<SpecCoverageSummaryProps> = ({
   const unk = blueprint?.unknown_services ?? [];
 
   return (
-    <div data-testid="spec-coverage-summary" className="mt-2 space-y-1.5 border-t border-[var(--p2a-border-subtle)] pt-2 text-[10px]">
+    <div data-testid="spec-coverage-summary" className="p2a-s1 mt-2 border-t p2a-bdr-s pt-2 p2a-xs">
       {pages.length > 1 && onSelectPreviewPage ? (
         <div data-testid="preview-page-switcher" className="flex flex-wrap gap-1">
           {pages.map((p, i) => {
             const active = activePreviewPageId ? activePreviewPageId === p.id : i === 0;
             return (
-              <button key={p.id} type="button" data-testid={`preview-page-btn-${p.id}`} onClick={() => onSelectPreviewPage(p.id)} className={`rounded-md border px-2 py-0.5 font-semibold ${active ? "border-[#FF9900] bg-[#232F3E] text-white" : "p2a-input text-[var(--p2a-text-secondary)]"}`}>
+              <button key={p.id} type="button" data-testid={`preview-page-btn-${p.id}`} onClick={() => onSelectPreviewPage(p.id)} className={`rounded-md border px-2 py-0.5 font-semibold ${active ? "border-[#FF9900] bg-[#232F3E] text-white" : "p2a-input p2a-sub"}`}>
                 P{i + 1}: {p.label}
               </button>
             );
@@ -49,24 +49,24 @@ export const SpecCoverageSummary: React.FC<SpecCoverageSummaryProps> = ({
       {coverage ? (
         <>
           <div className="flex flex-wrap items-center justify-between gap-1">
-            <span className="font-semibold text-[var(--p2a-text)]">Spec Coverage: {Math.round(coverage.coverage_pct)}% ({coverage.exact_count}/{coverage.total_requirements})</span>
-            <span className="font-mono text-[var(--p2a-text-muted)]">E:{coverage.exact_count} P:{coverage.partial_count} M:{coverage.missing_count} A:{coverage.ambiguous_count} U:{coverage.unsupported_count}</span>
+            <span className="font-semibold p2a-txt">Spec Coverage: {Math.round(coverage.coverage_pct)}% ({coverage.exact_count}/{coverage.total_requirements})</span>
+            <span className="font-mono p2a-muted">E:{coverage.exact_count} P:{coverage.partial_count} M:{coverage.missing_count} A:{coverage.ambiguous_count} U:{coverage.unsupported_count}</span>
           </div>
           {needsReview ? (
             <div data-testid="coverage-review-warning" className="p2a-btn-accent flex items-center gap-1 rounded border px-2 py-1 font-medium">
-              <AlertTriangle className="h-3 w-3 shrink-0" />
+              <IcoAlert className="h-3 w-3 shrink-0" />
               <span>Human review required (&lt;{coverage.threshold_pct}% or hard REQ gap).</span>
             </div>
           ) : null}
           {coverage.items.length > 0 ? (
-            <div className="max-h-36 space-y-1 overflow-y-auto">
+            <div className="p2a-s1 max-h-36 overflow-y-auto">
               {coverage.items.map((it) => (
-                <div key={it.requirement_id} className="rounded border border-[var(--p2a-border)] px-2 py-1">
+                <div key={it.requirement_id} className="rounded border p2a-bdr px-2 py-1">
                   <div className="flex items-center justify-between gap-1">
-                    <span className="truncate font-semibold text-[var(--p2a-text)]">{it.requirement_id}: {it.title}</span>
+                    <span className="truncate font-semibold p2a-txt">{it.requirement_id}: {it.title}</span>
                     <span className={`shrink-0 rounded border px-1 font-mono uppercase ${STATUS_CLS[it.status] ?? "p2a-card"}`}>{it.status}</span>
                   </div>
-                  <div className="truncate text-[var(--p2a-text-muted)]">
+                  <div className="truncate p2a-muted">
                     {it.source_section_indices.length > 0 ? `§${it.source_section_indices.join(",")} · ` : ""}
                     {it.evidence_summary}
                     {it.missing_services.length > 0 ? ` (missing: ${it.missing_services.join(", ")})` : ""}

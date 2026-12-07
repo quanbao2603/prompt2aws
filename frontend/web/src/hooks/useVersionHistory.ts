@@ -42,83 +42,39 @@ export function useVersionHistory({
 
   const handleRestoreVersion = useCallback(
     (versionId: string, pushCurrentToRedo = false) =>
-      enqueueWrite(async () => {
-        const cur = latestDocRef.current;
-        if (!cur.docId) return;
-        setBusy(true);
-        try {
-          const currentTopVersion = versions[0]?.version_id;
-          await api.restoreVersion(cur.docId, versionId, cur.revision);
-          if (pushCurrentToRedo && currentTopVersion) {
-            setRedoStack((prev) => [currentTopVersion, ...prev]);
-          }
-          await refreshAll(cur.docId);
-          showInfo(`Restored snapshot ${versionId} as a new non-destructive revision.`);
-        } catch (err) {
-          if (!onRevisionConflict?.(err, { source: "version_restore", docId: cur.docId, expectedRevision: cur.revision })) {
-            showError(err);
-          }
-        } finally {
-          setBusy(false);
-        }
-      }),
+      enqueueWrite(async () =>
+        (await import("./documentMutationActions")).execRestoreVersion({
+          api, versionId, pushCurrentToRedo, versions, cur: latestDocRef.current,
+          setRedoStack, refreshAll, setBusy, showInfo, showError, onRevisionConflict
+        })
+      ),
     [api, enqueueWrite, latestDocRef, versions, setRedoStack, refreshAll, setBusy, showInfo, showError, onRevisionConflict]
   );
 
-  const canUndo = versions.length >= 2;
-  const canRedo = redoStack.length > 0;
+  const canUndo = versions.length >= 2, canRedo = redoStack.length > 0;
 
   const handleUndo = useCallback(() => {
-    if (!canUndo) return;
-    const prevVersion = versions[1];
-    if (prevVersion) {
-      void handleRestoreVersion(prevVersion.version_id, true);
-    }
+    if (canUndo && versions[1]) void handleRestoreVersion(versions[1].version_id, true);
   }, [canUndo, versions, handleRestoreVersion]);
 
   const handleRedo = useCallback(() => {
     if (!canRedo) return;
     const [target, ...rest] = redoStack;
     setRedoStack(rest);
-    if (target) {
-      void handleRestoreVersion(target, false);
-    }
+    if (target) void handleRestoreVersion(target, false);
   }, [canRedo, redoStack, setRedoStack, handleRestoreVersion]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT")
-      ) {
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
-        e.preventDefault();
-        if (e.shiftKey) {
-          handleRedo();
-        } else {
-          handleUndo();
-        }
-      } else if ((e.ctrlKey || e.metaKey) && e.key === "0") {
-        e.preventDefault();
-        triggerFit();
-      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (!(e.ctrlKey || e.metaKey) || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const k = e.key.toLowerCase();
+      if (k === "z") { e.preventDefault(); if (e.shiftKey) handleRedo(); else handleUndo(); }
+      else if (k === "0") { e.preventDefault(); triggerFit(); }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleUndo, handleRedo, triggerFit]);
 
-  return {
-    versionsOpen,
-    setVersionsOpen,
-    canUndo,
-    canRedo,
-    handleRestoreVersion,
-    handleUndo,
-    handleRedo
-  };
+  return { versionsOpen, setVersionsOpen, canUndo, canRedo, handleRestoreVersion, handleUndo, handleRedo };
 }

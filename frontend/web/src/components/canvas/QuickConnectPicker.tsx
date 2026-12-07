@@ -1,13 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Search, Server, X } from "lucide-react";
+
+import { IcoSearch, IcoServer, IcoX } from "../SvgIcon";
 
 import type { CatalogApiPort, IconLoaderPort } from "../../api/client";
 import type { CatalogIconEntry, CatalogMetadataResponse } from "../../api/types";
-import {
-  buildServiceMetadataIndex,
-  formatShortServiceLabel,
-  type QuickConnectDirection
-} from "../../canvas/layoutAdapter";
+import { buildServiceMetadataIndex } from "../../canvas/containerPresentation";
+import type { QuickConnectDirection } from "../../canvas/pinPatchBuilder";
 import { useAwsIcon } from "../../hooks/useAwsIcon";
 import { useOutsideClick } from "../../hooks/useOutsideClick";
 
@@ -44,7 +42,7 @@ const ServiceGridTile: React.FC<{
       type="button"
       title={entry.name}
       onClick={() => onSelect(entry)}
-      className="flex flex-col items-center gap-1.5 rounded-lg px-1.5 py-2 text-center text-[var(--p2a-text)] transition-colors hover:bg-[var(--p2a-surface-hover)]"
+      className="p2a-tr flex flex-col items-center gap-1.5 rounded-lg px-1.5 py-2 text-center p2a-txt p2a-hov"
     >
       <div className="flex h-9 w-9 shrink-0 items-center justify-center">
         {iconUrl ? (
@@ -55,12 +53,12 @@ const ServiceGridTile: React.FC<{
             draggable={false}
           />
         ) : (
-          <div className="p2a-card flex h-9 w-9 items-center justify-center rounded-md border text-[var(--p2a-text-muted)]">
-            <Server className="h-4 w-4" />
+          <div className="p2a-card flex h-9 w-9 items-center justify-center rounded-md border p2a-muted">
+            <IcoServer className="h-4 w-4" />
           </div>
         )}
       </div>
-      <span className="line-clamp-2 w-full break-words text-[11px] font-medium leading-tight">
+      <span className="line-clamp-2 w-full break-words p2a-sm font-medium leading-tight">
         {shortLabel}
       </span>
     </button>
@@ -119,7 +117,7 @@ export const QuickConnectPicker: React.FC<QuickConnectPickerProps> = ({
         metadataIndex.get(entry.id.toLowerCase()) ??
         metadataIndex.get(entry.slug.toLowerCase()) ??
         metadataIndex.get(entry.name.toLowerCase());
-      return formatShortServiceLabel(entry.name, meta?.short_label);
+      return meta?.short_label?.trim() || entry.name.replace(/^(Amazon|AWS)\s+/i, "").replace(/\s+Service$/i, "").trim();
     };
 
     const q = query.trim().toLowerCase();
@@ -185,10 +183,10 @@ export const QuickConnectPicker: React.FC<QuickConnectPickerProps> = ({
       aria-label="Quick connect AWS service"
       data-testid="quick-connect-picker"
       style={{ left, top, width: PICKER_WIDTH }}
-      className="p2a-drawer absolute z-[950] overflow-hidden rounded-xl border shadow-2xl backdrop-blur-sm"
+      className="p2a-drawer p2a-sh absolute z-50 overflow-hidden rounded-lg border"
     >
-      <div className="flex items-center gap-2 border-b border-[var(--p2a-border)] px-3 py-2.5">
-        <Search className="h-4 w-4 shrink-0 text-[var(--p2a-text-muted)]" />
+      <div className="flex items-center gap-2 border-b p2a-bdr px-3 py-2">
+        <IcoSearch className="h-4 w-4 shrink-0 p2a-muted" />
         <input
           ref={inputRef}
           type="text"
@@ -196,21 +194,21 @@ export const QuickConnectPicker: React.FC<QuickConnectPickerProps> = ({
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search service..."
           aria-label="Search service to connect"
-          className="min-w-0 flex-1 bg-transparent text-xs text-[var(--p2a-text)] placeholder:text-[var(--p2a-text-muted)] focus:outline-none"
+          className="p2a-input min-w-0 flex-1 border-0 bg-transparent text-xs focus:outline-none"
         />
         <button
           type="button"
           aria-label="Close service picker"
           onClick={onClose}
-          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--p2a-text-muted)] hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)]"
+          className="p2a-ibtn"
         >
-          <X className="h-3.5 w-3.5" />
+          <IcoX className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      <div className="grid max-h-[296px] grid-cols-3 gap-1 overflow-y-auto p-2">
+      <div className="grid max-h-72 grid-cols-3 gap-1 overflow-y-auto p-2">
         {visibleItems.length === 0 ? (
-          <div className="col-span-3 py-8 text-center text-xs text-[var(--p2a-text-muted)]">
+          <div className="col-span-3 py-8 text-center text-xs p2a-muted">
             No matching AWS services.
           </div>
         ) : (

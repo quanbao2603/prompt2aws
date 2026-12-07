@@ -10,65 +10,38 @@ import type {
   LayoutOperationPayload,
   LayoutPatchRequestPayload
 } from "../api/types";
-import { makeLayoutPatch } from "./pinPatchBuilder";
+import { computeEdgeHandles, type EdgeWaypointHandle } from "./edgeHandles";
 import { normalizeOrthogonalPoints } from "./rustEdgePath";
 
-export const EDGE_WAYPOINT_GRID = 10;
+export { computeEdgeHandles, type EdgeWaypointHandle };
 
-export interface EdgeWaypointHandle {
-  key: string;
-  kind: "bend" | "segment";
-  x: number;
-  y: number;
-  pointIndex?: number;
-  segmentIndex?: number;
-  insertAtIndex: number;
+export function makeLayoutPatch(
+  pageId: string,
+  expectedRevision: number,
+  baseFullFingerprint: string,
+  requestId: string,
+  operations: LayoutPatchRequestPayload["patch"]["operations"]
+): LayoutPatchRequestPayload {
+  return {
+    expected_document_revision: expectedRevision,
+    patch: {
+      patch_kind: "layout",
+      patch_version: 1,
+      target_page_id: pageId,
+      base_full_fingerprint: baseFullFingerprint,
+      source: { actor: "canvas", request_id: requestId },
+      operations
+    }
+  };
 }
+
+export const EDGE_WAYPOINT_GRID = 10;
 
 /** Snaps a scalar coordinate to the nearest `grid` increment (default 10px). */
 export function snapToGrid(value: number, grid = EDGE_WAYPOINT_GRID): number {
   const step = grid > 0 ? grid : 1;
   const snapped = Math.round(value / step) * step;
   return snapped === 0 ? 0 : snapped;
-}
-
-/**
- * Computes draggable bend handles (interior orthogonal vertices) and segment midpoint
- * handles for a selected Rust orthogonal edge route.
- */
-export function computeEdgeHandles(rawPoints: readonly IntPoint[]): EdgeWaypointHandle[] {
-  const pts = normalizeOrthogonalPoints(rawPoints);
-  if (pts.length < 2) return [];
-
-  const handles: EdgeWaypointHandle[] = [];
-  for (let i = 1; i < pts.length - 1; i += 1) {
-    handles.push({
-      key: `bend-${i}`,
-      kind: "bend",
-      x: pts[i].x,
-      y: pts[i].y,
-      pointIndex: i,
-      insertAtIndex: i - 1
-    });
-  }
-
-  for (let i = 0; i < pts.length - 1; i += 1) {
-    const a = pts[i];
-    const b = pts[i + 1];
-    const len = Math.hypot(b.x - a.x, b.y - a.y);
-    const minLen = pts.length === 2 ? 8 : 24;
-    if (len < minLen) continue;
-    handles.push({
-      key: `seg-${i}`,
-      kind: "segment",
-      x: Math.round((a.x + b.x) / 2),
-      y: Math.round((a.y + b.y) / 2),
-      segmentIndex: i,
-      insertAtIndex: i
-    });
-  }
-
-  return handles;
 }
 
 /**
@@ -171,4 +144,39 @@ export function buildSetEdgeRouteLayoutPatch(
   return makeLayoutPatch(pageId, expectedRevision, baseFullFingerprint, requestId, [
     buildSetEdgeRouteOp(edgeId, waypoints, existingOverride)
   ]);
+}
+
+export function attachEdgeWaypointDrag(opts: {
+  handle: EdgeWaypointHandle;
+  startClientX: number;
+  startClientY: number;
+  basePoints: IntPoint[];
+  screenToFlow: (pt: { x: number; y: number }) => { x: number; y: number };
+  onPreview: (preview: { handleKey: string; handlePos: IntPoint; waypoints: IntPoint[]; points: IntPoint[] } | null) => void;
+  onCommit: (waypoints: IntPoint[]) => void;
+  onCleanupRef: { current: (() => void) | null };
+}): () => void {
+  const { handle, startClientX, startClientY, basePoints, screenToFlow, onPreview, onCommit, onCleanupRef } = opts;
+  let latestWaypoints: IntPoint[] | null = null;
+  const onMove = (moveEv: PointerEvent) => {
+    if (Math.hypot(moveEv.clientX - startClientX, moveEv.clientY - startClientY) < 2 && !latestWaypoints) return;
+    const flowPt = screenToFlow({ x: moveEv.clientX, y: moveEv.clientY });
+    const snapped: IntPoint = { x: snapToGrid(flowPt.x, 10), y: snapToGrid(flowPt.y, 10) };
+    const waypoints = applyHandleDragWaypoints(basePoints, handle, snapped, 10);
+    latestWaypoints = waypoints;
+    onPreview({ handleKey: handle.key, handlePos: snapped, waypoints, points: orthogonalizePreviewPoints(basePoints[0], waypoints, basePoints[basePoints.length - 1]) });
+  };
+  const cleanup = () => {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onCancel);
+    onCleanupRef.current = null;
+  };
+  const onUp = () => { cleanup(); onPreview(null); if (latestWaypoints) onCommit(latestWaypoints); };
+  const onCancel = () => { cleanup(); onPreview(null); };
+  onCleanupRef.current = cleanup;
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+  window.addEventListener("pointercancel", onCancel);
+  return cleanup;
 }

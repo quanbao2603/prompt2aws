@@ -48,30 +48,21 @@ function roundCoord(n: number): number {
  * Removes duplicate consecutive points and redundant collinear intermediate waypoints
  * while strictly preserving exact start and end coordinates from Rust `EdgeRoute.points`.
  */
-export function normalizeOrthogonalPoints(points: readonly IntPoint[]): IntPoint[] {
-  if (points.length === 0) return [];
-  const deduped: IntPoint[] = [points[0]];
-  for (let i = 1; i < points.length; i += 1) {
-    const prev = deduped[deduped.length - 1];
-    const curr = points[i];
-    if (curr.x !== prev.x || curr.y !== prev.y) {
-      deduped.push(curr);
-    }
+export function normalizeOrthogonalPoints(pts: readonly IntPoint[]): IntPoint[] {
+  if (pts.length === 0) return [];
+  const d: IntPoint[] = [pts[0]];
+  for (let i = 1; i < pts.length; i += 1) {
+    const p = d[d.length - 1], c = pts[i];
+    if (c.x !== p.x || c.y !== p.y) d.push(c);
   }
-  if (deduped.length <= 2) return deduped;
-
-  const simplified: IntPoint[] = [deduped[0]];
-  for (let i = 1; i < deduped.length - 1; i += 1) {
-    const a = simplified[simplified.length - 1];
-    const b = deduped[i];
-    const c = deduped[i + 1];
-    const sameX = a.x === b.x && b.x === c.x;
-    const sameY = a.y === b.y && b.y === c.y;
-    if (sameX || sameY) continue;
-    simplified.push(b);
+  if (d.length <= 2) return d;
+  const s: IntPoint[] = [d[0]];
+  for (let i = 1; i < d.length - 1; i += 1) {
+    const a = s[s.length - 1], b = d[i], c = d[i + 1];
+    if (!(a.x === b.x && b.x === c.x) && !(a.y === b.y && b.y === c.y)) s.push(b);
   }
-  simplified.push(deduped[deduped.length - 1]);
-  return simplified;
+  s.push(d[d.length - 1]);
+  return s;
 }
 
 function pullBackAlongSegment(
@@ -209,17 +200,13 @@ function boundaryPoint(box: DragNodeBox, side: EdgeSide): { x: number; y: number
   const cx = box.x + box.w / 2;
   const cy = box.y + box.h / 2;
   const gap = 4;
-  const bottomGap = box.isService ? 26 : gap;
-  switch (side) {
-    case "left":
-      return { x: box.x - gap, y: cy };
-    case "right":
-      return { x: box.x + box.w + gap, y: cy };
-    case "top":
-      return { x: cx, y: box.y - gap };
-    case "bottom":
-      return { x: cx, y: box.y + box.h + bottomGap };
-  }
+  return side === "left"
+    ? { x: box.x - gap, y: cy }
+    : side === "right"
+      ? { x: box.x + box.w + gap, y: cy }
+      : side === "top"
+        ? { x: cx, y: box.y - gap }
+        : { x: cx, y: box.y + box.h + (box.isService ? 26 : gap) };
 }
 
 /**

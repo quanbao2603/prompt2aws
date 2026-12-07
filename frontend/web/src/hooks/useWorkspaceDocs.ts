@@ -132,67 +132,27 @@ export function useWorkspaceDocs({
   sseStatusCallbackRef.current = onSseStatusChange;
 
   const syncLatestDocState = useCallback(
-    (
-      docId: string,
-      doc: ArchitectureDocument | null,
-      rev: number,
-      nextTopoFp: string,
-      nextFullFp: string,
-      nextLayout: LayoutResult | null,
-      explicitPageId?: string
-    ) => {
+    (docId: string, doc: ArchitectureDocument | null, rev: number, nextTopoFp: string, nextFullFp: string, nextLayout: LayoutResult | null, explicitPageId?: string) => {
       const resolvedLayout = doc === null ? null : nextLayout ?? latestDocRef.current.layout;
-      const fallbackPageId = doc?.pages?.[0]?.id ?? "page_main";
-      const resolvedPageId =
-        explicitPageId ??
-        resolvedLayout?.page_id ??
-        (doc?.pages?.some((p) => p.id === latestDocRef.current.pageId)
-          ? latestDocRef.current.pageId
-          : fallbackPageId);
-      latestDocRef.current = {
-        docId,
-        revision: rev,
-        topoFp: nextTopoFp,
-        fullFp: nextFullFp,
-        pageId: resolvedPageId,
-        doc,
-        layout: resolvedLayout
-      };
+      const fallback = doc?.pages?.[0]?.id ?? "page_main";
+      const resolvedPageId = explicitPageId ?? resolvedLayout?.page_id ?? (doc?.pages?.some((p) => p.id === latestDocRef.current.pageId) ? latestDocRef.current.pageId : fallback);
+      latestDocRef.current = { docId, revision: rev, topoFp: nextTopoFp, fullFp: nextFullFp, pageId: resolvedPageId, doc, layout: resolvedLayout };
       return resolvedPageId;
     },
     []
   );
 
   const commitDocState = useCallback(
-    (
-      docId: string,
-      doc: ArchitectureDocument,
-      rev: number,
-      nextTopoFp: string,
-      nextFullFp: string,
-      nextLayout: LayoutResult | null,
-      opts?: CommitDocOptions
-    ) => {
-      const resolvedPageId = syncLatestDocState(
-        docId,
-        doc,
-        rev,
-        nextTopoFp,
-        nextFullFp,
-        nextLayout,
-        opts?.pageId
-      );
+    (docId: string, doc: ArchitectureDocument, rev: number, nextTopoFp: string, nextFullFp: string, nextLayout: LayoutResult | null, opts?: CommitDocOptions) => {
+      const pid = syncLatestDocState(docId, doc, rev, nextTopoFp, nextFullFp, nextLayout, opts?.pageId);
       if (opts?.resetRedo !== false) setRedoStack([]);
       if (opts?.selectDoc) setActiveDocId(docId);
-      setActivePageId(resolvedPageId);
+      setActivePageId(pid);
       if (opts?.selectDoc || opts?.pageId) {
-        const firstPageId = doc.pages[0]?.id;
-        writeDocIdToHash(docId, firstPageId && resolvedPageId !== firstPageId ? resolvedPageId : undefined);
+        const first = doc.pages[0]?.id;
+        writeDocIdToHash(docId, first && pid !== first ? pid : undefined);
       }
-      setActiveDoc(doc);
-      setRevision(rev);
-      setTopoFp(nextTopoFp);
-      setLayout(nextLayout);
+      setActiveDoc(doc); setRevision(rev); setTopoFp(nextTopoFp); setLayout(nextLayout);
       if (opts?.clearSelection) onClearSelection();
       if (opts?.fit) setFitSignal((s) => s + 1);
     },
@@ -213,26 +173,18 @@ export function useWorkspaceDocs({
     return writeQueueRef.current;
   }, []);
 
+  const clearDocState = useCallback(() => {
+    syncLatestDocState("", null, 0, "", "", null);
+    setActiveDocId(""); setActivePageId("page_main"); setActiveDoc(null);
+    setRevision(0); setTopoFp(""); setLayout(null); setVersions([]); writeDocIdToHash("");
+  }, [syncLatestDocState]);
+
   const loadDocument = useCallback(
     async (docId: string, opts?: { autoResetExample?: boolean; pageId?: string }) => {
       onClearProposal();
-      if (!docId) {
-        syncLatestDocState("", null, 0, "", "", null);
-        setActiveDocId("");
-        setActivePageId("page_main");
-        setActiveDoc(null);
-        setRevision(0);
-        setTopoFp("");
-        setLayout(null);
-        setVersions([]);
-        onClearSelection();
-        writeDocIdToHash("");
-        return;
-      }
+      if (!docId) { clearDocState(); onClearSelection(); return; }
       const requestedPageId =
-        opts?.pageId ??
-        (docId === latestDocRef.current.docId ? latestDocRef.current.pageId : readPageIdFromHash()) ??
-        "";
+        opts?.pageId ?? (docId === latestDocRef.current.docId ? latestDocRef.current.pageId : readPageIdFromHash()) ?? "";
       let layoutRes;
       try {
         layoutRes = await api.getLayout(docId, requestedPageId || undefined);
@@ -241,65 +193,30 @@ export function useWorkspaceDocs({
         layoutRes = await api.getLayout(docId);
       }
       if (opts?.autoResetExample && isExampleDocument(layoutRes.document)) {
-        const resetRes = await api.resetSample(docId);
-        const nextLayout = resetRes.layouts[0] ?? null;
-        commitDocState(
-          docId,
-          resetRes.document,
-          resetRes.summary.document_revision,
-          resetRes.topology_fingerprint || nextLayout?.topology_fingerprint || "",
-          resetRes.full_fingerprint || nextLayout?.full_fingerprint || "",
-          nextLayout,
-          { selectDoc: true, clearSelection: true, fit: true }
-        );
-        await refreshDocLists(docId);
-        showInfo(`Reset AWS example "${resetRes.summary.title}" to its original layout.`);
+        const { execResetExample } = await import("./documentMutationActions");
+        await execResetExample({ api, commitDocState, refreshDocLists, showInfo }, docId);
         return;
       }
       const vers = await api.listVersions(docId);
-      const nextLayout =
-        (requestedPageId ? layoutRes.layouts.find((l) => l.page_id === requestedPageId) : undefined) ??
-        layoutRes.layouts[0] ??
-        null;
+      const nextLayout = (requestedPageId ? layoutRes.layouts.find((l) => l.page_id === requestedPageId) : undefined) ?? layoutRes.layouts[0] ?? null;
       const resolvedPageId = nextLayout?.page_id ?? layoutRes.document.pages[0]?.id ?? "page_main";
       commitDocState(
-        docId,
-        layoutRes.document,
-        layoutRes.document_revision,
+        docId, layoutRes.document, layoutRes.document_revision,
         layoutRes.topology_fingerprint || nextLayout?.topology_fingerprint || "",
         layoutRes.full_fingerprint || nextLayout?.full_fingerprint || "",
-        nextLayout,
-        { resetRedo: false, selectDoc: true, pageId: resolvedPageId, clearSelection: true, fit: true }
+        nextLayout, { resetRedo: false, selectDoc: true, pageId: resolvedPageId, clearSelection: true, fit: true }
       );
       setVersions(vers);
     },
-    [api, onClearProposal, onClearSelection, syncLatestDocState, commitDocState, refreshDocLists, showInfo]
+    [api, clearDocState, onClearProposal, onClearSelection, commitDocState, refreshDocLists, showInfo]
   );
 
   const handleSwitchPage = useCallback(
     async (pageId: string) => {
       const curDocId = latestDocRef.current.docId;
       if (!curDocId || !pageId || pageId === latestDocRef.current.pageId) return;
-      onClearSelection();
-      setBusy(true);
-      try {
-        const layoutRes = await api.getLayout(curDocId, pageId);
-        const nextLayout =
-          layoutRes.layouts.find((l) => l.page_id === pageId) ?? layoutRes.layouts[0] ?? null;
-        commitDocState(
-          curDocId,
-          layoutRes.document,
-          layoutRes.document_revision,
-          layoutRes.topology_fingerprint || nextLayout?.topology_fingerprint || "",
-          layoutRes.full_fingerprint || nextLayout?.full_fingerprint || "",
-          nextLayout,
-          { resetRedo: false, pageId, clearSelection: true, fit: true }
-        );
-      } catch (err) {
-        showError(err);
-      } finally {
-        setBusy(false);
-      }
+      const { execSwitchPage } = await import("./documentMutationActions");
+      await execSwitchPage({ api, curDocId, pageId, onClearSelection, commitDocState, setBusy, showError });
     },
     [api, onClearSelection, commitDocState, showError]
   );
@@ -307,51 +224,31 @@ export function useWorkspaceDocs({
   const refreshAll = useCallback(
     async (preferredDocId?: string, opts?: { autoResetExample?: boolean }) => {
       try {
-        const [health, docs, models, catalog, metadata] = await Promise.all([
-          api.getHealth(),
-          api.listDocuments(),
-          api.listSessionModels().catch(() => []),
-          api.searchCatalog("", 1000).catch(() => null),
-          api.getCatalogMetadata().catch(() => null)
-        ]);
-        setNetworkState(health.network_state);
-        setCatalogMode(health.catalog_asset_mode ?? "metadata-only");
-        setDocuments(docs);
-        onSessionModelsLoaded(models);
-        if (metadata) setCatalogMetadata(metadata);
-
-        if (catalog) {
-          setCatalogEntries(catalog.results);
-          if (catalog.asset_mode === "with-assets") {
-            setIconAssetBySlug(buildIconAssetIndex(catalog.results));
-          }
-        }
-
-        const hashDocId = readDocIdFromHash();
-        const userDocs = docs.filter((d) => !isExampleDocumentId(d.id));
-        const currentId = latestDocRef.current.docId;
-        const targetId =
-          preferredDocId ??
-          (currentId && docs.some((d) => d.id === currentId)
-            ? currentId
-            : hashDocId && docs.some((d) => d.id === hashDocId)
-              ? hashDocId
-              : userDocs[0]?.id ?? "");
-
-        if (targetId) {
-          await loadDocument(targetId, { autoResetExample: opts?.autoResetExample });
-        } else {
-          setActiveDocId("");
-          writeDocIdToHash("");
-          setActiveDoc(null);
-          setLayout(null);
-          setVersions([]);
-        }
+      const [health, docs, models, catalog, metadata] = await Promise.all([
+        api.getHealth(),
+        api.listDocuments(),
+        api.listSessionModels().catch(() => []),
+        api.searchCatalog("", 1000).catch(() => null),
+        api.getCatalogMetadata().catch(() => null)
+      ]);
+      setNetworkState(health.network_state);
+      setCatalogMode(health.catalog_asset_mode ?? "metadata-only");
+      setDocuments(docs);
+      onSessionModelsLoaded(models);
+      if (metadata) setCatalogMetadata(metadata);
+      if (catalog) {
+        setCatalogEntries(catalog.results);
+        if (catalog.asset_mode === "with-assets") setIconAssetBySlug(buildIconAssetIndex(catalog.results));
+      }
+      const hashDocId = readDocIdFromHash(), curId = latestDocRef.current.docId;
+      const targetId = preferredDocId ?? (curId && docs.some((d) => d.id === curId) ? curId : hashDocId && docs.some((d) => d.id === hashDocId) ? hashDocId : docs.find((d) => !isExampleDocumentId(d.id))?.id ?? "");
+      if (targetId) await loadDocument(targetId, { autoResetExample: opts?.autoResetExample });
+      else clearDocState();
       } catch (err) {
         showError(err);
       }
     },
-    [api, loadDocument, onSessionModelsLoaded, showError]
+    [api, clearDocState, loadDocument, onSessionModelsLoaded, showError]
   );
 
   const refreshAllRef = useRef(refreshAll);
@@ -379,16 +276,10 @@ export function useWorkspaceDocs({
 
   useEffect(() => {
     const onOffline = () => setBrowserOffline(true);
-    const onOnline = () => {
-      setBrowserOffline(false);
-      void refreshAll();
-    };
+    const onOnline = () => { setBrowserOffline(false); void refreshAll(); };
     window.addEventListener("offline", onOffline);
     window.addEventListener("online", onOnline);
-    return () => {
-      window.removeEventListener("offline", onOffline);
-      window.removeEventListener("online", onOnline);
-    };
+    return () => { window.removeEventListener("offline", onOffline); window.removeEventListener("online", onOnline); };
   }, [refreshAll]);
 
   const actions = useDocumentActions({

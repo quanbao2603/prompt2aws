@@ -4,16 +4,18 @@
  * `TransportPort` (`HttpTransport` on Web, lazy `TauriTransport` on Desktop).
  */
 
-import { createAiApi, type AiApiPort } from "./aiApi";
+import type { AiApiPort } from "./aiApi";
 import { createCatalogApi, type CatalogApiPort, type IconLoaderPort } from "./catalogApi";
-import { createDocumentApi, type DocumentApiPort } from "./documentApi";
+import type { DocumentApiPort } from "./documentApi";
+import { createDocumentReadApi } from "./documentReadApi";
+import type { DocumentWriteApiPort } from "./documentWriteApi";
 import type { GovernanceApiPort } from "./governanceApi";
 import { ApiClientError, HttpTransport } from "./httpTransport";
-import { subscribeSseEvents, type SseSubscriptionOptions } from "./sseClient";
 import {
   isAlreadyDecidedProposalError,
   isRevisionConflictError,
   isTauriRuntime,
+  type SseSubscriptionOptions,
   type TransportPort,
   type TransportRequestInit
 } from "./transport";
@@ -82,38 +84,44 @@ function createLazyTauriTransport(): TransportPort {
   };
 }
 
-function createLazyGovernanceApi(t: TransportPort): GovernanceApiPort {
-  let pending: Promise<GovernanceApiPort> | null = null;
-  const load = () => (pending ??= import("./governanceApi").then((m) => m.createGovernanceApi(t)));
-  return {
-    getReview: (docId, options) => load().then((g) => g.getReview(docId, options)),
-    previewFindingAutofix: (docId, findingId, options) =>
-      load().then((g) => g.previewFindingAutofix(docId, findingId, options)),
-    validateIac: (docId, files) => load().then((g) => g.validateIac(docId, files)),
-    compareDrift: (docId, req) => load().then((g) => g.compareDrift(docId, req)),
-    listWorkspaceIacFiles: () => load().then((g) => g.listWorkspaceIacFiles()),
-    compareDriftPath: (docId, req) => load().then((g) => g.compareDriftPath(docId, req)),
-    applyDriftSync: (docId, payload) => load().then((g) => g.applyDriftSync(docId, payload)),
-    importIacPreview: (req) => load().then((g) => g.importIacPreview(req))
-  };
+function lazyPort<T extends object>(loadOnce: () => Promise<T>, keys: ReadonlyArray<keyof T>): T {
+  let pending: Promise<T> | null = null;
+  const load = () => (pending ??= loadOnce());
+  const out = {} as T;
+  for (const k of keys) {
+    out[k] = ((...args: unknown[]) =>
+      load().then((m) => (m[k] as (...a: unknown[]) => unknown)(...args))) as T[typeof k];
+  }
+  return out;
 }
 
-function createLazyWorkbenchApi(t: TransportPort): WorkbenchApiPort {
-  let pending: Promise<WorkbenchApiPort> | null = null;
-  const load = () => (pending ??= import("./workbenchApi").then((m) => m.createWorkbenchApi(t)));
-  return {
-    getIacBundle: (docId, format) => load().then((w) => w.getIacBundle(docId, format)),
-    getTerraformBundle: (docId) => load().then((w) => w.getTerraformBundle(docId)),
-    getPricingReport: (docId, options) => load().then((w) => w.getPricingReport(docId, options)),
-    estimatePricingWhatIf: (docId, payload) => load().then((w) => w.estimatePricingWhatIf(docId, payload)),
-    runSimulation: (docId, config) => load().then((w) => w.runSimulation(docId, config)),
-    getDiscoveryTargets: () => load().then((w) => w.getDiscoveryTargets()),
-    runDiscoveryPreview: (options) => load().then((w) => w.runDiscoveryPreview(options)),
-    listMcpProposals: (docId) => load().then((w) => w.listMcpProposals(docId)),
-    previewMcpProposal: (docId, proposalId) => load().then((w) => w.previewMcpProposal(docId, proposalId)),
-    decideMcpProposal: (docId, proposalId, payload) => load().then((w) => w.decideMcpProposal(docId, proposalId, payload))
-  };
-}
+const createLazyDocWriteApi = (t: TransportPort): DocumentWriteApiPort =>
+  lazyPort(() => import("./documentWriteApi").then((m) => m.createDocumentWriteApi(t)), [
+    "saveDocument", "createFromSample", "saveCopy", "requestDeleteApproval", "deleteDocument",
+    "importYaml", "importDrawio", "addPage", "renamePage", "deletePage",
+    "applyLayoutPatch", "applyTopologyPatch", "addElementAtomic", "moveNodeParentAtomic",
+    "autoLayoutAtomic", "getVersionDiff", "restoreVersion", "exportArtifact", "exportBundle"
+  ]);
+
+const createLazyAiApi = (t: TransportPort): AiApiPort =>
+  lazyPort(() => import("./aiApi").then((m) => m.createAiApi(t)), [
+    "proposeAiEdit", "generateAiArchitecture", "askAiQuestion", "commitAiProposal",
+    "listSessionModels", "saveSessionModel", "deleteSessionModel", "testSessionModel",
+    "listChatMessages", "clearChatMessages"
+  ]);
+
+const createLazyGovernanceApi = (t: TransportPort): GovernanceApiPort =>
+  lazyPort(() => import("./governanceApi").then((m) => m.createGovernanceApi(t)), [
+    "getReview", "previewFindingAutofix", "validateIac", "compareDrift",
+    "listWorkspaceIacFiles", "compareDriftPath", "applyDriftSync", "importIacPreview"
+  ]);
+
+const createLazyWorkbenchApi = (t: TransportPort): WorkbenchApiPort =>
+  lazyPort(() => import("./workbenchApi").then((m) => m.createWorkbenchApi(t)), [
+    "getIacBundle", "getTerraformBundle", "getPricingReport", "estimatePricingWhatIf",
+    "runSimulation", "getDiscoveryTargets", "runDiscoveryPreview",
+    "listMcpProposals", "previewMcpProposal", "decideMcpProposal"
+  ]);
 
 export type LocalCanvasApiPort = DocumentApiPort &
   CatalogApiPort &
@@ -136,14 +144,24 @@ export const LocalCanvasApiClient = function (
       : new HttpTransport(baseUrl, sessionToken);
   Object.assign(
     this,
-    createDocumentApi(t),
+    createDocumentReadApi(t),
+    createLazyDocWriteApi(t),
     createCatalogApi(t),
-    createAiApi(t),
+    createLazyAiApi(t),
     createLazyWorkbenchApi(t),
     createLazyGovernanceApi(t),
     {
-      subscribeEvents: (onEvent: (envelope: SseEnvelope) => void, options?: SseSubscriptionOptions) =>
-        subscribeSseEvents(t, onEvent, options)
+      subscribeEvents: (onEvent: (envelope: SseEnvelope) => void, options?: SseSubscriptionOptions) => {
+        let unsub: (() => void) | undefined;
+        let cancelled = false;
+        void import("./sseClient").then((m) => {
+          if (!cancelled) unsub = m.subscribeSseEvents(t, onEvent, options);
+        });
+        return () => {
+          cancelled = true;
+          unsub?.();
+        };
+      }
     }
   );
 } as unknown as { new (baseUrl?: string, sessionToken?: string): LocalCanvasApiPort };

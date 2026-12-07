@@ -1,5 +1,7 @@
 import React, { useEffect } from "react";
-import { Keyboard, X } from "lucide-react";
+
+import { ModalShell } from "./ModalShell";
+import { IcoSliders } from "./SvgIcon";
 
 interface ShortcutsModalProps {
   open: boolean;
@@ -45,46 +47,31 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, onClose })
   if (!open) return null;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Keyboard Shortcuts"
-      data-testid="shortcuts-modal"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      ariaLabel="Keyboard Shortcuts"
+      closeLabel="Close keyboard shortcuts"
+      testId="shortcuts-modal"
+      maxWidth="max-w-md"
+      drawer
+      icon={<IcoSliders className="h-4 w-4 p2a-aws" />}
+      title="Keyboard Shortcuts"
     >
-      <div className="p2a-drawer w-full max-w-md rounded-2xl border p-4 shadow-2xl">
-        <div className="mb-3 flex items-center justify-between border-b border-[var(--p2a-border)] pb-2.5">
-          <div className="flex items-center gap-2 text-sm font-bold text-[var(--p2a-text)]">
-            <Keyboard className="h-4 w-4 text-[#FF9900]" />
-            <span>Keyboard Shortcuts</span>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close keyboard shortcuts"
-            className="rounded-lg p-1 text-[var(--p2a-text-muted)] hover:bg-[var(--p2a-surface-hover)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="space-y-3 text-xs">
+      <div className="p2a-s3 overflow-y-auto p-4 text-xs">
           {SHORTCUT_GROUPS.map((group) => (
             <div key={group.title}>
-              <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--p2a-text-muted)]">
+              <div className="p2a-sec-hdr mb-1.5">
                 {group.title}
               </div>
-              <div className="space-y-1">
+              <div className="p2a-s1">
                 {group.items.map(([keys, desc]) => (
                   <div
                     key={keys}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--p2a-border-subtle)] px-2.5 py-1.5"
+                    className="flex items-center justify-between gap-2 rounded-lg border p2a-bdr-s px-2.5 py-1.5"
                   >
-                    <span className="text-[var(--p2a-text-secondary)]">{desc}</span>
-                    <kbd className="shrink-0 rounded bg-[var(--p2a-surface-chip)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--p2a-text)]">
+                    <span className="p2a-sub">{desc}</span>
+                    <kbd className="p2a-chip shrink-0 font-mono p2a-txt">
                       {keys}
                     </kbd>
                   </div>
@@ -92,9 +79,8 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, onClose })
               </div>
             </div>
           ))}
-        </div>
       </div>
-    </div>
+    </ModalShell>
   );
 };
 

@@ -11,10 +11,7 @@ import type {
   EdgeSemanticStylePayload,
   IntPoint,
   IntRect,
-  LayoutResult,
-  TopologyContainer,
-  TopologyEdge,
-  TopologyNode
+  LayoutResult
 } from "../api/types";
 import { computeContainerDepth, resolveContainerGroupAsset } from "./containerPresentation";
 
@@ -104,177 +101,75 @@ export function layoutResultToReactFlow(
   }
 
   const page = doc?.pages.find((p) => p.id === layout.page_id) ?? doc?.pages[0] ?? null;
-
-  const containerMap = new Map<string, TopologyContainer>();
-  for (const c of page?.topology.containers ?? []) {
-    containerMap.set(c.id, c);
-  }
-  const nodeMap = new Map<string, TopologyNode>();
-  for (const n of page?.topology.nodes ?? []) {
-    nodeMap.set(n.id, n);
-  }
-  const edgeMap = new Map<string, TopologyEdge>();
-  for (const e of page?.topology.edges ?? []) {
-    edgeMap.set(e.id, e);
-  }
-
-  const pinnedContainers = new Set(
-    Object.entries(page?.layout_overrides?.containers ?? {})
-      .filter(([, ov]) => ov?.pinned === true)
-      .map(([id]) => id)
-  );
-  const pinnedNodes = new Set(
-    Object.entries(page?.layout_overrides?.nodes ?? {})
-      .filter(([, ov]) => ov?.pinned === true)
-      .map(([id]) => id)
-  );
+  const toMap = <T extends { id: string }>(arr?: T[]) => new Map((arr ?? []).map((x) => [x.id, x]));
+  const toPinned = (ov?: Record<string, { pinned?: boolean }>) =>
+    new Set(Object.entries(ov ?? {}).filter(([, v]) => v?.pinned === true).map(([k]) => k));
+  const containerMap = toMap(page?.topology.containers);
+  const nodeMap = toMap(page?.topology.nodes);
+  const edgeMap = toMap(page?.topology.edges);
+  const pinnedContainers = toPinned(page?.layout_overrides?.containers);
+  const pinnedNodes = toPinned(page?.layout_overrides?.nodes);
   const bottlenecks = options?.bottleneckNodeIds ?? new Set<string>();
   const diff = options?.previewDiff;
   const builtins = options?.builtinContainers;
 
-  // 1. Containers sorted deterministically by (depth ASC, id ASC) so children render above parents.
-  const containerEntries = Object.entries(layout.containers ?? {})
-    .map(([id, geom]) => ({
-      id,
-      geom,
-      depth: computeContainerDepth(id, containerMap)
-    }))
-    .sort((a, b) => a.depth - b.depth || a.id.localeCompare(b.id));
-
-  const rfNodes: RfNode[] = [];
-
-  for (const { id, geom, depth } of containerEntries) {
-    const meta = containerMap.get(id);
-    const kind = meta?.kind ?? "generic_group";
-    const data: AwsContainerNodeData = {
-      kind,
-      label: meta?.label ?? id,
-      subtitle: meta?.subtitle ?? null,
-      parent: meta?.parent ?? null,
-      pinned: pinnedContainers.has(id),
-      iconAsset: meta?.icon_ref?.asset ?? resolveContainerGroupAsset(kind, builtins, true),
-      headerHeight: geom.header_rect.h,
-      width: geom.outer_rect.w,
-      height: geom.outer_rect.h,
-      depth,
-      previewStatus: resolvePreviewStatus(
-        id,
-        diff?.addedContainers,
-        diff?.updatedContainers,
-        diff?.deletedContainers
-      )
+  const rfNodes: RfNode[] = Object.entries(layout.containers ?? {})
+    .map(([id, geom]) => ({ id, geom, depth: computeContainerDepth(id, containerMap) }))
+    .sort((a, b) => a.depth - b.depth || a.id.localeCompare(b.id))
+    .map(({ id, geom, depth }) => {
+    const r = geom.outer_rect, m = containerMap.get(id), kind = m?.kind ?? "generic_group";
+    return {
+      id, type: "awsContainer", dragHandle: ".p2a-container-drag-handle",
+      position: { x: r.x, y: r.y }, width: r.w, height: r.h, zIndex: 1 + depth, draggable: true, selectable: true,
+      style: { width: r.w, height: r.h },
+      data: {
+        kind, label: m?.label ?? id, subtitle: m?.subtitle ?? null, parent: m?.parent ?? null,
+        pinned: pinnedContainers.has(id), iconAsset: m?.icon_ref?.asset ?? resolveContainerGroupAsset(kind, builtins, true),
+        headerHeight: geom.header_rect.h, width: r.w, height: r.h, depth,
+        previewStatus: resolvePreviewStatus(id, diff?.addedContainers, diff?.updatedContainers, diff?.deletedContainers)
+      }
     };
-    rfNodes.push({
-      id,
-      type: "awsContainer",
-      dragHandle: ".p2a-container-drag-handle",
-      position: { x: geom.outer_rect.x, y: geom.outer_rect.y },
-      width: geom.outer_rect.w,
-      height: geom.outer_rect.h,
-      zIndex: 1 + depth,
-      draggable: true,
-      selectable: true,
-      style: {
-        width: geom.outer_rect.w,
-        height: geom.outer_rect.h
-      },
-      data
-    });
-  }
+  });
 
-  // 2. Service nodes sorted deterministically by id ASC, always placed above containers.
   const bySlug = options?.iconAssetBySlug;
-  const nodeEntries = Object.entries(layout.nodes ?? {}).sort(([a], [b]) => a.localeCompare(b));
-  for (const [id, geom] of nodeEntries) {
-    const meta = nodeMap.get(id);
-    const slug = meta?.catalog_ref?.slug ?? meta?.icon_ref?.slug ?? meta?.kind ?? "service";
-    const entryId = meta?.catalog_ref?.entry_id?.toLowerCase();
-    const entryTail =
-      entryId && entryId.includes(":") ? entryId.slice(entryId.lastIndexOf(":") + 1) : undefined;
-    const labelKey = meta?.label?.trim().toLowerCase();
+  for (const [id, geom] of Object.entries(layout.nodes ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+    const r = geom.body_rect, m = nodeMap.get(id);
+    const slug = m?.catalog_ref?.slug ?? m?.icon_ref?.slug ?? m?.kind ?? "service";
+    const entryId = m?.catalog_ref?.entry_id?.toLowerCase();
+    const entryTail = entryId?.includes(":") ? entryId.slice(entryId.lastIndexOf(":") + 1) : undefined;
+    const labelKey = m?.label?.trim().toLowerCase();
     const iconAsset =
-      (entryId ? bySlug?.[entryId] : undefined) ??
-      bySlug?.[slug.toLowerCase()] ??
-      (entryTail ? bySlug?.[entryTail] : undefined) ??
-      (labelKey ? bySlug?.[labelKey] : undefined) ??
-      meta?.catalog_ref?.asset ??
-      meta?.icon_ref?.asset ??
-      null;
-    const data: AwsServiceNodeData = {
-      kind: meta?.kind ?? "aws_service",
-      label: meta?.label ?? (geom.label_lines.join(" ") || id),
-      subtitle: meta?.subtitle ?? null,
-      slug,
-      parent: meta?.parent ?? null,
-      pinned: pinnedNodes.has(id),
-      bottleneck: bottlenecks.has(id),
-      iconAsset,
-      labelLines: geom.label_lines,
-      width: geom.body_rect.w,
-      height: geom.body_rect.h,
-      previewStatus: resolvePreviewStatus(
-        id,
-        diff?.addedNodes,
-        diff?.updatedNodes,
-        diff?.deletedNodes
-      )
-    };
+      (entryId && bySlug?.[entryId]) || bySlug?.[slug.toLowerCase()] || (entryTail && bySlug?.[entryTail]) ||
+      (labelKey && bySlug?.[labelKey]) || m?.catalog_ref?.asset || m?.icon_ref?.asset || null;
     rfNodes.push({
-      id,
-      type: "awsService",
-      position: { x: geom.body_rect.x, y: geom.body_rect.y },
-      width: geom.body_rect.w,
-      height: geom.body_rect.h,
-      zIndex: 100,
-      draggable: true,
-      selectable: true,
-      style: {
-        width: geom.body_rect.w,
-        height: geom.body_rect.h
-      },
-      data
+      id, type: "awsService", position: { x: r.x, y: r.y },
+      width: r.w, height: r.h, zIndex: 100, draggable: true, selectable: true, style: { width: r.w, height: r.h },
+      data: {
+        kind: m?.kind ?? "aws_service", label: m?.label ?? (geom.label_lines.join(" ") || id),
+        subtitle: m?.subtitle ?? null, slug, parent: m?.parent ?? null, pinned: pinnedNodes.has(id),
+        bottleneck: bottlenecks.has(id), iconAsset, labelLines: geom.label_lines,
+        width: r.w, height: r.h, previewStatus: resolvePreviewStatus(id, diff?.addedNodes, diff?.updatedNodes, diff?.deletedNodes)
+      }
     });
   }
 
-  // 3. Edges preserving exact Rust orthogonal waypoints (`EdgeRoute.points`) and `label_rect`.
-  const edgeEntries = Object.entries(layout.edges ?? {}).sort(([a], [b]) => a.localeCompare(b));
   const rfEdges: RfEdge[] = [];
-  for (const [id, route] of edgeEntries) {
-    const meta = edgeMap.get(id);
-    if (!meta) continue;
-    const previewStatus = resolvePreviewStatus(
-      id,
-      diff?.addedEdges,
-      diff?.updatedEdges,
-      diff?.deletedEdges
-    );
-    const direction = (meta.direction ?? "one_way").toLowerCase();
-    const showEndArrow = direction !== "none";
-    const isBidirectional = direction === "bidirectional";
+  for (const [id, route] of Object.entries(layout.edges ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+    const m = edgeMap.get(id);
+    if (!m) continue;
+    const previewStatus = resolvePreviewStatus(id, diff?.addedEdges, diff?.updatedEdges, diff?.deletedEdges);
+    const direction = (m.direction ?? "one_way").toLowerCase();
     const data: OrthogonalRustEdgeData = {
-      points: route.points,
-      label: meta.label ?? null,
-      labelRect: route.label_rect ?? null,
-      relation: meta.relation ?? null,
-      style: meta.style ?? null,
-      direction,
-      previewStatus
+      points: route.points, label: m.label ?? null, labelRect: route.label_rect ?? null,
+      relation: m.relation ?? null, style: m.style ?? null, direction, previewStatus
     };
-    const isAnimated =
-      previewStatus === "added" ||
-      (typeof meta.style === "object" && meta.style !== null && meta.style.animated === true);
     rfEdges.push({
-      id,
-      source: meta.from,
-      target: meta.to,
-      type: "orthogonalRust",
-      animated: isAnimated,
-      zIndex: 50,
-      ...(showEndArrow ? { markerEnd: { type: MarkerType.ArrowClosed } } : {}),
-      ...(isBidirectional ? { markerStart: { type: MarkerType.ArrowClosed } } : {}),
+      id, source: m.from, target: m.to, type: "orthogonalRust", zIndex: 50,
+      animated: previewStatus === "added" || (typeof m.style === "object" && m.style !== null && m.style.animated === true),
+      ...(direction !== "none" ? { markerEnd: { type: MarkerType.ArrowClosed } } : {}),
+      ...(direction === "bidirectional" ? { markerStart: { type: MarkerType.ArrowClosed } } : {}),
       data
     });
   }
-
   return { nodes: rfNodes, edges: rfEdges };
 }

@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useEffect } from "react";
-import { ChevronDown, FolderKanban } from "lucide-react";
 
 import type { DocumentSummary, SampleId } from "../../api/types";
+import { IcoChevron, IcoLayers } from "../SvgIcon";
 
 const DocumentDropdown = lazy(() =>
   import("./DocumentDropdown").then((m) => ({ default: m.DocumentDropdown }))
@@ -68,13 +68,13 @@ export const DocumentMenu: React.FC<DocumentMenuProps> = ({
         aria-expanded={open}
         disabled={busy}
         onClick={onToggle}
-        className="inline-flex h-7 min-w-[130px] max-w-[215px] items-center justify-between gap-1.5 rounded border border-slate-600 bg-slate-800 px-2 text-xs text-white hover:border-slate-500 hover:bg-slate-700/80 focus:border-[#FF9900] focus:outline-none disabled:opacity-50"
+        className="inline-flex h-7 min-w-32 max-w-52 items-center justify-between gap-1.5 rounded border border-slate-600 bg-slate-800 px-2 text-xs text-white hover:border-slate-500 hover:bg-slate-700 focus:border-amber-500 focus:outline-none disabled:opacity-40"
       >
         <span className="flex min-w-0 items-center gap-1.5">
-          <FolderKanban className="h-3.5 w-3.5 shrink-0 text-[#FF9900]" />
+          <IcoLayers className="h-3.5 w-3.5 shrink-0 p2a-aws" />
           <span className="truncate font-medium">{activeProjectLabel}</span>
         </span>
-        <ChevronDown className="h-3 w-3 shrink-0 text-slate-300" />
+        <IcoChevron className="h-3 w-3 shrink-0 text-slate-300" />
       </button>
 
       {open ? (

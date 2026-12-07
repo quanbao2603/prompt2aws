@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { ArrowLeft, Cpu, Loader2, ShieldCheck, Trash2, X } from "lucide-react";
+
+import { IcoChevron, IcoLoader, IcoShield, IcoSliders, IcoTrash, IcoX } from "../SvgIcon";
 
 import type {
   ByokTestResult,
@@ -9,6 +10,7 @@ import type {
 } from "../../api/types";
 import { AddModelForm } from "./AddModelForm";
 import { BuiltinModelCard, SessionModelCard } from "./ModelCard";
+import { errText } from "./providerPresets";
 
 export interface AiModelsSidebarProps {
   sessionModels: SessionModelProfile[];
@@ -57,7 +59,7 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
     } catch (err) {
       setCardTestResults((prev) => ({
         ...prev,
-        [profile.id]: { provider: profile.protocol, ok: false, status: "error", message: err instanceof Error ? err.message : String(err), latency_ms: 0 }
+        [profile.id]: { provider: profile.protocol, ok: false, status: "error", message: errText(err), latency_ms: 0 }
       }));
     } finally {
       setTestingCardId(null);
@@ -69,7 +71,7 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
     try {
       setFormMessage({ kind: "ok", text: await fn() });
     } catch (err) {
-      setFormMessage({ kind: "err", text: err instanceof Error ? err.message : String(err) });
+      setFormMessage({ kind: "err", text: errText(err) });
     } finally {
       setDeletingCardId(null);
     }
@@ -100,7 +102,7 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
       setCardTestResults({});
       setFormMessage({ kind: "ok", text: `Removed ${sessionModels.length} custom models.` });
     } catch (err) {
-      setFormMessage({ kind: "err", text: err instanceof Error ? err.message : String(err) });
+      setFormMessage({ kind: "err", text: errText(err) });
     } finally {
       setClearingCustom(false);
     }
@@ -121,51 +123,35 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
   const hasKeyring = sessionModels.some((m) => m.storage_mode === "keyring");
   const totalVisibleModels = (showMock ? 1 : 0) + (showOllama ? 1 : 0) + sessionModels.length;
 
-  const headerBtnCls = "p2a-btn-accent inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold disabled:opacity-40";
+  const headerBtnCls = "p2a-btn-accent p2a-ib px-1.5 py-0.5 p2a-xs";
 
   return (
     <div
       data-testid="ai-models-sidebar"
       className="p2a-panel flex min-h-0 flex-1 flex-col overflow-hidden text-xs"
     >
-      <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--p2a-border)] bg-[var(--p2a-surface-header)] px-3 py-2.5">
+      <div className="flex shrink-0 items-center justify-between gap-1.5 border-b p2a-bdr p2a-bg-h px-3 py-2">
         <div className="flex min-w-0 items-center gap-1.5">
           {onBack ? (
-            <button
-              type="button"
-              data-testid="ai-models-back-btn"
-              onClick={onBack}
-              aria-label="Back to AI Architect"
-              title="Back to AI Architect"
-              className="p2a-card inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold"
-            >
-              <ArrowLeft className="h-3 w-3" />
+            <button type="button" data-testid="ai-models-back-btn" onClick={onBack} aria-label="Back to AI Architect" title="Back to AI Architect" className="p2a-card p2a-ib shrink-0 px-2 py-1 p2a-sm">
+              <IcoChevron className="h-3 w-3 rotate-90" />
               <span>Back</span>
             </button>
           ) : null}
-          <Cpu className="h-3.5 w-3.5 shrink-0 text-[#FF9900]" />
-          <span className="truncate text-[13px] font-semibold text-[var(--p2a-text)]">AI Models</span>
-          <span className="p2a-badge-success inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold">
-            <ShieldCheck className="h-2.5 w-2.5" />
+          <IcoSliders className="h-3.5 w-3.5 shrink-0 p2a-aws" />
+          <span className="truncate text-sm font-semibold p2a-txt">AI Models</span>
+          <span className="p2a-badge-success inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 p2a-xs font-semibold">
+            <IcoShield className="h-2.5 w-2.5" />
             {hasKeyring ? "OS Keyring" : "RAM-Only"}
           </span>
         </div>
-        {onClose ? (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close AI Architect panel"
-            className="shrink-0 rounded-lg p-1 text-[var(--p2a-text-muted)] hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)]"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        ) : null}
+        {onClose ? <button type="button" onClick={onClose} aria-label="Close AI Architect panel" className="p2a-close shrink-0 rounded-lg"><IcoX className="h-3.5 w-3.5" /></button> : null}
       </div>
 
-      <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-3.5">
-        <section aria-label="Configured Models" className="space-y-2">
+      <div className="p2a-s3 min-h-0 flex-1 overflow-y-auto p-3">
+        <section aria-label="Configured Models" className="p2a-s2">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <h2 className="text-[10px] font-semibold text-[var(--p2a-text-muted)] uppercase">
+            <h2 className="p2a-xs font-semibold p2a-muted uppercase">
               Configured Models ({totalVisibleModels})
             </h2>
             <div className="flex items-center gap-1.5">
@@ -180,25 +166,25 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
                   data-testid="clear-custom-models-btn"
                   disabled={clearingCustom || busy}
                   onClick={() => void handleClearCustomModels()}
-                  className="p2a-btn-danger inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold disabled:opacity-40"
+                  className="p2a-btn-danger p2a-ib px-1.5 py-0.5 p2a-xs"
                 >
-                  {clearingCustom ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <Trash2 className="h-2.5 w-2.5" />}
+                  {clearingCustom ? <IcoLoader className="h-2.5 w-2.5 animate-spin" /> : <IcoTrash className="h-2.5 w-2.5" />}
                   Clear custom
                 </button>
               ) : null}
               {hiddenBuiltins.length === 0 && sessionModels.length <= 1 ? (
-                <span className="text-[10px] text-[var(--p2a-text-muted)]">Click to activate</span>
+                <span className="p2a-xs p2a-muted">Click to activate</span>
               ) : null}
             </div>
           </div>
 
-          <div className="space-y-1.5">
+          <div className="p2a-s1">
               {totalVisibleModels === 0 ? (
               <div
                 data-testid="configured-models-empty"
-                className="rounded-xl border border-dashed border-[var(--p2a-border-strong)] bg-[var(--p2a-surface-subtle)] p-3 text-center text-[var(--p2a-text-secondary)]"
+                className="rounded-lg border border-dashed p2a-bdr-st p2a-bg-s p-3 text-center p2a-sub"
               >
-                <p className="mb-2 text-[11px]">No active models.</p>
+                <p className="mb-2 p2a-sm">No active models.</p>
                 {onRestoreBuiltins ? (
                   <button type="button" data-testid="empty-restore-builtin-models-btn" disabled={busy} onClick={handleRestoreBuiltinsClick} className={headerBtnCls}>
                     Restore built-ins

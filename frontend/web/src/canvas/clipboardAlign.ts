@@ -14,6 +14,7 @@ import type {
 } from "../api/types";
 import type { CanvasClipboardSnapshot } from "./clipboardSnapshot";
 import { makeLayoutPatch } from "./pinPatchBuilder";
+import { makeTopologyPatch } from "./topologyPatchBuilder";
 
 export {
   captureClipboardSnapshot,
@@ -84,33 +85,9 @@ export function computeAlignLayoutOps(
   const middleY = (minY + maxBottom) / 2;
 
   return items.map((item) => {
-    let nx = item.x;
-    let ny = item.y;
-    switch (mode) {
-      case "left":
-        nx = minX;
-        break;
-      case "center_h":
-        nx = Math.round(centerX - item.w / 2);
-        break;
-      case "right":
-        nx = maxRight - item.w;
-        break;
-      case "top":
-        ny = minY;
-        break;
-      case "middle_v":
-        ny = Math.round(middleY - item.h / 2);
-        break;
-      case "bottom":
-        ny = maxBottom - item.h;
-        break;
-    }
-    return {
-      op: item.type === "node" ? "pin_node" : "pin_container",
-      id: item.id,
-      position: { x: Math.round(nx), y: Math.round(ny) }
-    };
+    const nx = mode === "left" ? minX : mode === "center_h" ? Math.round(centerX - item.w / 2) : mode === "right" ? maxRight - item.w : item.x;
+    const ny = mode === "top" ? minY : mode === "middle_v" ? Math.round(middleY - item.h / 2) : mode === "bottom" ? maxBottom - item.h : item.y;
+    return { op: item.type === "node" ? "pin_node" : "pin_container", id: item.id, position: { x: Math.round(nx), y: Math.round(ny) } };
   });
 }
 
@@ -211,69 +188,62 @@ function buildPastePlanInternal(
   const pinOperations: LayoutOperationPayload[] = [];
   const duplicatedIds: Array<{ type: "node" | "container"; id: string }> = [];
 
-  for (const { container, rect } of sortedContainers) {
-    const newId = idMap[container.id];
-    const remappedParent = container.parent
-      ? idMap[container.parent] ?? (existingContainerIds.has(container.parent) ? container.parent : null)
+  const buildItemBase = (el: { id: string; kind: string; label: string; subtitle?: string | null; parent?: string | null; icon_ref?: unknown; metadata?: Record<string, unknown> }) => {
+    const newId = idMap[el.id];
+    const remappedParent = el.parent
+      ? idMap[el.parent] ?? (existingContainerIds.has(el.parent) ? el.parent : null)
       : null;
-
-    topologyOperations.push({
-      op: "add_container",
-      container: {
+    return {
+      newId,
+      base: {
         id: newId,
-        kind: container.kind,
-        label: container.label,
-        ...(container.subtitle != null ? { subtitle: container.subtitle } : {}),
+        kind: el.kind,
+        label: el.label,
+        ...(el.subtitle != null ? { subtitle: el.subtitle } : {}),
         ...(remappedParent != null ? { parent: remappedParent } : options?.explicitNullParent ? { parent: null } : {}),
-        ...(container.icon_ref != null ? { icon_ref: container.icon_ref } : {}),
-        ...(container.border_style != null ? { border_style: container.border_style } : {}),
-        ...(container.metadata && Object.keys(container.metadata).length > 0
-          ? { metadata: { ...container.metadata } }
-          : {})
+        ...(el.icon_ref != null ? { icon_ref: el.icon_ref } : {}),
+        ...(el.metadata && Object.keys(el.metadata).length > 0 ? { metadata: { ...el.metadata } } : {})
       }
-    });
-    duplicatedIds.push({ type: "container", id: newId });
+    };
+  };
 
+  const pushItem = (
+    type: "container" | "node",
+    el: { id: string; kind: string; label: string; subtitle?: string | null; parent?: string | null; icon_ref?: unknown; metadata?: Record<string, unknown> },
+    rect: { x: number; y: number; w: number; h: number } | null | undefined,
+    opPayload: TopologyOperationPayload
+  ) => {
+    const newId = idMap[el.id];
+    topologyOperations.push(opPayload);
+    duplicatedIds.push({ type, id: newId });
     if (rect) {
       pinOperations.push({
-        op: "pin_container",
+        op: type === "container" ? "pin_container" : "pin_node",
         id: newId,
         position: { x: Math.round(rect.x + dx), y: Math.round(rect.y + dy) },
-        size: { w: Math.round(rect.w), h: Math.round(rect.h) }
-      });
+        ...(type === "container" ? { size: { w: Math.round(rect.w), h: Math.round(rect.h) } } : {})
+      } as LayoutOperationPayload);
     }
+  };
+
+  for (const { container, rect } of sortedContainers) {
+    const { base } = buildItemBase(container);
+    pushItem("container", container, rect, {
+      op: "add_container",
+      container: { ...base, ...(container.border_style != null ? { border_style: container.border_style } : {}) }
+    });
   }
 
   for (const { node, rect } of snapshot.nodes) {
-    const newId = idMap[node.id];
-    const remappedParent = node.parent
-      ? idMap[node.parent] ?? (existingContainerIds.has(node.parent) ? node.parent : null)
-      : null;
-
-    topologyOperations.push({
+    const { base } = buildItemBase(node);
+    pushItem("node", node, rect, {
       op: "add_node",
       node: {
-        id: newId,
-        kind: node.kind,
-        label: node.label,
-        ...(node.subtitle != null ? { subtitle: node.subtitle } : {}),
-        ...(remappedParent != null ? { parent: remappedParent } : options?.explicitNullParent ? { parent: null } : {}),
-        ...(node.catalog_ref != null ? { catalog_ref: { ...node.catalog_ref } } : {}),
+        ...base,
         ...(node.icon_ref != null ? { icon_ref: { ...node.icon_ref } } : {}),
-        ...(node.metadata && Object.keys(node.metadata).length > 0
-          ? { metadata: { ...node.metadata } }
-          : {})
+        ...(node.catalog_ref != null ? { catalog_ref: { ...node.catalog_ref } } : {})
       }
     });
-    duplicatedIds.push({ type: "node", id: newId });
-
-    if (rect) {
-      pinOperations.push({
-        op: "pin_node",
-        id: newId,
-        position: { x: Math.round(rect.x + dx), y: Math.round(rect.y + dy) }
-      });
-    }
   }
 
   for (const edge of snapshot.edges) {
@@ -318,18 +288,14 @@ export function buildDuplicateTopologyPatch(
   operations: TopologyOperationPayload[],
   requestId = `dup-topo-${Date.now()}`
 ): TopologyPatchRequestPayload {
-  return {
-    expected_document_revision: expectedRevision,
-    patch: {
-      patch_kind: "topology",
-      patch_version: 1,
-      target_page_id: pageId,
-      base_topology_fingerprint: baseTopologyFingerprint,
-      summary: `Duplicate ${operations.length} element(s)`,
-      source: { actor: "canvas", request_id: requestId },
-      operations
-    }
-  };
+  return makeTopologyPatch(
+    pageId,
+    expectedRevision,
+    baseTopologyFingerprint,
+    `Duplicate ${operations.length} element(s)`,
+    requestId,
+    operations
+  );
 }
 
 /**

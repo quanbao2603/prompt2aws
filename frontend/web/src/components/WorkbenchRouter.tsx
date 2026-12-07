@@ -52,7 +52,7 @@ export const WorkbenchRouter: React.FC<WorkbenchRouterProps> = ({
 }) => (
   <Suspense
     fallback={
-      <div className="flex h-full items-center justify-center text-xs text-[var(--p2a-text-muted)]">
+      <div className="flex h-full items-center justify-center text-xs p2a-muted">
         Loading workbench panel...
       </div>
     }

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
-import { Plus, X } from "lucide-react";
 
 import type { ArchitecturePage } from "../../api/types";
+import { IcoPlus, IcoX } from "../SvgIcon";
 
 export interface PageTabsBarProps {
   pages: ArchitecturePage[];
@@ -63,10 +63,10 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
         return (
           <div
             key={page.id}
-            className={`group flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 transition ${
+            className={`p2a-tr group flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 ${
               isActive
-                ? "border-[#FF9900]/70 bg-[var(--p2a-accent-bg)] font-semibold text-[var(--p2a-text)]"
-                : "border-transparent text-[var(--p2a-text-secondary)] hover:bg-[var(--p2a-surface-hover)] hover:text-[var(--p2a-text)]"
+                ? "p2a-b-aws p2a-acc font-semibold p2a-txt"
+                : "border-transparent p2a-sub p2a-hov p2a-htxt"
             }`}
           >
             {isEditing ? (
@@ -87,7 +87,7 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
                     setEditingPageId(null);
                   }
                 }}
-                className="p2a-input h-4.5 w-28 rounded border px-1 text-[11px]"
+                className="p2a-input h-5 w-28 rounded border px-1 p2a-sm"
               />
             ) : (
               <button
@@ -106,7 +106,7 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
                   setDraftName(page.name);
                 }}
                 title="Click to switch page, double-click to rename"
-                className="max-w-[140px] truncate text-[11px] disabled:opacity-60"
+                className="max-w-36 truncate p2a-sm disabled:opacity-40"
               >
                 {page.name}
               </button>
@@ -127,9 +127,9 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
                 }
               }}
               title={canDelete ? `Delete ${page.name}` : "Cannot delete the last page"}
-              className="inline-flex h-4 w-4 items-center justify-center rounded text-[var(--p2a-text-muted)] hover:bg-[var(--p2a-danger-bg)] hover:text-[var(--p2a-danger-text)] disabled:pointer-events-none disabled:opacity-25"
+              className="inline-flex h-4 w-4 items-center justify-center rounded p2a-muted p2a-hdng disabled:pointer-events-none disabled:opacity-40"
             >
-              <X className="h-2.5 w-2.5" />
+              <IcoX className="h-2.5 w-2.5" />
             </button>
           </div>
         );
@@ -145,9 +145,9 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
           onAddPage(nextDefaultPageName(pages));
         }}
         title="Add a new diagram page"
-        className="p2a-card inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-medium text-[var(--p2a-text-secondary)] hover:border-[#FF9900] hover:text-[var(--p2a-text)] disabled:opacity-40"
+        className="p2a-card inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 p2a-sm font-medium p2a-sub p2a-hb-aws p2a-htxt disabled:opacity-40"
       >
-        <Plus className="h-3 w-3" />
+        <IcoPlus className="h-3 w-3" />
         <span>Page</span>
       </button>
 
@@ -156,7 +156,7 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
           role="alertdialog"
           aria-label="Confirm delete page"
           data-testid="page-delete-confirm"
-          className="p2a-badge-danger ml-2 flex shrink-0 items-center gap-1.5 rounded border px-2 py-0.5 text-[11px]"
+          className="p2a-badge-danger ml-2 flex shrink-0 items-center gap-1.5 rounded border px-2 py-0.5 p2a-sm"
         >
           <span>Delete &ldquo;{confirmPage.name}&rdquo; and its elements?</span>
           <button
@@ -168,14 +168,14 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
               setConfirmDeleteId(null);
               onDeletePage(pid, true);
             }}
-            className="rounded bg-red-600 px-1.5 py-0.2 font-semibold text-white hover:bg-red-700"
+            className="rounded bg-red-600 px-1.5 py-0.5 font-semibold text-white hover:bg-red-700"
           >
             Confirm
           </button>
           <button
             type="button"
             onClick={() => setConfirmDeleteId(null)}
-            className="p2a-card rounded border px-1.5 py-0.2 hover:bg-[var(--p2a-surface-hover)]"
+            className="p2a-card rounded border px-1.5 py-0.5 p2a-hov"
           >
             Cancel
           </button>

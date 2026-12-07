@@ -128,76 +128,29 @@ export function useWorkbenchState(
     onRevisionConflict
   });
 
-  const clearStalePreviews = useCallback(() => {
-    clearProposalRef.current();
-    clearMcpPreviewRef.current();
-  }, []);
-
-  const conflictRecovery = useConflictRecovery({
-    refreshAll: ws.refreshAll,
-    clearStalePreviews,
-    rerunAiProposal: ai.handleRunAiProposal
-  });
+  const clearStalePreviews = useCallback(() => { clearProposalRef.current(); clearMcpPreviewRef.current(); }, []);
+  const conflictRecovery = useConflictRecovery({ refreshAll: ws.refreshAll, clearStalePreviews, rerunAiProposal: ai.handleRunAiProposal });
   captureConflictRef.current = conflictRecovery.captureConflict;
 
-  const toggleAiDrawer = useCallback(() => {
-    setActiveTab("canvas");
-    setLeftPanel((prev) => (prev === "ai" ? null : "ai"));
-  }, []);
-
-  const openAiGenerate = useCallback(() => {
-    setActiveTab("canvas");
-    ai.setAiMode("generate");
-    setLeftPanel("ai");
+  const toggleAiDrawer = useCallback(() => { setActiveTab("canvas"); setLeftPanel((p) => (p === "ai" ? null : "ai")); }, []);
+  const openAiGenerate = useCallback(() => { setActiveTab("canvas"); ai.setAiMode("generate"); setLeftPanel("ai"); }, [ai]);
+  const sendFindingToAi = useCallback((prompt: string, affectedIds: string[]) => {
+    if (affectedIds.length) setBottleneckNodeIds(new Set(affectedIds));
+    setActiveTab("canvas"); ai.prefillPatchPrompt(prompt); setLeftPanel("ai");
   }, [ai]);
 
-  const sendFindingToAi = useCallback(
-    (prompt: string, affectedIds: string[]) => {
-      if (affectedIds.length > 0) setBottleneckNodeIds(new Set(affectedIds));
-      setActiveTab("canvas");
-      ai.prefillPatchPrompt(prompt);
-      setLeftPanel("ai");
-    },
-    [ai]
-  );
-
-  const previewOverlay = ai.isVisualPreview
-    ? {
-        active: true,
-        summary: ai.proposal?.diff?.patch_summary ?? ai.proposal?.diff?.summary,
-        busy: ws.busy,
-        onApprove: ai.canCommitProposal ? () => void ai.handleApproveCommit() : undefined,
-        onDiscard: ai.clearProposal
-      }
-    : undefined;
+  const previewOverlay = ai.isVisualPreview ? {
+    active: true,
+    summary: ai.proposal?.diff?.patch_summary ?? ai.proposal?.diff?.summary,
+    busy: ws.busy,
+    onApprove: ai.canCommitProposal ? () => void ai.handleApproveCommit() : undefined,
+    onDiscard: ai.clearProposal
+  } : undefined;
 
   return {
-    theme,
-    resolvedTheme,
-    setTheme,
-    activeTab,
-    setActiveTab,
-    selected,
-    setSelected,
-    clearSelection,
-    bottleneckNodeIds,
-    setBottleneckNodeIds,
-    leftPanel,
-    setLeftPanel,
-    showMiniMap,
-    setShowMiniMap,
-    snapToGrid,
-    setSnapToGrid,
-    ws,
-    models,
-    ai,
-    mcpInbox,
-    mutations,
-    history,
-    conflictRecovery,
-    toggleAiDrawer,
-    openAiGenerate,
-    sendFindingToAi,
-    previewOverlay
+    theme, resolvedTheme, setTheme, activeTab, setActiveTab, selected, setSelected, clearSelection,
+    bottleneckNodeIds, setBottleneckNodeIds, leftPanel, setLeftPanel, showMiniMap, setShowMiniMap,
+    snapToGrid, setSnapToGrid, ws, models, ai, mcpInbox, mutations, history, conflictRecovery,
+    toggleAiDrawer, openAiGenerate, sendFindingToAi, previewOverlay
   };
 }

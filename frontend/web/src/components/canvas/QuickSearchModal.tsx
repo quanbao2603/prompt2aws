@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Search, X } from "lucide-react";
+
+import { IcoSearch, IcoX } from "../SvgIcon";
 
 import type { ArchitectureDocument, LayoutResult } from "../../api/types";
 import type { SelectedElement } from "../../hooks/useCanvasMutations";
@@ -39,56 +40,37 @@ function edgeCenter(layout: LayoutResult | null, edgeId: string): { x: number; y
 }
 
 export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
-  open,
-  document,
-  activePageId,
-  layout,
-  onClose,
-  onSelectAndFocus
+  open, document, activePageId, layout, onClose, onSelectAndFocus
 }) => {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const items = useMemo<SearchHit[]>(() => {
-    const page = document?.pages.find((p) => p.id === activePageId) ?? document?.pages[0];
-    if (!page) return [];
-    const out: SearchHit[] = [];
-    for (const c of page.topology?.containers ?? []) {
-      const r = layout?.containers?.[c.id]?.outer_rect;
-      out.push({
-        type: "container",
-        id: c.id,
-        label: c.label || c.id,
-        meta: `${c.kind} · ${c.id}`,
+    const p = document?.pages.find((x) => x.id === activePageId) ?? document?.pages[0];
+    if (!p) return [];
+    const cCenter = (r?: { x: number; y: number; w: number; h: number }) => r ? { x: r.x + r.w / 2, y: r.y + r.h / 2 } : null;
+    return [
+      ...(p.topology?.containers ?? []).map((c) => ({
+        type: "container" as const, id: c.id, label: c.label || c.id, meta: `${c.kind} · ${c.id}`,
         haystack: `${c.label} ${c.subtitle ?? ""} ${c.kind} ${c.id}`.toLowerCase(),
-        center: r ? { x: r.x + r.w / 2, y: r.y + r.h / 2 } : null
-      });
-    }
-    for (const n of page.topology?.nodes ?? []) {
-      const r = layout?.nodes?.[n.id]?.body_rect;
-      const slug = n.catalog_ref?.slug ?? n.kind;
-      out.push({
-        type: "node",
-        id: n.id,
-        label: n.label || n.id,
-        meta: `${slug} · ${n.id}`,
-        haystack: `${n.label} ${n.subtitle ?? ""} ${slug} ${n.id}`.toLowerCase(),
-        center: r ? { x: r.x + r.w / 2, y: r.y + r.h / 2 } : null
-      });
-    }
-    for (const e of page.topology?.edges ?? []) {
-      const lbl = e.label?.trim() || `${e.from} → ${e.to}`;
-      out.push({
-        type: "edge",
-        id: e.id,
-        label: lbl,
+        center: cCenter(layout?.containers?.[c.id]?.outer_rect)
+      })),
+      ...(p.topology?.nodes ?? []).map((n) => {
+        const slug = n.catalog_ref?.slug ?? n.kind;
+        return {
+          type: "node" as const, id: n.id, label: n.label || n.id, meta: `${slug} · ${n.id}`,
+          haystack: `${n.label} ${n.subtitle ?? ""} ${slug} ${n.id}`.toLowerCase(),
+          center: cCenter(layout?.nodes?.[n.id]?.body_rect)
+        };
+      }),
+      ...(p.topology?.edges ?? []).map((e) => ({
+        type: "edge" as const, id: e.id, label: e.label?.trim() || `${e.from} → ${e.to}`,
         meta: `${e.relation ?? "edge"} · ${e.from} → ${e.to}`,
         haystack: `${e.label ?? ""} ${e.relation ?? ""} ${e.from} ${e.to} ${e.id}`.toLowerCase(),
         center: edgeCenter(layout, e.id)
-      });
-    }
-    return out;
+      }))
+    ];
   }, [document, activePageId, layout]);
 
   const filtered = useMemo(() => {
@@ -121,10 +103,10 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="p2a-drawer w-full max-w-md overflow-hidden rounded-2xl border shadow-lg"
+        className="p2a-drawer p2a-sh w-full max-w-md overflow-hidden rounded-lg border"
       >
-        <div className="flex items-center gap-2 border-b border-[var(--p2a-border)] px-3 py-2.5">
-          <Search className="h-4 w-4 shrink-0 text-[#FF9900]" />
+        <div className="flex items-center gap-2 border-b p2a-bdr px-3 py-2">
+          <IcoSearch className="h-4 w-4 shrink-0 p2a-aws" />
           <input
             ref={inputRef}
             data-testid="quick-search-input"
@@ -150,20 +132,20 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
               }
             }}
             placeholder="Search nodes, containers, edges (Ctrl+K)..."
-            className="w-full bg-transparent text-xs text-[var(--p2a-text)] focus:outline-none"
+            className="w-full bg-transparent text-xs p2a-txt focus:outline-none"
           />
           <button
             type="button"
             onClick={onClose}
             aria-label="Close Quick Search"
-            className="rounded p-1 text-[var(--p2a-text-muted)] hover:text-[var(--p2a-text)]"
+            className="rounded p-1 p2a-muted p2a-htxt"
           >
-            <X className="h-3.5 w-3.5" />
+            <IcoX className="h-3.5 w-3.5" />
           </button>
         </div>
         <div className="max-h-60 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
-            <div data-testid="quick-search-empty" className="px-3 py-6 text-center text-xs text-[var(--p2a-text-muted)]">
+            <div data-testid="quick-search-empty" className="px-3 py-6 text-center text-xs p2a-muted">
               No matching nodes, containers, or edges on this page.
             </div>
           ) : (
@@ -173,15 +155,15 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
                 type="button"
                 data-testid={`quick-search-item-${hit.id}`}
                 onClick={() => choose(hit)}
-                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
-                  idx === boundedIdx ? "bg-[var(--p2a-surface-active)] ring-1 ring-[#FF9900]" : "hover:bg-[var(--p2a-surface-hover)]"
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs ${
+                  idx === boundedIdx ? "border p2a-b-aws p2a-bg-a" : "p2a-hov"
                 }`}
               >
                 <div className="min-w-0">
-                  <div className="truncate font-semibold text-[var(--p2a-text)]">{hit.label}</div>
-                  <div className="truncate text-[10px] text-[var(--p2a-text-muted)]">{hit.meta}</div>
+                  <div className="truncate font-semibold p2a-txt">{hit.label}</div>
+                  <div className="truncate p2a-xs p2a-muted">{hit.meta}</div>
                 </div>
-                <span className="shrink-0 rounded bg-[var(--p2a-surface-chip)] px-1.5 py-0.5 text-[10px] font-medium uppercase text-[var(--p2a-text-secondary)]">
+                <span className="shrink-0 rounded p2a-bg-ch px-1.5 py-0.5 p2a-xs font-medium uppercase p2a-sub">
                   {hit.type}
                 </span>
               </button>

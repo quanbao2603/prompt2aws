@@ -81,3 +81,48 @@ export function isTauriRuntime(): boolean {
     Boolean((window as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke)
   );
 }
+
+export const docUrl = (docId: string, sub = "") =>
+  `/api/v1/documents/${encodeURIComponent(docId)}${sub}`;
+
+export const cancelError = () =>
+  new ApiClientError(499, "REQUEST_CANCELLED", "Request cancelled by user");
+
+export function createIconCache(loader: (cleanedPath: string) => Promise<string | null>, max = 500) {
+  const cache = new Map<string, string>();
+  const inFlight = new Map<string, Promise<string | null>>();
+  return {
+    fetch(assetPath: string): Promise<string | null> {
+      const cleaned = assetPath.replace(/^\/+/, "");
+      if (!cleaned) return Promise.resolve(null);
+      const hit = cache.get(cleaned);
+      if (hit) { cache.delete(cleaned); cache.set(cleaned, hit); return Promise.resolve(hit); }
+      const pending = inFlight.get(cleaned);
+      if (pending) return pending;
+      const p = loader(cleaned).then((url) => {
+        if (!url) return null;
+        if (cache.size >= max) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
+        cache.set(cleaned, url);
+        return url;
+      }).catch(() => null).finally(() => { inFlight.delete(cleaned); });
+      inFlight.set(cleaned, p);
+      return p;
+    },
+    clear() { cache.clear(); inFlight.clear(); }
+  };
+}
+
+export const postJson = <T>(
+  transport: TransportPort,
+  path: string,
+  body?: unknown,
+  init?: TransportRequestInit
+): Promise<T> =>
+  transport.requestJson<T>(path, {
+    ...init,
+    method: "POST",
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {})
+  });
