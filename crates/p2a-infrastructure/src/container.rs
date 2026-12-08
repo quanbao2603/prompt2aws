@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use p2a_application::{
-    AppServices, ArchitectureGovernanceService, CatalogService, DefaultApprovalPolicy, IacService,
-    ModelProfileService, PricingService, RuntimeRunService, SampleDocumentService,
-    SimulationService, ValidationService,
+    AppServicePorts, AppServices, ArchitectureGovernanceService, CatalogService,
+    DefaultApprovalPolicy, IacService, ModelProfileService, PricingService, RuntimeRunService,
+    SampleDocumentService, SimulationService, ValidationService,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_persistence::{
@@ -276,7 +276,7 @@ impl AppContainer {
             }
         };
 
-        let services = Arc::new(AppServices {
+        let services = Arc::new(AppServices::from_ports(AppServicePorts {
             catalog: catalog_service,
             validator,
             iac,
@@ -299,7 +299,7 @@ impl AppContainer {
             cloud_pricing,
             secret_store,
             entropy,
-        });
+        }));
 
         Ok(Self {
             config,

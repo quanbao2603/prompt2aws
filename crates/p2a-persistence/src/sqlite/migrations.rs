@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{persistence_error_codes, PersistenceError};
 
-pub const CURRENT_DB_MIGRATION_VERSION: i64 = 6;
+pub const CURRENT_DB_MIGRATION_VERSION: i64 = 7;
 const MIGRATION_0001_SQL: &str = include_str!("../../migrations/0001_init.sql");
 const MIGRATION_0002_SQL: &str = include_str!("../../migrations/0002_runtime_runs_updated_at.sql");
 const MIGRATION_0003_SQL: &str = include_str!("../../migrations/0003_ai_chat_history.sql");
@@ -16,6 +16,7 @@ const MIGRATION_0004_SQL: &str = include_str!("../../migrations/0004_model_profi
 const MIGRATION_0005_SQL: &str = include_str!("../../migrations/0005_runtime_runs_document_fk.sql");
 const MIGRATION_0006_SQL: &str =
     include_str!("../../migrations/0006_unified_proposals_and_delete_receipts.sql");
+const MIGRATION_0007_SQL: &str = include_str!("../../migrations/0007_document_history_cursor.sql");
 
 pub(super) fn configure_pragmas(conn: &Connection) -> Result<(), PersistenceError> {
     conn.execute_batch(
@@ -89,6 +90,7 @@ fn apply_pending_migrations(conn: &Connection, current_ver: i64) -> Result<(), P
     let checksum_v4 = hex::encode(Sha256::digest(MIGRATION_0004_SQL.as_bytes()));
     let checksum_v5 = hex::encode(Sha256::digest(MIGRATION_0005_SQL.as_bytes()));
     let checksum_v6 = hex::encode(Sha256::digest(MIGRATION_0006_SQL.as_bytes()));
+    let checksum_v7 = hex::encode(Sha256::digest(MIGRATION_0007_SQL.as_bytes()));
 
     // SQLite ignores `PRAGMA foreign_keys = OFF` inside a transaction; toggle it before BEGIN IMMEDIATE
     // when rebuilding `runtime_runs` in v5/v6, then verify `PRAGMA foreign_key_check` BEFORE COMMIT.
@@ -147,6 +149,14 @@ fn apply_pending_migrations(conn: &Connection, current_ver: i64) -> Result<(), P
             conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version, checksum, applied_at) VALUES (?1, ?2, ?3)",
                 params![6i64, checksum_v6, 0i64],
+            )?;
+            verify_foreign_keys_before_commit(conn)?;
+        }
+        if current_ver < 7 {
+            conn.execute_batch(MIGRATION_0007_SQL)?;
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, checksum, applied_at) VALUES (?1, ?2, ?3)",
+                params![7i64, checksum_v7, 0i64],
             )?;
             verify_foreign_keys_before_commit(conn)?;
         }

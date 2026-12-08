@@ -5,22 +5,21 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use p2a_application::{
-    AppServices, ApplicationError, CanonicalExportFormat, CommitHumanApprovedProposalRequest,
-    CreateDeleteRequestProposal, CreateFromSampleRequest, CreateRestoreRequestProposal,
-    CreateTypedMcpProposalRequest, DecideProposalCasRequest, DocumentExportRequest,
-    DriftCompareDirectionalRequest, DriftComparePathRequest, DriftSyncApplyRequest,
-    DriftSyncDirection, ExportArchitectureRequest, ExportFormat, McpProposalDecision,
-    McpProposalDecisionOutcome, PricingEstimateOptions, PricingWhatIfNodeOverride, ProposalSubtype,
-    SampleDocumentService,
+    AppServicePorts, AppServices, ApplicationError, CanonicalExportFormat,
+    CommitHumanApprovedProposalRequest, CreateDeleteRequestProposal, CreateFromSampleRequest,
+    CreateRestoreRequestProposal, CreateTypedMcpProposalRequest, DecideProposalCasRequest,
+    DocumentExportRequest, DriftCompareDirectionalRequest, DriftComparePathRequest,
+    DriftSyncApplyRequest, DriftSyncDirection, ExportArchitectureRequest, ExportFormat,
+    McpProposalDecision, McpProposalDecisionOutcome, PricingEstimateOptions,
+    PricingWhatIfNodeOverride, ProposalSubtype, SampleDocumentService,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_persistence::{InMemoryWorkspaceLeaseManager, SqliteRepository, WorkspaceProjectStore};
 use p2a_ports::{
-    ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, AuditLogPort,
-    CancellationCheck, CloudPricingPort, CloudTargetKind, DocumentRepository,
-    DriftIntentRepository, EntropySourcePort, NeverCancelled, PolicyPort, PriceQuote,
-    PriceQuoteRequest, ProposalQueryFilter, RuntimeRunRepository, VersionRepository,
-    WorkspaceIacFilePort, WorkspaceLeasePort,
+    ApprovalActor, ApprovalTokenVerifierPort, AuditLogPort, CancellationCheck, CloudPricingPort,
+    CloudTargetKind, DocumentRepository, DriftIntentRepository, EntropySourcePort, NeverCancelled,
+    PolicyPort, PriceQuote, PriceQuoteRequest, ProposalQueryFilter, RuntimeRunRepository,
+    VersionRepository, WorkspaceIacFilePort, WorkspaceLeasePort,
 };
 use p2a_schema::layout::ThemePreset;
 use p2a_schema::{canonicalize_document, fingerprint_topology, parse_yaml, ArchitectureDocument};
@@ -45,9 +44,15 @@ impl CloudPricingPort for StubOnlinePricing {
     }
 }
 
+type TestHarness = (
+    Arc<AppServices>,
+    Arc<SqliteRepository>,
+    WorkspaceProjectStore,
+);
+
 fn build_test_app_services(
     ws_dir: &std::path::Path,
-) -> Result<(Arc<AppServices>, Arc<SqliteRepository>), Box<dyn std::error::Error>> {
+) -> Result<TestHarness, Box<dyn std::error::Error>> {
     let repo = Arc::new(SqliteRepository::open_in_memory()?);
     let ws_fs = WorkspaceProjectStore::new(ws_dir)?;
     let catalog = Arc::new(p2a_application::CatalogService::from_embedded()?);
@@ -85,7 +90,7 @@ fn build_test_app_services(
         )
         .with_workspace_lease(Arc::clone(&workspace_lease)),
     );
-    let services = Arc::new(AppServices {
+    let services = Arc::new(AppServices::from_ports(AppServicePorts {
         catalog: Arc::clone(&catalog),
         validator: Arc::new(p2a_application::ValidationService::new(Arc::clone(
             &catalog,
@@ -107,13 +112,13 @@ fn build_test_app_services(
         approval_verifier: verifier,
         cloud_discovery_factory: Arc::new(NoopDiscoveryFactory),
         aws_profiles: Arc::new(NoopAwsProfiles),
-        workspace_iac: Arc::new(ws_fs) as Arc<dyn WorkspaceIacFilePort>,
+        workspace_iac: Arc::new(ws_fs.clone()) as Arc<dyn WorkspaceIacFilePort>,
         workspace_lease,
         cloud_pricing: Some(Arc::new(StubOnlinePricing)),
         secret_store: Arc::new(NoopSecrets),
         entropy,
-    });
-    Ok((services, repo))
+    }));
+    Ok((services, repo, ws_fs))
 }
 
 fn sample_doc(id: &str) -> Result<ArchitectureDocument, Box<dyn std::error::Error>> {
@@ -126,7 +131,7 @@ fn sample_doc(id: &str) -> Result<ArchitectureDocument, Box<dyn std::error::Erro
 fn five_kind_proposal_lifecycle_human_guard_cas_and_delete_receipt() -> TestResult {
     let dir = std::env::temp_dir().join(format!("p2a_app_v6_life_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let (services, repo) = build_test_app_services(&dir)?;
+    let (services, repo, _) = build_test_app_services(&dir)?;
     let now = 1_700_000_000u64;
 
     // 1. Pre-doc draft create via mcp_proposal (GeneratePreview) + mark_approved + MCP commit.
@@ -135,22 +140,9 @@ fn five_kind_proposal_lifecycle_human_guard_cas_and_delete_receipt() -> TestResu
     let agent = ApprovalActor::McpAgent {
         client: "claude".to_string(),
     };
-    let mut binding = ApprovalToken {
-        token_id: "tok_draft_1".to_string(),
-        proposal_id: "prop_draft_1".to_string(),
-        action: ApprovalAction::CommitAiProposal.as_str().to_string(),
-        actor: agent.clone(),
-        document_id: "draft_v6_doc".to_string(),
-        expected_revision: 0,
-        topology_fingerprint: draft_fp.clone(),
-        expires_at_epoch_secs: now + 900,
-        nonce: "nonce_draft_1".to_string(),
-        signature: None,
-    };
-    services.approval_verifier.sign_token(&mut binding)?;
     services
         .runtime_runs
-        .create_typed_mcp_proposal(CreateTypedMcpProposalRequest {
+        .create_signed_typed_mcp_proposal(CreateTypedMcpProposalRequest {
             proposal_id: "prop_draft_1".to_string(),
             document_id: "draft_v6_doc".to_string(),
             subtype: ProposalSubtype::GeneratePreview,
@@ -160,7 +152,7 @@ fn five_kind_proposal_lifecycle_human_guard_cas_and_delete_receipt() -> TestResu
             proposer_actor: agent.clone(),
             proposed_document: draft_doc.clone(),
             diff: serde_json::json!({ "patch_summary": "Create draft_v6_doc" }),
-            approval_binding: Some(binding),
+            approval_binding: None,
             engine_version: "mcp/2".to_string(),
             created_at_epoch_secs: now,
             ttl_secs: 900,
@@ -363,14 +355,13 @@ fn five_kind_proposal_lifecycle_human_guard_cas_and_delete_receipt() -> TestResu
         .any(|r| r.run_id == "prop_delete_1" && !r.is_pre_document_draft));
 
     // Direct delete_document_approved must reject MCP/AI agents before touching docs.
-    let agent_del = services.workspace().delete_document_approved(
+    let agent_del = services.delete_document_approved(
         0,
         "draft_v6_doc",
         &ApprovalActor::McpAgent {
             client: "claude".to_string(),
         },
         None,
-        services.approval_verifier.as_ref(),
         now + 14,
     );
     assert!(matches!(
@@ -386,7 +377,7 @@ fn five_kind_proposal_lifecycle_human_guard_cas_and_delete_receipt() -> TestResu
 fn drift_sync_multi_file_bundle_stale_source_and_crash_recovery() -> TestResult {
     let dir = std::env::temp_dir().join(format!("p2a_app_v6_drift_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let (services, repo) = build_test_app_services(&dir)?;
+    let (services, repo, ws_fs) = build_test_app_services(&dir)?;
     let now = 1_700_000_000u64;
 
     services.create_from_sample_create_only(
@@ -398,9 +389,7 @@ fn drift_sync_multi_file_bundle_stale_source_and_crash_recovery() -> TestResult 
         &ApprovalActor::CliUser,
         now,
     )?;
-    services
-        .workspace_iac
-        .write_bounded_iac_file("infra/main.tf", "resource \"aws_s3_bucket\" \"b\" {}\n")?;
+    ws_fs.write_bounded_iac_file("infra/main.tf", "resource \"aws_s3_bucket\" \"b\" {}\n")?;
 
     let compared = services.compare_drift_directional_from_workspace_path(
         &DriftCompareDirectionalRequest {
@@ -479,9 +468,7 @@ fn drift_sync_multi_file_bundle_stale_source_and_crash_recovery() -> TestResult 
             target_rel_path: Some("infra/main.tf".to_string()),
         },
     )?;
-    let live_main = services
-        .workspace_iac
-        .read_bounded_iac_file("infra/main.tf", 512 * 1024)?;
+    let live_main = services.read_workspace_iac_file("infra/main.tf", 512 * 1024)?;
     let cmp2_rec = services
         .runtime_runs
         .get_proposal_record(&cmp2.proposal_id)?
@@ -526,9 +513,7 @@ fn drift_sync_multi_file_bundle_stale_source_and_crash_recovery() -> TestResult 
             target_rel_path: Some("infra/main.tf".to_string()),
         },
     )?;
-    services
-        .workspace_iac
-        .write_bounded_iac_file("infra/main.tf", "# modified externally\n")?;
+    ws_fs.write_bounded_iac_file("infra/main.tf", "# modified externally\n")?;
     let stale_err = services.apply_drift_sync(&DriftSyncApplyRequest {
         document_id: "drift_doc".to_string(),
         direction: DriftSyncDirection::IacToDiagram,
@@ -557,7 +542,7 @@ fn drift_sync_multi_file_bundle_stale_source_and_crash_recovery() -> TestResult 
 fn pricing_options_delta_online_capability_and_export_option_guards() -> TestResult {
     let dir = std::env::temp_dir().join(format!("p2a_app_v6_opts_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let (services, _) = build_test_app_services(&dir)?;
+    let (services, _, _) = build_test_app_services(&dir)?;
 
     let before = parse_yaml(include_str!(
         "../../../fixtures/schema/aws-workload-discovery.p2a.yaml"
@@ -604,13 +589,7 @@ fn pricing_options_delta_online_capability_and_export_option_guards() -> TestRes
             what_if_overrides: BTreeMap::new(),
             region: None,
         };
-        let cloud_pricing = services.cloud_pricing.as_ref().ok_or("missing")?.as_ref();
-        let rt = std::pin::pin!(services.estimate_online_cost_with_options(
-            &before,
-            &opts,
-            cloud_pricing,
-            &NeverCancelled,
-        ));
+        let rt = std::pin::pin!(services.estimate_online_cost(&before, &opts, &NeverCancelled));
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
         match rt.poll(&mut cx) {

@@ -5,14 +5,13 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::Json;
-use p2a_application::workspace_service::{delete_page_proposal_id, PageMutationResult};
-use p2a_application::{AppServices, RenderArchitectureRequest, WorkspaceDocumentService};
-use p2a_ports::{ApprovalAction, ApprovalActor, ApprovalToken, NeverCancelled};
+use p2a_application::workspace_service::PageMutationResult;
+use p2a_application::RenderArchitectureRequest;
+use p2a_ports::{ApprovalActor, ApprovalToken, NeverCancelled};
 use p2a_schema::{fingerprint_full, fingerprint_topology, FlowDirection};
 use serde::Deserialize;
 
 use crate::dto::{ApiError, API_CONTRACT_VERSION};
-use crate::middleware::generate_random_nonce;
 use crate::routes::{server_join_error, unix_now_secs};
 use crate::state::ServerState;
 
@@ -55,67 +54,6 @@ fn parse_flow_direction(raw: Option<&str>) -> Result<Option<FlowDirection>, ApiE
             false,
         )),
     }
-}
-
-fn resolve_delete_page_approval_token(
-    services: &AppServices,
-    ws: &WorkspaceDocumentService<'_>,
-    doc_id: &str,
-    page_id: &str,
-    req: &DeletePageRequestDto,
-    now: u64,
-) -> Result<Option<ApprovalToken>, ApiError> {
-    if let Some(supplied) = &req.approval_token {
-        return Ok(Some(supplied.clone()));
-    }
-    if !req.approved {
-        return Ok(None);
-    }
-    let Some(live_doc) = ws.open_document(doc_id).map_err(ApiError::from_app)? else {
-        return Ok(None);
-    };
-    if live_doc.document_revision != req.expected_document_revision || live_doc.pages.len() <= 1 {
-        return Ok(None);
-    }
-    let Some(target_page) = live_doc.pages.iter().find(|p| p.id == page_id) else {
-        return Ok(None);
-    };
-    let is_non_empty = !target_page.topology.containers.is_empty()
-        || !target_page.topology.nodes.is_empty()
-        || !target_page.topology.edges.is_empty();
-    if !is_non_empty {
-        return Ok(None);
-    }
-    let live_fp = fingerprint_topology(&live_doc).map_err(|err| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "FINGERPRINT_ERROR",
-            err.to_string(),
-            false,
-        )
-    })?;
-    let nonce = generate_random_nonce().map_err(|err| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SECURITY_RNG_ERROR",
-            err,
-            false,
-        )
-    })?;
-    let signed = WorkspaceDocumentService::issue_signed_action_token(
-        &delete_page_proposal_id(page_id),
-        ApprovalAction::DeleteContainerWithChildren,
-        ApprovalActor::WebUser,
-        doc_id,
-        req.expected_document_revision,
-        &live_fp,
-        now,
-        300,
-        nonce,
-        services.approval_verifier.as_ref(),
-    )
-    .map_err(ApiError::from_app)?;
-    Ok(Some(signed))
 }
 
 fn page_mutation_response(
@@ -234,17 +172,14 @@ pub async fn delete_page_handler(
     let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let (res, layouts) = tokio::task::spawn_blocking(move || {
-        let ws = services.workspace();
-        let approval_token =
-            resolve_delete_page_approval_token(&services, &ws, &id, &page_id, &req, now)?;
-        let res = ws
-            .delete_page(
+        let res = services
+            .delete_page_with_approval(
                 &id,
                 req.expected_document_revision,
                 &page_id,
                 &ApprovalActor::WebUser,
-                approval_token.as_ref(),
-                services.approval_verifier.as_ref(),
+                req.approved,
+                req.approval_token.as_ref(),
                 now,
             )
             .map_err(ApiError::from_app)?;

@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use p2a_infrastructure::{AppContainer, AppContainerConfig, P2aConfig, ReadExistingDbState};
-use p2a_ports::DocumentRepository;
 use p2a_schema::parse_yaml;
 use serde_json::Value;
 
@@ -124,8 +123,7 @@ fn cli0_global_flags_work_before_and_after_subcommands_and_respect_precedence() 
     .unwrap_or_else(|| unreachable!());
     let events = container
         .services
-        .audit
-        .list_events(None, 10)
+        .list_audit_events(None, 10)
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert!(!events.is_empty());
@@ -562,7 +560,6 @@ fn cli0_read_existing_zero_write_and_live_wal_visibility() {
     assert!(!empty_ws.join(".prompt2aws").exists());
     let empty_docs = ro_empty
         .services()
-        .docs
         .list_documents()
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -586,9 +583,17 @@ fn cli0_read_existing_zero_write_and_live_wal_visibility() {
     .ok()
     .unwrap_or_else(|| unreachable!());
     doc.meta.id = "wal-visible-doc".to_string();
-    assert!(
-        DocumentRepository::save_document(writer.services.docs.as_ref(), None, &doc, 1000).is_ok()
-    );
+    assert!(writer
+        .services
+        .save_document(
+            None,
+            &doc,
+            &p2a_ports::ApprovalActor::CliUser,
+            "wal seed",
+            None,
+            1000,
+        )
+        .is_ok());
 
     let ro_live =
         AppContainer::build_read_existing(AppContainerConfig::from_p2a_config(P2aConfig {
@@ -600,21 +605,27 @@ fn cli0_read_existing_zero_write_and_live_wal_visibility() {
         .unwrap_or_else(|| unreachable!());
     assert!(matches!(
         ro_live.db_state(),
-        ReadExistingDbState::Ready { version: 6 }
+        ReadExistingDbState::Ready { version: 7 }
     ));
     assert!(ro_live.is_db_ready());
     let listed = ro_live
         .services()
-        .docs
         .list_documents()
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert!(listed.iter().any(|d| d.id == "wal-visible-doc"));
     // Attempting a write via ReadExisting fails cleanly.
-    assert!(
-        DocumentRepository::save_document(ro_live.services().docs.as_ref(), None, &doc, 1001)
-            .is_err()
-    );
+    assert!(ro_live
+        .services()
+        .save_document(
+            None,
+            &doc,
+            &p2a_ports::ApprovalActor::CliUser,
+            "wal read-only fail",
+            None,
+            1001,
+        )
+        .is_err());
 
     drop(ro_live);
     drop(writer);

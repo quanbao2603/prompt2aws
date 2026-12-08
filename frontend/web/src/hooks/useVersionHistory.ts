@@ -1,19 +1,18 @@
 /**
- * Version history modal state, single-step undo/redo stack, and keyboard shortcuts (`Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+0`).
+ * Version history modal state, Rust-backed logical undo/redo, and keyboard shortcuts (`Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+0`).
  */
 
-import { useCallback, useEffect, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
 import type { DocumentApiPort } from "../api/client";
-import type { VersionSummary } from "../api/types";
+import type { HistoryCursorDto } from "../api/types";
 import type { CaptureConflictFn } from "./useConflictRecovery";
 import type { LatestDocSnapshot } from "./useWorkspaceDocs";
 
 export interface UseVersionHistoryOptions {
   api: DocumentApiPort;
-  versions: VersionSummary[];
-  redoStack: string[];
-  setRedoStack: React.Dispatch<React.SetStateAction<string[]>>;
+  historyCursor: HistoryCursorDto | null;
+  setHistoryCursor?: Dispatch<SetStateAction<HistoryCursorDto | null>>;
   latestDocRef: MutableRefObject<LatestDocSnapshot>;
   enqueueWrite: (task: () => Promise<void>) => Promise<void>;
   refreshAll: (preferredDocId?: string) => Promise<void>;
@@ -26,9 +25,8 @@ export interface UseVersionHistoryOptions {
 
 export function useVersionHistory({
   api,
-  versions,
-  redoStack,
-  setRedoStack,
+  historyCursor,
+  setHistoryCursor,
   latestDocRef,
   enqueueWrite,
   refreshAll,
@@ -41,28 +39,38 @@ export function useVersionHistory({
   const [versionsOpen, setVersionsOpen] = useState(false);
 
   const handleRestoreVersion = useCallback(
-    (versionId: string, pushCurrentToRedo = false) =>
+    (versionId: string) =>
       enqueueWrite(async () =>
         (await import("./documentMutationActions")).execRestoreVersion({
-          api, versionId, pushCurrentToRedo, versions, cur: latestDocRef.current,
-          setRedoStack, refreshAll, setBusy, showInfo, showError, onRevisionConflict
+          api, versionId, cur: latestDocRef.current,
+          refreshAll, setBusy, showInfo, showError, onRevisionConflict
         })
       ),
-    [api, enqueueWrite, latestDocRef, versions, setRedoStack, refreshAll, setBusy, showInfo, showError, onRevisionConflict]
+    [api, enqueueWrite, latestDocRef, refreshAll, setBusy, showInfo, showError, onRevisionConflict]
   );
 
-  const canUndo = versions.length >= 2, canRedo = redoStack.length > 0;
+  const canUndo = Boolean(historyCursor?.can_undo);
+  const canRedo = Boolean(historyCursor?.can_redo);
 
   const handleUndo = useCallback(() => {
-    if (canUndo && versions[1]) void handleRestoreVersion(versions[1].version_id, true);
-  }, [canUndo, versions, handleRestoreVersion]);
+    if (!canUndo) return;
+    void enqueueWrite(async () =>
+      (await import("./documentMutationActions")).execUndoDocument({
+        api, cur: latestDocRef.current, setHistoryCursor,
+        refreshAll, setBusy, showInfo, showError, onRevisionConflict
+      })
+    );
+  }, [canUndo, api, enqueueWrite, latestDocRef, setHistoryCursor, refreshAll, setBusy, showInfo, showError, onRevisionConflict]);
 
   const handleRedo = useCallback(() => {
     if (!canRedo) return;
-    const [target, ...rest] = redoStack;
-    setRedoStack(rest);
-    if (target) void handleRestoreVersion(target, false);
-  }, [canRedo, redoStack, setRedoStack, handleRestoreVersion]);
+    void enqueueWrite(async () =>
+      (await import("./documentMutationActions")).execRedoDocument({
+        api, cur: latestDocRef.current, setHistoryCursor,
+        refreshAll, setBusy, showInfo, showError, onRevisionConflict
+      })
+    );
+  }, [canRedo, api, enqueueWrite, latestDocRef, setHistoryCursor, refreshAll, setBusy, showInfo, showError, onRevisionConflict]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

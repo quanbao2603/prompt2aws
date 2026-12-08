@@ -54,7 +54,7 @@ export function usePreviewCoordinator(opts: {
   const [auxPageId, setAuxPageId] = useState("");
   const { clearMcpPreview } = mcpInbox;
   const { clearProposal } = ai;
-  const { activeDocId, revision, topoFp, setBusy, setRedoStack, refreshAll, triggerFit, showInfo, showError, handleApproveDiscoveredDoc } = ws;
+  const { activeDocId, revision, topoFp, setBusy, refreshAll, triggerFit, showInfo, showError, handleApproveDiscoveredDoc } = ws;
 
   const clearNonAiMcp = useCallback(() => { setAux(null); setAuxPageId(""); }, []);
   const clearAllPreviews = useCallback(() => { clearProposal(); clearMcpPreview(); clearNonAiMcp(); }, [clearProposal, clearMcpPreview, clearNonAiMcp]);
@@ -83,12 +83,12 @@ export function usePreviewCoordinator(opts: {
         void import("./documentMutationActions").then(({ execApproveAutofix }) =>
           execApproveAutofix({
             api, preview, activeDocId, revision, topoFp,
-            clearAutofix: clearNonAiMcp, setRedoStack, refreshAll, setBusy,
+            clearAutofix: clearNonAiMcp, refreshAll, setBusy,
             showInfo, showError, captureConflict: conflictRecovery.captureConflict
           })
         )
     });
-  }, [openAux, api, activeDocId, revision, topoFp, clearNonAiMcp, setRedoStack, refreshAll, setBusy, showInfo, showError, conflictRecovery]);
+  }, [openAux, api, activeDocId, revision, topoFp, clearNonAiMcp, refreshAll, setBusy, showInfo, showError, conflictRecovery]);
 
   const handlePreviewDiscovery = useCallback((preview: DiscoveryPreviewResponse) => {
     const doc = preview.proposed_document, t = doc.pages[0]?.topology;

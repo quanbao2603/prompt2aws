@@ -344,26 +344,21 @@ describe("Wave WLP-6: Snap-to-Grid, Clear Pins, Shortcuts, Preview Switcher & Di
   });
 
   it("persists clipboardRef across activePageId switches and clears it on activeDocId change (6D)", async () => {
-    const applyTopologyPatch = vi.fn().mockResolvedValue({
+    const duplicateElementsAtomic = vi.fn().mockResolvedValue({
       document: DOC_TWO_PAGES,
       topology_fingerprint: "sha256:topo-2",
       full_fingerprint: "sha256:full-2",
       summary: { id: "doc_wlp6", title: "WLP-6 Canvas", document_revision: 2, topology_fingerprint: "sha256:topo-2", full_fingerprint: "sha256:full-2" },
       version: { version_id: "v2", document_revision: 2, actor: "web-user", summary: "Pasted", created_at_epoch_secs: 1700000002 },
       validation: { issues: [] },
-      layouts: [LAYOUT_P1]
-    });
-    const applyLayoutPatch = vi.fn().mockResolvedValue({
-      document: DOC_TWO_PAGES,
-      topology_fingerprint: "sha256:topo-2",
-      full_fingerprint: "sha256:full-3",
-      summary: { id: "doc_wlp6", title: "WLP-6 Canvas", document_revision: 3, topology_fingerprint: "sha256:topo-2", full_fingerprint: "sha256:full-3" },
-      version: { version_id: "v3", document_revision: 3, actor: "web-user", summary: "Pinned", created_at_epoch_secs: 1700000003 },
-      layouts: [LAYOUT_P1]
+      layouts: [LAYOUT_P1],
+      duplicated_ids: [{ type: "node", id: "alb_copy" }],
+      duplicated_edge_ids: [],
+      id_map: { alb: "alb_copy" },
+      fidelity_warnings: []
     });
     const client = makeStubClient();
-    client.applyTopologyPatch = applyTopologyPatch;
-    client.applyLayoutPatch = applyLayoutPatch;
+    client.duplicateElementsAtomic = duplicateElementsAtomic;
 
     const latestDocRef = {
       current: {
@@ -401,16 +396,16 @@ describe("Wave WLP-6: Snap-to-Grid, Clear Pins, Shortcuts, Preview Switcher & Di
     const { rerender } = render(<Harness docId="doc_wlp6" />);
     apiHandle!.handleCopySelected(["alb"]);
 
-    // Switch page within same doc -> paste still works and strips missing parent vpc_1
+    // Switch page within same doc -> paste still works atomically on target page_2
     latestDocRef.current = { ...latestDocRef.current, pageId: "page_2" };
     apiHandle!.handlePasteClipboard();
-    await waitFor(() => expect(applyTopologyPatch).toHaveBeenCalledTimes(1));
-    expect(applyTopologyPatch.mock.calls[0][1].patch.target_page_id).toBe("page_2");
+    await waitFor(() => expect(duplicateElementsAtomic).toHaveBeenCalledTimes(1));
+    expect(duplicateElementsAtomic.mock.calls[0][1].target_page_id).toBe("page_2");
 
     // Switch activeDocId -> clipboardRef clears so paste is a no-op
     rerender(<Harness docId="doc_other" />);
     latestDocRef.current = { ...latestDocRef.current, docId: "doc_other", pageId: "page_1" };
     apiHandle!.handlePasteClipboard();
-    expect(applyTopologyPatch).toHaveBeenCalledTimes(1);
+    expect(duplicateElementsAtomic).toHaveBeenCalledTimes(1);
   });
 });

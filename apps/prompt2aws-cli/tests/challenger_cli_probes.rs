@@ -13,8 +13,7 @@ use p2a_application::{
 };
 use p2a_infrastructure::{AppContainer, AppContainerConfig, P2aConfig};
 use p2a_ports::{
-    AiProviderCapabilities, ApprovalActor, ApprovalDecision, AuditEventRecord, NetworkState,
-    RuntimeRunRecord,
+    AiProviderCapabilities, ApprovalActor, ApprovalDecision, NetworkState, RuntimeRunRecord,
 };
 use p2a_schema::{canonicalize_document, fingerprint_full, fingerprint_topology, parse_yaml};
 use serde_json::{json, Value};
@@ -437,17 +436,13 @@ fn challenger_long_spec_preview_starter_rev0_conflict_on_existing_doc() {
     existing.pages[0].topology.edges.clear();
     let existing = canonicalize_document(&existing);
 
-    let snap = services.catalog.snapshot();
     services
-        .workspace()
         .save_document(
             None,
             &existing,
-            &snap,
             &ApprovalActor::CliUser,
             "seed rev0",
             None,
-            services.approval_verifier.as_ref(),
             now,
         )
         .ok()
@@ -566,19 +561,8 @@ fn challenger_mcp_protocol_batch_budget_leaks_and_zero_mutation_probes() {
     let doc = parse_yaml(GOLDEN_AWS)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let snap = services.catalog.snapshot();
     services
-        .workspace()
-        .save_document(
-            None,
-            &doc,
-            &snap,
-            &ApprovalActor::CliUser,
-            "seed",
-            None,
-            services.approval_verifier.as_ref(),
-            now,
-        )
+        .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
 
@@ -619,13 +603,12 @@ fn challenger_mcp_protocol_batch_budget_leaks_and_zero_mutation_probes() {
         .unwrap_or_else(|| unreachable!());
 
     // Seed audit event with nested nonce / token_nonce / approval_binding / secret sentinel
-    let _ = services.audit.record_event(&AuditEventRecord {
-        event_id: "evt_nested_leak".to_string(),
-        document_id: Some(doc.meta.id.clone()),
-        actor: "cli-user".to_string(),
-        action: "test_audit".to_string(),
-        status: "succeeded".to_string(),
-        details_redacted: json!({
+    let _ = services.record_audit_event(
+        Some(&doc.meta.id),
+        &ApprovalActor::CliUser,
+        "test_audit",
+        "succeeded",
+        json!({
             "nested": {
                 "nonce": "LEAK_NONCE_1",
                 "token_nonce": "LEAK_TOKEN_NONCE_2",
@@ -633,8 +616,8 @@ fn challenger_mcp_protocol_batch_budget_leaks_and_zero_mutation_probes() {
                 "api_key": "sk-proj-auditSecret999999999999999999"
             }
         }),
-        created_at_epoch_secs: now,
-    });
+        now,
+    );
     drop(services);
     drop(container);
 
@@ -852,19 +835,8 @@ fn challenger_mcp_get_proposal_exposes_paginated_section_for_mcp_proposal() {
     let doc = parse_yaml(GOLDEN_AWS)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let snap = services.catalog.snapshot();
     services
-        .workspace()
-        .save_document(
-            None,
-            &doc,
-            &snap,
-            &ApprovalActor::CliUser,
-            "seed",
-            None,
-            services.approval_verifier.as_ref(),
-            now,
-        )
+        .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
     drop(services);
@@ -949,19 +921,8 @@ fn challenger_mcp_workspace_flag_derives_db_path_when_db_omitted() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     doc.meta.id = "ws_derived_unique_doc".to_string();
-    let snap = services.catalog.snapshot();
     services
-        .workspace()
-        .save_document(
-            None,
-            &doc,
-            &snap,
-            &ApprovalActor::CliUser,
-            "seed",
-            None,
-            services.approval_verifier.as_ref(),
-            now,
-        )
+        .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
     drop(services);

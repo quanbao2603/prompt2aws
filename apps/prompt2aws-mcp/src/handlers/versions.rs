@@ -1,7 +1,7 @@
 //! Version history listing and human-approved version restore MCP tools (`MCP-1`).
 
-use p2a_application::{CreateRestoreRequestProposal, WorkspaceDocumentService};
-use p2a_ports::{ApprovalAction, ApprovalToken, RunCasSpec};
+use p2a_application::CreateRestoreRequestProposal;
+use p2a_ports::{ApprovalToken, RunCasSpec};
 use p2a_schema::fingerprint_topology;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -147,14 +147,12 @@ impl McpExecutionContext {
         let restored = self
             .shared
             .services
-            .workspace()
             .restore_version_with_v6_cas(
                 &pending.document_id,
                 &pending.version_id,
                 args.expected_document_revision,
                 &self.actor,
                 &pending.token,
-                self.shared.services.approval_verifier.as_ref(),
                 now,
                 Some(RunCasSpec {
                     run_id: &run.run_id,
@@ -194,35 +192,25 @@ impl McpExecutionContext {
                 &nonce,
             ],
         );
-        let token = WorkspaceDocumentService::issue_signed_action_token(
-            &proposal_id,
-            ApprovalAction::RestoreVersion,
-            self.actor.clone(),
-            &args.document_id,
-            args.expected_document_revision,
-            &topo_fp,
-            now,
-            900,
-            nonce,
-            self.shared.services.approval_verifier.as_ref(),
-        )
-        .map_err(ToolExecError::from_app_err)?;
 
         let _ = self.shared.services.runtime_runs.purge_expired_runs(now);
         let record = self
             .shared
             .services
             .runtime_runs
-            .create_restore_request_proposal(CreateRestoreRequestProposal {
-                proposal_id: proposal_id.clone(),
-                document_id: args.document_id.clone(),
-                version_id: args.version_id.clone(),
-                expected_revision: args.expected_document_revision,
-                proposer_actor: self.actor.clone(),
-                approval_binding: Some(token),
-                created_at_epoch_secs: now,
-                ttl_secs: 900,
-            })
+            .create_signed_restore_request_proposal(
+                CreateRestoreRequestProposal {
+                    proposal_id: proposal_id.clone(),
+                    document_id: args.document_id.clone(),
+                    version_id: args.version_id.clone(),
+                    expected_revision: args.expected_document_revision,
+                    proposer_actor: self.actor.clone(),
+                    approval_binding: None,
+                    created_at_epoch_secs: now,
+                    ttl_secs: 900,
+                },
+                &topo_fp,
+            )
             .map_err(ToolExecError::from_app_err)?;
 
         self.audit(

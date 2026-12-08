@@ -3,9 +3,7 @@
 use p2a_ai::{extract_and_parse_wire_patch, summarize_topology_patch};
 use p2a_application::{
     CommitHumanApprovedProposalRequest, CreateTypedMcpProposalRequest, ProposalSubtype,
-    WorkspaceDocumentService,
 };
-use p2a_ports::ApprovalAction;
 use p2a_schema::{
     apply_topology_patch, fingerprint_topology, ArchitectureDocument, PatchApplyOutcome,
 };
@@ -38,26 +36,12 @@ impl McpExecutionContext {
             &[base_doc_id, base_fp, &now.to_string(), summary, &nonce],
         );
 
-        let token = WorkspaceDocumentService::issue_signed_action_token(
-            &proposal_id,
-            ApprovalAction::CommitAiProposal,
-            self.actor.clone(),
-            base_doc_id,
-            base_rev,
-            base_fp,
-            now,
-            900,
-            nonce,
-            self.shared.services.approval_verifier.as_ref(),
-        )
-        .map_err(ToolExecError::from_app_err)?;
-
         let _ = self.shared.services.runtime_runs.purge_expired_runs(now);
         let record = self
             .shared
             .services
             .runtime_runs
-            .create_typed_mcp_proposal(CreateTypedMcpProposalRequest {
+            .create_signed_typed_mcp_proposal(CreateTypedMcpProposalRequest {
                 proposal_id,
                 document_id: base_doc_id.to_string(),
                 subtype,
@@ -67,7 +51,7 @@ impl McpExecutionContext {
                 proposer_actor: self.actor.clone(),
                 proposed_document: candidate,
                 diff: diff_val,
-                approval_binding: Some(token),
+                approval_binding: None,
                 engine_version: format!("prompt2aws-mcp/{}", env!("CARGO_PKG_VERSION")),
                 created_at_epoch_secs: now,
                 ttl_secs: 900,

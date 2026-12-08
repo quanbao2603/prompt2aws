@@ -8,6 +8,7 @@
 
 mod commands_ai_gov;
 mod commands_docs;
+mod commands_history;
 mod commands_mcp;
 mod commands_workbench;
 mod workspace_fs;
@@ -180,7 +181,8 @@ pub struct DesktopIpcBridge {
 
 impl DesktopIpcBridge {
     pub fn new(services: Arc<AppServices>, workspace_dir: PathBuf) -> Self {
-        let approval_guard = ApprovalTokenGuard::from_entropy(services.entropy.as_ref())
+        let approval_guard = services
+            .create_ephemeral_approval_guard()
             .map_err(|err| err.to_string());
         Self {
             services,

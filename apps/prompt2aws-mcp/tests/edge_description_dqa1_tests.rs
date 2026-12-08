@@ -202,17 +202,7 @@ fn mcp_initialize_and_edge_description_round_trip_redaction_and_frame_budget() -
             ..Default::default()
         },
     );
-    let snap = services.catalog.snapshot();
-    services.workspace().save_document(
-        None,
-        &doc,
-        &snap,
-        &ApprovalActor::CliUser,
-        "seed",
-        None,
-        services.approval_verifier.as_ref(),
-        now,
-    )?;
+    services.save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)?;
 
     // 2. Patch edge description (including a secret sentinel) -> verify p2a_get_proposal redacts secret
     let fp0 = fingerprint_topology(&doc)?;
@@ -407,14 +397,12 @@ fn mcp_initialize_and_edge_description_round_trip_redaction_and_frame_budget() -
         e.description = Some("d".repeat(MAX_EDGE_DESCRIPTION_BYTES));
         big_doc.pages[0].topology.edges.push(e);
     }
-    services.workspace().save_document(
+    services.save_document(
         None,
         &big_doc,
-        &snap,
         &ApprovalActor::CliUser,
         "big edges",
         None,
-        services.approval_verifier.as_ref(),
         now + 4,
     )?;
 

@@ -5,15 +5,16 @@ use std::sync::Arc;
 use p2a_ai::{ai_error_codes, NoopProgressSink, SemanticHealConfig, SemanticHealStatus};
 use p2a_application::{
     redact_chat_text, AiProposalPreview, ApplicationError, ChatHistoryTurn,
-    GenerateTopologyRequest, PatchTopologyRequest, ResolveAiProviderRequest, ResolvedAiProvider,
+    GenerateTopologyRequest, NewChatTurn, PatchTopologyRequest, ResolveAiProviderRequest,
+    ResolvedAiProvider,
 };
-use p2a_ports::{AiImageAttachment, ApprovalActor, ChatMessageRecord, NeverCancelled};
+use p2a_ports::{AiImageAttachment, ApprovalActor, NeverCancelled};
 use p2a_schema::{fingerprint_topology, ArchitectureDocument};
 use serde_json::{json, Value};
 
 use crate::{
-    next_random_nonce, unix_now, DesktopAiImageDto, DesktopAiProposeRequest, DesktopIpcBridge,
-    DesktopIpcResponse, PendingChatMetadata, API_CONTRACT_VERSION,
+    unix_now, DesktopAiImageDto, DesktopAiProposeRequest, DesktopIpcBridge, DesktopIpcResponse,
+    PendingChatMetadata, API_CONTRACT_VERSION,
 };
 
 impl DesktopIpcBridge {
@@ -131,7 +132,7 @@ impl DesktopIpcBridge {
                     .ok_or_else(|| {
                         DesktopIpcResponse::err("DOC_NOT_FOUND", "document not found")
                     })?;
-                let rows = services_bg.chat_history.list_messages(&doc_id_bg, 6)?;
+                let rows = services_bg.list_chat_messages(&doc_id_bg, 6)?;
                 Ok((doc, rows))
             })
             .await
@@ -413,17 +414,14 @@ fn append_chat_turns(
     model_id: Option<&str>,
     turns: &[(&str, String, u64)],
 ) -> Result<(), DesktopIpcResponse> {
-    for (role, text, ts) in turns {
-        let id = format!("chat_{}", next_random_nonce()?);
-        services.chat_history.append_message(&ChatMessageRecord {
-            message_id: id,
-            document_id: doc_id.to_string(),
+    let payload: Vec<NewChatTurn> = turns
+        .iter()
+        .map(|(role, text, ts)| NewChatTurn {
             role: (*role).to_string(),
-            content_redacted: text.clone(),
-            proposal_id: Some(proposal_id.to_string()),
-            model_id: model_id.map(str::to_string),
+            content: text.clone(),
             created_at: *ts,
-        })?;
-    }
+        })
+        .collect();
+    services.append_chat_turns(doc_id, Some(proposal_id), model_id, &payload)?;
     Ok(())
 }

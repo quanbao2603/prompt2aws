@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, State};
 use axum::Json;
-use p2a_application::{AddElementRequest, AutoLayoutRequest, MoveNodeParentRequest};
+use p2a_application::{
+    AddElementRequest, AutoLayoutRequest, DuplicateElementsRequest, MoveNodeParentRequest,
+};
 use p2a_ports::ApprovalActor;
 
 use crate::dto::{ApiError, API_CONTRACT_VERSION};
@@ -166,5 +168,59 @@ pub async fn move_node_parent_command_handler(
         "layouts": res.layouts,
         "node_id": res.node_id,
         "new_parent_id": res.new_parent_id
+    })))
+}
+
+/// `POST /api/v1/documents/{id}/commands/duplicate` — Atomically duplicates selected elements
+/// or pastes a canonical snapshot preserving 100% of semantic fields and pinned positions in
+/// ONE single revision/version/audit record (`F-R17-05`).
+pub async fn duplicate_elements_command_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<DuplicateElementsRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let services = Arc::clone(&state.services);
+    let state_blocking = Arc::clone(&state);
+    let cancel_guard = CancelOnDrop::new();
+    let cancel = cancel_guard.arc();
+    let now = unix_now_secs();
+
+    let res = tokio::task::spawn_blocking(move || {
+        let res = services.duplicate_elements_atomic(
+            &id,
+            &req,
+            &ApprovalActor::CanvasUser,
+            now,
+            cancel.as_ref(),
+        )?;
+        state_blocking.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
+        Ok::<_, p2a_application::ApplicationError>(res)
+    })
+    .await
+    .map_err(server_join_error)?
+    .map_err(ApiError::from_app)?;
+
+    state.emit_event(
+        "topology_updated",
+        serde_json::json!({
+            "document_id": res.summary.id,
+            "revision": res.summary.document_revision,
+            "topology_fingerprint": res.topology_fingerprint
+        }),
+    );
+
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "document": res.document,
+        "summary": res.summary,
+        "version": res.version,
+        "validation": res.validation,
+        "topology_fingerprint": res.topology_fingerprint,
+        "full_fingerprint": res.full_fingerprint,
+        "layouts": res.layouts,
+        "duplicated_ids": res.duplicated_ids,
+        "duplicated_edge_ids": res.duplicated_edge_ids,
+        "id_map": res.id_map,
+        "fidelity_warnings": res.fidelity_warnings
     })))
 }

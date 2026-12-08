@@ -155,17 +155,13 @@ fn mcp4_exact_35_tools_ai_toolset_and_readonly_policy() {
     let doc = parse_yaml(GOLDEN_AWS)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let snap = services.catalog.snapshot();
     services
-        .workspace()
         .save_document(
             None,
             &doc,
-            &snap,
             &ApprovalActor::CliUser,
             "seed",
             None,
-            services.approval_verifier.as_ref(),
             now_secs(),
         )
         .ok()
@@ -244,19 +240,8 @@ fn mcp4_ask_edit_pin_preservation_models_url_sanitization_and_secret_redaction()
             ..Default::default()
         },
     );
-    let snap = services.catalog.snapshot();
     services
-        .workspace()
-        .save_document(
-            None,
-            &doc,
-            &snap,
-            &ApprovalActor::CliUser,
-            "seed",
-            None,
-            services.approval_verifier.as_ref(),
-            now,
-        )
+        .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
 
@@ -413,19 +398,8 @@ fn mcp4_durable_proposal_persistence_on_preview_tools() {
     let doc = parse_yaml(GOLDEN_AWS)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let snap = services.catalog.snapshot();
     services
-        .workspace()
-        .save_document(
-            None,
-            &doc,
-            &snap,
-            &ApprovalActor::CliUser,
-            "seed",
-            None,
-            services.approval_verifier.as_ref(),
-            now,
-        )
+        .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
 

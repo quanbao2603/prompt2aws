@@ -9,12 +9,16 @@ mod commands;
 mod container_builder;
 mod destructive_diff;
 mod document_lifecycle;
+mod duplicate;
+mod duplicate_plan;
 mod element_builder;
 mod history;
 mod import_replace;
 mod move_parent;
 mod pages;
+mod proposal_commit;
 mod save_replace;
+mod undo_redo;
 mod version_diff;
 mod version_diff_types;
 
@@ -28,8 +32,13 @@ pub use destructive_diff::{
 pub use document_lifecycle::{
     delete_document_fingerprint, delete_document_proposal_id, DeleteDocumentApprovalChallenge,
 };
+pub use duplicate::{
+    DuplicateElementsRequest, DuplicateElementsResult, DuplicatePinRect, DuplicateSnapshotPayload,
+    DuplicatedElementRef, DuplicatedElementType,
+};
 pub use move_parent::{MoveNodeParentRequest, MoveNodeParentResult};
 pub use pages::{delete_page_proposal_id, PageMutationResult};
+pub use undo_redo::UndoRedoResult;
 pub use version_diff::{PageVersionDiff, VersionDiffBundle, VersionDiffSummary};
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -334,6 +343,9 @@ impl<'a> WorkspaceDocumentService<'a> {
     }
 
     pub(super) fn latest_version_id(&self, document_id: &str) -> Option<String> {
+        if let Ok(Some(cursor)) = self.versions.get_history_cursor(document_id) {
+            return cursor.current_version_id;
+        }
         self.versions
             .list_versions(document_id)
             .ok()

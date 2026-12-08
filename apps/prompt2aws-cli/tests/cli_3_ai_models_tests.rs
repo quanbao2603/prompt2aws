@@ -12,7 +12,6 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use p2a_infrastructure::{AppContainer, AppContainerConfig, P2aConfig};
-use p2a_ports::DocumentRepository;
 use serde_json::Value;
 
 fn fixture_path(rel: &str) -> PathBuf {
@@ -181,7 +180,9 @@ fn cli3_ask_models_auth_test_save_doc_and_edit_out() {
     }))
     .ok()
     .unwrap_or_else(|| unreachable!());
-    let saved_doc = DocumentRepository::get_document(container.services.docs.as_ref(), "gen-cli3")
+    let saved_doc = container
+        .services
+        .get_document("gen-cli3")
         .ok()
         .flatten()
         .unwrap_or_else(|| unreachable!());

@@ -308,19 +308,18 @@ pub fn run_price(
                 "UNSUPPORTED_OPTION: --online pricing does not support --page or --what-if overrides",
             ));
         }
-        let port = runtime.services.cloud_pricing.as_ref().ok_or_else(|| {
-            CliFailure::runtime(
+        if !runtime.services.has_cloud_pricing() {
+            return Err(CliFailure::runtime(
                 "UNSUPPORTED: online AWS pricing port is unavailable (compile with `--features aws-live`)",
-            )
-        })?;
+            ));
+        }
         let (outcome, _, _) = run_cancellable_async(tokio_rt, args.deadline_ms, |cancel| {
             let services = &runtime.services;
             let doc_ref = &doc;
             let opts_ref = &options;
-            let port_ref = port.as_ref();
             async move {
                 services
-                    .estimate_online_cost_with_options(doc_ref, opts_ref, port_ref, cancel.as_ref())
+                    .estimate_online_cost(doc_ref, opts_ref, cancel.as_ref())
                     .await
             }
         })?;

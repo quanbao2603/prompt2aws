@@ -9,10 +9,22 @@ import type {
   DocumentLayoutResponse,
   DocumentSummary,
   HealthResponse,
+  HistoryCursorDto,
+  VersionListResponseDto,
   VersionSummary
 } from "./types";
 
 export function createDocumentReadApi(transport: TransportPort) {
+  const cursorCache = new Map<string, HistoryCursorDto>();
+
+  const listVersionHistory = async (docId: string): Promise<VersionListResponseDto> => {
+    const res = await transport.requestJson<VersionListResponseDto>(docUrl(docId, "/versions"));
+    if (res.history_cursor) {
+      cursorCache.set(docId, res.history_cursor);
+    }
+    return res;
+  };
+
   return {
     getHealth: () => transport.requestJson<HealthResponse>("/api/v1/health"),
 
@@ -39,10 +51,14 @@ export function createDocumentReadApi(transport: TransportPort) {
       return transport.requestJson<DocumentLayoutResponse>(docUrl(docId, `/layout${qs}`));
     },
 
+    listVersionHistory,
+
+    getCachedHistoryCursor(docId: string): HistoryCursorDto | null {
+      return cursorCache.get(docId) ?? null;
+    },
+
     async listVersions(docId: string): Promise<VersionSummary[]> {
-      return (
-        await transport.requestJson<{ versions: VersionSummary[] }>(docUrl(docId, "/versions"))
-      ).versions;
+      return (await listVersionHistory(docId)).versions;
     }
   };
 }

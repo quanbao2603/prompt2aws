@@ -38,7 +38,6 @@ describe("useMcpInbox external_doc_updated defense-in-depth", () => {
           fallbackLayout: null,
           busy: false,
           latestDocRef,
-          setRedoStack: vi.fn(),
           refreshAll: vi.fn().mockResolvedValue(undefined),
           triggerFit: vi.fn(),
           setActiveTab: vi.fn(),

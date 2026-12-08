@@ -1,28 +1,20 @@
 //! Document CRUD, layout rendering, layout override patching, and manual topology patching routes.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use p2a_application::{
-    AppServices, ApplicationError, RenderArchitectureRequest, WorkspaceDocumentService,
-};
-use p2a_ports::{ApprovalAction, ApprovalActor, ApprovalToken, NeverCancelled};
-use p2a_schema::{
-    fingerprint_full, fingerprint_topology, ArchitecturePage, Topology, TopologyOperation,
-    TopologyPatch,
-};
+use p2a_application::{ApplicationError, RenderArchitectureRequest};
+use p2a_ports::{ApprovalActor, NeverCancelled};
+use p2a_schema::{fingerprint_full, fingerprint_topology};
 
-use super::documents_replace::resolve_save_approval_token;
 use crate::dto::{
     resolve_delete_document_inputs, ApiError, ApplyLayoutPatchRequestDto,
     ApplyTopologyPatchRequestDto, DeleteApprovalRequestDto, DeleteApprovalResponseDto,
     DeleteDocumentQuery, SaveDocumentRequestDto, API_CONTRACT_VERSION,
 };
-use crate::middleware::generate_random_nonce;
 use crate::routes::{doc_not_found_error, server_join_error, unix_now_secs};
 use crate::state::ServerState;
 
@@ -64,23 +56,13 @@ pub async fn request_delete_approval_handler(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<DeleteApprovalRequestDto>,
 ) -> Result<Json<DeleteApprovalResponseDto>, ApiError> {
-    let nonce = generate_random_nonce().map_err(|err| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SECURITY_RNG_ERROR",
-            err,
-            false,
-        )
-    })?;
     let services = Arc::clone(&state.services);
     let now = unix_now_secs();
     let challenge = tokio::task::spawn_blocking(move || {
-        services.workspace().request_delete_document_approval(
+        services.request_delete_document_approval(
             &id,
             req.expected_document_revision,
             ApprovalActor::WebUser,
-            nonce,
-            services.approval_verifier.as_ref(),
             now,
         )
     })
@@ -119,12 +101,11 @@ pub async fn delete_document_handler(
     let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let deleted = tokio::task::spawn_blocking(move || {
-        let deleted = services.workspace().delete_document_approved(
+        let deleted = services.delete_document_approved(
             expected_revision,
             &id,
             &ApprovalActor::WebUser,
             Some(&token),
-            services.approval_verifier.as_ref(),
             now,
         )?;
         state_blocking.record_internal_doc_revision(&deleted.id, deleted.document_revision);
@@ -155,26 +136,14 @@ pub async fn save_document_handler(
     let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let (summary, version) = tokio::task::spawn_blocking(move || {
-        let ws = services.workspace();
-        let token = resolve_save_approval_token(
-            &services,
-            &ws,
-            req.expected_document_revision,
-            &req.document,
-            req.approve_destructive,
-            req.approval_token,
-            now,
-        )?;
-        let catalog_snap = services.catalog.snapshot();
-        let (summary, version) = ws
-            .save_document(
+        let (summary, version) = services
+            .save_document_with_approval(
                 req.expected_document_revision,
                 &req.document,
-                &catalog_snap,
                 &ApprovalActor::WebUser,
                 req.summary.as_deref().unwrap_or("Saved from local canvas"),
-                token.as_ref(),
-                services.approval_verifier.as_ref(),
+                req.approve_destructive,
+                req.approval_token.as_ref(),
                 now,
             )
             .map_err(ApiError::from_app)?;
@@ -305,124 +274,6 @@ pub async fn apply_layout_patch_handler(
     })))
 }
 
-/// Determines which destructive delete `ApprovalAction` (if any) is required AND whether the
-/// caller explicitly confirmed all destructive deletes in `patch` (via `cascade: true` or `approve_destructive`).
-fn confirmed_destructive_delete_action(
-    page: &ArchitecturePage,
-    patch: &TopologyPatch,
-    approve_destructive: bool,
-) -> Option<ApprovalAction> {
-    let mut needs_container_delete = false;
-    let mut needs_node_delete = false;
-    let mut all_confirmed = true;
-
-    for op in &patch.operations {
-        match op {
-            TopologyOperation::DeleteContainer { id, cascade } => {
-                if container_has_descendants(&page.topology, id) {
-                    needs_container_delete = true;
-                    if !(*cascade || approve_destructive) {
-                        all_confirmed = false;
-                    }
-                }
-            }
-            TopologyOperation::DeleteNode { id, cascade } => {
-                let has_edges = page
-                    .topology
-                    .edges
-                    .iter()
-                    .any(|e| e.from == *id || e.to == *id);
-                if has_edges {
-                    needs_node_delete = true;
-                    if !(*cascade || approve_destructive) {
-                        all_confirmed = false;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if !all_confirmed {
-        return None;
-    }
-    if needs_container_delete {
-        Some(ApprovalAction::DeleteContainerWithChildren)
-    } else if needs_node_delete {
-        Some(ApprovalAction::DeleteNodeWithEdges)
-    } else {
-        None
-    }
-}
-
-fn container_has_descendants(topology: &Topology, root_id: &str) -> bool {
-    let mut visited: BTreeSet<&str> = BTreeSet::new();
-    let mut queue: Vec<&str> = vec![root_id];
-    visited.insert(root_id);
-    while let Some(cur) = queue.pop() {
-        for c in &topology.containers {
-            if c.parent.as_deref() == Some(cur) && visited.insert(c.id.as_str()) {
-                return true;
-            }
-        }
-        for n in &topology.nodes {
-            if n.parent.as_deref() == Some(cur) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn resolve_topology_approval_token(
-    services: &AppServices,
-    ws: &WorkspaceDocumentService<'_>,
-    doc_id: &str,
-    req: &ApplyTopologyPatchRequestDto,
-    now: u64,
-) -> Result<Option<ApprovalToken>, ApiError> {
-    if let Some(supplied) = &req.approval_token {
-        return Ok(Some(supplied.clone()));
-    }
-    let Some(live_doc) = ws.open_document(doc_id).map_err(ApiError::from_app)? else {
-        return Ok(None);
-    };
-    let Some(target_page) = live_doc
-        .pages
-        .iter()
-        .find(|p| p.id == req.patch.target_page_id)
-    else {
-        return Ok(None);
-    };
-    let Some(action) =
-        confirmed_destructive_delete_action(target_page, &req.patch, req.approve_destructive)
-    else {
-        return Ok(None);
-    };
-    let nonce = generate_random_nonce().map_err(|err| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SECURITY_RNG_ERROR",
-            err,
-            false,
-        )
-    })?;
-    let signed = WorkspaceDocumentService::issue_signed_action_token(
-        &req.patch.source.request_id,
-        action,
-        ApprovalActor::CanvasUser,
-        doc_id,
-        req.expected_document_revision,
-        &req.patch.base_topology_fingerprint,
-        now,
-        300,
-        nonce,
-        services.approval_verifier.as_ref(),
-    )
-    .map_err(ApiError::from_app)?;
-    Ok(Some(signed))
-}
-
 /// `POST /api/v1/documents/{id}/topology-patch` — Applies a manual semantic `TopologyPatch` via `AppServices` CAS + live validator.
 pub async fn apply_topology_patch_handler(
     State(state): State<Arc<ServerState>>,
@@ -433,18 +284,14 @@ pub async fn apply_topology_patch_handler(
     let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let (applied, layout) = tokio::task::spawn_blocking(move || {
-        let ws = services.workspace();
-        let approval_token = resolve_topology_approval_token(&services, &ws, &id, &req, now)?;
-        let catalog_snap = services.catalog.snapshot();
-        let res = ws
-            .apply_topology_command(
+        let res = services
+            .apply_topology_patch_with_approval(
                 &id,
                 req.expected_document_revision,
                 &req.patch,
-                &catalog_snap,
                 &ApprovalActor::CanvasUser,
-                approval_token.as_ref(),
-                services.approval_verifier.as_ref(),
+                req.approve_destructive,
+                req.approval_token.as_ref(),
                 now,
             )
             .map_err(ApiError::from_app)?;

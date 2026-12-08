@@ -188,6 +188,8 @@ function buildPastePlanInternal(
   const pinOperations: LayoutOperationPayload[] = [];
   const duplicatedIds: Array<{ type: "node" | "container"; id: string }> = [];
 
+  const cloneVal = <T>(v: T): T => (typeof structuredClone === "function" ? structuredClone(v) : (JSON.parse(JSON.stringify(v)) as T));
+
   const buildItemBase = (el: { id: string; kind: string; label: string; subtitle?: string | null; parent?: string | null; icon_ref?: unknown; metadata?: Record<string, unknown> }) => {
     const newId = idMap[el.id];
     const remappedParent = el.parent
@@ -201,8 +203,8 @@ function buildPastePlanInternal(
         label: el.label,
         ...(el.subtitle != null ? { subtitle: el.subtitle } : {}),
         ...(remappedParent != null ? { parent: remappedParent } : options?.explicitNullParent ? { parent: null } : {}),
-        ...(el.icon_ref != null ? { icon_ref: el.icon_ref } : {}),
-        ...(el.metadata && Object.keys(el.metadata).length > 0 ? { metadata: { ...el.metadata } } : {})
+        ...(el.icon_ref != null ? { icon_ref: cloneVal(el.icon_ref) } : {}),
+        ...(el.metadata && Object.keys(el.metadata).length > 0 ? { metadata: cloneVal(el.metadata) } : {})
       }
     };
   };
@@ -230,7 +232,12 @@ function buildPastePlanInternal(
     const { base } = buildItemBase(container);
     pushItem("container", container, rect, {
       op: "add_container",
-      container: { ...base, ...(container.border_style != null ? { border_style: container.border_style } : {}) }
+      container: {
+        ...base,
+        ...(container.border_style != null ? { border_style: container.border_style } : {}),
+        ...(container.iac != null ? { iac: cloneVal(container.iac) } : {}),
+        ...(container.aws_ref != null ? { aws_ref: cloneVal(container.aws_ref) } : {})
+      } as Extract<TopologyOperationPayload, { op: "add_container" }>["container"]
     });
   }
 
@@ -240,9 +247,14 @@ function buildPastePlanInternal(
       op: "add_node",
       node: {
         ...base,
-        ...(node.icon_ref != null ? { icon_ref: { ...node.icon_ref } } : {}),
-        ...(node.catalog_ref != null ? { catalog_ref: { ...node.catalog_ref } } : {})
-      }
+        ...(node.icon_ref != null ? { icon_ref: cloneVal(node.icon_ref) } : {}),
+        ...(node.catalog_ref != null ? { catalog_ref: cloneVal(node.catalog_ref) } : {}),
+        ...(node.iac != null ? { iac: cloneVal(node.iac) } : {}),
+        ...(node.pricing != null ? { pricing: cloneVal(node.pricing) } : {}),
+        ...(node.simulation != null ? { simulation: cloneVal(node.simulation) } : {}),
+        ...(node.aws_ref != null ? { aws_ref: cloneVal(node.aws_ref) } : {}),
+        ...(node.custom_data && Object.keys(node.custom_data).length > 0 ? { custom_data: cloneVal(node.custom_data) } : {})
+      } as Extract<TopologyOperationPayload, { op: "add_node" }>["node"]
     });
   }
 

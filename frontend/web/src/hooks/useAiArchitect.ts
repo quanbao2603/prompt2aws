@@ -41,7 +41,6 @@ export interface UseAiArchitectOptions {
   selected: SelectedElement | null;
   selectedModelKey: string;
   sessionModels: SessionModelProfile[];
-  setRedoStack: React.Dispatch<React.SetStateAction<string[]>>;
   refreshAll: (preferredDocId?: string) => Promise<void>;
   triggerFit: () => void;
   setActiveTab: (tab: WorkbenchTab) => void;
@@ -57,7 +56,7 @@ const loadAiActions = () =>
 
 export function useAiArchitect({
   api, activeDocId, selected, selectedModelKey, sessionModels,
-  setRedoStack, refreshAll, triggerFit, setActiveTab, setBusy, showInfo, showError, onRevisionConflict
+  refreshAll, triggerFit, setActiveTab, setBusy, showInfo, showError, onRevisionConflict
 }: UseAiArchitectOptions) {
   const [aiMode, setAiMode] = useState<AiMode>("patch");
   const [proposal, setProposal] = useState<AiProposalDto | null>(null);
@@ -186,13 +185,13 @@ export function useAiArchitect({
       const { execApproveAiCommit } = aiActionsCache ?? (await loadAiActions());
       await execApproveAiCommit({
         api, activeDocId, proposal, lastRunInput: lastRunInputRef.current,
-        clearProposal, setRedoStack, refreshAll, setChatHistory, setActiveTab,
+        clearProposal, refreshAll, setChatHistory, setActiveTab,
         showInfo, showError, onRevisionConflict
       });
     } finally {
       setBusy(false);
     }
-  }, [api, activeDocId, proposal, clearProposal, setRedoStack, refreshAll, setActiveTab, setBusy, showInfo, showError, onRevisionConflict]);
+  }, [api, activeDocId, proposal, clearProposal, refreshAll, setActiveTab, setBusy, showInfo, showError, onRevisionConflict]);
 
   const pageLayouts = proposal?.page_layouts ?? [];
   const previewLayout =

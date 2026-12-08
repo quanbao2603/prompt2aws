@@ -1,20 +1,11 @@
 //! `docs versions|diff|restore|audit` CLI subcommands (`CLI-2`).
 
-use p2a_application::WorkspaceDocumentService;
-use p2a_ports::{ApprovalAction, ApprovalActor};
-use p2a_schema::fingerprint_topology;
+use p2a_ports::ApprovalActor;
 use serde_json::Value;
 
 use crate::commands::output::confirm_or_require_yes;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliDbState, CliRuntime, CliRuntimeOptions};
-
-pub(crate) fn generate_nonce() -> Result<String, CliFailure> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes)
-        .map_err(|err| CliFailure::runtime(format!("OS CSPRNG failed: {err}")))?;
-    Ok(hex::encode(bytes))
-}
 
 pub(crate) fn check_db_ready(runtime: &CliRuntime) -> Result<bool, CliFailure> {
     match runtime.db_state() {
@@ -145,31 +136,15 @@ pub fn run_restore(
 
     let now = unix_now_secs();
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-    let fp = fingerprint_topology(&live).map_err(|err| CliFailure::runtime(err.to_string()))?;
-    let nonce = generate_nonce()?;
-    let token = WorkspaceDocumentService::issue_signed_action_token(
-        &version_id,
-        ApprovalAction::RestoreVersion,
-        ApprovalActor::CliUser,
-        &id,
-        expected_revision,
-        &fp,
-        now,
-        300,
-        nonce,
-        runtime.services.approval_verifier.as_ref(),
-    )
-    .map_err(|err| CliFailure::from_application_error(&err))?;
     let restored = runtime
         .services
-        .workspace()
-        .restore_version(
+        .restore_version_with_approval(
             &id,
             &version_id,
             expected_revision,
             &ApprovalActor::CliUser,
-            &token,
-            runtime.services.approval_verifier.as_ref(),
+            true,
+            None,
             now,
         )
         .map_err(|err| CliFailure::from_application_error(&err))?;

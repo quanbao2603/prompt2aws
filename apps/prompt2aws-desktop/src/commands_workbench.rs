@@ -324,10 +324,7 @@ impl DesktopIpcBridge {
     ) -> DesktopIpcResponse {
         DesktopIpcResponse::from_res((|| {
             let clamped = limit.unwrap_or(100).clamp(1, 500);
-            let messages = self
-                .services
-                .chat_history
-                .list_messages(document_id, clamped)?;
+            let messages = self.services.list_chat_messages(document_id, clamped)?;
             Ok(json!({
                 "api_version": API_CONTRACT_VERSION, "document_id": document_id, "messages": messages
             }))
@@ -336,7 +333,7 @@ impl DesktopIpcBridge {
 
     pub fn cmd_clear_chat_messages(&self, document_id: &str) -> DesktopIpcResponse {
         DesktopIpcResponse::from_res((|| {
-            let cleared = self.services.chat_history.clear_messages(document_id)?;
+            let cleared = self.services.clear_chat_messages(document_id)?;
             Ok(json!({
                 "api_version": API_CONTRACT_VERSION, "document_id": document_id, "cleared": cleared
             }))

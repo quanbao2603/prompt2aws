@@ -21,8 +21,7 @@ use p2a_infrastructure::{
     OfficialCatalogSyncAdapter,
 };
 use p2a_ports::{
-    ApprovalAction, ApprovalActor, CatalogSyncPort, IconAssetResolverPort, NeverCancelled,
-    RuntimeRunRecord,
+    ApprovalActor, CatalogSyncPort, IconAssetResolverPort, NeverCancelled, RuntimeRunRecord,
 };
 use p2a_schema::catalog::{
     CatalogCategory, CatalogCounts, CatalogIconEntry, CatalogSource, GeneratedCatalog,
@@ -277,40 +276,24 @@ async fn app_container_in_memory_executes_all_application_services_end_to_end() 
     let mcp_actor = ApprovalActor::McpAgent {
         client: "test-mcp-client".to_string(),
     };
-    let mut unsigned_binding =
-        p2a_application::WorkspaceDocumentService::issue_signed_action_token(
-            "mcp_prop_1",
-            ApprovalAction::CommitAiProposal,
-            mcp_actor.clone(),
-            &base_doc.meta.id,
-            base_doc.document_revision,
-            &base_fp,
-            1_700_000_050,
-            900,
-            "initial_nonce_1".to_string(),
-            services.approval_verifier.as_ref(),
-        )?;
     // Keep signature on initial binding; status is pending_approval so MCP MUST NOT self-commit.
-    let pending_run = RuntimeRunRecord {
-        run_id: "mcp_prop_1".to_string(),
-        document_id: base_doc.meta.id.clone(),
-        kind: MCP_PROPOSAL_RUN_KIND.to_string(),
-        document_revision: base_doc.document_revision,
-        fingerprint: base_fp.clone(),
-        engine_version: "prompt2aws-mcp/test".to_string(),
-        status: "pending_approval".to_string(),
-        artifact: serde_json::json!({
-            "document_id": base_doc.meta.id,
-            "base_revision": base_doc.document_revision,
-            "base_topology_fingerprint": base_fp,
-            "proposed_doc": proposed_doc,
-            "diff": { "patch_summary": "Rename HA app", "has_destructive_deletes": false, "affected_elements": 1 },
-            "approval_binding": unsigned_binding
-        }),
-        created_at_epoch_secs: 1_700_000_050,
-        expires_at_epoch_secs: Some(1_700_000_950),
-    };
-    services.runtime_runs.save_run(&pending_run)?;
+    let created_proposal = services.runtime_runs.create_signed_typed_mcp_proposal(
+        p2a_application::CreateTypedMcpProposalRequest {
+            proposal_id: "mcp_prop_1".to_string(),
+            document_id: base_doc.meta.id.clone(),
+            subtype: p2a_application::ProposalSubtype::TopologyPatch,
+            is_pre_document_draft: false,
+            base_document_revision: base_doc.document_revision,
+            base_topology_fingerprint: base_fp.clone(),
+            proposer_actor: mcp_actor.clone(),
+            proposed_document: proposed_doc,
+            diff: serde_json::json!({ "patch_summary": "Rename HA app", "has_destructive_deletes": false, "affected_elements": 1 }),
+            approval_binding: None,
+            engine_version: "prompt2aws-mcp/test".to_string(),
+            created_at_epoch_secs: 1_700_000_050,
+            ttl_secs: 900,
+        },
+    )?;
 
     // Self-approval attempt on `pending_approval` MUST fail!
     let self_approve =
@@ -321,7 +304,9 @@ async fn app_container_in_memory_executes_all_application_services_end_to_end() 
                 proposal_id: "mcp_prop_1".to_string(),
                 expected_document_revision: base_doc.document_revision,
                 actor: mcp_actor.clone(),
-                approval_token_id: Some(unsigned_binding.token_id.clone()),
+                approval_token_id: created_proposal.artifact["approval_binding"]["token_id"]
+                    .as_str()
+                    .map(str::to_string),
                 now_epoch_secs: 1_700_000_060,
             });
     assert!(
@@ -404,8 +389,6 @@ async fn app_container_in_memory_executes_all_application_services_end_to_end() 
     )?;
     assert!(ws.open_document(&committed.document.meta.id)?.is_none());
 
-    // Keep unused warning clean on binding var
-    unsigned_binding.signature = None;
     Ok(())
 }
 
@@ -582,9 +565,7 @@ fn icon_sync_verifies_sha256_content_hash_and_rejects_tampered_or_missing_cached
 
 #[test]
 fn b72_sqlite_persists_long_spec_preview_and_commits_three_pages_atomically() -> TestResult {
-    use p2a_application::{
-        AiArchitectureService, CommitProposalRequest, GenerateTopologyRequest, LongSpecMode,
-    };
+    use p2a_application::{CommitProposalRequest, GenerateTopologyRequest, LongSpecMode};
     use p2a_ports::{
         AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
         BoxFuture, CancellationCheck, NetworkState, PortError, TokenUsage,
@@ -676,8 +657,6 @@ fn b72_sqlite_persists_long_spec_preview_and_commits_three_pages_atomically() ->
 
     let container = AppContainer::in_memory()?;
     let services = container.services();
-    let snap = services.catalog.snapshot();
-    let ai_svc = AiArchitectureService::new(&snap, services.policy.as_ref());
     let prd = format!(
         "# 1. Edge\n{}\n\n# 2. App\n{}\n\n# 3. Data\n{}",
         "Use CloudFront CDN. ".repeat(30),
@@ -696,7 +675,12 @@ fn b72_sqlite_persists_long_spec_preview_and_commits_three_pages_atomically() ->
         spec_mode: LongSpecMode::MultiPage,
         ..Default::default()
     };
-    let fut = ai_svc.generate_topology(&provider, &gen_req, &NeverCancelled);
+    let fut = services.generate_topology_with_progress(
+        &provider,
+        &gen_req,
+        &NeverCancelled,
+        &p2a_application::NoopProgressSink,
+    );
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
     let mut pinned = Box::pin(fut);

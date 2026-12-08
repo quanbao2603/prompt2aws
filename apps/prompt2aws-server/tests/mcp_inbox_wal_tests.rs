@@ -8,7 +8,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use p2a_application::MCP_PROPOSAL_RUN_KIND;
 use p2a_infrastructure::AppContainer;
-use p2a_ports::{ApprovalAction, ApprovalActor, ApprovalToken, RuntimeRunRecord};
+use p2a_ports::{ApprovalActor, RuntimeRunRecord};
 use p2a_schema::{fingerprint_topology, ArchitectureDocument};
 use prompt2aws_server::workbench::wal_watcher::{poll_wal_once, WalWatcherState};
 use prompt2aws_server::{build_router, generate_session_token, ServerState};
@@ -89,45 +89,26 @@ async fn mcp_inbox_preview_two_step_approve_reject_and_expired_flow() {
     let mut proposed_doc = doc.clone();
     proposed_doc.meta.title = "MCP Inbox Updated".to_string();
 
-    let mut valid_binding = ApprovalToken {
-        token_id: "tok_inbox_1".to_string(),
-        proposal_id: "mcp_p_valid".to_string(),
-        action: "commit_ai_proposal".to_string(),
-        actor: ApprovalActor::McpAgent {
-            client: "claude-desktop".to_string(),
-        },
-        document_id: doc.meta.id.clone(),
-        expected_revision: doc.document_revision,
-        topology_fingerprint: fp.clone(),
-        expires_at_epoch_secs: now + 900,
-        nonce: "nonce_inbox_1".to_string(),
-        signature: None,
-    };
-    assert!(state
-        .services
-        .approval_verifier
-        .sign_token(&mut valid_binding)
-        .is_ok());
-
     // 1. Save pending proposal (with binding), rejectable proposal, expired proposal, and no-binding proposal.
     assert!(state
         .services
         .runtime_runs
-        .save_run(&RuntimeRunRecord {
-            run_id: "mcp_p_valid".to_string(),
+        .create_signed_typed_mcp_proposal(p2a_application::CreateTypedMcpProposalRequest {
+            proposal_id: "mcp_p_valid".to_string(),
             document_id: doc.meta.id.clone(),
-            kind: MCP_PROPOSAL_RUN_KIND.to_string(),
-            document_revision: doc.document_revision,
-            fingerprint: fp.clone(),
+            subtype: p2a_application::ProposalSubtype::TopologyPatch,
+            is_pre_document_draft: false,
+            base_document_revision: doc.document_revision,
+            base_topology_fingerprint: fp.clone(),
+            proposer_actor: ApprovalActor::McpAgent {
+                client: "claude-desktop".to_string(),
+            },
+            proposed_document: proposed_doc.clone(),
+            diff: json!({ "patch_summary": "Rename to Updated", "affected_elements": 1 }),
+            approval_binding: None,
             engine_version: "prompt2aws-mcp/test".to_string(),
-            status: "pending_approval".to_string(),
-            artifact: json!({
-                "proposed_doc": proposed_doc,
-                "approval_binding": valid_binding,
-                "diff": { "patch_summary": "Rename to Updated", "affected_elements": 1 }
-            }),
             created_at_epoch_secs: now,
-            expires_at_epoch_secs: Some(now + 900),
+            ttl_secs: 900,
         })
         .is_ok());
 
@@ -412,60 +393,38 @@ async fn wal_watcher_captures_baseline_without_false_positives_and_emits_externa
     let now = now_secs();
     doc.document_revision = 1;
     doc.meta.title = "WAL External Edit".to_string();
-    let snap = state.services.catalog.snapshot();
     assert!(state
         .services
-        .workspace()
         .save_document(
             Some(0),
             &doc,
-            &snap,
             &ApprovalActor::CliUser,
             "External CLI edit",
             None,
-            state.services.approval_verifier.as_ref(),
-            now
+            now,
         )
         .is_ok());
 
     let fp = fingerprint_topology(&doc).ok().unwrap_or_default();
-    let mut tok = ApprovalToken {
-        token_id: "tok_wal_1".to_string(),
-        proposal_id: "mcp_wal_1".to_string(),
-        action: ApprovalAction::CommitAiProposal.as_str().to_string(),
-        actor: ApprovalActor::McpAgent {
-            client: "cursor".to_string(),
-        },
-        document_id: doc.meta.id.clone(),
-        expected_revision: 1,
-        topology_fingerprint: fp.clone(),
-        expires_at_epoch_secs: now + 600,
-        nonce: "nonce_wal_1".to_string(),
-        signature: None,
-    };
-    assert!(state
-        .services
-        .approval_verifier
-        .sign_token(&mut tok)
-        .is_ok());
     assert!(state
         .services
         .runtime_runs
-        .save_run(&RuntimeRunRecord {
-            run_id: "mcp_wal_1".to_string(),
+        .create_signed_typed_mcp_proposal(p2a_application::CreateTypedMcpProposalRequest {
+            proposal_id: "mcp_wal_1".to_string(),
             document_id: doc.meta.id.clone(),
-            kind: MCP_PROPOSAL_RUN_KIND.to_string(),
-            document_revision: 1,
-            fingerprint: fp,
+            subtype: p2a_application::ProposalSubtype::TopologyPatch,
+            is_pre_document_draft: false,
+            base_document_revision: 1,
+            base_topology_fingerprint: fp,
+            proposer_actor: ApprovalActor::McpAgent {
+                client: "cursor".to_string(),
+            },
+            proposed_document: doc.clone(),
+            diff: json!({ "patch_summary": "WAL test proposal" }),
+            approval_binding: None,
             engine_version: "prompt2aws-mcp/test".to_string(),
-            status: "pending_approval".to_string(),
-            artifact: json!({
-                "proposed_doc": doc,
-                "approval_binding": tok,
-                "diff": { "patch_summary": "WAL test proposal" }
-            }),
             created_at_epoch_secs: now,
-            expires_at_epoch_secs: Some(now + 600),
+            ttl_secs: 600,
         })
         .is_ok());
 
@@ -500,16 +459,13 @@ async fn wal_watcher_captures_baseline_without_false_positives_and_emits_externa
     doc.document_revision = 2;
     assert!(state
         .services
-        .workspace()
         .save_document(
             Some(1),
             &doc,
-            &snap,
             &ApprovalActor::WebUser,
             "HTTP internal save",
             None,
-            state.services.approval_verifier.as_ref(),
-            now + 1
+            now + 1,
         )
         .is_ok());
     state.record_internal_doc_revision("wal_doc_1", 2);
@@ -599,6 +555,17 @@ impl p2a_ports::DocumentRepository for FailingDocRepo {
     ) -> Result<(), p2a_ports::PortError> {
         Err(self.simulated_err())
     }
+
+    fn apply_history_cursor_transition_atomic(
+        &self,
+        _doc: &ArchitectureDocument,
+        _expected_rev: u64,
+        _next_cursor: &p2a_ports::DocumentHistoryCursor,
+        _audit_event: &p2a_ports::AuditEventRecord,
+        _now_epoch_secs: u64,
+    ) -> Result<p2a_ports::DocumentSummary, p2a_ports::PortError> {
+        Err(self.simulated_err())
+    }
 }
 
 #[tokio::test]
@@ -614,24 +581,13 @@ async fn wal_watcher_coalesces_over_32_events_and_propagates_retryable_backoff_e
 
     // 2. Exactly 32 external doc creations -> emits 32 individual `external_doc_updated` events.
     let now = now_secs();
-    let snap = state.services.catalog.snapshot();
     for idx in 1..=32 {
         let mut d = template_doc.clone();
         d.meta.id = format!("wal_batch_32_{idx:02}");
         d.meta.title = format!("Batch {idx}");
         assert!(state
             .services
-            .workspace()
-            .save_document(
-                None,
-                &d,
-                &snap,
-                &ApprovalActor::CliUser,
-                "ext 32",
-                None,
-                state.services.approval_verifier.as_ref(),
-                now
-            )
+            .save_document(None, &d, &ApprovalActor::CliUser, "ext 32", None, now)
             .is_ok());
     }
     assert_eq!(poll_wal_once(&state, &mut watcher).await.ok(), Some(32));
@@ -650,17 +606,7 @@ async fn wal_watcher_coalesces_over_32_events_and_propagates_retryable_backoff_e
         d.meta.title = format!("Overflow {idx}");
         assert!(state
             .services
-            .workspace()
-            .save_document(
-                None,
-                &d,
-                &snap,
-                &ApprovalActor::CliUser,
-                "ext 33",
-                None,
-                state.services.approval_verifier.as_ref(),
-                now + 1
-            )
+            .save_document(None, &d, &ApprovalActor::CliUser, "ext 33", None, now + 1,)
             .is_ok());
     }
     assert_eq!(poll_wal_once(&state, &mut watcher).await.ok(), Some(1));
@@ -677,30 +623,12 @@ async fn wal_watcher_coalesces_over_32_events_and_propagates_retryable_backoff_e
     for retryable in [true, false] {
         let failing_docs: Arc<dyn p2a_ports::DocumentRepository> =
             Arc::new(FailingDocRepo { retryable });
-        let failing_services = Arc::new(p2a_application::AppServices {
-            catalog: Arc::clone(&base.catalog),
-            validator: Arc::clone(&base.validator),
-            iac: Arc::clone(&base.iac),
-            simulation: Arc::clone(&base.simulation),
-            governance: base.governance,
-            pricing: base.pricing,
-            samples: Arc::clone(&base.samples),
-            models: Arc::clone(&base.models),
-            runtime_runs: Arc::clone(&base.runtime_runs),
-            docs: failing_docs,
-            versions: Arc::clone(&base.versions),
-            audit: Arc::clone(&base.audit),
-            chat_history: Arc::clone(&base.chat_history),
-            policy: Arc::clone(&base.policy),
-            approval_verifier: Arc::clone(&base.approval_verifier),
-            cloud_discovery_factory: Arc::clone(&base.cloud_discovery_factory),
-            aws_profiles: Arc::clone(&base.aws_profiles),
-            workspace_iac: Arc::clone(&base.workspace_iac),
-            workspace_lease: Arc::clone(&base.workspace_lease),
-            cloud_pricing: base.cloud_pricing.clone(),
-            secret_store: Arc::clone(&base.secret_store),
-            entropy: Arc::clone(&base.entropy),
-        });
+        let failing_services = Arc::new(base.with_port_overrides(
+            p2a_application::AppServicePortOverrides {
+                docs: Some(failing_docs),
+                ..Default::default()
+            },
+        ));
         let fail_state = ServerState::new(failing_services, token.clone(), None);
         let mut fail_watcher = WalWatcherState::default();
         let err = poll_wal_once(&fail_state, &mut fail_watcher)
@@ -745,7 +673,7 @@ async fn workspace_v6_five_kind_inbox_cas_delete_wal_and_unique_waf_runs(
     )?;
 
     // 2. Restore request & Delete request on doc_v6_inbox.
-    let versions = state.services.versions.list_versions("doc_v6_inbox")?;
+    let versions = state.services.list_versions("doc_v6_inbox")?;
     let ver_id = versions[0].version_id.clone();
     state
         .services

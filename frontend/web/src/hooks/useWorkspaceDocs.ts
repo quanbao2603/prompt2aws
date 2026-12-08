@@ -13,6 +13,7 @@ import type {
   CatalogMetadataResponse,
   DocumentSummary,
   HealthCapabilities,
+  HistoryCursorDto,
   LayoutResult,
   NetworkState,
   ResolvedTheme,
@@ -46,7 +47,6 @@ export interface LatestDocSnapshot {
 }
 
 export interface CommitDocOptions {
-  resetRedo?: boolean;
   selectDoc?: boolean;
   pageId?: string;
   fit?: boolean;
@@ -89,7 +89,7 @@ export function useWorkspaceDocs({
   const [revision, setRevision] = useState(0);
   const [topoFp, setTopoFp] = useState("");
   const [versions, setVersions] = useState<VersionSummary[]>([]);
-  const [redoStack, setRedoStack] = useState<string[]>([]);
+  const [historyCursor, setHistoryCursor] = useState<HistoryCursorDto | null>(null);
   const [iconAssetBySlug, setIconAssetBySlug] = useState<Record<string, string>>({});
   const [catalogEntries, setCatalogEntries] = useState<CatalogIconEntry[]>([]);
   const [catalogMetadata, setCatalogMetadata] = useState<CatalogMetadataResponse | null>(null);
@@ -147,7 +147,6 @@ export function useWorkspaceDocs({
   const commitDocState = useCallback(
     (docId: string, doc: ArchitectureDocument, rev: number, nextTopoFp: string, nextFullFp: string, nextLayout: LayoutResult | null, opts?: CommitDocOptions) => {
       const pid = syncLatestDocState(docId, doc, rev, nextTopoFp, nextFullFp, nextLayout, opts?.pageId);
-      if (opts?.resetRedo !== false) setRedoStack([]);
       if (opts?.selectDoc) setActiveDocId(docId);
       setActivePageId(pid);
       if (opts?.selectDoc || opts?.pageId) {
@@ -161,13 +160,22 @@ export function useWorkspaceDocs({
     [syncLatestDocState, onClearSelection]
   );
 
+  const syncVersions = useCallback(
+    (next: React.SetStateAction<VersionSummary[]>) => {
+      setVersions(next);
+      const id = latestDocRef.current.docId;
+      setHistoryCursor(id ? api.getCachedHistoryCursor?.(id) ?? null : null);
+    },
+    [api]
+  );
+
   const refreshDocLists = useCallback(
     async (docId: string) => {
       const [docs, vers] = await Promise.all([api.listDocuments(), api.listVersions(docId)]);
       setDocuments(docs);
-      setVersions(vers);
+      syncVersions(vers);
     },
-    [api]
+    [api, syncVersions]
   );
 
   const enqueueWrite = useCallback((task: () => Promise<void>) => {
@@ -178,7 +186,7 @@ export function useWorkspaceDocs({
   const clearDocState = useCallback(() => {
     syncLatestDocState("", null, 0, "", "", null);
     setActiveDocId(""); setActivePageId("page_main"); setActiveDoc(null);
-    setRevision(0); setTopoFp(""); setLayout(null); setVersions([]); writeDocIdToHash("");
+    setRevision(0); setTopoFp(""); setLayout(null); setVersions([]); setHistoryCursor(null); writeDocIdToHash("");
   }, [syncLatestDocState]);
 
   const loadDocument = useCallback(
@@ -206,11 +214,11 @@ export function useWorkspaceDocs({
         docId, layoutRes.document, layoutRes.document_revision,
         layoutRes.topology_fingerprint || nextLayout?.topology_fingerprint || "",
         layoutRes.full_fingerprint || nextLayout?.full_fingerprint || "",
-        nextLayout, { resetRedo: false, selectDoc: true, pageId: resolvedPageId, clearSelection: true, fit: true }
+        nextLayout, { selectDoc: true, pageId: resolvedPageId, clearSelection: true, fit: true }
       );
-      setVersions(vers);
+      syncVersions(vers);
     },
-    [api, clearDocState, onClearProposal, onClearSelection, commitDocState, refreshDocLists, showInfo]
+    [api, clearDocState, onClearProposal, onClearSelection, commitDocState, refreshDocLists, showInfo, syncVersions]
   );
 
   const handleSwitchPage = useCallback(
@@ -298,8 +306,7 @@ export function useWorkspaceDocs({
     syncLatestDocState,
     commitDocState,
     setDocuments,
-    setVersions,
-    setRedoStack,
+    setVersions: syncVersions,
     setActiveDoc,
     setRevision,
     setTopoFp,
@@ -328,9 +335,9 @@ export function useWorkspaceDocs({
     revision,
     topoFp,
     versions,
-    setVersions,
-    redoStack,
-    setRedoStack,
+    setVersions: syncVersions,
+    historyCursor,
+    setHistoryCursor,
     iconAssetBySlug,
     catalogEntries,
     catalogMetadata,

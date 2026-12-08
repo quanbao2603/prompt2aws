@@ -16,6 +16,7 @@ pub mod drift_sync;
 pub mod error;
 pub mod governance_service;
 pub mod iac_service;
+mod model_profile_byok;
 pub mod model_profile_service;
 pub mod model_profile_types;
 pub mod policy;
@@ -42,7 +43,10 @@ pub use ai_service::{
     ProposalAuditEvent, ProposalProvenance, LONG_SPEC_PREVIEW_RUN_KIND, MAX_ASK_CONTEXT_BYTES,
     MAX_ASK_PROMPT_BYTES, MAX_BOUNDED_CHAT_EXCERPT_BYTES,
 };
-pub use app_services::{AppServices, PureAppServices};
+pub use app_services::{
+    AppServicePortOverrides, AppServicePorts, AppServices, AuthDeleteOutcome, NewChatTurn,
+    PureAppServices,
+};
 pub use catalog_service::{
     BuiltinContainerMeta, CatalogIconAssetProvider, CatalogMetadataResponse, CatalogService,
     CatalogSyncSummary, MetadataOnlyIconResolver,
@@ -69,8 +73,8 @@ pub use model_profile_service::{
     ResolveAiProviderRequest, ResolvedAiProvider, SaveModelProfileRequest,
 };
 pub use p2a_ai::{
-    ArchitectureBlueprint, HygieneChange, HygieneDiagnostic, HygieneRule, LongSpecMode,
-    LongSpecProvenance, NormalizationReport, SpecCoverageReport,
+    AiProgressSink, ArchitectureBlueprint, HygieneChange, HygieneDiagnostic, HygieneRule,
+    LongSpecMode, LongSpecProvenance, NoopProgressSink, NormalizationReport, SpecCoverageReport,
 };
 pub use p2a_export::{
     DrawioImportOptions, ExportOutput, IconAssetProvider, ImportOutput, NoIconAssets,
@@ -108,7 +112,9 @@ pub use validation_service::ValidationService;
 pub use workspace_service::{
     replace_document_proposal_id, AddElementRequest, AddElementResult, AddElementType,
     ApplyLayoutCommandResult, ApplyTopologyCommandResult, AutoLayoutRequest, AutoLayoutResult,
-    DestructiveDiffSummary, MoveNodeParentRequest, MoveNodeParentResult, PageVersionDiff,
-    QuickConnectFrom, ReplaceDocumentPreview, RestoreVersionResult, VersionDiffBundle,
-    VersionDiffSummary, WorkspaceDocumentService,
+    DestructiveDiffSummary, DuplicateElementsRequest, DuplicateElementsResult, DuplicatePinRect,
+    DuplicateSnapshotPayload, DuplicatedElementRef, DuplicatedElementType, MoveNodeParentRequest,
+    MoveNodeParentResult, PageVersionDiff, QuickConnectFrom, ReplaceDocumentPreview,
+    RestoreVersionResult, UndoRedoResult, VersionDiffBundle, VersionDiffSummary,
+    WorkspaceDocumentService,
 };

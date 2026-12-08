@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{HeaderValue, Request, StatusCode};
 use p2a_infrastructure::{AppContainer, AppContainerConfig};
-use p2a_ports::{ApprovalActor, ApprovalToken, RuntimeRunRecord};
+use p2a_ports::{ApprovalActor, ApprovalToken};
 use p2a_schema::{fingerprint_full, fingerprint_topology, parse_yaml};
 use p2a_security::OutboundNetPolicy;
 use prompt2aws_server::state::ROTATED_TOKEN_GRACE_SECS;
@@ -1008,20 +1008,16 @@ async fn server_hardening_concurrent_web_and_external_writer_cas_and_error_envel
         .unwrap_or_else(|| unreachable!());
     external_doc.meta.title = "Updated by MCP Writer".to_string();
     external_doc.document_revision = 1;
-    let mcp_snap = container_mcp.services.catalog.snapshot();
     let (ext_saved, _) = container_mcp
         .services
-        .workspace()
         .save_document(
             Some(0),
             &external_doc,
-            &mcp_snap,
             &ApprovalActor::McpAgent {
                 client: "external-test".to_string(),
             },
             "External MCP write",
             None,
-            container_mcp.services.approval_verifier.as_ref(),
             1_700_000_010,
         )
         .ok()
@@ -3111,41 +3107,24 @@ async fn server_r11_crypto_approval_forgery_replay_restore_destructive_and_mcp_d
     .ok()
     .unwrap_or_else(|| unreachable!());
     bad_doc.pages[0].topology.edges.push(broken_edge);
-    let mut valid_mcp_tok = ApprovalToken {
-        token_id: "tok_mcp_bad_doc".to_string(),
-        proposal_id: "mcp_prop_invalid".to_string(),
-        action: "commit_ai_proposal".to_string(),
-        actor: ApprovalActor::McpAgent {
-            client: "test-agent".to_string(),
-        },
-        document_id: "r11_crypto_doc".to_string(),
-        expected_revision: 2,
-        topology_fingerprint: topo_fp.clone(),
-        expires_at_epoch_secs: now + 600,
-        nonce: "nonce_mcp_bad_doc".to_string(),
-        signature: None,
-    };
-    assert!(services
-        .approval_verifier
-        .sign_token(&mut valid_mcp_tok)
-        .is_ok());
     assert!(services
         .runtime_runs
-        .save_run(&RuntimeRunRecord {
-            run_id: "mcp_prop_invalid".to_string(),
+        .create_signed_typed_mcp_proposal(p2a_application::CreateTypedMcpProposalRequest {
+            proposal_id: "mcp_prop_invalid".to_string(),
             document_id: "r11_crypto_doc".to_string(),
-            kind: "mcp_proposal".to_string(),
-            document_revision: 2,
-            fingerprint: topo_fp,
+            subtype: p2a_application::ProposalSubtype::TopologyPatch,
+            is_pre_document_draft: false,
+            base_document_revision: 2,
+            base_topology_fingerprint: topo_fp,
+            proposer_actor: ApprovalActor::McpAgent {
+                client: "test-agent".to_string(),
+            },
+            proposed_document: bad_doc,
+            diff: serde_json::json!({ "patch_summary": "Invalid dangling edge" }),
+            approval_binding: None,
             engine_version: "prompt2aws-mcp/test".to_string(),
-            status: "pending_approval".to_string(),
-            artifact: serde_json::json!({
-                "proposed_doc": bad_doc,
-                "approval_binding": valid_mcp_tok,
-                "diff": { "patch_summary": "Invalid dangling edge" }
-            }),
             created_at_epoch_secs: now,
-            expires_at_epoch_secs: Some(now + 600),
+            ttl_secs: 600,
         })
         .is_ok());
 
@@ -3185,42 +3164,32 @@ async fn server_r11_crypto_approval_forgery_replay_restore_destructive_and_mcp_d
             .ok()
             .unwrap_or_else(|| unreachable!());
     let valid_fp = fingerprint_topology(&valid_doc).ok().unwrap_or_default();
-    let mut good_tok = ApprovalToken {
-        token_id: "tok_mcp_good".to_string(),
-        proposal_id: "mcp_prop_valid".to_string(),
-        action: "commit_ai_proposal".to_string(),
-        actor: ApprovalActor::McpAgent {
-            client: "test-agent".to_string(),
-        },
-        document_id: "r11_crypto_doc".to_string(),
-        expected_revision: 2,
-        topology_fingerprint: valid_fp.clone(),
-        expires_at_epoch_secs: now + 600,
-        nonce: "nonce_mcp_good".to_string(),
-        signature: None,
-    };
-    assert!(services.approval_verifier.sign_token(&mut good_tok).is_ok());
-    assert!(services
+    let prop_rec = services
         .runtime_runs
-        .save_run(&RuntimeRunRecord {
-            run_id: "mcp_prop_valid".to_string(),
+        .create_signed_typed_mcp_proposal(p2a_application::CreateTypedMcpProposalRequest {
+            proposal_id: "mcp_prop_valid".to_string(),
             document_id: "r11_crypto_doc".to_string(),
-            kind: "mcp_proposal".to_string(),
-            document_revision: 2,
-            fingerprint: valid_fp.clone(),
+            subtype: p2a_application::ProposalSubtype::TopologyPatch,
+            is_pre_document_draft: false,
+            base_document_revision: 2,
+            base_topology_fingerprint: valid_fp,
+            proposer_actor: ApprovalActor::McpAgent {
+                client: "test-agent".to_string(),
+            },
+            proposed_document: valid_doc,
+            diff: serde_json::json!({ "patch_summary": "Valid MCP update" }),
+            approval_binding: None,
             engine_version: "prompt2aws-mcp/test".to_string(),
-            status: "pending_approval".to_string(),
-            artifact: serde_json::json!({
-                "proposed_doc": valid_doc,
-                "approval_binding": good_tok,
-                "diff": { "patch_summary": "Valid MCP update" }
-            }),
             created_at_epoch_secs: now,
-            expires_at_epoch_secs: Some(now + 600),
+            ttl_secs: 600,
         })
-        .is_ok());
+        .ok()
+        .unwrap_or_else(|| unreachable!());
 
-    let mut bad_mcp_tok = good_tok;
+    let mut bad_mcp_tok: ApprovalToken =
+        serde_json::from_value(prop_rec.artifact["approval_binding"].clone())
+            .ok()
+            .unwrap_or_else(|| unreachable!());
     bad_mcp_tok.signature = Some("ff".repeat(32));
     let decide_forged = app
         .clone()
@@ -3434,8 +3403,7 @@ pages:
     // Seed directly into DocumentRepository to verify pre-swap /layout and /export blocking vs post-swap pass.
     assert!(container
         .services()
-        .docs
-        .save_document(None, &doc, 1_700_000_000)
+        .seed_raw_document_for_test(None, &doc, 1_700_000_000)
         .is_ok());
 
     // Also seed a baseline valid doc (`aws-lambda`) to verify pre-swap vs post-swap export & AI provenance.
@@ -6137,18 +6105,14 @@ async fn wl4_ai_ask_is_read_only_enforces_limits_redaction_and_streams_retrying_
         .ok()
         .unwrap_or_else(|| unreachable!());
     doc.meta.id = "wl4_ask_doc".to_string();
-    let snap = container.services().catalog.snapshot();
     let (saved_summary, _) = container
         .services()
-        .workspace()
         .save_document(
             None,
             &doc,
-            &snap,
             &ApprovalActor::WebUser,
             "wl4 seed",
             None,
-            container.services().approval_verifier.as_ref(),
             1_700_000_000,
         )
         .ok()
@@ -6344,8 +6308,7 @@ async fn wl4_ai_ask_is_read_only_enforces_limits_redaction_and_streams_retrying_
 
     let msgs = container
         .services()
-        .chat_history
-        .list_messages("wl4_ask_doc", 20)
+        .list_chat_messages("wl4_ask_doc", 20)
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(msgs.len(), 2);
@@ -6454,18 +6417,14 @@ pages:
     )
     .ok()
     .unwrap_or_else(|| unreachable!());
-    let snap = container.services().catalog.snapshot();
     let (saved, _) = container
         .services()
-        .workspace()
         .save_document(
             None,
             &doc,
-            &snap,
             &ApprovalActor::WebUser,
             "wl5 seed",
             None,
-            container.services().approval_verifier.as_ref(),
             1_700_000_000,
         )
         .ok()

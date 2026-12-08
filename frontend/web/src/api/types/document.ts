@@ -3,12 +3,38 @@
  * Matches Rust `p2a-schema`, `p2a-application`, and `/api/v1` contracts.
  */
 
+import type { VersionSummary } from "./documentHistory";
 import type {
   EdgeSemanticStylePayload,
   EdgeSimActionPayload,
   LayoutOverrides,
   LayoutResult
 } from "./layout";
+
+export type {
+  HistoryCursorDto,
+  PageVersionDiffDto,
+  UndoRedoResponse,
+  VersionDiffResponseDto,
+  VersionDiffSummaryDto,
+  VersionListResponseDto,
+  VersionSummary
+} from "./documentHistory";
+export type {
+  AddElementRequest,
+  AddElementResponse,
+  AddElementType,
+  AutoLayoutRequest,
+  AutoLayoutResponse,
+  DuplicateElementsRequest,
+  DuplicateElementsResponse,
+  DuplicatePinRect,
+  DuplicateSnapshotPayload,
+  DuplicatedElementRef,
+  MoveNodeParentRequest,
+  MoveNodeParentResponse,
+  QuickConnectFrom
+} from "./canvasCommands";
 
 export type NetworkState =
   | "local-only"
@@ -47,16 +73,65 @@ export type WorkbenchTab =
   | "drift";
 
 export interface CatalogRef {
-  slug: string;
+  catalog_id?: string;
   entry_id?: string | null;
-  asset?: string | null;
   kind?: string | null;
   category?: string | null;
+  slug: string;
+  asset?: string | null;
+  service_entry_id?: string | null;
+  aliases?: string[];
+  catalog_content_hash?: string | null;
 }
 
 export interface IconRef {
+  namespace?: string;
+  icon_id?: string;
   asset?: string | null;
   slug?: string | null;
+}
+
+export interface AwsResourceRef {
+  arn?: string | null;
+  resource_id?: string | null;
+  region?: string | null;
+  source: "manual" | "aws_discovery" | "ministack" | string;
+}
+
+export interface ContainerIacSlot {
+  resource_type?: string | null;
+  resource_name?: string | null;
+  custom_args?: Record<string, unknown>;
+}
+
+export type NodeIacSlot = ContainerIacSlot;
+
+export interface NodePricingSlot {
+  region?: string | null;
+  sku?: string | null;
+  unit?: string | null;
+  quantity?: number | null;
+  usage_profile?: Record<string, unknown>;
+}
+
+export interface SimEndpoint {
+  id: string;
+  method: string;
+  path: string;
+  status: number;
+  target_node_id?: string | null;
+}
+
+export interface NodeSimProfile {
+  enabled?: boolean | null;
+  latency_ms?: number | null;
+  failure_rate_pct?: number | null;
+  concurrency_limit?: number | null;
+  cache_hit_rate_pct?: number | null;
+  queue_max_depth?: number | null;
+  cold_start_enabled?: boolean | null;
+  requests_per_second?: number | null;
+  endpoints?: SimEndpoint[];
 }
 
 export interface TopologyContainer {
@@ -68,6 +143,8 @@ export interface TopologyContainer {
   icon_ref?: IconRef | null;
   border_style?: string | null;
   metadata?: Record<string, unknown>;
+  iac?: ContainerIacSlot | null;
+  aws_ref?: AwsResourceRef | null;
 }
 
 export interface TopologyNode {
@@ -79,6 +156,11 @@ export interface TopologyNode {
   catalog_ref?: CatalogRef | null;
   icon_ref?: IconRef | null;
   metadata?: Record<string, unknown>;
+  iac?: NodeIacSlot | null;
+  pricing?: NodePricingSlot | null;
+  simulation?: NodeSimProfile | null;
+  aws_ref?: AwsResourceRef | null;
+  custom_data?: Record<string, unknown>;
 }
 
 export interface TopologyEdge {
@@ -169,63 +251,6 @@ export interface DeleteDocumentResponseDto {
 
 export interface SaveCopyRequestDto {
   title?: string;
-}
-
-export interface VersionSummary {
-  version_id: string;
-  document_revision: number;
-  actor: string;
-  summary: string;
-  created_at_epoch_secs: number;
-}
-
-export interface VersionDiffSummaryDto {
-  added_pages: string[];
-  removed_pages: string[];
-  updated_pages: string[];
-  added_nodes: number;
-  removed_nodes: number;
-  updated_nodes: number;
-  added_containers: number;
-  removed_containers: number;
-  updated_containers: number;
-  added_edges: number;
-  removed_edges: number;
-  updated_edges: number;
-  layout_only_nodes: number;
-  layout_only_containers: number;
-  layout_only_edges: number;
-}
-
-export interface PageVersionDiffDto {
-  page_id: string;
-  page_name: string;
-  status: string;
-  added_node_ids: string[];
-  removed_node_ids: string[];
-  updated_node_ids: string[];
-  added_container_ids: string[];
-  removed_container_ids: string[];
-  updated_container_ids: string[];
-  added_edge_ids: string[];
-  removed_edge_ids: string[];
-  updated_edge_ids: string[];
-  layout_only_node_ids: string[];
-  layout_only_container_ids: string[];
-  layout_only_edge_ids: string[];
-}
-
-export interface VersionDiffResponseDto {
-  api_version: string;
-  document_id: string;
-  live_revision: number;
-  version_id: string;
-  version_revision: number;
-  summary: VersionDiffSummaryDto;
-  pages: PageVersionDiffDto[];
-  snapshot_document: ArchitectureDocument;
-  page_layouts: LayoutResult[];
-  layout_unavailable_reason?: string | null;
 }
 
 export interface HealthCapabilities {
@@ -324,80 +349,6 @@ export interface CatalogSyncResponse {
     svg_assets_written: number;
     unchanged: boolean;
   };
-}
-
-export type AddElementType = "node" | "container";
-
-export interface QuickConnectFrom {
-  source_node_id: string;
-  edge_label?: string;
-}
-
-export interface AddElementRequest {
-  expected_document_revision: number;
-  page_id?: string;
-  element_type: AddElementType;
-  catalog_entry_id?: string;
-  slug?: string;
-  container_kind?: string;
-  label?: string;
-  subtitle?: string | null;
-  preferred_parent_id?: string | null;
-  quick_connect_from?: QuickConnectFrom;
-  pin_position?: { x: number; y: number };
-  request_id?: string;
-}
-
-export interface AddElementResponse {
-  api_version?: string;
-  document: ArchitectureDocument;
-  summary: DocumentSummary;
-  version: VersionSummary;
-  validation: ValidationReport;
-  topology_fingerprint: string;
-  full_fingerprint: string;
-  layouts: LayoutResult[];
-  added_id: string;
-  added_type: AddElementType;
-  added_edge_id: string | null;
-}
-
-export interface AutoLayoutRequest {
-  expected_document_revision: number;
-  page_id?: string;
-  adopt_visual_containment?: boolean;
-  request_id?: string;
-}
-
-export interface AutoLayoutResponse {
-  api_version?: string;
-  document: ArchitectureDocument;
-  summary: DocumentSummary;
-  version: VersionSummary;
-  validation: ValidationReport;
-  topology_fingerprint: string;
-  full_fingerprint: string;
-  layouts: LayoutResult[];
-  adopted_count: number;
-}
-
-export interface MoveNodeParentRequest {
-  expected_document_revision: number;
-  page_id?: string;
-  node_id: string;
-  new_parent_id: string | null;
-  pin_position?: { x: number; y: number };
-  request_id?: string;
-}
-
-export interface MoveNodeParentResponse {
-  document: ArchitectureDocument;
-  topology_fingerprint: string;
-  full_fingerprint: string;
-  summary: DocumentSummary;
-  version: VersionSummary;
-  validation: ValidationReport;
-  layouts: LayoutResult[];
 }
 
 export interface ExportArtifactResponse {

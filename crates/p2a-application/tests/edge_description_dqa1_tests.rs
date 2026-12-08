@@ -159,8 +159,61 @@ impl DocumentRepository for InMemoryRepo {
         Ok(Vec::new())
     }
 
-    fn delete_document(&self, _expected_revision: u64, _id: &str) -> Result<(), PortError> {
+    fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError> {
+        let mut g = self
+            .docs
+            .lock()
+            .map_err(|_| PortError::conflict("lock poisoned"))?;
+        let Some(existing) = g.get(id) else {
+            return Err(PortError::not_found("document not found"));
+        };
+        if existing.document_revision != expected_revision {
+            return Err(PortError::conflict("revision mismatch"));
+        }
+        g.remove(id);
         Ok(())
+    }
+
+    fn commit_document_change_with_cas_v6(
+        &self,
+        doc: &ArchitectureDocument,
+        expected_rev: Option<u64>,
+        version_snapshot: Option<&DocumentVersionRecord>,
+        audit_event: Option<&AuditEventRecord>,
+        run_cas: Option<p2a_ports::RunCasSpec<'_>>,
+    ) -> Result<DocumentSummary, PortError> {
+        if run_cas.is_some() {
+            return Err(PortError::not_supported("run_cas not configured"));
+        }
+        self.commit_document_change_atomic(doc, expected_rev, version_snapshot, audit_event, None)
+    }
+
+    fn delete_document_with_receipt_atomic(
+        &self,
+        expected_revision: u64,
+        id: &str,
+        audit_event: &AuditEventRecord,
+        run_cas: Option<p2a_ports::RunCasSpec<'_>>,
+        _receipt: &p2a_ports::ProposalTerminalReceipt,
+    ) -> Result<(), PortError> {
+        if run_cas.is_some() {
+            return Err(PortError::not_supported("run_cas not configured"));
+        }
+        self.delete_document(expected_revision, id)?;
+        self.record_event(audit_event)
+    }
+
+    fn apply_history_cursor_transition_atomic(
+        &self,
+        doc: &ArchitectureDocument,
+        expected_rev: u64,
+        _next_cursor: &p2a_ports::DocumentHistoryCursor,
+        audit_event: &AuditEventRecord,
+        now_epoch_secs: u64,
+    ) -> Result<DocumentSummary, PortError> {
+        let sum = self.save_document(Some(expected_rev), doc, now_epoch_secs)?;
+        self.record_event(audit_event)?;
+        Ok(sum)
     }
 }
 
@@ -207,6 +260,18 @@ impl VersionRepository for InMemoryRepo {
             .filter(|v| v.meta.document_id == document_id)
             .map(|v| v.meta.clone())
             .collect())
+    }
+
+    fn get_history_cursor(
+        &self,
+        document_id: &str,
+    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
+        let list = self.list_versions(document_id)?;
+        Ok(list.first().map(|v| p2a_ports::DocumentHistoryCursor {
+            document_id: document_id.to_string(),
+            current_version_id: Some(v.version_id.clone()),
+            redo_stack: Vec::new(),
+        }))
     }
 
     fn get_version_snapshot(

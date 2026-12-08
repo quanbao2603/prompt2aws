@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use p2a_application::{
-    AddElementRequest, AddElementType, AppServices, ApplicationError, CreateFromSampleRequest,
+    AddElementRequest, AddElementType, ApplicationError, CreateFromSampleRequest,
     DecideProposalCasRequest, DriftCompareDirectionalRequest, DriftComparePathRequest,
     DriftSyncApplyRequest, DriftSyncDirection, McpProposalDecision, MoveNodeParentRequest,
     SampleDocumentService,
@@ -68,20 +68,15 @@ fn single_owner_lease_blocks_concurrent_writers_and_allows_nested_composite_ops(
     assert_eq!(created.document.document_revision, 0);
 
     // 2. Hold the single-owner lease -> every top-level mutating use case returns Conflict/LOCK_BUSY.
-    let active_lease = services
-        .workspace_lease
-        .try_acquire_write_lease("cli-user", now + 1, 60)?;
+    let active_lease = services.try_acquire_write_lease_for_test("cli-user", now + 1, 60)?;
 
     let err_save = services
-        .workspace()
         .save_document(
             Some(0),
             &created.document,
-            &services.catalog.snapshot(),
             &ApprovalActor::WebUser,
             "contender save",
             None,
-            services.approval_verifier.as_ref(),
             now + 2,
         )
         .err()
@@ -212,11 +207,13 @@ fn single_owner_lease_blocks_concurrent_writers_and_allows_nested_composite_ops(
     })?;
     let ro_err = ro
         .services()
-        .workspace_lease
-        .try_acquire_write_lease("ro-test", now + 6, 60)
+        .try_acquire_write_lease_for_test("ro-test", now + 6, 60)
         .err()
         .ok_or("expected PolicyDenied in read-existing mode")?;
-    assert_eq!(ro_err.category, PortErrorCategory::PolicyDenied);
+    assert!(matches!(
+        ro_err,
+        ApplicationError::Port(ref pe) if pe.category == PortErrorCategory::PolicyDenied
+    ));
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
@@ -235,22 +232,13 @@ fn pending_fs_three_way_crash_recovery_and_fs_promoted_divergence_matrix() -> Te
     let mut doc = canonicalize_document(&base);
     doc.meta.id = "drift_3way_doc".to_string();
     doc.document_revision = 0;
-    services.workspace().save_document(
-        None,
-        &doc,
-        &services.catalog.snapshot(),
-        &ApprovalActor::CliUser,
-        "seed doc",
-        None,
-        services.approval_verifier.as_ref(),
-        now,
-    )?;
+    services.save_document(None, &doc, &ApprovalActor::CliUser, "seed doc", None, now)?;
 
     // Seed initial Terraform file on workspace disk (the prior_manifest baseline).
     let prior_main =
         "# prior baseline terraform\nresource \"aws_s3_bucket\" \"old\" { bucket = \"old-bkt\" }\n";
-    services
-        .workspace_iac
+    container
+        .workspace_fs
         .write_bounded_iac_file("infra/main.tf", prior_main)?;
 
     // Helper to create a pending drift proposal referencing infra/main.tf.
@@ -304,17 +292,15 @@ fn pending_fs_three_way_crash_recovery_and_fs_promoted_divergence_matrix() -> Te
     assert!(rec_a.recovery_required.is_empty());
     // Disk MUST remain untouched (still prior_main).
     assert_eq!(
-        services
-            .workspace_iac
-            .read_bounded_iac_file("infra/main.tf", MAX_IAC_FILE_BYTES)?,
+        services.read_workspace_iac_file("infra/main.tf", MAX_IAC_FILE_BYTES)?,
         prior_main
     );
 
     // Case B: Crash AFTER write_iac_files_atomic, BEFORE `pending_fs -> fs_promoted` (`pending_fs` + disk == files) -> `completed`!
     let target_main_b =
         "# target terraform B\nresource \"aws_s3_bucket\" \"new_b\" { bucket = \"new-b\" }\n";
-    services
-        .workspace_iac
+    container
+        .workspace_fs
         .write_bounded_iac_file("infra/main.tf", target_main_b)?;
     let cmp_b = make_cmp("nonce_3way_files_b", now + 4)?;
     let target_sha_b = cmp_b.source_fingerprint.clone();
@@ -343,8 +329,8 @@ fn pending_fs_three_way_crash_recovery_and_fs_promoted_divergence_matrix() -> Te
     // Case C: `pending_fs` where disk matches NEITHER files NOR prior_manifest -> `recovery_required` without overwriting disk!
     let cmp_c = make_cmp("nonce_3way_div_c", now + 7)?;
     let external_edit = "# external manual edit MUST NOT be overwritten\n";
-    services
-        .workspace_iac
+    container
+        .workspace_fs
         .write_bounded_iac_file("infra/main.tf", external_edit)?;
     test_repo.save_drift_intent(&DriftSyncIntentRecord {
         intent_id: "dint_3way_diverged".to_string(),
@@ -367,9 +353,7 @@ fn pending_fs_three_way_crash_recovery_and_fs_promoted_divergence_matrix() -> Te
     assert_eq!(rec_c.recovery_required.len(), 1);
     assert_eq!(rec_c.recovery_required[0].intent_id, "dint_3way_diverged");
     assert_eq!(
-        services
-            .workspace_iac
-            .read_bounded_iac_file("infra/main.tf", MAX_IAC_FILE_BYTES)?,
+        services.read_workspace_iac_file("infra/main.tf", MAX_IAC_FILE_BYTES)?,
         external_edit
     );
 
@@ -396,9 +380,7 @@ fn pending_fs_three_way_crash_recovery_and_fs_promoted_divergence_matrix() -> Te
         .iter()
         .any(|item| item.intent_id == "dint_fs_prom_diverged"));
     assert_eq!(
-        services
-            .workspace_iac
-            .read_bounded_iac_file("infra/main.tf", MAX_IAC_FILE_BYTES)?,
+        services.read_workspace_iac_file("infra/main.tf", MAX_IAC_FILE_BYTES)?,
         external_edit
     );
 
@@ -529,30 +511,24 @@ fn apply_diagram_to_iac_never_blindly_rolls_back_disk_when_cas_fails_and_disk_di
 
     let base_container = AppContainer::in_memory_with_workspace(&dir)?;
     let base = base_container.services();
-    let services = Arc::new(AppServices {
-        catalog: Arc::clone(&catalog),
-        validator: Arc::clone(&base.validator),
-        iac: Arc::clone(&base.iac),
-        simulation: Arc::clone(&base.simulation),
-        governance: base.governance,
-        pricing: base.pricing,
-        samples: Arc::new(SampleDocumentService::new(Arc::clone(&catalog))),
-        models: Arc::clone(&base.models),
-        runtime_runs,
-        docs,
-        versions,
-        audit,
-        chat_history: Arc::clone(&repo) as Arc<dyn p2a_ports::ChatHistoryRepository>,
-        policy,
-        approval_verifier: verifier,
-        cloud_discovery_factory: Arc::clone(&base.cloud_discovery_factory),
-        aws_profiles: Arc::clone(&base.aws_profiles),
-        workspace_iac: Arc::new(ws_fs.clone()),
-        workspace_lease: lease,
-        cloud_pricing: None,
-        secret_store: Arc::clone(&base.secret_store),
-        entropy,
-    });
+    let services = Arc::new(
+        base.with_port_overrides(p2a_application::AppServicePortOverrides {
+            catalog: Some(Arc::clone(&catalog)),
+            samples: Some(Arc::new(SampleDocumentService::new(Arc::clone(&catalog)))),
+            runtime_runs: Some(runtime_runs),
+            docs: Some(docs),
+            versions: Some(versions),
+            audit: Some(audit),
+            chat_history: Some(Arc::clone(&repo) as Arc<dyn p2a_ports::ChatHistoryRepository>),
+            policy: Some(policy),
+            approval_verifier: Some(verifier),
+            workspace_iac: Some(Arc::new(ws_fs.clone())),
+            workspace_lease: Some(lease),
+            cloud_pricing: Some(None),
+            entropy: Some(entropy),
+            ..Default::default()
+        }),
+    );
 
     let now = 1_700_002_000u64;
     let base_doc = parse_yaml(include_str!(
@@ -561,16 +537,7 @@ fn apply_diagram_to_iac_never_blindly_rolls_back_disk_when_cas_fails_and_disk_di
     let mut doc = canonicalize_document(&base_doc);
     doc.meta.id = "cas_div_doc".to_string();
     doc.document_revision = 0;
-    services.workspace().save_document(
-        None,
-        &doc,
-        &services.catalog.snapshot(),
-        &ApprovalActor::CliUser,
-        "seed",
-        None,
-        services.approval_verifier.as_ref(),
-        now,
-    )?;
+    services.save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)?;
     ws_fs.write_bounded_iac_file("infra/main.tf", "# original pre-apply\n")?;
 
     let cmp = services.compare_drift_directional_from_workspace_path(

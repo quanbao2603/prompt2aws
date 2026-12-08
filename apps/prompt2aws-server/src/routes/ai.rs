@@ -7,8 +7,8 @@ use axum::http::StatusCode;
 use axum::Json;
 use p2a_ai::{AiProgressEvent, FnProgressSink, SemanticHealConfig};
 use p2a_application::{
-    summarize_prompt_for_chat, AiProposalPreview, ApplicationError, ChatHistoryTurn,
-    CommitProposalRequest, GenerateTopologyRequest, PatchTopologyRequest, ResolveAiProviderRequest,
+    summarize_prompt_for_chat, AiProposalPreview, ChatHistoryTurn, CommitProposalRequest,
+    GenerateTopologyRequest, NewChatTurn, PatchTopologyRequest, ResolveAiProviderRequest,
     ResolvedAiProvider,
 };
 use p2a_ports::ApprovalActor;
@@ -23,9 +23,7 @@ use crate::routes::ai_long_spec::{
     resolve_proposal_for_commit,
 };
 use crate::routes::{doc_not_found_error, server_join_error, unix_now_secs, CancelOnDrop};
-use crate::state::{
-    append_chat_records, make_chat_record, next_chat_message_id, PendingChatMetadata, ServerState,
-};
+use crate::state::{PendingChatMetadata, ServerState};
 
 #[derive(Debug, Default, Deserialize)]
 pub struct ListAiMessagesQuery {
@@ -77,11 +75,10 @@ pub async fn list_ai_messages_handler(
     let services = Arc::clone(&state.services);
     let doc_id = id.clone();
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
-    let messages =
-        tokio::task::spawn_blocking(move || services.chat_history.list_messages(&doc_id, limit))
-            .await
-            .map_err(server_join_error)?
-            .map_err(|err| ApiError::from_app(ApplicationError::Port(err)))?;
+    let messages = tokio::task::spawn_blocking(move || services.list_chat_messages(&doc_id, limit))
+        .await
+        .map_err(server_join_error)?
+        .map_err(ApiError::from_app)?;
 
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
@@ -96,11 +93,10 @@ pub async fn clear_ai_messages_handler(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
     let doc_id = id.clone();
-    let cleared =
-        tokio::task::spawn_blocking(move || services.chat_history.clear_messages(&doc_id))
-            .await
-            .map_err(server_join_error)?
-            .map_err(|err| ApiError::from_app(ApplicationError::Port(err)))?;
+    let cleared = tokio::task::spawn_blocking(move || services.clear_chat_messages(&doc_id))
+        .await
+        .map_err(server_join_error)?
+        .map_err(ApiError::from_app)?;
 
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
@@ -126,9 +122,8 @@ pub async fn ai_propose_handler(
             return Err(doc_not_found_error());
         };
         let history = services
-            .chat_history
-            .list_messages(&doc_id, 6)
-            .map_err(|err| ApiError::from_app(ApplicationError::Port(err)))?;
+            .list_chat_messages(&doc_id, 6)
+            .map_err(ApiError::from_app)?;
         Ok((doc, history))
     })
     .await
@@ -199,27 +194,24 @@ pub async fn ai_propose_handler(
         preview.provenance.model_id.clone(),
         preview.provenance.document_id.clone(),
     );
-    let user_msg = make_chat_record(
-        next_chat_message_id()?,
-        &doc_id_chat,
-        "user",
-        user_prompt_redacted,
-        &pid,
-        Some(&mid),
-        now,
-    );
-    let asst_msg = make_chat_record(
-        next_chat_message_id()?,
-        &doc_id_chat,
-        "assistant",
-        summarize_preview_for_chat(&preview),
-        &pid,
-        Some(&mid),
-        now,
-    );
+    let turns = [
+        NewChatTurn {
+            role: "user".to_string(),
+            content: user_prompt_redacted,
+            created_at: now,
+        },
+        NewChatTurn {
+            role: "assistant".to_string(),
+            content: summarize_preview_for_chat(&preview),
+            created_at: now,
+        },
+    ];
     let services_for_chat = Arc::clone(&state.services);
+    let doc_id_for_chat = doc_id_chat.clone();
     tokio::task::spawn_blocking(move || {
-        append_chat_records(&services_for_chat, &[user_msg, asst_msg])
+        services_for_chat
+            .append_chat_turns(&doc_id_for_chat, Some(&pid), Some(&mid), &turns)
+            .map_err(ApiError::from_app)
     })
     .await
     .map_err(server_join_error)??;
@@ -348,8 +340,6 @@ pub async fn ai_commit_handler(
 
     let effective_token = req.approval_token.or(cached_token);
     let proposal_id_for_chat = proposal_id.clone();
-    let user_msg_id = next_chat_message_id()?;
-    let assistant_msg_id = next_chat_message_id()?;
     let services = Arc::clone(&state.services);
     let state_blocking = Arc::clone(&state);
     let (committed, version) = tokio::task::spawn_blocking(move || {
@@ -390,38 +380,40 @@ pub async fn ai_commit_handler(
                 "{} — Committed revision {rev}.",
                 chat_meta.assistant_summary_redacted
             );
-            let records = [
-                make_chat_record(
-                    user_msg_id,
-                    &doc_id,
-                    "user",
-                    chat_meta.user_prompt_redacted,
-                    &proposal_id_for_chat,
-                    chat_meta.model_id.as_deref(),
-                    chat_meta.user_created_at,
-                ),
-                make_chat_record(
-                    assistant_msg_id,
-                    &doc_id,
-                    "assistant",
-                    asst_text,
-                    &proposal_id_for_chat,
-                    chat_meta.model_id.as_deref(),
-                    now,
-                ),
+            let turns = [
+                NewChatTurn {
+                    role: "user".to_string(),
+                    content: chat_meta.user_prompt_redacted,
+                    created_at: chat_meta.user_created_at,
+                },
+                NewChatTurn {
+                    role: "assistant".to_string(),
+                    content: asst_text,
+                    created_at: now,
+                },
             ];
-            append_chat_records(&services, &records)?;
+            services
+                .append_chat_turns(
+                    &doc_id,
+                    Some(&proposal_id_for_chat),
+                    chat_meta.model_id.as_deref(),
+                    &turns,
+                )
+                .map_err(ApiError::from_app)?;
         } else {
-            let commit_note = make_chat_record(
-                assistant_msg_id,
-                &doc_id,
-                "assistant",
-                format!("Committed proposal {proposal_id_for_chat} (revision {rev})."),
-                &proposal_id_for_chat,
-                Some(&committed.audit_event.model_id),
-                now,
-            );
-            append_chat_records(&services, &[commit_note])?;
+            let turns = [NewChatTurn {
+                role: "assistant".to_string(),
+                content: format!("Committed proposal {proposal_id_for_chat} (revision {rev})."),
+                created_at: now,
+            }];
+            services
+                .append_chat_turns(
+                    &doc_id,
+                    Some(&proposal_id_for_chat),
+                    Some(&committed.audit_event.model_id),
+                    &turns,
+                )
+                .map_err(ApiError::from_app)?;
         }
 
         Ok::<_, ApiError>((committed, version))

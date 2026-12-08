@@ -55,6 +55,21 @@ pub struct RestoreVersionRequestDto {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct UndoRedoRequestDto {
+    pub expected_document_revision: u64,
+    #[serde(default)]
+    pub approval_token: Option<ApprovalToken>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryCursorDto {
+    pub current_version_id: Option<String>,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub redo_count: usize,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DeleteApprovalRequestDto {
     pub expected_document_revision: u64,
 }

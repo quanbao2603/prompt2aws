@@ -10,15 +10,17 @@ import type {
   AutoLayoutResponse,
   DeleteApprovalResponseDto,
   DeleteDocumentResponseDto,
+  DuplicateElementsResponse,
   ExportArtifactResponse,
   PageMutationResponse,
+  UndoRedoResponse,
   VersionDiffResponseDto,
   VersionSummary
 } from "./types";
 
 export type DocumentWriteApiPort = Omit<
   DocumentApiPort,
-  "getHealth" | "listDocuments" | "getDocument" | "resetSample" | "getLayout" | "listVersions" | "subscribeEvents"
+  "getHealth" | "listDocuments" | "getDocument" | "resetSample" | "getLayout" | "listVersions" | "listVersionHistory" | "getCachedHistoryCursor" | "subscribeEvents"
 >;
 
 export function createDocumentWriteApi(transport: TransportPort): DocumentWriteApiPort {
@@ -54,8 +56,11 @@ export function createDocumentWriteApi(transport: TransportPort): DocumentWriteA
     addElementAtomic: (docId, p) => postDoc<AddElementResponse>(docId, "/commands/add-element", p),
     moveNodeParentAtomic: (docId, p) => postDoc<DocumentMutationResult>(docId, "/commands/move-node-parent", p),
     autoLayoutAtomic: (docId, p) => postDoc<AutoLayoutResponse>(docId, "/commands/auto-layout", p),
+    duplicateElementsAtomic: (docId, p) => postDoc<DuplicateElementsResponse>(docId, "/commands/duplicate", p),
     getVersionDiff: (docId, vid) => transport.requestJson<VersionDiffResponseDto>(docUrl(docId, `/versions/${encodeURIComponent(vid)}/diff`)),
     restoreVersion: (docId, vid, rev) => postDoc<{ document: ArchitectureDocument; version: VersionSummary }>(docId, `/versions/${encodeURIComponent(vid)}/restore`, { expected_document_revision: rev, approved: true }),
+    undoDocument: (docId, rev) => postDoc<UndoRedoResponse>(docId, "/undo", { expected_document_revision: rev }),
+    redoDocument: (docId, rev) => postDoc<UndoRedoResponse>(docId, "/redo", { expected_document_revision: rev }),
     exportArtifact: (docId, format, o) => postDoc<ExportArtifactResponse>(docId, "/export", {
       format, theme: o?.theme === "light" ? "aws_official" : "dark", scale: o?.scale ?? 1, strict_aws: o?.strictAws ?? false, ...(o?.pageId ? { page_id: o.pageId } : {})
     }),

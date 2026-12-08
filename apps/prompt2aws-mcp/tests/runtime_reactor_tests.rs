@@ -240,30 +240,12 @@ fn build_test_services(ws_dir: &Path, addr: SocketAddr) -> (Arc<AppServices>, Ex
         .ok()
         .unwrap_or_else(|| unreachable!());
     let base = container.services();
-    let services = Arc::new(AppServices {
-        catalog: Arc::clone(&base.catalog),
-        validator: Arc::clone(&base.validator),
-        iac: Arc::clone(&base.iac),
-        simulation: Arc::clone(&base.simulation),
-        governance: base.governance,
-        pricing: base.pricing,
-        samples: Arc::clone(&base.samples),
-        models: Arc::clone(&base.models),
-        runtime_runs: Arc::clone(&base.runtime_runs),
-        docs: Arc::clone(&base.docs),
-        versions: Arc::clone(&base.versions),
-        audit: Arc::clone(&base.audit),
-        chat_history: Arc::clone(&base.chat_history),
-        policy: Arc::clone(&base.policy),
-        approval_verifier: Arc::clone(&base.approval_verifier),
-        cloud_discovery_factory: Arc::new(LoopbackAsyncDiscoveryFactory { addr }),
-        aws_profiles: Arc::clone(&base.aws_profiles),
-        workspace_iac: Arc::clone(&base.workspace_iac),
-        workspace_lease: Arc::clone(&base.workspace_lease),
-        cloud_pricing: base.cloud_pricing.clone(),
-        secret_store: Arc::clone(&base.secret_store),
-        entropy: Arc::clone(&base.entropy),
-    });
+    let services = Arc::new(
+        base.with_port_overrides(p2a_application::AppServicePortOverrides {
+            cloud_discovery_factory: Some(Arc::new(LoopbackAsyncDiscoveryFactory { addr })),
+            ..Default::default()
+        }),
+    );
     let ws = container.workspace_fs.clone();
     let writer: ExportWriteFn =
         Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));

@@ -189,6 +189,52 @@ impl DocumentRepository for InMemoryWorkspaceRepo {
         guard.remove(id);
         Ok(())
     }
+
+    fn commit_document_change_with_cas_v6(
+        &self,
+        doc: &ArchitectureDocument,
+        expected_rev: Option<u64>,
+        version_snapshot: Option<&DocumentVersionRecord>,
+        audit_event: Option<&AuditEventRecord>,
+        run_cas: Option<p2a_ports::RunCasSpec<'_>>,
+    ) -> Result<DocumentSummary, PortError> {
+        if run_cas.is_some() {
+            return Err(PortError::not_supported(
+                "run_cas not configured on InMemoryWorkspaceRepo",
+            ));
+        }
+        self.commit_document_change_atomic(doc, expected_rev, version_snapshot, audit_event, None)
+    }
+
+    fn delete_document_with_receipt_atomic(
+        &self,
+        expected_revision: u64,
+        id: &str,
+        audit_event: &AuditEventRecord,
+        run_cas: Option<p2a_ports::RunCasSpec<'_>>,
+        _receipt: &p2a_ports::ProposalTerminalReceipt,
+    ) -> Result<(), PortError> {
+        if run_cas.is_some() {
+            return Err(PortError::not_supported(
+                "run_cas not configured on InMemoryWorkspaceRepo",
+            ));
+        }
+        self.delete_document(expected_revision, id)?;
+        self.record_event(audit_event)
+    }
+
+    fn apply_history_cursor_transition_atomic(
+        &self,
+        doc: &ArchitectureDocument,
+        expected_rev: u64,
+        _next_cursor: &p2a_ports::DocumentHistoryCursor,
+        audit_event: &AuditEventRecord,
+        now_epoch_secs: u64,
+    ) -> Result<DocumentSummary, PortError> {
+        let sum = self.save_document(Some(expected_rev), doc, now_epoch_secs)?;
+        self.record_event(audit_event)?;
+        Ok(sum)
+    }
 }
 
 impl VersionRepository for InMemoryWorkspaceRepo {
@@ -251,6 +297,18 @@ impl VersionRepository for InMemoryWorkspaceRepo {
             .iter()
             .find(|v| v.meta.document_id == document_id && v.meta.version_id == version_id)
             .cloned())
+    }
+
+    fn get_history_cursor(
+        &self,
+        document_id: &str,
+    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
+        let list = self.list_versions(document_id)?;
+        Ok(list.first().map(|v| p2a_ports::DocumentHistoryCursor {
+            document_id: document_id.to_string(),
+            current_version_id: Some(v.version_id.clone()),
+            redo_stack: Vec::new(),
+        }))
     }
 
     fn restore_version(

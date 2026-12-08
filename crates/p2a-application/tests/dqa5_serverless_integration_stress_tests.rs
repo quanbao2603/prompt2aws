@@ -209,8 +209,61 @@ impl DocumentRepository for InMemoryWorkspace {
         Ok(Vec::new())
     }
 
-    fn delete_document(&self, _expected_revision: u64, _id: &str) -> Result<(), PortError> {
+    fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError> {
+        let mut g = self
+            .docs
+            .lock()
+            .map_err(|_| PortError::conflict("lock poisoned"))?;
+        let Some(existing) = g.get(id) else {
+            return Err(PortError::not_found("document not found"));
+        };
+        if existing.document_revision != expected_revision {
+            return Err(PortError::conflict("revision mismatch"));
+        }
+        g.remove(id);
         Ok(())
+    }
+
+    fn delete_document_with_receipt_atomic(
+        &self,
+        expected_revision: u64,
+        id: &str,
+        audit_event: &AuditEventRecord,
+        run_cas: Option<RunCasSpec<'_>>,
+        _receipt: &p2a_ports::ProposalTerminalReceipt,
+    ) -> Result<(), PortError> {
+        if let Some(cas) = run_cas {
+            let mut pg = self
+                .proposals
+                .lock()
+                .map_err(|_| PortError::conflict("lock poisoned"))?;
+            let rec = pg
+                .get_mut(cas.run_id)
+                .ok_or_else(|| PortError::not_found("proposal not found"))?;
+            if rec.status != cas.expected_status
+                || rec.state_revision != cas.expected_state_revision
+            {
+                return Err(PortError::conflict("proposal CAS conflict"));
+            }
+            rec.status = cas.new_status.to_string();
+            rec.state_revision = rec.state_revision.saturating_add(1);
+            rec.updated_at_epoch_secs = Some(cas.now_epoch_secs);
+        }
+        self.delete_document(expected_revision, id)?;
+        self.record_event(audit_event)
+    }
+
+    fn apply_history_cursor_transition_atomic(
+        &self,
+        doc: &ArchitectureDocument,
+        expected_rev: u64,
+        _next_cursor: &p2a_ports::DocumentHistoryCursor,
+        audit_event: &AuditEventRecord,
+        now_epoch_secs: u64,
+    ) -> Result<DocumentSummary, PortError> {
+        let sum = self.save_document(Some(expected_rev), doc, now_epoch_secs)?;
+        self.record_event(audit_event)?;
+        Ok(sum)
     }
 }
 
@@ -273,6 +326,18 @@ impl VersionRepository for InMemoryWorkspace {
             .iter()
             .find(|v| v.meta.document_id == document_id && v.meta.version_id == version_id)
             .cloned())
+    }
+
+    fn get_history_cursor(
+        &self,
+        document_id: &str,
+    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
+        let list = self.list_versions(document_id)?;
+        Ok(list.first().map(|v| p2a_ports::DocumentHistoryCursor {
+            document_id: document_id.to_string(),
+            current_version_id: Some(v.version_id.clone()),
+            redo_stack: Vec::new(),
+        }))
     }
 
     fn restore_version(
@@ -462,11 +527,47 @@ impl RuntimeRunRepository for InMemoryWorkspace {
         Ok((items, None))
     }
 
+    fn list_proposal_sync_summaries_paged(
+        &self,
+        kinds: &[&str],
+        _cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<p2a_ports::ProposalSyncSummary>, Option<String>), PortError> {
+        let pg = self
+            .proposals
+            .lock()
+            .map_err(|_| PortError::conflict("lock poisoned"))?;
+        let items = pg
+            .values()
+            .filter(|r| kinds.is_empty() || kinds.iter().any(|k| *k == r.kind))
+            .take(limit)
+            .map(|r| p2a_ports::ProposalSyncSummary {
+                run_id: r.run_id.clone(),
+                target_document_id: r.target_document_id.clone(),
+                is_pre_document_draft: r.is_pre_document_draft,
+                kind: r.kind.clone(),
+                status: r.status.clone(),
+                state_revision: r.state_revision,
+                created_at_epoch_secs: r.created_at_epoch_secs,
+                expires_at_epoch_secs: r.expires_at_epoch_secs,
+            })
+            .collect();
+        Ok((items, None))
+    }
+
     fn get_terminal_receipt(
         &self,
         _run_id: &str,
     ) -> Result<Option<p2a_ports::ProposalTerminalReceipt>, PortError> {
         Ok(None)
+    }
+
+    fn purge_expired_with_retention(
+        &self,
+        now_epoch_secs: u64,
+        _retention_secs: u64,
+    ) -> Result<usize, PortError> {
+        self.purge_expired_runs(now_epoch_secs)
     }
 }
 

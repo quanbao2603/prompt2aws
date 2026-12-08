@@ -107,8 +107,8 @@ fn challenger_v4_to_v6_migrates_valid_orphans_quarantines_corrupt_without_secret
     let repo = SqliteRepository::open(&db_path)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(repo.migration_version().ok(), Some(6));
-    assert!(db_path.with_extension("sqlite.bak-pre-v6").is_file());
+    assert_eq!(repo.migration_version().ok(), Some(7));
+    assert!(db_path.with_extension("sqlite.bak-pre-v7").is_file());
 
     // Valid linked + 2 valid orphans migrated accurately
     let linked = repo
@@ -228,14 +228,16 @@ fn challenger_read_existing_missing_v5_and_future_v7_rejection() {
     assert!(
         matches!(err_v5, PersistenceError::Coded { code, .. } if code == persistence_error_codes::MIGRATION_REQUIRED)
     );
-    assert!(!v5_db.with_extension("sqlite.bak-pre-v6").exists());
+    assert!(!v5_db
+        .with_extension(format!("sqlite.bak-pre-v{CURRENT_DB_MIGRATION_VERSION}"))
+        .exists());
     assert_eq!(
         SqliteRepository::probe_schema_version_read_only(&v5_db).ok(),
         Some(5)
     );
 
-    // 3. Future v7 DB -> both open_read_existing and open reject with FUTURE_MIGRATION
-    let v7_db = dir.join("v7.sqlite");
+    // 3. Future DB (> CURRENT_DB_MIGRATION_VERSION) -> both open_read_existing and open reject with FUTURE_MIGRATION
+    let v7_db = dir.join("v_future.sqlite");
     let repo = SqliteRepository::open(&v7_db)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -244,9 +246,12 @@ fn challenger_read_existing_missing_v5_and_future_v7_rejection() {
         Some(CURRENT_DB_MIGRATION_VERSION)
     );
     drop(repo);
+    let future_ver = CURRENT_DB_MIGRATION_VERSION + 1;
     SqliteRepository::seed_sql_batch_for_test(
         &v7_db,
-        "INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (7, 'v7', 999);",
+        &format!(
+            "INSERT INTO schema_migrations (version, checksum, applied_at) VALUES ({future_ver}, 'v_future', 999);"
+        ),
     )
     .ok()
     .unwrap_or_else(|| unreachable!());

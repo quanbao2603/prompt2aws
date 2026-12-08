@@ -100,7 +100,7 @@ const createLazyDocWriteApi = (t: TransportPort): DocumentWriteApiPort =>
     "saveDocument", "createFromSample", "saveCopy", "requestDeleteApproval", "deleteDocument",
     "importYaml", "importDrawio", "addPage", "renamePage", "deletePage",
     "applyLayoutPatch", "applyTopologyPatch", "addElementAtomic", "moveNodeParentAtomic",
-    "autoLayoutAtomic", "getVersionDiff", "restoreVersion", "exportArtifact", "exportBundle"
+    "autoLayoutAtomic", "duplicateElementsAtomic", "getVersionDiff", "restoreVersion", "undoDocument", "redoDocument", "exportArtifact", "exportBundle"
   ]);
 
 const createLazyAiApi = (t: TransportPort): AiApiPort =>

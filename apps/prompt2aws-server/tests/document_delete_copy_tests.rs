@@ -555,18 +555,13 @@ async fn server_delete_document_rejects_forged_expired_handles_concurrency_and_r
     let forged_json = read_json(forged_resp).await;
     assert_eq!(forged_json["code"], "APP_APPROVAL_REJECTED");
 
-    // 2. Signed but expired token -> 403 Forbidden.
-    let mut expired_tok: p2a_ports::ApprovalToken =
-        serde_json::from_value(chal_json["approval_token"].clone())
-            .ok()
-            .unwrap_or_else(|| unreachable!());
-    expired_tok.expires_at_epoch_secs = 1;
-    expired_tok.nonce = "expired_nonce_1".to_string();
-    assert!(state
+    // 2. Signed but expired token (minted at epoch t=1 -> expires at t=301) -> 403 Forbidden.
+    let expired_chal = state
         .services
-        .approval_verifier
-        .sign_token(&mut expired_tok)
-        .is_ok());
+        .request_delete_document_approval("doc_sec_del", 0, p2a_ports::ApprovalActor::WebUser, 1)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let expired_tok = expired_chal.approval_token;
 
     let expired_resp = app
         .clone()

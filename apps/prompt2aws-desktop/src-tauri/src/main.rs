@@ -13,11 +13,13 @@ use prompt2aws_desktop::DesktopIpcBridge;
 
 use commands::{
     cmd_add_element_atomic, cmd_apply_layout_patch, cmd_apply_topology_patch,
-    cmd_auto_layout_atomic, cmd_create_from_sample, cmd_delete_document, cmd_export_artifact,
-    cmd_export_to_workspace, cmd_get_catalog_icon, cmd_get_catalog_metadata, cmd_get_document,
-    cmd_health, cmd_import_drawio, cmd_import_yaml, cmd_layout_document, cmd_list_documents,
-    cmd_list_versions, cmd_request_delete_approval, cmd_reset_sample, cmd_restore_version,
-    cmd_save_copy, cmd_save_document, cmd_search_catalog, cmd_sync_catalog, DesktopAppState,
+    cmd_auto_layout_atomic, cmd_create_from_sample, cmd_delete_document,
+    cmd_duplicate_elements_atomic, cmd_export_artifact, cmd_export_to_workspace,
+    cmd_get_catalog_icon, cmd_get_catalog_metadata, cmd_get_document, cmd_health,
+    cmd_import_drawio, cmd_import_yaml, cmd_layout_document, cmd_list_documents,
+    cmd_list_versions, cmd_redo_document, cmd_request_delete_approval, cmd_reset_sample,
+    cmd_restore_version, cmd_save_copy, cmd_save_document, cmd_search_catalog, cmd_sync_catalog,
+    cmd_undo_document, DesktopAppState,
 };
 use commands_extra::{
     cmd_ai_commit, cmd_ai_propose, cmd_clear_chat_messages, cmd_compare_drift,
@@ -65,9 +67,12 @@ fn main() {
             cmd_apply_topology_patch,
             cmd_add_element_atomic,
             cmd_auto_layout_atomic,
+            cmd_duplicate_elements_atomic,
             cmd_list_versions,
             cmd_get_version_diff,
             cmd_restore_version,
+            cmd_undo_document,
+            cmd_redo_document,
             cmd_export_artifact,
             cmd_export_to_workspace,
             cmd_search_catalog,

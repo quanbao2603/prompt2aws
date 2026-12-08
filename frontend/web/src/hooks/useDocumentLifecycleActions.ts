@@ -31,7 +31,6 @@ export interface UseDocumentLifecycleActionsOptions {
   latestDocRef?: MutableRefObject<LatestDocSnapshot>;
   commitDocState?: (docId: string, doc: ArchitectureDocument, rev: number, topoFp: string, fullFp: string, nextLayout: LayoutResult | null, opts?: CommitDocOptions) => void;
   setDocuments?: Dispatch<SetStateAction<DocumentSummary[]>>;
-  setRedoStack?: Dispatch<SetStateAction<string[]>>;
   loadDocument?: (docId: string) => Promise<void>;
   refreshDocLists?: (docId: string) => Promise<void>;
   isExampleId?: (id: string) => boolean;

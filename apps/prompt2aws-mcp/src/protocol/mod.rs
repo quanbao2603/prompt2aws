@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use p2a_application::AppServices;
-use p2a_ports::{ApprovalActor, AtomicCancelFlag, AuditEventRecord};
+use p2a_ports::{ApprovalActor, AtomicCancelFlag};
 use p2a_schema::ArchitectureDocument;
 use serde_json::Value;
 
@@ -136,31 +136,10 @@ impl McpExecutionContext {
         details: Value,
         now: u64,
     ) -> Result<(), ToolExecError> {
-        let actor_label = self.actor.audit_label();
-        let nonce = crate::protocol::rpc_framing::generate_random_nonce()?;
-        let id = crate::protocol::rpc_framing::make_hash(
-            "aud",
-            &[
-                doc_id.unwrap_or("workspace"),
-                &actor_label,
-                action,
-                &now.to_string(),
-                &nonce,
-            ],
-        );
         let safe_details = whitelist_audit_details(details);
         self.shared
             .services
-            .audit
-            .record_event(&AuditEventRecord {
-                event_id: id,
-                document_id: doc_id.map(str::to_string),
-                actor: actor_label,
-                action: action.to_string(),
-                status: status.to_string(),
-                details_redacted: safe_details,
-                created_at_epoch_secs: now,
-            })
+            .record_audit_event(doc_id, &self.actor, action, status, safe_details, now)
             .map_err(|e| {
                 ToolExecError::internal(
                     "AUDIT_FAILED",

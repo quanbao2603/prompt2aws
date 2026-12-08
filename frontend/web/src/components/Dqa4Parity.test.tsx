@@ -566,15 +566,9 @@ describe("DQA-4 Parity: Rust Geometry, Edge.description, Inspector & Clipboard",
     });
 
     const refreshAll = vi.fn().mockResolvedValue(undefined);
-    const setRedoStack = vi.fn();
     await execRestoreVersion({
       api: client,
       versionId: "v3",
-      pushCurrentToRedo: true,
-      versions: [
-        { version_id: "v4", document_revision: 4, actor: "web-user", summary: "v4", created_at_epoch_secs: 2 },
-        { version_id: "v3", document_revision: 3, actor: "web-user", summary: "v3", created_at_epoch_secs: 1 }
-      ],
       cur: {
         docId: "doc_dqa4",
         revision: 4,
@@ -584,7 +578,6 @@ describe("DQA-4 Parity: Rust Geometry, Edge.description, Inspector & Clipboard",
         doc: SAMPLE_DOC,
         layout: SAMPLE_LAYOUT
       },
-      setRedoStack,
       refreshAll,
       setBusy: vi.fn(),
       showInfo: vi.fn(),

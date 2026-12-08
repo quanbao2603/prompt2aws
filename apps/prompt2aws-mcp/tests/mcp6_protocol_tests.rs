@@ -61,19 +61,8 @@ fn mcp6_capabilities_prompts_10_resources_zero_mutation_and_logging_levels() {
     let doc = parse_yaml(GOLDEN_AWS)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let snap = services.catalog.snapshot();
     services
-        .workspace()
-        .save_document(
-            None,
-            &doc,
-            &snap,
-            &ApprovalActor::CliUser,
-            "seed",
-            None,
-            services.approval_verifier.as_ref(),
-            now,
-        )
+        .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
 
@@ -337,19 +326,8 @@ fn mcp6_toolsets_filter_resources_and_prompts_and_large_autofix_respects_budget(
         .ok()
         .unwrap_or_else(|| unreachable!());
     let now = now_secs();
-    let snap = services.catalog.snapshot();
     services
-        .workspace()
-        .save_document(
-            None,
-            &doc,
-            &snap,
-            &ApprovalActor::CliUser,
-            "seed",
-            None,
-            services.approval_verifier.as_ref(),
-            now,
-        )
+        .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
 
@@ -457,17 +435,7 @@ fn mcp6_toolsets_filter_resources_and_prompts_and_large_autofix_respects_budget(
         doc.pages[0].topology.nodes.push(n);
     }
     services
-        .workspace()
-        .save_document(
-            None,
-            &doc,
-            &snap,
-            &ApprovalActor::CliUser,
-            "huge",
-            None,
-            services.approval_verifier.as_ref(),
-            now,
-        )
+        .save_document(None, &doc, &ApprovalActor::CliUser, "huge", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
 

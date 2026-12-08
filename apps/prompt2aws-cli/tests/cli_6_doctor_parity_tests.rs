@@ -105,7 +105,7 @@ fn cli6_doctor_readonly_path_scan_and_icons_outputs() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(jr["checks"]["database"]["state"], "ready");
-    assert_eq!(jr["checks"]["database"]["schema_version"], 6);
+    assert_eq!(jr["checks"]["database"]["schema_version"], 7);
     assert_eq!(jr["checks"]["database"]["document_count"], 1);
 
     // 4. Blocking workspace path (regular file instead of directory) exits `1`.

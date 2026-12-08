@@ -56,7 +56,6 @@ export interface UseDocumentActionsOptions {
   ) => void;
   setDocuments: Dispatch<SetStateAction<DocumentSummary[]>>;
   setVersions: Dispatch<SetStateAction<VersionSummary[]>>;
-  setRedoStack: Dispatch<SetStateAction<string[]>>;
   setActiveDoc: Dispatch<SetStateAction<ArchitectureDocument | null>>;
   setRevision: Dispatch<SetStateAction<number>>;
   setTopoFp: Dispatch<SetStateAction<string>>;
@@ -77,7 +76,7 @@ const loadDocActions = () => import("./documentMutationActions");
 export function useDocumentActions(opts: UseDocumentActionsOptions) {
   const {
     api, resolvedTheme, activeDocId, documents, latestDocRef, enqueueWrite,
-    syncLatestDocState, commitDocState, setDocuments, setVersions, setRedoStack,
+    syncLatestDocState, commitDocState, setDocuments, setVersions,
     setActiveDoc, setRevision, setTopoFp, setCatalogMode, setCatalogRevision,
     loadDocument, refreshDocLists, refreshAll, onSwitchTab, setBusy, showInfo,
     showError, onRevisionConflict
@@ -103,12 +102,12 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
 
   const getCtx = useCallback((): DocMutationCtx => ({
     api, activeDocId, documents, latestDocRef, syncLatestDocState, commitDocState,
-    setDocuments, setVersions, setRedoStack, setActiveDoc, setRevision, setTopoFp,
+    setDocuments, setVersions, setActiveDoc, setRevision, setTopoFp,
     loadDocument, refreshDocLists, refreshAll, onSwitchTab,
     isExampleId: isExampleDocumentId, showInfo
   }), [
     api, activeDocId, documents, latestDocRef, syncLatestDocState, commitDocState,
-    setDocuments, setVersions, setRedoStack, setActiveDoc, setRevision, setTopoFp,
+    setDocuments, setVersions, setActiveDoc, setRevision, setTopoFp,
     loadDocument, refreshDocLists, refreshAll, onSwitchTab, showInfo
   ]);
 

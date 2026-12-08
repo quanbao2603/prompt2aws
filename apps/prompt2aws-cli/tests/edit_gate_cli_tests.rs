@@ -196,8 +196,7 @@ fn cli_edit_and_generate_with_yes_verify_signed_token_and_record_audit_events() 
     .unwrap_or_else(|| unreachable!());
     let events = container
         .services
-        .audit
-        .list_events(None, 20)
+        .list_audit_events(None, 20)
         .ok()
         .unwrap_or_else(|| unreachable!());
     let cli_commits: Vec<_> = events

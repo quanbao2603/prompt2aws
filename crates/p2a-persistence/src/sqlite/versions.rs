@@ -1,8 +1,8 @@
 //! `VersionRepository` implementation and immutable snapshot/restore helpers.
 
 use p2a_ports::{
-    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, PortError,
-    VersionRepository,
+    DocumentHistoryCursor, DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary,
+    PortError, VersionRepository,
 };
 use p2a_schema::{parse_json, parse_json_with_report, ArchitectureDocument};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{persistence_error_codes, PersistenceError};
 
+use super::history_cursor::{read_history_cursor_row, upsert_history_cursor_row};
 use super::{prepare_document, PreparedDocument, SqliteRepository};
 
 struct VersionInsertMeta<'a> {
@@ -38,7 +39,7 @@ pub(super) fn insert_version_record_row(
     conn: &Connection,
     prepared: &PreparedDocument,
     ver: &DocumentVersionRecord,
-) -> Result<(), PersistenceError> {
+) -> Result<String, PersistenceError> {
     let version_id = ver.version_id.clone().unwrap_or_else(|| {
         version_id_hash(
             &prepared.canonical.meta.id,
@@ -54,7 +55,8 @@ pub(super) fn insert_version_record_row(
         summary: &ver.summary,
         created_at_epoch_secs: ver.created_at_epoch_secs,
     };
-    insert_version_row(conn, prepared, &meta)
+    insert_version_row(conn, prepared, &meta)?;
+    Ok(version_id)
 }
 
 fn insert_version_row(
@@ -98,26 +100,36 @@ impl VersionRepository for SqliteRepository {
             &prepared.full_fp,
             created_at_epoch_secs,
         );
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        let meta = VersionInsertMeta {
-            version_id: &version_id,
-            parent_version_id,
-            actor,
-            summary,
-            created_at_epoch_secs,
-        };
-        insert_version_row(&guard, &prepared, &meta).map_err(PortError::from)?;
+        self.with_immediate_tx(|conn| {
+            let meta = VersionInsertMeta {
+                version_id: &version_id,
+                parent_version_id,
+                actor,
+                summary,
+                created_at_epoch_secs,
+            };
+            insert_version_row(conn, &prepared, &meta)?;
+            upsert_history_cursor_row(
+                conn,
+                &DocumentHistoryCursor {
+                    document_id: prepared.canonical.meta.id.clone(),
+                    current_version_id: Some(version_id.clone()),
+                    redo_stack: Vec::new(),
+                },
+                created_at_epoch_secs,
+            )?;
 
-        Ok(DocumentVersionSummary {
-            version_id,
-            document_id: prepared.canonical.meta.id,
-            document_revision: prepared.canonical.document_revision,
-            parent_version_id: parent_version_id.map(str::to_string),
-            actor: actor.to_string(),
-            summary: summary.to_string(),
-            topology_fingerprint: prepared.topo_fp,
-            full_fingerprint: prepared.full_fp,
-            created_at_epoch_secs,
+            Ok(DocumentVersionSummary {
+                version_id,
+                document_id: prepared.canonical.meta.id,
+                document_revision: prepared.canonical.document_revision,
+                parent_version_id: parent_version_id.map(str::to_string),
+                actor: actor.to_string(),
+                summary: summary.to_string(),
+                topology_fingerprint: prepared.topo_fp,
+                full_fingerprint: prepared.full_fp,
+                created_at_epoch_secs,
+            })
         })
     }
 
@@ -172,6 +184,14 @@ impl VersionRepository for SqliteRepository {
         }
     }
 
+    fn get_history_cursor(
+        &self,
+        document_id: &str,
+    ) -> Result<Option<DocumentHistoryCursor>, PortError> {
+        let guard = self.lock_conn().map_err(PortError::from)?;
+        read_history_cursor_row(&guard, document_id).map_err(PortError::from)
+    }
+
     fn restore_version(
         &self,
         expected_revision: u64,
@@ -186,6 +206,9 @@ impl VersionRepository for SqliteRepository {
         self.with_immediate_tx(|conn| {
             let json = load_version_snapshot_json(conn, document_id, version_id)?;
             verify_restore_document_cas(conn, document_id, expected_revision)?;
+            let prior_parent = read_history_cursor_row(conn, document_id)?
+                .and_then(|c| c.current_version_id)
+                .or_else(|| Some(version_id.to_string()));
             let mut restored = parse_json(&json).map_err(|err| {
                 PersistenceError::coded(
                     persistence_error_codes::SERIALIZATION_FAILED,
@@ -206,18 +229,27 @@ impl VersionRepository for SqliteRepository {
             let summary_text = format!("Restored snapshot '{version_id}'");
             let meta = VersionInsertMeta {
                 version_id: &new_version_id,
-                parent_version_id: Some(version_id),
+                parent_version_id: prior_parent.as_deref(),
                 actor,
                 summary: &summary_text,
                 created_at_epoch_secs: now_epoch_secs,
             };
             insert_version_row(conn, &prepared, &meta)?;
+            upsert_history_cursor_row(
+                conn,
+                &DocumentHistoryCursor {
+                    document_id: prepared.canonical.meta.id.clone(),
+                    current_version_id: Some(new_version_id.clone()),
+                    redo_stack: Vec::new(),
+                },
+                now_epoch_secs,
+            )?;
 
             let ver_summary = DocumentVersionSummary {
                 version_id: new_version_id,
                 document_id: prepared.canonical.meta.id.clone(),
                 document_revision: prepared.canonical.document_revision,
-                parent_version_id: Some(version_id.to_string()),
+                parent_version_id: prior_parent,
                 actor: actor.to_string(),
                 summary: summary_text,
                 topology_fingerprint: prepared.topo_fp,

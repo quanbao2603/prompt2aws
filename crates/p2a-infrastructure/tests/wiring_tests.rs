@@ -3,8 +3,9 @@
 
 use std::fs;
 
+use p2a_application::CreateFromSampleRequest;
 use p2a_infrastructure::{AppContainer, AppContainerConfig, InfraError, P2aConfig};
-use p2a_ports::{ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort};
+use p2a_ports::{ApprovalAction, ApprovalActor, ApprovalToken};
 use p2a_security::{ApprovalTokenGuard, SecretString, APPROVAL_SIGNING_KEY_BYTES};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -50,22 +51,20 @@ fn app_container_persists_shared_csprng_workspace_key_and_rejects_pid_forgery() 
     let key_bytes = fs::read(&key_path)?;
     assert_eq!(key_bytes.len(), APPROVAL_SIGNING_KEY_BYTES);
 
-    // Sibling process (e.g., MCP) loading the same workspace shares the exact same CSPRNG key.
-    let container_mcp = AppContainer::build(AppContainerConfig::from_p2a_config(cfg))?;
-    let verifier_server: &dyn ApprovalTokenVerifierPort =
-        container_server.services.approval_verifier.as_ref();
-    let verifier_mcp: &dyn ApprovalTokenVerifierPort =
-        container_mcp.services.approval_verifier.as_ref();
-    let mut tok = sample_token("shared_1");
-    verifier_server.sign_token(&mut tok)?;
-    verifier_mcp.verify_and_consume(
-        &tok,
-        "prop_wiring_1",
-        ApprovalAction::CommitAiProposal,
+    // Seed a document and mint a delete-approval challenge on server container.
+    let created = container_server.services.create_from_sample_create_only(
+        CreateFromSampleRequest {
+            sample_id: "blank".to_string(),
+            document_id: Some("doc_wiring_1".to_string()),
+            title: Some("Wiring Test".to_string()),
+        },
         &ApprovalActor::WebUser,
+        5_000,
+    )?;
+    let challenge = container_server.services.request_delete_document_approval(
         "doc_wiring_1",
-        1,
-        "sha256:wiring",
+        created.summary.document_revision,
+        ApprovalActor::WebUser,
         5_000,
     )?;
 
@@ -74,20 +73,40 @@ fn app_container_persists_shared_csprng_workspace_key_and_rejects_pid_forgery() 
         "p2a-session-signing-key-{}",
         std::process::id()
     )));
-    let mut forged = sample_token("forged_pid");
+    let mut forged = ApprovalToken {
+        token_id: challenge.approval_token.token_id.clone(),
+        proposal_id: challenge.proposal_id.clone(),
+        action: ApprovalAction::DeleteDocument.as_str().to_string(),
+        actor: ApprovalActor::WebUser,
+        document_id: "doc_wiring_1".to_string(),
+        expected_revision: created.summary.document_revision,
+        topology_fingerprint: challenge.topology_fingerprint.clone(),
+        expires_at_epoch_secs: 9_999,
+        nonce: "forged_pid".to_string(),
+        signature: None,
+    };
     pid_forger.sign(&mut forged);
-    assert!(verifier_server
-        .verify_and_consume(
-            &forged,
-            "prop_wiring_1",
-            ApprovalAction::CommitAiProposal,
-            &ApprovalActor::WebUser,
+    assert!(container_server
+        .services
+        .delete_document_approved(
+            created.summary.document_revision,
             "doc_wiring_1",
-            1,
-            "sha256:wiring",
-            5_000,
+            &ApprovalActor::WebUser,
+            Some(&forged),
+            5_001,
         )
         .is_err());
+
+    // Sibling process (e.g., MCP) loading the same workspace shares the exact same CSPRNG key
+    // and successfully verifies + executes the server-signed challenge!
+    let container_mcp = AppContainer::build(AppContainerConfig::from_p2a_config(cfg))?;
+    container_mcp.services.delete_document_approved(
+        created.summary.document_revision,
+        "doc_wiring_1",
+        &ApprovalActor::WebUser,
+        Some(&challenge.approval_token),
+        5_002,
+    )?;
 
     let _ = fs::remove_dir_all(&tmp_dir);
     Ok(())
@@ -105,36 +124,56 @@ fn app_container_in_memory_generates_distinct_ephemeral_csprng_keys() -> TestRes
         std::process::id()
     )));
 
-    let v1: &dyn ApprovalTokenVerifierPort = c1.services.approval_verifier.as_ref();
-    let v2: &dyn ApprovalTokenVerifierPort = c2.services.approval_verifier.as_ref();
-
-    let mut tok = sample_token("ephemeral_1");
-    v1.sign_token(&mut tok)?;
-    assert!(v2
-        .verify_and_consume(
-            &tok,
-            "prop_wiring_1",
-            ApprovalAction::CommitAiProposal,
+    let c1_doc = c1.services.create_from_sample_create_only(
+        CreateFromSampleRequest {
+            sample_id: "blank".to_string(),
+            document_id: Some("doc_inmem_1".to_string()),
+            title: Some("Inmem 1".to_string()),
+        },
+        &ApprovalActor::WebUser,
+        5_000,
+    )?;
+    c2.services.create_from_sample_create_only(
+        CreateFromSampleRequest {
+            sample_id: "blank".to_string(),
+            document_id: Some("doc_inmem_1".to_string()),
+            title: Some("Inmem 2".to_string()),
+        },
+        &ApprovalActor::WebUser,
+        5_000,
+    )?;
+    let c1_challenge = c1.services.request_delete_document_approval(
+        "doc_inmem_1",
+        c1_doc.summary.document_revision,
+        ApprovalActor::WebUser,
+        5_000,
+    )?;
+    assert!(c2
+        .services
+        .delete_document_approved(
+            c1_doc.summary.document_revision,
+            "doc_inmem_1",
             &ApprovalActor::WebUser,
-            "doc_wiring_1",
-            1,
-            "sha256:wiring",
-            5_000,
+            Some(&c1_challenge.approval_token),
+            5_001,
         )
         .is_err());
 
     let mut forged = sample_token("forged_inmem_pid");
+    forged.proposal_id = c1_challenge.proposal_id;
+    forged.action = ApprovalAction::DeleteDocument.as_str().to_string();
+    forged.document_id = "doc_inmem_1".to_string();
+    forged.expected_revision = c1_doc.summary.document_revision;
+    forged.topology_fingerprint = c1_challenge.topology_fingerprint;
     pid_forger.sign(&mut forged);
-    assert!(v1
-        .verify_and_consume(
-            &forged,
-            "prop_wiring_1",
-            ApprovalAction::CommitAiProposal,
+    assert!(c1
+        .services
+        .delete_document_approved(
+            c1_doc.summary.document_revision,
+            "doc_inmem_1",
             &ApprovalActor::WebUser,
-            "doc_wiring_1",
-            1,
-            "sha256:wiring",
-            5_000,
+            Some(&forged),
+            5_001,
         )
         .is_err());
 

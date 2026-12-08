@@ -8,7 +8,7 @@ use std::io::{self, BufRead, Write};
 
 use clap::{Subcommand, ValueEnum};
 use p2a_application::{AppServices, ProbeModelRequest};
-use p2a_ports::{CancellationCheck, SecretKey, SecretStore, SecretString};
+use p2a_ports::{CancellationCheck, SecretKey, SecretString};
 
 use crate::commands::input::{read_bounded_secret, read_bounded_secret_from_reader};
 use crate::commands::progress::run_cancellable_async;
@@ -90,13 +90,12 @@ pub enum AuthCommands {
     },
 }
 
-/// Executes `prompt2aws auth` using the real OS Keyring + Env layered store.
+/// Executes `prompt2aws auth` using the wired application credential facade.
 pub fn run_auth_cli(
     cmd: AuthCommands,
     services: &AppServices,
     tokio_rt: &tokio::runtime::Runtime,
 ) -> Result<(), CliFailure> {
-    let store = services.secret_store.as_ref();
     let mut out = io::stdout().lock();
     let mut err = io::stderr().lock();
     match cmd {
@@ -107,8 +106,8 @@ pub fn run_auth_cli(
             if trimmed.is_empty() {
                 return Err(CliFailure::runtime("API key must not be empty"));
             }
-            store
-                .set_secret(&provider.secret_key(), &SecretString::new(trimmed))
+            services
+                .auth_set_secret(provider.as_str(), &SecretString::new(trimmed))
                 .map_err(|e| {
                     CliFailure::runtime(format!(
                         "failed saving {} credential: {e}",
@@ -171,15 +170,48 @@ pub fn run_auth_cli(
             }
             Ok(())
         }
-        other => run_auth_with_io(other, store, io::empty(), &mut out, &mut err)
+        other => run_auth_with_backend(other, services, io::empty(), &mut out, &mut err)
             .map_err(CliFailure::runtime),
     }
 }
 
-/// Pure testable handler accepting injected `SecretStore` + `BufRead`/`Write` streams.
-pub fn run_auth_with_io<R: BufRead, W1: Write, W2: Write>(
+trait AuthSecretBackend {
+    fn set_provider_secret(
+        &self,
+        provider: AuthProviderArg,
+        secret: &SecretString,
+    ) -> Result<(), String>;
+    fn is_provider_configured(&self, provider: AuthProviderArg) -> bool;
+    fn delete_provider_secret(&self, provider: AuthProviderArg) -> Result<bool, String>;
+}
+
+impl AuthSecretBackend for AppServices {
+    fn set_provider_secret(
+        &self,
+        provider: AuthProviderArg,
+        secret: &SecretString,
+    ) -> Result<(), String> {
+        self.auth_set_secret(provider.as_str(), secret)
+            .map_err(|e| format!("failed saving {} credential: {e}", provider.as_str()))
+    }
+
+    fn is_provider_configured(&self, provider: AuthProviderArg) -> bool {
+        self.auth_status()
+            .into_iter()
+            .find(|(name, _)| *name == provider.as_str())
+            .is_some_and(|(_, configured)| configured)
+    }
+
+    fn delete_provider_secret(&self, provider: AuthProviderArg) -> Result<bool, String> {
+        self.auth_delete_secret(provider.as_str())
+            .map(|out| out.still_present_in_store)
+            .map_err(|e| format!("failed deleting {} credential: {e}", provider.as_str()))
+    }
+}
+
+fn run_auth_with_backend<B: AuthSecretBackend + ?Sized, R: BufRead, W1: Write, W2: Write>(
     cmd: AuthCommands,
-    store: &dyn SecretStore,
+    backend: &B,
     mut input: R,
     out: &mut W1,
     err: &mut W2,
@@ -191,9 +223,7 @@ pub fn run_auth_with_io<R: BufRead, W1: Write, W2: Write>(
             if trimmed.is_empty() {
                 return Err("API key must not be empty".to_string());
             }
-            store
-                .set_secret(&provider.secret_key(), &SecretString::new(trimmed))
-                .map_err(|e| format!("failed saving {} credential: {e}", provider.as_str()))?;
+            backend.set_provider_secret(provider, &SecretString::new(trimmed))?;
             let _ = writeln!(
                 out,
                 "Stored {} API key securely (never echoed).",
@@ -211,8 +241,7 @@ pub fn run_auth_with_io<R: BufRead, W1: Write, W2: Write>(
             ];
             let mut rows = Vec::with_capacity(providers.len());
             for p in providers {
-                let configured = store.get_secret(&p.secret_key()).ok().flatten().is_some();
-                rows.push((p.as_str(), configured));
+                rows.push((p.as_str(), backend.is_provider_configured(p)));
             }
             if json {
                 let mut map = serde_json::Map::new();
@@ -243,10 +272,8 @@ pub fn run_auth_with_io<R: BufRead, W1: Write, W2: Write>(
         }
         AuthCommands::Delete { provider } => {
             let key = provider.secret_key();
-            store
-                .delete_secret(&key)
-                .map_err(|e| format!("failed deleting {} credential: {e}", provider.as_str()))?;
-            if let Ok(Some(_)) = store.get_secret(&key) {
+            let still_present = backend.delete_provider_secret(provider)?;
+            if still_present {
                 if has_active_env_override(&key) {
                     let _ = writeln!(
                         err,
@@ -291,173 +318,5 @@ fn has_active_env_override(key: &SecretKey) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use p2a_security::InMemorySecretStore;
-
-    use super::*;
-
-    #[test]
-    fn auth_set_status_delete_never_leaks_secret_to_stdout_or_stderr() {
-        let store = InMemorySecretStore::new();
-        let secret_val = "sk-live-super-secret-do-not-print-987654";
-
-        // 1. Set
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let res = run_auth_with_io(
-            AuthCommands::Set {
-                provider: AuthProviderArg::Openai,
-            },
-            &store,
-            format!("{secret_val}\n").as_bytes(),
-            &mut out,
-            &mut err,
-        );
-        assert!(res.is_ok());
-        let out_str = String::from_utf8_lossy(&out);
-        let err_str = String::from_utf8_lossy(&err);
-        assert!(!out_str.contains(secret_val));
-        assert!(!err_str.contains(secret_val));
-
-        // 2. Status (text & JSON)
-        out.clear();
-        err.clear();
-        let res = run_auth_with_io(
-            AuthCommands::Status { json: true },
-            &store,
-            io::empty(),
-            &mut out,
-            &mut err,
-        );
-        assert!(res.is_ok());
-        let status_json = String::from_utf8_lossy(&out);
-        assert!(!status_json.contains(secret_val));
-        assert!(status_json.contains("\"openai\": \"configured\""));
-        assert!(status_json.contains("\"gemini\": \"not-configured\""));
-
-        // 3. Delete
-        out.clear();
-        let res = run_auth_with_io(
-            AuthCommands::Delete {
-                provider: AuthProviderArg::Openai,
-            },
-            &store,
-            io::empty(),
-            &mut out,
-            &mut err,
-        );
-        assert!(res.is_ok());
-
-        // 4. Status after delete -> not-configured
-        out.clear();
-        let res = run_auth_with_io(
-            AuthCommands::Status { json: false },
-            &store,
-            io::empty(),
-            &mut out,
-            &mut err,
-        );
-        assert!(res.is_ok());
-        let after = String::from_utf8_lossy(&out);
-        assert!(after.contains("openai     not-configured"));
-        assert!(after.contains("openai_compatible not-configured"));
-        assert!(after.contains("anthropic_compatible not-configured"));
-        assert!(!after.contains(secret_val));
-
-        // 5. Compatible providers (`openai_compatible`, `anthropic_compatible`) round-trip cleanly.
-        for provider in [
-            AuthProviderArg::OpenaiCompatible,
-            AuthProviderArg::AnthropicCompatible,
-        ] {
-            out.clear();
-            let res = run_auth_with_io(
-                AuthCommands::Set { provider },
-                &store,
-                "sk-compat-secret-xyz\n".as_bytes(),
-                &mut out,
-                &mut err,
-            );
-            assert!(res.is_ok());
-            assert!(!String::from_utf8_lossy(&out).contains("sk-compat-secret-xyz"));
-        }
-        out.clear();
-        let res = run_auth_with_io(
-            AuthCommands::Status { json: true },
-            &store,
-            io::empty(),
-            &mut out,
-            &mut err,
-        );
-        assert!(res.is_ok());
-        let compat_json = String::from_utf8_lossy(&out);
-        assert!(compat_json.contains("\"openai_compatible\": \"configured\""));
-        assert!(compat_json.contains("\"anthropic_compatible\": \"configured\""));
-    }
-
-    #[test]
-    fn auth_delete_clears_all_writable_layers_and_verifies_removal() {
-        use p2a_ports::PortError;
-        use p2a_security::{EnvSecretStore, LayeredSecretStore};
-        use std::sync::Arc;
-
-        let primary = Arc::new(InMemorySecretStore::new());
-        let secondary = Arc::new(InMemorySecretStore::new());
-        let key = AuthProviderArg::Openai.secret_key();
-        assert!(primary
-            .set_secret(&key, &SecretString::new("sk-primary-secret"))
-            .is_ok());
-        assert!(secondary
-            .set_secret(&key, &SecretString::new("sk-secondary-secret"))
-            .is_ok());
-
-        let layered = LayeredSecretStore::new(vec![
-            Box::new(Arc::clone(&primary)),
-            Box::new(Arc::clone(&secondary)),
-            Box::new(EnvSecretStore::new(false)),
-        ]);
-
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let res = run_auth_with_io(
-            AuthCommands::Delete {
-                provider: AuthProviderArg::Openai,
-            },
-            &layered,
-            io::empty(),
-            &mut out,
-            &mut err,
-        );
-        assert!(res.is_ok(), "delete failed: {:?}", res.err());
-        assert_eq!(primary.get_secret(&key).ok().flatten(), None);
-        assert_eq!(secondary.get_secret(&key).ok().flatten(), None);
-        assert_eq!(layered.get_secret(&key).ok().flatten(), None);
-
-        // Broken store that silently ignores delete must fail post-delete verification.
-        struct StickySecretStore;
-        impl SecretStore for StickySecretStore {
-            fn get_secret(&self, _key: &SecretKey) -> Result<Option<SecretString>, PortError> {
-                Ok(Some(SecretString::new("sk-still-stuck")))
-            }
-            fn set_secret(&self, _key: &SecretKey, _v: &SecretString) -> Result<(), PortError> {
-                Ok(())
-            }
-            fn delete_secret(&self, _key: &SecretKey) -> Result<(), PortError> {
-                Ok(())
-            }
-        }
-        let sticky_res = run_auth_with_io(
-            AuthCommands::Delete {
-                provider: AuthProviderArg::Gemini,
-            },
-            &StickySecretStore,
-            io::empty(),
-            &mut out,
-            &mut err,
-        );
-        assert!(sticky_res.is_err());
-        assert!(sticky_res
-            .err()
-            .unwrap_or_default()
-            .contains("verification failed"));
-    }
-}
+#[path = "auth_cmd_test.rs"]
+mod tests;

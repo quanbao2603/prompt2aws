@@ -150,7 +150,6 @@ export async function execApproveAiCommit(args: {
   proposal: AiProposalDto;
   lastRunInput: { input: RunAiProposalInput; imageLost: boolean } | null;
   clearProposal: () => void;
-  setRedoStack: React.Dispatch<React.SetStateAction<string[]>>;
   refreshAll: (preferredDocId?: string) => Promise<void>;
   setChatHistory: React.Dispatch<React.SetStateAction<ChatEntry[]>>;
   setActiveTab: (tab: WorkbenchTab) => void;
@@ -159,14 +158,13 @@ export async function execApproveAiCommit(args: {
   onRevisionConflict?: CaptureConflictFn;
 }) {
   const {
-    api, activeDocId, proposal, lastRunInput, clearProposal, setRedoStack,
+    api, activeDocId, proposal, lastRunInput, clearProposal,
     refreshAll, setChatHistory, setActiveTab, showInfo, showError, onRevisionConflict
   } = args;
   try {
     const targetId = proposal.document_id ?? proposal.provenance.document_id ?? activeDocId;
     const res = await api.commitAiProposal(targetId, proposal);
     clearProposal();
-    setRedoStack([]);
     await refreshAll(res.document.meta.id);
     if (res.document.meta.id === activeDocId && typeof api.listChatMessages === "function") {
       const rows = await api.listChatMessages(res.document.meta.id).catch(() => []);

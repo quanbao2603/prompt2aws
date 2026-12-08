@@ -25,12 +25,11 @@ pub async fn discovery_targets_handler(
     let services = Arc::clone(&state.services);
     let (targets, profiles) = tokio::task::spawn_blocking(move || {
         let targets: Vec<DiscoveryTargetDto> = services
-            .cloud_discovery_factory
-            .supported_targets()
+            .discovery_targets()
             .into_iter()
             .map(Into::into)
             .collect();
-        (targets, services.aws_profiles.list_available_profiles())
+        (targets, services.list_aws_profiles())
     })
     .await
     .map_err(server_join_error)?;
@@ -71,8 +70,7 @@ pub async fn discovery_preview_handler(
     if target == "aws-live" {
         if let Some(info) = state
             .services
-            .cloud_discovery_factory
-            .supported_targets()
+            .discovery_targets()
             .into_iter()
             .find(|t| t.target == "aws-live" && !t.available)
         {

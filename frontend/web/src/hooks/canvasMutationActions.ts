@@ -3,7 +3,7 @@
  * alignment, and RAM clipboard duplication). Loaded on first user canvas edit.
  */
 
-import { isRevisionConflictError, ApiClientError, type DocumentApiPort } from "../api/client";
+import { isRevisionConflictError, type DocumentApiPort } from "../api/client";
 import type {
   AddElementRequest,
   ArchitectureDocument,
@@ -18,10 +18,6 @@ import type {
   VersionSummary
 } from "../api/types";
 import {
-  buildCrossPagePasteOps,
-  buildDuplicatePinLayoutPatch,
-  buildDuplicateTopologyAndPinOps,
-  buildDuplicateTopologyPatch,
   buildAlignLayoutPatch,
   type AlignMode
 } from "../canvas/clipboardAlign";
@@ -329,22 +325,41 @@ export async function execDuplicateFromSnapshot(
 ) {
   const page = pickPage(cur.doc, cur.pageId);
   if (!cur.docId || !cur.doc || !page) return;
-  const plan = crossPage
-    ? buildCrossPagePasteOps(snapshot, page, cur.revision, cur.fullFp, undefined, { targetTopoFp: cur.topoFp, offsetX: 40, offsetY: 40, pasteCount })
-    : buildDuplicateTopologyAndPinOps(snapshot, page, { offsetX: 40, offsetY: 40, pasteCount });
-  if (plan.topologyOperations.length === 0) return;
+  if (snapshot.containers.length === 0 && snapshot.nodes.length === 0) return;
+
+  const pin_positions: Record<string, { x: number; y: number; w?: number; h?: number }> = {};
+  for (const { container, rect } of snapshot.containers) {
+    if (rect) pin_positions[container.id] = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
+  }
+  for (const { node, rect } of snapshot.nodes) {
+    if (rect) pin_positions[node.id] = { x: rect.x, y: rect.y };
+  }
+
   await withRollback(ctx, cur.docId, async () => {
-    const topoRes = await ctx.api.applyTopologyPatch(cur.docId, buildDuplicateTopologyPatch(cur.pageId, cur.revision, cur.topoFp, plan.topologyOperations));
-    const res = plan.pinOperations.length > 0
-      ? await ctx.api.applyLayoutPatch(cur.docId, buildDuplicatePinLayoutPatch(cur.pageId, topoRes.summary.document_revision, topoRes.full_fingerprint, plan.pinOperations))
-      : topoRes;
-    await applyMutationCommit(
-      ctx,
-      cur,
-      res,
-      crossPage ? `Pasted ${plan.duplicatedIds.length} element(s) to page "${page.name}".` : `Duplicated ${plan.duplicatedIds.length} element(s).`,
-      { select: plan.duplicatedIds.length === 1 ? plan.duplicatedIds[0] : undefined }
-    );
+    const res = await ctx.api.duplicateElementsAtomic(cur.docId, {
+      expected_document_revision: cur.revision,
+      ...(crossPage ? {} : { source_page_id: cur.pageId }),
+      target_page_id: cur.pageId,
+      snapshot: {
+        containers: snapshot.containers.map((c) => c.container),
+        nodes: snapshot.nodes.map((n) => n.node),
+        edges: snapshot.edges,
+        pin_positions
+      },
+      offset_x: 40,
+      offset_y: 40,
+      paste_count: Math.max(1, pasteCount),
+      request_id: `web-dup-${Date.now()}`
+    });
+    const baseMsg = crossPage
+      ? `Pasted ${res.duplicated_ids.length} element(s) to page "${page.name}".`
+      : `Duplicated ${res.duplicated_ids.length} element(s).`;
+    const warnMsg = res.fidelity_warnings?.length
+      ? ` (${res.fidelity_warnings.length} fidelity notice(s): ${res.fidelity_warnings.join("; ")})`
+      : "";
+    await applyMutationCommit(ctx, cur, res, `${baseMsg}${warnMsg}`, {
+      select: res.duplicated_ids.length === 1 ? res.duplicated_ids[0] : undefined
+    });
   });
 }
 
@@ -381,12 +396,6 @@ export async function execApplyEdgePatch(ctx: MutationExecCtx, cur: LatestDocSna
   const edge = edges.find((e) => e.id === edgeId);
   if (!edge) return;
   const changes = resolveChanges(edge);
-  if (changes.from !== undefined || changes.to !== undefined) {
-    const nf = changes.from ?? edge.from, nt = changes.to ?? edge.to;
-    const nr = (changes.relation !== undefined ? changes.relation ?? "" : edge.relation ?? "").trim().toLowerCase();
-    const dup = edges.find((o) => o.id !== edgeId && o.from === nf && o.to === nt && (o.relation ?? "").trim().toLowerCase() === nr);
-    if (dup) { ctx.showError(new ApiClientError(409, "APP_DUPLICATE_EDGE", `Duplicate edge "${dup.id}".`)); return; }
-  }
   await execTopologyMutation(ctx, cur, {
     payload: buildUpdateEdgeTopologyPatch(cur.pageId, cur.revision, cur.topoFp, edgeId, changes),
     successMsg: `${verb} edge "${edgeId}".`

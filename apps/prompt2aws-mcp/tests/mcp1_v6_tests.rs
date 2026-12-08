@@ -110,19 +110,8 @@ fn mcp1_five_kind_lifecycle_pre_doc_draft_and_delete_receipt() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     let topo_fp = fingerprint_topology(&doc).ok().unwrap_or_default();
-    let snap = services.catalog.snapshot();
     let (_sum, ver0) = services
-        .workspace()
-        .save_document(
-            None,
-            &doc,
-            &snap,
-            &ApprovalActor::CliUser,
-            "seed",
-            None,
-            services.approval_verifier.as_ref(),
-            now,
-        )
+        .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
 
@@ -454,17 +443,7 @@ fn mcp1_five_kind_lifecycle_pre_doc_draft_and_delete_receipt() {
         .unwrap_or_else(|| unreachable!());
     doc_m.meta.id = "mcp_save_guard_doc".to_string();
     services
-        .workspace()
-        .save_document(
-            None,
-            &doc_m,
-            &snap,
-            &ApprovalActor::CliUser,
-            "seed",
-            None,
-            services.approval_verifier.as_ref(),
-            now + 1,
-        )
+        .save_document(None, &doc_m, &ApprovalActor::CliUser, "seed", None, now + 1)
         .ok()
         .unwrap_or_else(|| unreachable!());
     let mut destructive_m = doc_m.clone();
@@ -478,16 +457,14 @@ fn mcp1_five_kind_lifecycle_pre_doc_draft_and_delete_receipt() {
         .topology
         .edges
         .retain(|e| e.from != drop_id && e.to != drop_id);
-    let mcp_destructive = services.workspace().save_document(
+    let mcp_destructive = services.save_document(
         Some(0),
         &destructive_m,
-        &snap,
         &ApprovalActor::McpAgent {
             client: "cursor".to_string(),
         },
         "destructive mcp attempt",
         None,
-        services.approval_verifier.as_ref(),
         now + 2,
     );
     assert_eq!(

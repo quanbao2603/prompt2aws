@@ -660,4 +660,102 @@ describe("TauriTransport & lazy LocalCanvasApiClient desktop IPC", () => {
       code: "DESKTOP_IPC_UNSUPPORTED"
     });
   });
+
+  it("maps GET /versions history_cursor and POST /undo, POST /redo on TauriTransport (R17-B2)", async () => {
+    const invokeMock = vi.fn(async (cmd: string) => {
+      switch (cmd) {
+        case "cmd_list_versions":
+          return okEnvelope({
+            api_version: "v1",
+            versions: [
+              {
+                version_id: "v2",
+                document_revision: 1,
+                parent_version_id: "v1",
+                actor: "web-user",
+                summary: "v2",
+                created_at_epoch_secs: 1700000002
+              }
+            ],
+            history_cursor: {
+              current_version_id: "v2",
+              can_undo: true,
+              can_redo: false,
+              redo_count: 0
+            }
+          });
+        case "cmd_undo_document":
+          return okEnvelope({
+            api_version: "v1",
+            document: { ...SAMPLE_DOC, document_revision: 2 },
+            summary: {
+              id: "doc_desktop",
+              title: "Desktop Architecture",
+              document_revision: 2,
+              topology_fingerprint: "sha256:t1",
+              full_fingerprint: "sha256:f1"
+            },
+            target_version_id: "v1",
+            target_version_revision: 0,
+            history_cursor: {
+              current_version_id: "v1",
+              can_undo: false,
+              can_redo: true,
+              redo_count: 1
+            }
+          });
+        case "cmd_redo_document":
+          return okEnvelope({
+            api_version: "v1",
+            document: { ...SAMPLE_DOC, document_revision: 3 },
+            summary: {
+              id: "doc_desktop",
+              title: "Desktop Architecture",
+              document_revision: 3,
+              topology_fingerprint: "sha256:t2",
+              full_fingerprint: "sha256:f2"
+            },
+            target_version_id: "v2",
+            target_version_revision: 1,
+            history_cursor: {
+              current_version_id: "v2",
+              can_undo: true,
+              can_redo: false,
+              redo_count: 0
+            }
+          });
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke: invokeMock };
+
+    const client = new LocalCanvasApiClient();
+    const vers = await client.listVersions("doc_desktop");
+    expect(vers).toHaveLength(1);
+    expect(client.getCachedHistoryCursor?.("doc_desktop")).toEqual({
+      current_version_id: "v2",
+      can_undo: true,
+      can_redo: false,
+      redo_count: 0
+    });
+
+    const undone = await client.undoDocument("doc_desktop", 1);
+    expect(undone.target_version_id).toBe("v1");
+    expect(undone.history_cursor.can_redo).toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith("cmd_undo_document", {
+      documentId: "doc_desktop",
+      expectedDocumentRevision: 1,
+      approvalToken: null
+    });
+
+    const redone = await client.redoDocument("doc_desktop", 2);
+    expect(redone.target_version_id).toBe("v2");
+    expect(redone.history_cursor.can_redo).toBe(false);
+    expect(invokeMock).toHaveBeenCalledWith("cmd_redo_document", {
+      documentId: "doc_desktop",
+      expectedDocumentRevision: 2,
+      approvalToken: null
+    });
+  });
 });

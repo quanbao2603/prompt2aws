@@ -67,7 +67,7 @@ fn build_read_existing_nonexistent_workspace_creates_zero_files(
         "build_read_existing must not create .approval_hmac_key"
     );
 
-    let docs = container.services().docs.list_documents()?;
+    let docs = container.services().list_documents()?;
     assert!(docs.is_empty());
     Ok(())
 }
@@ -88,7 +88,7 @@ fn build_read_existing_empty_dir_creates_no_db_or_hmac_key(
     assert!(container.workspace_fs.is_some());
     assert!(!workspace_dir.join(".prompt2aws").exists());
     assert!(!db_path.exists());
-    assert!(container.services().docs.list_documents()?.is_empty());
+    assert!(container.services().list_documents()?.is_empty());
     let _ = fs::remove_dir_all(&workspace_dir);
     Ok(())
 }
@@ -128,7 +128,9 @@ fn build_read_existing_detects_v4_v5_migration_required_without_migrating(
     assert!(!p2a_dir.join(".approval_hmac_key").exists());
 
     // Confirm DB was NOT upgraded and no backup was created.
-    assert!(!db_path.with_extension("sqlite.bak-pre-v6").exists());
+    assert!(!db_path
+        .with_extension(format!("sqlite.bak-pre-v{CURRENT_DB_MIGRATION_VERSION}"))
+        .exists());
     let ver = SqliteRepository::probe_schema_version_read_only(&db_path)?;
     assert_eq!(ver, 5);
     let _ = fs::remove_dir_all(&workspace_dir);
@@ -138,17 +140,20 @@ fn build_read_existing_detects_v4_v5_migration_required_without_migrating(
 #[test]
 fn build_read_existing_detects_future_migration_version() -> Result<(), Box<dyn std::error::Error>>
 {
-    let workspace_dir = unique_temp_dir("future_v7");
+    let workspace_dir = unique_temp_dir("future_v_next");
     let p2a_dir = workspace_dir.join(".prompt2aws");
     fs::create_dir_all(&p2a_dir)?;
     let db_path = p2a_dir.join("prompt2aws.sqlite");
 
-    // Create a valid v6 DB then tag schema_migrations with v7.
+    // Create a valid current DB then tag schema_migrations with CURRENT + 1.
     let writer = SqliteRepository::open(&db_path)?;
     drop(writer);
+    let future_ver = CURRENT_DB_MIGRATION_VERSION + 1;
     SqliteRepository::seed_sql_batch_for_test(
         &db_path,
-        "INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (7, 'v7', 1700000001);",
+        &format!(
+            "INSERT INTO schema_migrations (version, checksum, applied_at) VALUES ({future_ver}, 'v_future', 1700000001);"
+        ),
     )?;
 
     let container = AppContainer::build_read_existing(read_existing_config(
@@ -159,7 +164,7 @@ fn build_read_existing_detects_future_migration_version() -> Result<(), Box<dyn 
     assert_eq!(
         container.db_state(),
         &ReadExistingDbState::FutureMigration {
-            current: 7,
+            current: future_ver,
             expected: CURRENT_DB_MIGRATION_VERSION,
         }
     );
@@ -216,7 +221,7 @@ fn build_read_existing_reads_live_wal_commits_on_v6_workspace(
     assert!(reader.is_db_ready());
     assert!(!p2a_dir.join(".approval_hmac_key").exists());
 
-    let docs = reader.services().docs.list_documents()?;
+    let docs = reader.services().list_documents()?;
     assert_eq!(docs.len(), 1);
     assert_eq!(docs[0].id, "doc_wal_live");
 

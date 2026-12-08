@@ -21,7 +21,6 @@ export interface UseMcpInboxOptions {
   fallbackLayout: LayoutResult | null;
   busy: boolean;
   latestDocRef: React.MutableRefObject<LatestDocSnapshot>;
-  setRedoStack: React.Dispatch<React.SetStateAction<string[]>>;
   refreshAll: (preferredDocId?: string) => Promise<void>;
   triggerFit: () => void;
   setActiveTab: (tab: WorkbenchTab) => void;
@@ -35,7 +34,7 @@ export interface UseMcpInboxOptions {
 const loadMcpActions = () => import("./mcpInboxActions");
 
 export function useMcpInbox(opts: UseMcpInboxOptions) {
-  const { api, activeDocId, activeRevision, activePageId, fallbackLayout, busy, latestDocRef, setRedoStack, refreshAll, triggerFit, setActiveTab, setBusy, showInfo, showError, onClearOtherPreviews, onRevisionConflict } = opts;
+  const { api, activeDocId, activeRevision, activePageId, fallbackLayout, busy, latestDocRef, refreshAll, triggerFit, setActiveTab, setBusy, showInfo, showError, onClearOtherPreviews, onRevisionConflict } = opts;
   const [inboxOpen, setInboxOpen] = useState(false);
   const [proposals, setProposals] = useState<McpProposalSummaryDto[]>([]);
   const [mcpPreview, setMcpPreview] = useState<McpProposalPreviewDto | null>(null);
@@ -117,9 +116,9 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
   const getCtx = useCallback((): McpActionCtx => ({
     api, activeDocId: activeDocIdRef.current, proposals, mcpPreview, latestDocRef,
     setInboxOpen, setMcpPreview, setExternalUpdate: () => setExternalUpdate(null),
-    setRedoStack, refreshAll, refreshProposals, triggerFit, setActiveTab, setBusy,
+    refreshAll, refreshProposals, triggerFit, setActiveTab, setBusy,
     showInfo, showError, onClearOtherPreviews, onRevisionConflict
-  }), [api, proposals, mcpPreview, latestDocRef, setRedoStack, refreshAll, refreshProposals, triggerFit, setActiveTab, setBusy, showInfo, showError, onClearOtherPreviews, onRevisionConflict]);
+  }), [api, proposals, mcpPreview, latestDocRef, refreshAll, refreshProposals, triggerFit, setActiveTab, setBusy, showInfo, showError, onClearOtherPreviews, onRevisionConflict]);
 
   const decide = useCallback(
     (kind: "approve" | "reject") => async (id: string) => (await loadMcpActions()).execDecideMcpProposal(getCtx(), id, kind),

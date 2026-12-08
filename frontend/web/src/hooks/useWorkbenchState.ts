@@ -60,7 +60,6 @@ export function useWorkbenchState(
     selected,
     selectedModelKey: models.selectedModelKey,
     sessionModels: models.sessionModels,
-    setRedoStack: ws.setRedoStack,
     refreshAll: ws.refreshAll,
     triggerFit: ws.triggerFit,
     setActiveTab,
@@ -80,7 +79,6 @@ export function useWorkbenchState(
     fallbackLayout: ws.layout,
     busy: ws.busy,
     latestDocRef: ws.latestDocRef,
-    setRedoStack: ws.setRedoStack,
     refreshAll: ws.refreshAll,
     triggerFit: ws.triggerFit,
     setActiveTab,
@@ -115,9 +113,8 @@ export function useWorkbenchState(
 
   const history = useVersionHistory({
     api,
-    versions: ws.versions,
-    redoStack: ws.redoStack,
-    setRedoStack: ws.setRedoStack,
+    historyCursor: ws.historyCursor,
+    setHistoryCursor: ws.setHistoryCursor,
     latestDocRef: ws.latestDocRef,
     enqueueWrite: ws.enqueueWrite,
     refreshAll: ws.refreshAll,

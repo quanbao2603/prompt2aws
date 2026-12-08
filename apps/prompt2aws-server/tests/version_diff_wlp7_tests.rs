@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use p2a_application::AppServices;
 use p2a_infrastructure::AppContainer;
 use p2a_ports::{DocumentVersionSnapshot, DocumentVersionSummary, PortError, VersionRepository};
 use p2a_schema::ArchitectureDocument;
@@ -52,6 +51,13 @@ impl VersionRepository for CorruptingVersionRepo {
         self.inner.get_version_snapshot(document_id, version_id)
     }
 
+    fn get_history_cursor(
+        &self,
+        document_id: &str,
+    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
+        self.inner.get_history_cursor(document_id)
+    }
+
     fn restore_version(
         &self,
         expected_revision: u64,
@@ -79,35 +85,13 @@ fn setup_server(
     let container = AppContainer::in_memory_with_workspace(&dir)?;
     let mut services = container.services();
     if let Some(vid) = corrupt_vid {
-        let base = services;
-        let wrapped_versions: Arc<dyn VersionRepository> = Arc::new(CorruptingVersionRepo {
-            inner: Arc::clone(&base.versions),
-            corrupt_vid: vid.to_string(),
-        });
-        services = Arc::new(AppServices {
-            catalog: Arc::clone(&base.catalog),
-            validator: Arc::clone(&base.validator),
-            iac: Arc::clone(&base.iac),
-            simulation: Arc::clone(&base.simulation),
-            governance: base.governance,
-            pricing: base.pricing,
-            samples: Arc::clone(&base.samples),
-            models: Arc::clone(&base.models),
-            runtime_runs: Arc::clone(&base.runtime_runs),
-            docs: Arc::clone(&base.docs),
-            versions: wrapped_versions,
-            audit: Arc::clone(&base.audit),
-            chat_history: Arc::clone(&base.chat_history),
-            policy: Arc::clone(&base.policy),
-            approval_verifier: Arc::clone(&base.approval_verifier),
-            cloud_discovery_factory: Arc::clone(&base.cloud_discovery_factory),
-            aws_profiles: Arc::clone(&base.aws_profiles),
-            workspace_iac: Arc::clone(&base.workspace_iac),
-            workspace_lease: Arc::clone(&base.workspace_lease),
-            cloud_pricing: base.cloud_pricing.clone(),
-            secret_store: Arc::clone(&base.secret_store),
-            entropy: Arc::clone(&base.entropy),
-        });
+        let vid_owned = vid.to_string();
+        services = Arc::new(services.with_wrapped_versions(move |inner| {
+            Arc::new(CorruptingVersionRepo {
+                inner,
+                corrupt_vid: vid_owned,
+            })
+        }));
     }
     let token = generate_session_token()?;
     let state = ServerState::new(services, token.clone(), None);

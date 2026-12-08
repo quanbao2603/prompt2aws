@@ -59,7 +59,7 @@ export const WorkspaceOverlays: React.FC<WorkspaceOverlaysProps> = ({
         onClose={() => history.setVersionsOpen(false)}
         onInspectDiff={(vid) => api.getVersionDiff(ws.activeDocId, vid)}
         onPreviewVersion={(slot) => { history.setVersionsOpen(false); previews.handlePreviewVersion(slot); }}
-        onRestore={(vid) => { history.setVersionsOpen(false); return history.handleRestoreVersion(vid, false); }}
+        onRestore={(vid) => { history.setVersionsOpen(false); return history.handleRestoreVersion(vid); }}
       />
     ) : null}
 

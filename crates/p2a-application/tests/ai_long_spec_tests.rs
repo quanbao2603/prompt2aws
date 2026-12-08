@@ -70,6 +70,8 @@ struct InMemoryStore {
     versions: Mutex<Vec<DocumentVersionSnapshot>>,
     audits: Mutex<Vec<AuditEventRecord>>,
     runs: Mutex<BTreeMap<String, RuntimeRunRecord>>,
+    proposals: Mutex<BTreeMap<String, ProposalRecord>>,
+    receipts: Mutex<BTreeMap<String, p2a_ports::ProposalTerminalReceipt>>,
 }
 
 impl InMemoryStore {
@@ -79,6 +81,8 @@ impl InMemoryStore {
             versions: Mutex::new(Vec::new()),
             audits: Mutex::new(Vec::new()),
             runs: Mutex::new(BTreeMap::new()),
+            proposals: Mutex::new(BTreeMap::new()),
+            receipts: Mutex::new(BTreeMap::new()),
         })
     }
 }
@@ -131,15 +135,31 @@ impl DocumentRepository for InMemoryStore {
         audit_event: Option<&AuditEventRecord>,
         run_cas: Option<(&str, &str, &str, u64)>,
     ) -> Result<DocumentSummary, PortError> {
-        if let Some((run_id, expected_status, new_status, _)) = run_cas {
-            let mut rg = self.runs.lock().map_err(|_| PortError::conflict("lock"))?;
-            let run = rg
-                .get_mut(run_id)
-                .ok_or_else(|| PortError::not_found("run not found"))?;
-            if run.status != expected_status {
-                return Err(PortError::conflict("run status CAS conflict"));
+        if let Some((run_id, expected_status, new_status, ts)) = run_cas {
+            let mut pg = self
+                .proposals
+                .lock()
+                .map_err(|_| PortError::conflict("lock"))?;
+            if let Some(rec) = pg.get_mut(run_id) {
+                if rec.status != expected_status {
+                    return Err(PortError::conflict("proposal status CAS conflict"));
+                }
+                rec.status = new_status.to_string();
+                rec.state_revision = rec.state_revision.saturating_add(1);
+                rec.updated_at_epoch_secs = Some(ts);
+                rec.document_id = Some(doc.meta.id.clone());
+                rec.is_pre_document_draft = false;
+            } else {
+                drop(pg);
+                let mut rg = self.runs.lock().map_err(|_| PortError::conflict("lock"))?;
+                let run = rg
+                    .get_mut(run_id)
+                    .ok_or_else(|| PortError::not_found("run not found"))?;
+                if run.status != expected_status {
+                    return Err(PortError::conflict("run status CAS conflict"));
+                }
+                run.status = new_status.to_string();
             }
-            run.status = new_status.to_string();
         }
         let ts = version_snapshot
             .map(|v| v.created_at_epoch_secs)
@@ -179,8 +199,98 @@ impl DocumentRepository for InMemoryStore {
         Ok(Vec::new())
     }
 
-    fn delete_document(&self, _expected_revision: u64, _id: &str) -> Result<(), PortError> {
+    fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError> {
+        let mut g = self.docs.lock().map_err(|_| PortError::conflict("lock"))?;
+        let Some(existing) = g.get(id) else {
+            return Err(PortError::not_found("missing doc"));
+        };
+        if existing.document_revision != expected_revision {
+            return Err(PortError::conflict("revision mismatch"));
+        }
+        g.remove(id);
         Ok(())
+    }
+
+    fn commit_document_change_with_cas_v6(
+        &self,
+        doc: &ArchitectureDocument,
+        expected_rev: Option<u64>,
+        version_snapshot: Option<&DocumentVersionRecord>,
+        audit_event: Option<&AuditEventRecord>,
+        run_cas: Option<RunCasSpec<'_>>,
+    ) -> Result<DocumentSummary, PortError> {
+        if let Some(cas) = run_cas {
+            let mut pg = self
+                .proposals
+                .lock()
+                .map_err(|_| PortError::conflict("lock"))?;
+            let rec = pg
+                .get_mut(cas.run_id)
+                .ok_or_else(|| PortError::not_found("proposal not found"))?;
+            if rec.status != cas.expected_status
+                || rec.state_revision != cas.expected_state_revision
+            {
+                return Err(PortError::conflict("proposal CAS conflict"));
+            }
+            rec.status = cas.new_status.to_string();
+            rec.state_revision = rec.state_revision.saturating_add(1);
+            rec.updated_at_epoch_secs = Some(cas.now_epoch_secs);
+            rec.document_id = Some(doc.meta.id.clone());
+            rec.is_pre_document_draft = false;
+            if let Some(receipt) = cas.terminal_receipt {
+                self.receipts
+                    .lock()
+                    .map_err(|_| PortError::conflict("lock"))?
+                    .insert(receipt.run_id.clone(), receipt.clone());
+            }
+        }
+        self.commit_document_change_atomic(doc, expected_rev, version_snapshot, audit_event, None)
+    }
+
+    fn delete_document_with_receipt_atomic(
+        &self,
+        expected_revision: u64,
+        id: &str,
+        audit_event: &AuditEventRecord,
+        run_cas: Option<RunCasSpec<'_>>,
+        receipt: &p2a_ports::ProposalTerminalReceipt,
+    ) -> Result<(), PortError> {
+        if let Some(cas) = run_cas {
+            let mut pg = self
+                .proposals
+                .lock()
+                .map_err(|_| PortError::conflict("lock"))?;
+            let rec = pg
+                .get_mut(cas.run_id)
+                .ok_or_else(|| PortError::not_found("proposal not found"))?;
+            if rec.status != cas.expected_status
+                || rec.state_revision != cas.expected_state_revision
+            {
+                return Err(PortError::conflict("proposal CAS conflict"));
+            }
+            rec.status = cas.new_status.to_string();
+            rec.state_revision = rec.state_revision.saturating_add(1);
+            rec.updated_at_epoch_secs = Some(cas.now_epoch_secs);
+        }
+        self.delete_document(expected_revision, id)?;
+        self.receipts
+            .lock()
+            .map_err(|_| PortError::conflict("lock"))?
+            .insert(receipt.run_id.clone(), receipt.clone());
+        self.record_event(audit_event)
+    }
+
+    fn apply_history_cursor_transition_atomic(
+        &self,
+        doc: &ArchitectureDocument,
+        expected_rev: u64,
+        _next_cursor: &p2a_ports::DocumentHistoryCursor,
+        audit_event: &AuditEventRecord,
+        now_epoch_secs: u64,
+    ) -> Result<DocumentSummary, PortError> {
+        let sum = self.save_document(Some(expected_rev), doc, now_epoch_secs)?;
+        self.record_event(audit_event)?;
+        Ok(sum)
     }
 }
 
@@ -242,6 +352,18 @@ impl VersionRepository for InMemoryStore {
             .iter()
             .find(|v| v.meta.document_id == document_id && v.meta.version_id == version_id)
             .cloned())
+    }
+
+    fn get_history_cursor(
+        &self,
+        document_id: &str,
+    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
+        let list = self.list_versions(document_id)?;
+        Ok(list.last().map(|v| p2a_ports::DocumentHistoryCursor {
+            document_id: document_id.to_string(),
+            current_version_id: Some(v.version_id.clone()),
+            redo_stack: Vec::new(),
+        }))
     }
 
     fn restore_version(
@@ -344,6 +466,137 @@ impl RuntimeRunRepository for InMemoryStore {
         out.sort_by_key(|a| std::cmp::Reverse(a.created_at_epoch_secs));
         out.truncate(capped);
         Ok(out)
+    }
+
+    fn save_proposal(&self, record: &ProposalRecord) -> Result<(), PortError> {
+        let mut pg = self
+            .proposals
+            .lock()
+            .map_err(|_| PortError::conflict("lock"))?;
+        if pg.contains_key(&record.run_id) {
+            return Err(PortError::conflict("duplicate proposal"));
+        }
+        pg.insert(record.run_id.clone(), record.clone());
+        Ok(())
+    }
+
+    fn get_proposal(&self, run_id: &str) -> Result<Option<ProposalRecord>, PortError> {
+        Ok(self
+            .proposals
+            .lock()
+            .map_err(|_| PortError::conflict("lock"))?
+            .get(run_id)
+            .cloned())
+    }
+
+    fn transition_run_cas(
+        &self,
+        update: RunStateCasUpdate<'_>,
+    ) -> Result<ProposalRecord, PortError> {
+        let mut pg = self
+            .proposals
+            .lock()
+            .map_err(|_| PortError::conflict("lock"))?;
+        let rec = pg
+            .get_mut(update.run_id)
+            .ok_or_else(|| PortError::not_found("proposal not found"))?;
+        if rec.status != update.expected_status
+            || rec.state_revision != update.expected_state_revision
+        {
+            return Err(PortError::conflict("proposal CAS conflict"));
+        }
+        rec.status = update.new_status.to_string();
+        rec.state_revision = rec.state_revision.saturating_add(1);
+        rec.updated_at_epoch_secs = Some(update.now_epoch_secs);
+        if let Some(art) = update.updated_artifact {
+            rec.artifact = art.clone();
+        }
+        if let Some(receipt) = update.terminal_receipt {
+            self.receipts
+                .lock()
+                .map_err(|_| PortError::conflict("lock"))?
+                .insert(receipt.run_id.clone(), receipt.clone());
+        }
+        if let Some(ev) = update.audit_event {
+            self.record_event(ev)?;
+        }
+        Ok(rec.clone())
+    }
+
+    fn query_proposals_paged(
+        &self,
+        filter: &p2a_ports::ProposalQueryFilter,
+    ) -> Result<(Vec<ProposalRecord>, Option<String>), PortError> {
+        let pg = self
+            .proposals
+            .lock()
+            .map_err(|_| PortError::conflict("lock"))?;
+        let items = pg
+            .values()
+            .filter(|r| {
+                filter
+                    .document_id
+                    .as_deref()
+                    .is_none_or(|d| r.target_document_id == d)
+            })
+            .filter(|r| {
+                filter
+                    .kinds
+                    .as_ref()
+                    .is_none_or(|ks| ks.iter().any(|k| k == &r.kind))
+            })
+            .take(filter.limit)
+            .cloned()
+            .collect();
+        Ok((items, None))
+    }
+
+    fn list_proposal_sync_summaries_paged(
+        &self,
+        kinds: &[&str],
+        _cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<p2a_ports::ProposalSyncSummary>, Option<String>), PortError> {
+        let pg = self
+            .proposals
+            .lock()
+            .map_err(|_| PortError::conflict("lock"))?;
+        let items = pg
+            .values()
+            .filter(|r| kinds.is_empty() || kinds.iter().any(|k| *k == r.kind))
+            .take(limit)
+            .map(|r| p2a_ports::ProposalSyncSummary {
+                run_id: r.run_id.clone(),
+                target_document_id: r.target_document_id.clone(),
+                is_pre_document_draft: r.is_pre_document_draft,
+                kind: r.kind.clone(),
+                status: r.status.clone(),
+                state_revision: r.state_revision,
+                created_at_epoch_secs: r.created_at_epoch_secs,
+                expires_at_epoch_secs: r.expires_at_epoch_secs,
+            })
+            .collect();
+        Ok((items, None))
+    }
+
+    fn get_terminal_receipt(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<p2a_ports::ProposalTerminalReceipt>, PortError> {
+        Ok(self
+            .receipts
+            .lock()
+            .map_err(|_| PortError::conflict("lock"))?
+            .get(run_id)
+            .cloned())
+    }
+
+    fn purge_expired_with_retention(
+        &self,
+        now_epoch_secs: u64,
+        _retention_secs: u64,
+    ) -> Result<usize, PortError> {
+        self.purge_expired_runs(now_epoch_secs)
     }
 }
 
@@ -800,6 +1053,55 @@ fn mcp_long_spec_and_restore_mark_approved_preserve_proposer_actor_binding() -> 
         fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError> {
             self.inner.delete_document(expected_revision, id)
         }
+        fn delete_document_with_receipt_atomic(
+            &self,
+            expected_revision: u64,
+            id: &str,
+            audit_event: &AuditEventRecord,
+            run_cas: Option<RunCasSpec<'_>>,
+            receipt: &p2a_ports::ProposalTerminalReceipt,
+        ) -> Result<(), PortError> {
+            if let Some(cas) = run_cas {
+                let mut pg = self
+                    .proposals
+                    .lock()
+                    .map_err(|_| PortError::conflict("lock"))?;
+                let rec = pg
+                    .get_mut(cas.run_id)
+                    .ok_or_else(|| PortError::not_found("proposal not found"))?;
+                if rec.status != cas.expected_status
+                    || rec.state_revision != cas.expected_state_revision
+                {
+                    return Err(PortError::conflict("proposal CAS conflict"));
+                }
+                rec.status = cas.new_status.to_string();
+                rec.state_revision = rec.state_revision.saturating_add(1);
+                rec.updated_at_epoch_secs = Some(cas.now_epoch_secs);
+            }
+            self.inner.delete_document_with_receipt_atomic(
+                expected_revision,
+                id,
+                audit_event,
+                None,
+                receipt,
+            )
+        }
+        fn apply_history_cursor_transition_atomic(
+            &self,
+            doc: &ArchitectureDocument,
+            expected_rev: u64,
+            next_cursor: &p2a_ports::DocumentHistoryCursor,
+            audit_event: &AuditEventRecord,
+            now_epoch_secs: u64,
+        ) -> Result<DocumentSummary, PortError> {
+            self.inner.apply_history_cursor_transition_atomic(
+                doc,
+                expected_rev,
+                next_cursor,
+                audit_event,
+                now_epoch_secs,
+            )
+        }
     }
     impl VersionRepository for V6Wrap {
         fn create_version(
@@ -830,6 +1132,12 @@ fn mcp_long_spec_and_restore_mark_approved_preserve_proposer_actor_binding() -> 
             version_id: &str,
         ) -> Result<Option<DocumentVersionSnapshot>, PortError> {
             self.inner.get_version_snapshot(document_id, version_id)
+        }
+        fn get_history_cursor(
+            &self,
+            document_id: &str,
+        ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
+            self.inner.get_history_cursor(document_id)
         }
         fn restore_version(
             &self,
@@ -927,6 +1235,74 @@ fn mcp_long_spec_and_restore_mark_approved_preserve_proposer_actor_binding() -> 
             }
             rec.updated_at_epoch_secs = Some(update.now_epoch_secs);
             Ok(rec.clone())
+        }
+        fn query_proposals_paged(
+            &self,
+            filter: &p2a_ports::ProposalQueryFilter,
+        ) -> Result<(Vec<ProposalRecord>, Option<String>), PortError> {
+            let pg = self
+                .proposals
+                .lock()
+                .map_err(|_| PortError::conflict("lock"))?;
+            let items = pg
+                .values()
+                .filter(|r| {
+                    filter
+                        .document_id
+                        .as_deref()
+                        .is_none_or(|d| r.target_document_id == d)
+                })
+                .filter(|r| {
+                    filter
+                        .kinds
+                        .as_ref()
+                        .is_none_or(|ks| ks.iter().any(|k| k == &r.kind))
+                })
+                .take(filter.limit)
+                .cloned()
+                .collect();
+            Ok((items, None))
+        }
+        fn list_proposal_sync_summaries_paged(
+            &self,
+            kinds: &[&str],
+            _cursor: Option<&str>,
+            limit: usize,
+        ) -> Result<(Vec<p2a_ports::ProposalSyncSummary>, Option<String>), PortError> {
+            let pg = self
+                .proposals
+                .lock()
+                .map_err(|_| PortError::conflict("lock"))?;
+            let items = pg
+                .values()
+                .filter(|r| kinds.is_empty() || kinds.iter().any(|k| *k == r.kind))
+                .take(limit)
+                .map(|r| p2a_ports::ProposalSyncSummary {
+                    run_id: r.run_id.clone(),
+                    target_document_id: r.target_document_id.clone(),
+                    is_pre_document_draft: r.is_pre_document_draft,
+                    kind: r.kind.clone(),
+                    status: r.status.clone(),
+                    state_revision: r.state_revision,
+                    created_at_epoch_secs: r.created_at_epoch_secs,
+                    expires_at_epoch_secs: r.expires_at_epoch_secs,
+                })
+                .collect();
+            Ok((items, None))
+        }
+        fn get_terminal_receipt(
+            &self,
+            run_id: &str,
+        ) -> Result<Option<p2a_ports::ProposalTerminalReceipt>, PortError> {
+            self.inner.get_terminal_receipt(run_id)
+        }
+        fn purge_expired_with_retention(
+            &self,
+            now_epoch_secs: u64,
+            retention_secs: u64,
+        ) -> Result<usize, PortError> {
+            self.inner
+                .purge_expired_with_retention(now_epoch_secs, retention_secs)
         }
     }
 

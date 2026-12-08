@@ -2264,15 +2264,20 @@ describe("App Workbench UI (Sprint 1)", () => {
       validation: { issues: [] },
       layouts: [edgeLayout]
     });
-    const topoSpy = vi.spyOn(client, "applyTopologyPatch").mockResolvedValue({
-      document: edgeDoc,
-      topology_fingerprint: "sha256:topo-6",
-      full_fingerprint: "sha256:full-6",
-      summary: { id: "aws_sample", title: "AWS Sample Architecture", document_revision: 6, topology_fingerprint: "sha256:topo-6", full_fingerprint: "sha256:full-6" },
-      version: { version_id: "v6", document_revision: 6, actor: "web-user", summary: "Edge edit", created_at_epoch_secs: 1700000500 },
-      validation: { issues: [] },
-      layouts: [edgeLayout]
-    });
+    const topoSpy = vi
+      .spyOn(client, "applyTopologyPatch")
+      .mockRejectedValueOnce(
+        new ApiClientError(409, "APP_DUPLICATE_EDGE", "Duplicate edge e_ecs_alb")
+      )
+      .mockResolvedValue({
+        document: edgeDoc,
+        topology_fingerprint: "sha256:topo-6",
+        full_fingerprint: "sha256:full-6",
+        summary: { id: "aws_sample", title: "AWS Sample Architecture", document_revision: 6, topology_fingerprint: "sha256:topo-6", full_fingerprint: "sha256:full-6" },
+        version: { version_id: "v6", document_revision: 6, actor: "web-user", summary: "Edge edit", created_at_epoch_secs: 1700000500 },
+        validation: { issues: [] },
+        layouts: [edgeLayout]
+      });
     const layoutSpy = vi.spyOn(client, "applyLayoutPatch").mockResolvedValue({
       document: edgeDoc,
       topology_fingerprint: "sha256:topo-6",
@@ -2292,10 +2297,10 @@ describe("App Workbench UI (Sprint 1)", () => {
     const inspector = await screen.findByLabelText("Properties Inspector Drawer");
     expect(await within(inspector).findByTestId("edge-reverse-conflict-warning")).toBeTruthy();
 
-    // Reverse button triggers frontend APP_DUPLICATE_EDGE preflight without calling applyTopologyPatch.
+    // Reverse button sends TopologyPatch to authoritative Rust engine which returns 409 APP_DUPLICATE_EDGE.
     fireEvent.click(within(inspector).getByTestId("edge-reverse-btn"));
     await waitFor(() => expect(screen.getByText(/APP_DUPLICATE_EDGE/)).toBeTruthy());
-    expect(topoSpy).not.toHaveBeenCalled();
+    expect(topoSpy).toHaveBeenCalledTimes(1);
 
     // Edit label, direction, relation, dashed, animated.
     fireEvent.change(within(inspector).getByTestId("edge-direction-select"), { target: { value: "bidirectional" } });
@@ -2305,12 +2310,12 @@ describe("App Workbench UI (Sprint 1)", () => {
     fireEvent.change(within(inspector).getByTestId("edge-label-input"), { target: { value: "SQS Event" } });
     fireEvent.submit(within(inspector).getByTestId("edge-label-input").closest("form")!);
 
-    await waitFor(() => expect(topoSpy).toHaveBeenCalledTimes(5));
-    expect(topoSpy.mock.calls[0]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs", changes: { direction: "bidirectional" } });
-    expect(topoSpy.mock.calls[1]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs", changes: { relation: "event_trigger" } });
-    expect(topoSpy.mock.calls[2]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs", changes: { style: { dashed: true, animated: false } } });
-    expect(topoSpy.mock.calls[3]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs", changes: { style: { dashed: true, animated: true } } });
-    expect(topoSpy.mock.calls[4]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs", changes: { label: "SQS Event" } });
+    await waitFor(() => expect(topoSpy).toHaveBeenCalledTimes(6));
+    expect(topoSpy.mock.calls[1]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs", changes: { direction: "bidirectional" } });
+    expect(topoSpy.mock.calls[2]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs", changes: { relation: "event_trigger" } });
+    expect(topoSpy.mock.calls[3]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs", changes: { style: { dashed: true, animated: false } } });
+    expect(topoSpy.mock.calls[4]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs", changes: { style: { dashed: true, animated: true } } });
+    expect(topoSpy.mock.calls[5]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs", changes: { label: "SQS Event" } });
 
     // Reset Waypoints -> pure LayoutPatch set_edge_route with waypoints: [].
     fireEvent.click(within(inspector).getByTestId("edge-reset-waypoints-btn"));
@@ -2322,13 +2327,13 @@ describe("App Workbench UI (Sprint 1)", () => {
     const authInspector = await screen.findByLabelText("Properties Inspector Drawer");
     expect(within(authInspector).queryByTestId("edge-reverse-conflict-warning")).toBeNull();
     fireEvent.click(within(authInspector).getByTestId("edge-reverse-btn"));
-    await waitFor(() => expect(topoSpy).toHaveBeenCalledTimes(6));
-    expect(topoSpy.mock.calls[5]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs_auth", changes: { from: "ecs", to: "alb" } });
+    await waitFor(() => expect(topoSpy).toHaveBeenCalledTimes(7));
+    expect(topoSpy.mock.calls[6]?.[1].patch.operations[0]).toEqual({ op: "update_edge", id: "e_alb_ecs_auth", changes: { from: "ecs", to: "alb" } });
 
     // Delete Edge -> delete_edge TopologyPatch.
     fireEvent.click(within(authInspector).getByTestId("edge-delete-btn"));
-    await waitFor(() => expect(topoSpy).toHaveBeenCalledTimes(7));
-    expect(topoSpy.mock.calls[6]?.[1].patch.operations[0]).toEqual({ op: "delete_edge", id: "e_alb_ecs_auth" });
+    await waitFor(() => expect(topoSpy).toHaveBeenCalledTimes(8));
+    expect(topoSpy.mock.calls[7]?.[1].patch.operations[0]).toEqual({ op: "delete_edge", id: "e_alb_ecs_auth" });
   });
 
   it("supports read-only Ask mode with safe Markdown rendering, disables Ask without active doc, and never mutates document revision (WL-4)", async () => {

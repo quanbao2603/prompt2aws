@@ -10,6 +10,7 @@ import type {
   ArchitectureDocument,
   DocumentSummary,
   FindingAutoFixPreview,
+  HistoryCursorDto,
   LayoutResult,
   SampleId,
   VersionSummary,
@@ -43,7 +44,6 @@ export interface DocMutationCtx {
   ) => void;
   setDocuments: Dispatch<SetStateAction<DocumentSummary[]>>;
   setVersions: Dispatch<SetStateAction<VersionSummary[]>>;
-  setRedoStack: Dispatch<SetStateAction<string[]>>;
   setActiveDoc: Dispatch<SetStateAction<ArchitectureDocument | null>>;
   setRevision: Dispatch<SetStateAction<number>>;
   setTopoFp: Dispatch<SetStateAction<string>>;
@@ -134,7 +134,7 @@ export async function execRenameDocument(ctx: DocMutationCtx, docId: string, tri
   if (isCurrent) {
     const committedDoc = { ...updatedDoc, document_revision: saved.document.document_revision };
     ctx.syncLatestDocState(docId, committedDoc, saved.document.document_revision, saved.document.topology_fingerprint, saved.document.full_fingerprint, null);
-    ctx.setRedoStack([]); ctx.setActiveDoc(committedDoc); ctx.setRevision(saved.document.document_revision);
+    ctx.setActiveDoc(committedDoc); ctx.setRevision(saved.document.document_revision);
     ctx.setTopoFp(saved.document.topology_fingerprint); ctx.setVersions(await ctx.api.listVersions(docId));
   }
   ctx.showInfo(`Renamed canvas to "${saved.document.title}".`);
@@ -183,7 +183,6 @@ export async function execDeleteDocument(ctx: DocMutationCtx, docId: string, exp
   const nextDocs = await ctx.api.listDocuments();
   ctx.setDocuments(nextDocs);
   if (docId === ctx.activeDocId || docId === ctx.latestDocRef.current.docId) {
-    ctx.setRedoStack([]);
     const nextUserDoc = nextDocs.find((d) => !ctx.isExampleId(d.id));
     await ctx.loadDocument(nextUserDoc ? nextUserDoc.id : "");
     if (!nextUserDoc) ctx.onSwitchTab("canvas");
@@ -204,19 +203,48 @@ async function runBusySafe(
 }
 
 export async function execRestoreVersion(args: {
-  api: DocumentApiPort; versionId: string; pushCurrentToRedo: boolean; versions: VersionSummary[];
-  cur: LatestDocSnapshot; setRedoStack: Dispatch<SetStateAction<string[]>>;
+  api: DocumentApiPort; versionId: string; cur: LatestDocSnapshot;
   refreshAll: (preferredDocId?: string) => Promise<void>; setBusy: (busy: boolean) => void;
   showInfo: (msg: string) => void; showError: (err: unknown) => void; onRevisionConflict?: CaptureConflictFn;
 }) {
-  const { api, versionId, pushCurrentToRedo, versions, cur, setRedoStack, refreshAll, setBusy, showInfo, showError, onRevisionConflict } = args;
+  const { api, versionId, cur, refreshAll, setBusy, showInfo, showError, onRevisionConflict } = args;
   if (!cur.docId) return;
   await runBusySafe(setBusy, showError, async () => {
-    const top = versions[0]?.version_id;
     await api.restoreVersion(cur.docId, versionId, cur.revision);
-    if (pushCurrentToRedo && top) setRedoStack((p) => [top, ...p]);
     await refreshAll(cur.docId);
     showInfo(`Restored snapshot ${versionId} as a new non-destructive revision.`);
+  }, (err) => Boolean(onRevisionConflict?.(err, { source: "version_restore", docId: cur.docId, expectedRevision: cur.revision })));
+}
+
+export async function execUndoDocument(args: {
+  api: DocumentApiPort; cur: LatestDocSnapshot;
+  setHistoryCursor?: Dispatch<SetStateAction<HistoryCursorDto | null>>;
+  refreshAll: (preferredDocId?: string) => Promise<void>; setBusy: (busy: boolean) => void;
+  showInfo: (msg: string) => void; showError: (err: unknown) => void; onRevisionConflict?: CaptureConflictFn;
+}) {
+  const { api, cur, setHistoryCursor, refreshAll, setBusy, showInfo, showError, onRevisionConflict } = args;
+  if (!cur.docId) return;
+  await runBusySafe(setBusy, showError, async () => {
+    const res = await api.undoDocument(cur.docId, cur.revision);
+    setHistoryCursor?.(res.history_cursor);
+    await refreshAll(cur.docId);
+    showInfo(`Undid to revision ${res.target_version_revision} (r${res.document.document_revision}).`);
+  }, (err) => Boolean(onRevisionConflict?.(err, { source: "version_restore", docId: cur.docId, expectedRevision: cur.revision })));
+}
+
+export async function execRedoDocument(args: {
+  api: DocumentApiPort; cur: LatestDocSnapshot;
+  setHistoryCursor?: Dispatch<SetStateAction<HistoryCursorDto | null>>;
+  refreshAll: (preferredDocId?: string) => Promise<void>; setBusy: (busy: boolean) => void;
+  showInfo: (msg: string) => void; showError: (err: unknown) => void; onRevisionConflict?: CaptureConflictFn;
+}) {
+  const { api, cur, setHistoryCursor, refreshAll, setBusy, showInfo, showError, onRevisionConflict } = args;
+  if (!cur.docId) return;
+  await runBusySafe(setBusy, showError, async () => {
+    const res = await api.redoDocument(cur.docId, cur.revision);
+    setHistoryCursor?.(res.history_cursor);
+    await refreshAll(cur.docId);
+    showInfo(`Redid to revision ${res.target_version_revision} (r${res.document.document_revision}).`);
   }, (err) => Boolean(onRevisionConflict?.(err, { source: "version_restore", docId: cur.docId, expectedRevision: cur.revision })));
 }
 
@@ -229,20 +257,20 @@ export async function execSwitchPage(args: {
   await runBusySafe(setBusy, showError, async () => {
     const r = await api.getLayout(curDocId, pageId);
     const l = r.layouts.find((x) => x.page_id === pageId) ?? r.layouts[0] ?? null;
-    commitDocState(curDocId, r.document, r.document_revision, r.topology_fingerprint || l?.topology_fingerprint || "", r.full_fingerprint || l?.full_fingerprint || "", l, { resetRedo: false, pageId, clearSelection: true, fit: true });
+    commitDocState(curDocId, r.document, r.document_revision, r.topology_fingerprint || l?.topology_fingerprint || "", r.full_fingerprint || l?.full_fingerprint || "", l, { pageId, clearSelection: true, fit: true });
   });
 }
 
 export async function execApproveAutofix(args: {
   api: LocalCanvasApiPort; preview: FindingAutoFixPreview; activeDocId: string; revision: number; topoFp: string;
-  clearAutofix: () => void; setRedoStack: Dispatch<SetStateAction<string[]>>; refreshAll: (preferredDocId?: string) => Promise<void>;
+  clearAutofix: () => void; refreshAll: (preferredDocId?: string) => Promise<void>;
   setBusy: (busy: boolean) => void; showInfo: (msg: string) => void; showError: (err: unknown) => void; captureConflict: CaptureConflictFn;
 }) {
-  const { api, preview, activeDocId, revision, topoFp, clearAutofix, setRedoStack, refreshAll, setBusy, showInfo, showError, captureConflict } = args;
+  const { api, preview, activeDocId, revision, topoFp, clearAutofix, refreshAll, setBusy, showInfo, showError, captureConflict } = args;
   await runBusySafe(setBusy, showError, async () => {
     const { commitAutofixPreview } = await import("../canvas/autofixPreview");
     const res = await commitAutofixPreview(api, preview, activeDocId, revision, topoFp);
-    clearAutofix(); setRedoStack([]);
+    clearAutofix();
     await refreshAll(res.document.meta.id);
     showInfo(`Committed fix to "${res.document.meta.title}" (r${res.document.document_revision}).`);
   }, (err) => captureConflict(err, { source: "ai_commit", docId: activeDocId, expectedRevision: revision }));

@@ -249,9 +249,7 @@ async fn server_export_bundle_svg_and_png_zip_and_bounds() -> Result<(), Box<dyn
     )
     .await?;
     assert_eq!(st_rejected, StatusCode::UNPROCESSABLE_ENTITY);
-    services_empty
-        .docs
-        .save_document(Some(rev), &empty_doc, 1_700_000_000)?;
+    services_empty.seed_raw_document_for_test(Some(rev), &empty_doc, 1_700_000_000)?;
     let (lim_st, lim_val) = post_json(
         &app_empty,
         &token_empty,
@@ -547,31 +545,43 @@ async fn server_export_bundle_sanitizes_traversal_names_clamps_scale_and_enforce
         ) -> Result<(), p2a_ports::PortError> {
             Err(p2a_ports::PortError::not_supported("stub"))
         }
+        fn commit_document_change_with_cas_v6(
+            &self,
+            _doc: &p2a_schema::ArchitectureDocument,
+            _expected_rev: Option<u64>,
+            _version_snapshot: Option<&p2a_ports::DocumentVersionRecord>,
+            _audit_event: Option<&p2a_ports::AuditEventRecord>,
+            _run_cas: Option<p2a_ports::RunCasSpec<'_>>,
+        ) -> Result<p2a_ports::DocumentSummary, p2a_ports::PortError> {
+            Err(p2a_ports::PortError::not_supported("stub"))
+        }
+        fn delete_document_with_receipt_atomic(
+            &self,
+            _expected_revision: u64,
+            _id: &str,
+            _audit_event: &p2a_ports::AuditEventRecord,
+            _run_cas: Option<p2a_ports::RunCasSpec<'_>>,
+            _receipt: &p2a_ports::ProposalTerminalReceipt,
+        ) -> Result<(), p2a_ports::PortError> {
+            Err(p2a_ports::PortError::not_supported("stub"))
+        }
+        fn apply_history_cursor_transition_atomic(
+            &self,
+            _doc: &p2a_schema::ArchitectureDocument,
+            _expected_rev: u64,
+            _next_cursor: &p2a_ports::DocumentHistoryCursor,
+            _audit_event: &p2a_ports::AuditEventRecord,
+            _now_epoch_secs: u64,
+        ) -> Result<p2a_ports::DocumentSummary, p2a_ports::PortError> {
+            Err(p2a_ports::PortError::not_supported("stub"))
+        }
     }
-    let services_33 = std::sync::Arc::new(p2a_application::AppServices {
-        catalog: std::sync::Arc::clone(&base_services.catalog),
-        validator: std::sync::Arc::clone(&base_services.validator),
-        iac: std::sync::Arc::clone(&base_services.iac),
-        simulation: std::sync::Arc::clone(&base_services.simulation),
-        governance: base_services.governance,
-        pricing: base_services.pricing,
-        samples: std::sync::Arc::clone(&base_services.samples),
-        models: std::sync::Arc::clone(&base_services.models),
-        runtime_runs: std::sync::Arc::clone(&base_services.runtime_runs),
-        docs: std::sync::Arc::new(StaticDocRepo(doc_33)),
-        versions: std::sync::Arc::clone(&base_services.versions),
-        audit: std::sync::Arc::clone(&base_services.audit),
-        chat_history: std::sync::Arc::clone(&base_services.chat_history),
-        policy: std::sync::Arc::clone(&base_services.policy),
-        approval_verifier: std::sync::Arc::clone(&base_services.approval_verifier),
-        cloud_discovery_factory: std::sync::Arc::clone(&base_services.cloud_discovery_factory),
-        aws_profiles: std::sync::Arc::clone(&base_services.aws_profiles),
-        workspace_iac: std::sync::Arc::clone(&base_services.workspace_iac),
-        workspace_lease: std::sync::Arc::clone(&base_services.workspace_lease),
-        cloud_pricing: base_services.cloud_pricing.clone(),
-        secret_store: std::sync::Arc::clone(&base_services.secret_store),
-        entropy: std::sync::Arc::clone(&base_services.entropy),
-    });
+    let services_33 = std::sync::Arc::new(base_services.with_port_overrides(
+        p2a_application::AppServicePortOverrides {
+            docs: Some(std::sync::Arc::new(StaticDocRepo(doc_33))),
+            ..Default::default()
+        },
+    ));
     let state_33 = ServerState::new(services_33, token.clone(), None);
     let app_33 = build_router(state_33);
     let (st_33, body_33) = post_json(

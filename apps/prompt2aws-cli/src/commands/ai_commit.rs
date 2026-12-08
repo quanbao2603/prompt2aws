@@ -5,10 +5,10 @@ use std::path::Path;
 
 use p2a_ai::SemanticHealStatus;
 use p2a_application::{
-    AiArchitectureService, AiProposalPreview, AppServices, CommitProposalRequest,
-    CommitProposalResult, ProposalAuditEvent, ProposalProvenance,
+    AiProposalPreview, AppServices, CommitProposalRequest, CommitProposalResult,
+    ProposalAuditEvent, ProposalProvenance,
 };
-use p2a_ports::{ApprovalActor, AtomicCancelFlag, AuditEventRecord, ProposedAction};
+use p2a_ports::{ApprovalActor, AtomicCancelFlag, ProposedAction};
 use p2a_schema::{fingerprint_topology, to_canonical_yaml, ArchitectureDocument};
 
 use crate::commands::ai_long_spec::attach_long_spec_report_fields;
@@ -35,16 +35,6 @@ pub(super) struct AiPreviewCommitContext<'a> {
     pub now_epoch_secs: u64,
     pub cancel: Option<&'a AtomicCancelFlag>,
     pub hit_deadline: bool,
-}
-
-fn generate_cli_event_id() -> Result<String, CliFailure> {
-    let mut bytes = [0u8; 8];
-    getrandom::fill(&mut bytes).map_err(|err| {
-        CliFailure::runtime(format!(
-            "OS CSPRNG failed while generating audit event ID: {err}"
-        ))
-    })?;
-    Ok(format!("cli_evt_{}", hex::encode(bytes)))
 }
 
 fn redacted_provenance_json(prov: &ProposalProvenance) -> serde_json::Value {
@@ -96,9 +86,7 @@ fn evaluate_policy_and_confirm(
             .map(|d| d.patch_summary.clone())
             .unwrap_or_else(|| "Commit CLI AI proposal".to_string()),
     };
-    let decision = services
-        .policy
-        .evaluate_approval(&ApprovalActor::CliUser, &proposed_action);
+    let decision = services.evaluate_approval(&ApprovalActor::CliUser, &proposed_action);
     if decision.is_denied() {
         return Err(CliFailure::approval_required(
             "approval policy denied committing this AI proposal",
@@ -191,16 +179,13 @@ fn record_cli_commit_audit(
     committed: &CommitProposalResult,
     ctx: &AiPreviewCommitContext<'_>,
 ) -> Result<(), CliFailure> {
-    let event_id = generate_cli_event_id()?;
     services
-        .audit
-        .record_event(&AuditEventRecord {
-            event_id,
-            document_id: Some(committed.document.meta.id.clone()),
-            actor: ApprovalActor::CliUser.audit_label(),
-            action: committed.audit_event.action.clone(),
-            status: "succeeded".to_string(),
-            details_redacted: serde_json::json!({
+        .record_audit_event(
+            Some(&committed.document.meta.id),
+            &ApprovalActor::CliUser,
+            &committed.audit_event.action,
+            "succeeded",
+            serde_json::json!({
                 "proposal_id": committed.audit_event.proposal_id,
                 "from_revision": committed.audit_event.from_revision,
                 "to_revision": committed.audit_event.to_revision,
@@ -210,8 +195,8 @@ fn record_cli_commit_audit(
                 "explicit_cli_yes": ctx.yes,
                 "output_path": ctx.out_path.map(|p| p.display().to_string()),
             }),
-            created_at_epoch_secs: ctx.now_epoch_secs,
-        })
+            ctx.now_epoch_secs,
+        )
         .map_err(|err| {
             CliFailure::runtime(format!("failed recording CLI AI commit audit event: {err}"))
         })
@@ -309,10 +294,8 @@ pub(super) fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Resu
             .map_err(|err| CliFailure::from_application_error(&err))?;
         c
     } else {
-        let snap = services.catalog.snapshot();
-        let ai_svc = AiArchitectureService::new(&snap, services.policy.as_ref());
-        let c = ai_svc
-            .commit_proposal(
+        let c = services
+            .commit_ai_proposal_stateless(
                 &base_doc,
                 ctx.preview,
                 &CommitProposalRequest {
@@ -326,7 +309,6 @@ pub(super) fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Resu
                     approval_token: Some(token),
                     now_epoch_secs: ctx.now_epoch_secs,
                 },
-                services.approval_verifier.as_ref(),
             )
             .map_err(|err| CliFailure::from_application_error(&err))?;
         if let Some(save_id) = ctx.save_doc_id {

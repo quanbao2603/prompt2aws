@@ -9,14 +9,15 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::Json;
 use p2a_application::{
-    redact_chat_text, AskArchitectureRequest, MAX_ASK_CONTEXT_BYTES, MAX_ASK_PROMPT_BYTES,
+    redact_chat_text, AskArchitectureRequest, NewChatTurn, MAX_ASK_CONTEXT_BYTES,
+    MAX_ASK_PROMPT_BYTES,
 };
 use p2a_ports::ApprovalActor;
 use serde::{Deserialize, Serialize};
 
 use crate::dto::{ApiError, API_CONTRACT_VERSION};
 use crate::routes::{doc_not_found_error, server_join_error, unix_now_secs, CancelOnDrop};
-use crate::state::{append_chat_records, make_chat_record, next_chat_message_id, ServerState};
+use crate::state::ServerState;
 
 #[derive(Debug, Deserialize)]
 pub struct AiAskRequestDto {
@@ -115,27 +116,31 @@ pub async fn ai_ask_handler(
         .await
         .map_err(ApiError::from_app)?;
 
-    let user_msg = make_chat_record(
-        next_chat_message_id()?,
-        &id,
-        "user",
-        question_redacted,
-        &resp.request_id,
-        Some(&resp.model_id),
-        now,
-    );
-    let asst_msg = make_chat_record(
-        next_chat_message_id()?,
-        &id,
-        "assistant",
-        redact_chat_text(&resp.answer_markdown),
-        &resp.request_id,
-        Some(&resp.model_id),
-        unix_now_secs(),
-    );
+    let turns = [
+        NewChatTurn {
+            role: "user".to_string(),
+            content: question_redacted,
+            created_at: now,
+        },
+        NewChatTurn {
+            role: "assistant".to_string(),
+            content: redact_chat_text(&resp.answer_markdown),
+            created_at: unix_now_secs(),
+        },
+    ];
     let services_for_chat = Arc::clone(&state.services);
+    let doc_id_for_chat = id.clone();
+    let req_id_for_chat = resp.request_id.clone();
+    let model_id_for_chat = resp.model_id.clone();
     tokio::task::spawn_blocking(move || {
-        append_chat_records(&services_for_chat, &[user_msg, asst_msg])
+        services_for_chat
+            .append_chat_turns(
+                &doc_id_for_chat,
+                Some(&req_id_for_chat),
+                Some(&model_id_for_chat),
+                &turns,
+            )
+            .map_err(ApiError::from_app)
     })
     .await
     .map_err(server_join_error)??;

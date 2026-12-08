@@ -33,7 +33,6 @@ export interface McpActionCtx {
   setInboxOpen: (v: boolean) => void;
   setMcpPreview: React.Dispatch<React.SetStateAction<McpProposalPreviewDto | null>>;
   setExternalUpdate: (v: null) => void;
-  setRedoStack: React.Dispatch<React.SetStateAction<string[]>>;
   refreshAll: (preferredDocId?: string) => Promise<void>;
   refreshProposals: () => Promise<void>;
   triggerFit: () => void;
@@ -122,7 +121,7 @@ export async function execDecideMcpProposal(ctx: McpActionCtx, proposalId: strin
       await ctx.api.decideMcpProposal(targetDoc, proposalId, { decision: "mark_approved", expected_document_revision: expectedRev });
     }
     const res = await ctx.api.decideMcpProposal(targetDoc, proposalId, { decision: "approve", expected_document_revision: expectedRev });
-    ctx.setMcpPreview(null); ctx.setInboxOpen(false); ctx.setExternalUpdate(null); ctx.setRedoStack([]);
+    ctx.setMcpPreview(null); ctx.setInboxOpen(false); ctx.setExternalUpdate(null);
     const nextId = res.deleted ? (itemDocId === activeId ? undefined : activeId || undefined) : (res.summary?.id ?? res.document?.meta?.id ?? res.document_id ?? (activeId || undefined));
     await ctx.refreshAll(nextId);
     await ctx.refreshProposals();

@@ -1,22 +1,17 @@
 //! Document CRUD, samples, YAML/Draw.io import, canvas mutations, and version history IPC.
 
-use std::collections::BTreeSet;
-
 use p2a_application::{
     AddElementRequest, AutoLayoutRequest, CreateFromSampleRequest, DrawioImportOptions,
-    ImportYamlOrJsonRequest, RenderArchitectureRequest, SampleDocumentOutcome,
-    WorkspaceDocumentService,
+    DuplicateElementsRequest, ImportYamlOrJsonRequest, RenderArchitectureRequest,
+    SampleDocumentOutcome,
 };
-use p2a_ports::{ApprovalAction, ApprovalActor, ApprovalToken, NeverCancelled};
+use p2a_ports::{ApprovalActor, ApprovalToken, NeverCancelled};
 use p2a_schema::{
-    fingerprint_full, fingerprint_topology, ArchitectureDocument, ArchitecturePage, LayoutPatch,
-    Topology, TopologyOperation, TopologyPatch,
+    fingerprint_full, fingerprint_topology, ArchitectureDocument, LayoutPatch, TopologyPatch,
 };
 use serde_json::json;
 
-use crate::{
-    next_random_nonce, unix_now, DesktopIpcBridge, DesktopIpcResponse, API_CONTRACT_VERSION,
-};
+use crate::{unix_now, DesktopIpcBridge, DesktopIpcResponse, API_CONTRACT_VERSION};
 
 impl DesktopIpcBridge {
     pub(crate) fn open_doc(&self, id: &str) -> Result<ArchitectureDocument, DesktopIpcResponse> {
@@ -58,37 +53,15 @@ impl DesktopIpcBridge {
     ) -> DesktopIpcResponse {
         DesktopIpcResponse::from_res((|| {
             let now = unix_now();
-            let ws = self.ws();
-            let snap = self.services.catalog.snapshot();
-            let resolved_token = if let Some(tok) = approval_token {
-                Some(tok.clone())
-            } else if approve_destructive && expected_revision.is_some() {
-                let nonce = next_random_nonce()?;
-                let preview = ws.preview_replace_document(
+            let (sum, ver) = self
+                .services
+                .save_document_with_approval(
                     expected_revision,
                     doc,
-                    &snap,
-                    &ApprovalActor::WebUser,
-                    Some(nonce),
-                    self.services.approval_verifier.as_ref(),
-                    now,
-                )?;
-                if let Some(reason) = preview.approval_denied_reason {
-                    return Err(DesktopIpcResponse::err("APP_APPROVAL_REJECTED", reason));
-                }
-                preview.approval_token
-            } else {
-                None
-            };
-            let (sum, ver) = ws
-                .save_document(
-                    expected_revision,
-                    doc,
-                    &snap,
                     &ApprovalActor::WebUser,
                     summary,
-                    resolved_token.as_ref(),
-                    self.services.approval_verifier.as_ref(),
+                    approve_destructive,
+                    approval_token,
                     now,
                 )
                 .map_err(|err| match &err {
@@ -118,21 +91,12 @@ impl DesktopIpcBridge {
         issue_approval_token: bool,
     ) -> DesktopIpcResponse {
         DesktopIpcResponse::from_res((|| {
-            let now = unix_now();
-            let nonce = if issue_approval_token {
-                Some(next_random_nonce()?)
-            } else {
-                None
-            };
-            let snap = self.services.catalog.snapshot();
-            let preview = self.ws().preview_replace_document(
+            let preview = self.services.preview_replace_document(
                 expected_revision,
                 doc,
-                &snap,
                 &ApprovalActor::WebUser,
-                nonce,
-                self.services.approval_verifier.as_ref(),
-                now,
+                issue_approval_token,
+                unix_now(),
             )?;
             Ok(json!({ "api_version": API_CONTRACT_VERSION, "preview": preview }))
         })())
@@ -225,13 +189,10 @@ impl DesktopIpcBridge {
         expected_document_revision: u64,
     ) -> DesktopIpcResponse {
         DesktopIpcResponse::from_res((|| {
-            let nonce = next_random_nonce()?;
-            let challenge = self.ws().request_delete_document_approval(
+            let challenge = self.services.request_delete_document_approval(
                 document_id,
                 expected_document_revision,
                 ApprovalActor::WebUser,
-                nonce,
-                self.services.approval_verifier.as_ref(),
                 unix_now(),
             )?;
             Ok(json!({
@@ -257,12 +218,11 @@ impl DesktopIpcBridge {
             );
         }
         DesktopIpcResponse::from_res((|| {
-            let deleted = self.ws().delete_document_approved(
+            let deleted = self.services.delete_document_approved(
                 expected_document_revision,
                 document_id,
                 &ApprovalActor::WebUser,
                 approval_token,
-                self.services.approval_verifier.as_ref(),
                 unix_now(),
             )?;
             Ok(json!({
@@ -380,27 +340,14 @@ impl DesktopIpcBridge {
         approve_destructive: bool,
     ) -> DesktopIpcResponse {
         DesktopIpcResponse::from_res((|| {
-            let now = unix_now();
-            let ws = self.ws();
-            let token = resolve_topology_approval_token(
-                self,
-                &ws,
+            let res = self.services.apply_topology_patch_with_approval(
                 document_id,
                 expected_revision,
                 patch,
-                approve_destructive,
-                now,
-            )?;
-            let snap = self.services.catalog.snapshot();
-            let res = ws.apply_topology_command(
-                document_id,
-                expected_revision,
-                patch,
-                &snap,
                 &ApprovalActor::CanvasUser,
-                token.as_ref(),
-                self.services.approval_verifier.as_ref(),
-                now,
+                approve_destructive,
+                None,
+                unix_now(),
             )?;
             let layout = self.services.render_architecture(
                 &res.document,
@@ -461,6 +408,30 @@ impl DesktopIpcBridge {
             }))
         })())
     }
+
+    pub fn cmd_duplicate_elements_atomic(
+        &self,
+        document_id: &str,
+        req: &DuplicateElementsRequest,
+    ) -> DesktopIpcResponse {
+        DesktopIpcResponse::from_res((|| {
+            let res = self.services.duplicate_elements_atomic(
+                document_id,
+                req,
+                &ApprovalActor::CanvasUser,
+                unix_now(),
+                &NeverCancelled,
+            )?;
+            Ok(json!({
+                "api_version": API_CONTRACT_VERSION, "document": res.document, "summary": res.summary,
+                "version": res.version, "validation": res.validation,
+                "topology_fingerprint": res.topology_fingerprint, "full_fingerprint": res.full_fingerprint,
+                "layouts": res.layouts, "duplicated_ids": res.duplicated_ids,
+                "duplicated_edge_ids": res.duplicated_edge_ids, "id_map": res.id_map,
+                "fidelity_warnings": res.fidelity_warnings
+            }))
+        })())
+    }
 }
 
 fn sample_outcome_value(outcome: SampleDocumentOutcome, is_reset: bool) -> serde_json::Value {
@@ -476,94 +447,4 @@ fn sample_outcome_value(outcome: SampleDocumentOutcome, is_reset: bool) -> serde
         obj["reset"] = json!(true);
     }
     obj
-}
-
-fn resolve_topology_approval_token(
-    bridge: &DesktopIpcBridge,
-    ws: &WorkspaceDocumentService<'_>,
-    doc_id: &str,
-    expected_revision: u64,
-    patch: &TopologyPatch,
-    approve_destructive: bool,
-    now: u64,
-) -> Result<Option<ApprovalToken>, DesktopIpcResponse> {
-    let Ok(Some(live_doc)) = ws.open_document(doc_id) else {
-        return Ok(None);
-    };
-    let Some(page) = live_doc.pages.iter().find(|p| p.id == patch.target_page_id) else {
-        return Ok(None);
-    };
-    let Some(action) = confirmed_destructive_delete_action(page, patch, approve_destructive) else {
-        return Ok(None);
-    };
-    let nonce = next_random_nonce()?;
-    Ok(Some(WorkspaceDocumentService::issue_signed_action_token(
-        &patch.source.request_id,
-        action,
-        ApprovalActor::CanvasUser,
-        doc_id,
-        expected_revision,
-        &patch.base_topology_fingerprint,
-        now,
-        300,
-        nonce,
-        bridge.services().approval_verifier.as_ref(),
-    )?))
-}
-
-fn confirmed_destructive_delete_action(
-    page: &ArchitecturePage,
-    patch: &TopologyPatch,
-    approve_destructive: bool,
-) -> Option<ApprovalAction> {
-    let (mut need_c, mut need_n, mut all_ok) = (false, false, true);
-    for op in &patch.operations {
-        match op {
-            TopologyOperation::DeleteContainer { id, cascade }
-                if container_has_descendants(&page.topology, id) =>
-            {
-                need_c = true;
-                all_ok &= *cascade || approve_destructive;
-            }
-            TopologyOperation::DeleteNode { id, cascade }
-                if page
-                    .topology
-                    .edges
-                    .iter()
-                    .any(|e| e.from == *id || e.to == *id) =>
-            {
-                need_n = true;
-                all_ok &= *cascade || approve_destructive;
-            }
-            _ => {}
-        }
-    }
-    if !all_ok {
-        None
-    } else if need_c {
-        Some(ApprovalAction::DeleteContainerWithChildren)
-    } else if need_n {
-        Some(ApprovalAction::DeleteNodeWithEdges)
-    } else {
-        None
-    }
-}
-
-fn container_has_descendants(topology: &Topology, root_id: &str) -> bool {
-    let mut visited = BTreeSet::from([root_id]);
-    let mut queue = vec![root_id];
-    while let Some(cur) = queue.pop() {
-        if topology
-            .containers
-            .iter()
-            .any(|c| c.parent.as_deref() == Some(cur) && visited.insert(c.id.as_str()))
-            || topology
-                .nodes
-                .iter()
-                .any(|n| n.parent.as_deref() == Some(cur))
-        {
-            return true;
-        }
-    }
-    false
 }

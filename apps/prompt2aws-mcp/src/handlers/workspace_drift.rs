@@ -2,9 +2,9 @@
 
 use p2a_application::{
     ApplicationError, DriftCompareDirectionalRequest, DriftComparePathRequest, DriftSyncDirection,
-    ProposalSubtype, WorkspaceDocumentService, DRIFT_SYNC_PROPOSAL_RUN_KIND,
+    ProposalSubtype, DRIFT_SYNC_PROPOSAL_RUN_KIND,
 };
-use p2a_ports::{ApprovalAction, PortErrorCategory, RuntimeRunRecord, MAX_IAC_FILE_BYTES};
+use p2a_ports::{PortErrorCategory, MAX_IAC_FILE_BYTES};
 use p2a_schema::{apply_topology_patch, fingerprint_topology, PatchApplyOutcome};
 use serde_json::{json, Value};
 
@@ -179,11 +179,13 @@ impl McpExecutionContext {
                 if let Err(err) = self
                     .shared
                     .services
-                    .workspace_iac
-                    .read_bounded_iac_file(&rel, MAX_IAC_FILE_BYTES)
+                    .read_workspace_iac_file(&rel, MAX_IAC_FILE_BYTES)
                 {
-                    if err.category != PortErrorCategory::NotFound {
-                        return Err(ToolExecError::from_app_err(ApplicationError::Port(err)));
+                    if !matches!(
+                        &err,
+                        ApplicationError::Port(pe) if pe.category == PortErrorCategory::NotFound
+                    ) {
+                        return Err(ToolExecError::from_app_err(err));
                     }
                 }
                 rel
@@ -208,48 +210,26 @@ impl McpExecutionContext {
                 "prop_drift",
                 &[&doc_id, &source_rel, &now.to_string(), &nonce],
             );
-            let token = WorkspaceDocumentService::issue_signed_action_token(
-                &pid,
-                ApprovalAction::DriftSyncApply,
-                self.actor.clone(),
-                &doc_id,
-                doc.document_revision,
-                &fp,
-                now,
-                900,
-                nonce,
-                self.shared.services.approval_verifier.as_ref(),
-            )
-            .map_err(ToolExecError::from_app_err)?;
-            let exp = now.saturating_add(900);
-            self.shared
+            let record = self
+                .shared
                 .services
                 .runtime_runs
-                .save_run(&RuntimeRunRecord {
-                    run_id: pid.clone(),
-                    document_id: doc_id.clone(),
-                    kind: DRIFT_SYNC_PROPOSAL_RUN_KIND.to_string(),
-                    document_revision: doc.document_revision,
-                    fingerprint: fp,
-                    engine_version: "p2a-drift/2".to_string(),
-                    status: "pending_approval".to_string(),
-                    artifact: json!({
-                        "schema_version": 2,
-                        "proposer_actor": self.actor.audit_label(),
-                        "source_rel_path": source_rel,
-                        "source_kind": norm_kind,
-                        "source_fingerprint": comparison.drift.source_fingerprint,
-                        "direction": "diagram_to_iac",
-                        "target_rel_path": source_rel,
-                        "diagram_to_iac_hcl": comparison.diagram_to_iac_proposal.proposed_hcl_preview,
-                        "approval_binding": token,
-                    }),
-                    created_at_epoch_secs: now,
-                    expires_at_epoch_secs: Some(exp),
-                })
+                .create_signed_diagram_to_iac_proposal(
+                    pid.clone(),
+                    &doc_id,
+                    doc.document_revision,
+                    &fp,
+                    &self.actor,
+                    &source_rel,
+                    &norm_kind,
+                    &comparison.drift.source_fingerprint,
+                    &comparison.diagram_to_iac_proposal.proposed_hcl_preview,
+                    now,
+                    900,
+                )
                 .map_err(ToolExecError::from_app_err)?;
             proposal_id = Some(pid);
-            expires_at = Some(exp);
+            expires_at = record.expires_at_epoch_secs;
             status = "pending_approval";
         }
         self.audit(

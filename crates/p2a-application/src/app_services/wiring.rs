@@ -5,9 +5,10 @@ use std::sync::Arc;
 use p2a_ports::cloud::AwsProfileDiscoveryPort;
 use p2a_ports::{
     ApprovalTokenVerifierPort, AuditLogPort, ChatHistoryRepository, CloudDiscoveryFactoryPort,
-    CloudPricingPort, DocumentRepository, EntropySourcePort, PolicyPort, SecretStore,
-    VersionRepository, WorkspaceIacFilePort, WorkspaceLeasePort,
+    CloudPricingPort, DocumentRepository, DocumentSummary, EntropySourcePort, PolicyPort,
+    SecretStore, VersionRepository, WorkspaceIacFilePort, WorkspaceLeasePort,
 };
+use p2a_schema::ArchitectureDocument;
 
 use crate::catalog_service::CatalogService;
 use crate::governance_service::ArchitectureGovernanceService;
@@ -58,8 +59,9 @@ impl PureAppServices {
     }
 }
 
-/// Complete Hexagonal application service container assembled at the composition root (`AppContainer`).
-pub struct AppServices {
+/// Full dependency bundle assembled at the single composition root (`p2a-infrastructure::AppContainer`)
+/// to construct [`AppServices`] via [`AppServices::from_ports`].
+pub struct AppServicePorts {
     pub catalog: Arc<CatalogService>,
     pub validator: Arc<ValidationService>,
     pub iac: Arc<IacService>,
@@ -84,6 +86,76 @@ pub struct AppServices {
     pub entropy: Arc<dyn EntropySourcePort>,
 }
 
+/// Test-only write-only override bundle for constructing modified [`AppServices`] instances
+/// from an existing container without exposing raw port fields publicly.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct AppServicePortOverrides {
+    pub catalog: Option<Arc<CatalogService>>,
+    pub validator: Option<Arc<ValidationService>>,
+    pub iac: Option<Arc<IacService>>,
+    pub simulation: Option<Arc<SimulationService>>,
+    pub samples: Option<Arc<SampleDocumentService>>,
+    pub models: Option<Arc<ModelProfileService>>,
+    pub runtime_runs: Option<Arc<RuntimeRunService>>,
+    pub docs: Option<Arc<dyn DocumentRepository>>,
+    pub versions: Option<Arc<dyn VersionRepository>>,
+    pub audit: Option<Arc<dyn AuditLogPort>>,
+    pub chat_history: Option<Arc<dyn ChatHistoryRepository>>,
+    pub policy: Option<Arc<dyn PolicyPort>>,
+    pub approval_verifier: Option<Arc<dyn ApprovalTokenVerifierPort>>,
+    pub cloud_discovery_factory: Option<Arc<dyn CloudDiscoveryFactoryPort>>,
+    pub aws_profiles: Option<Arc<dyn AwsProfileDiscoveryPort>>,
+    pub workspace_iac: Option<Arc<dyn WorkspaceIacFilePort>>,
+    pub workspace_lease: Option<Arc<dyn WorkspaceLeasePort>>,
+    pub cloud_pricing: Option<Option<Arc<dyn CloudPricingPort>>>,
+    pub secret_store: Option<Arc<dyn SecretStore>>,
+    pub entropy: Option<Arc<dyn EntropySourcePort>>,
+}
+
+impl std::fmt::Debug for AppServicePorts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppServicePorts")
+            .field("has_cloud_pricing", &self.cloud_pricing.is_some())
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for AppServicePortOverrides {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppServicePortOverrides").finish()
+    }
+}
+
+/// Complete Hexagonal application service container assembled at the composition root (`AppContainer`).
+///
+/// Raw outbound/persistence ports are `pub(crate)` (`F-R17-08`): inbound crates (`apps/*`) interact
+/// strictly through use-case facade methods on `AppServices`, `models`, `runtime_runs`, and `workspace()`.
+pub struct AppServices {
+    pub catalog: Arc<CatalogService>,
+    pub validator: Arc<ValidationService>,
+    pub iac: Arc<IacService>,
+    pub simulation: Arc<SimulationService>,
+    pub governance: ArchitectureGovernanceService,
+    pub pricing: PricingService,
+    pub samples: Arc<SampleDocumentService>,
+    pub models: Arc<ModelProfileService>,
+    pub runtime_runs: Arc<RuntimeRunService>,
+    pub(crate) docs: Arc<dyn DocumentRepository>,
+    pub(crate) versions: Arc<dyn VersionRepository>,
+    pub(crate) audit: Arc<dyn AuditLogPort>,
+    pub(crate) chat_history: Arc<dyn ChatHistoryRepository>,
+    pub(crate) policy: Arc<dyn PolicyPort>,
+    pub(crate) approval_verifier: Arc<dyn ApprovalTokenVerifierPort>,
+    pub(crate) cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort>,
+    pub(crate) aws_profiles: Arc<dyn AwsProfileDiscoveryPort>,
+    pub(crate) workspace_iac: Arc<dyn WorkspaceIacFilePort>,
+    pub(crate) workspace_lease: Arc<dyn WorkspaceLeasePort>,
+    pub(crate) cloud_pricing: Option<Arc<dyn CloudPricingPort>>,
+    pub(crate) secret_store: Arc<dyn SecretStore>,
+    pub(crate) entropy: Arc<dyn EntropySourcePort>,
+}
+
 impl std::fmt::Debug for AppServices {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AppServices")
@@ -95,6 +167,119 @@ impl std::fmt::Debug for AppServices {
 }
 
 impl AppServices {
+    /// Assembles [`AppServices`] from its complete port bundle (composition root & test setups only).
+    pub fn from_ports(ports: AppServicePorts) -> Self {
+        Self {
+            catalog: ports.catalog,
+            validator: ports.validator,
+            iac: ports.iac,
+            simulation: ports.simulation,
+            governance: ports.governance,
+            pricing: ports.pricing,
+            samples: ports.samples,
+            models: ports.models,
+            runtime_runs: ports.runtime_runs,
+            docs: ports.docs,
+            versions: ports.versions,
+            audit: ports.audit,
+            chat_history: ports.chat_history,
+            policy: ports.policy,
+            approval_verifier: ports.approval_verifier,
+            cloud_discovery_factory: ports.cloud_discovery_factory,
+            aws_profiles: ports.aws_profiles,
+            workspace_iac: ports.workspace_iac,
+            workspace_lease: ports.workspace_lease,
+            cloud_pricing: ports.cloud_pricing,
+            secret_store: ports.secret_store,
+            entropy: ports.entropy,
+        }
+    }
+
+    /// Clones this service container with selective port overrides (test setups only).
+    #[doc(hidden)]
+    pub fn with_port_overrides(&self, overrides: AppServicePortOverrides) -> Self {
+        Self {
+            catalog: overrides
+                .catalog
+                .unwrap_or_else(|| Arc::clone(&self.catalog)),
+            validator: overrides
+                .validator
+                .unwrap_or_else(|| Arc::clone(&self.validator)),
+            iac: overrides.iac.unwrap_or_else(|| Arc::clone(&self.iac)),
+            simulation: overrides
+                .simulation
+                .unwrap_or_else(|| Arc::clone(&self.simulation)),
+            governance: self.governance,
+            pricing: self.pricing,
+            samples: overrides
+                .samples
+                .unwrap_or_else(|| Arc::clone(&self.samples)),
+            models: overrides.models.unwrap_or_else(|| Arc::clone(&self.models)),
+            runtime_runs: overrides
+                .runtime_runs
+                .unwrap_or_else(|| Arc::clone(&self.runtime_runs)),
+            docs: overrides.docs.unwrap_or_else(|| Arc::clone(&self.docs)),
+            versions: overrides
+                .versions
+                .unwrap_or_else(|| Arc::clone(&self.versions)),
+            audit: overrides.audit.unwrap_or_else(|| Arc::clone(&self.audit)),
+            chat_history: overrides
+                .chat_history
+                .unwrap_or_else(|| Arc::clone(&self.chat_history)),
+            policy: overrides.policy.unwrap_or_else(|| Arc::clone(&self.policy)),
+            approval_verifier: overrides
+                .approval_verifier
+                .unwrap_or_else(|| Arc::clone(&self.approval_verifier)),
+            cloud_discovery_factory: overrides
+                .cloud_discovery_factory
+                .unwrap_or_else(|| Arc::clone(&self.cloud_discovery_factory)),
+            aws_profiles: overrides
+                .aws_profiles
+                .unwrap_or_else(|| Arc::clone(&self.aws_profiles)),
+            workspace_iac: overrides
+                .workspace_iac
+                .unwrap_or_else(|| Arc::clone(&self.workspace_iac)),
+            workspace_lease: overrides
+                .workspace_lease
+                .unwrap_or_else(|| Arc::clone(&self.workspace_lease)),
+            cloud_pricing: overrides
+                .cloud_pricing
+                .unwrap_or_else(|| self.cloud_pricing.clone()),
+            secret_store: overrides
+                .secret_store
+                .unwrap_or_else(|| Arc::clone(&self.secret_store)),
+            entropy: overrides
+                .entropy
+                .unwrap_or_else(|| Arc::clone(&self.entropy)),
+        }
+    }
+
+    /// Clones this service container with a wrapped `VersionRepository` (test setups only).
+    #[doc(hidden)]
+    pub fn with_wrapped_versions(
+        &self,
+        wrap: impl FnOnce(Arc<dyn VersionRepository>) -> Arc<dyn VersionRepository>,
+    ) -> Self {
+        let wrapped = wrap(Arc::clone(&self.versions));
+        self.with_port_overrides(AppServicePortOverrides {
+            versions: Some(wrapped),
+            ..Default::default()
+        })
+    }
+
+    /// Seeds a raw document directly into `DocumentRepository` bypassing validation (test setups only).
+    #[doc(hidden)]
+    pub fn seed_raw_document_for_test(
+        &self,
+        expected_revision: Option<u64>,
+        doc: &ArchitectureDocument,
+        now_epoch_secs: u64,
+    ) -> Result<DocumentSummary, ApplicationError> {
+        self.docs
+            .save_document(expected_revision, doc, now_epoch_secs)
+            .map_err(ApplicationError::Port)
+    }
+
     /// Returns a `WorkspaceDocumentService` view wired to the active repositories, policy, entropy & lease.
     pub fn workspace(&self) -> WorkspaceDocumentService<'_> {
         WorkspaceDocumentService::new(

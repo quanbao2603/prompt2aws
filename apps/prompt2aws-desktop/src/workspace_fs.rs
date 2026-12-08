@@ -1,4 +1,4 @@
-//! Confined atomic workspace filesystem writer, export, version restore, and autofix preview IPC.
+//! Confined atomic workspace filesystem writer, export, and autofix preview IPC.
 
 use std::fs;
 use std::io::Write as _;
@@ -8,14 +8,11 @@ use base64::Engine as _;
 use p2a_ai::{summarize_topology_patch, SemanticHealStatus};
 use p2a_application::{
     AiProposalPreview, ApplicationError, ExportArchitectureRequest, ExportArchitectureResult,
-    ExportFormat, FindingAutoFixPreview, ProposalProvenance, WorkspaceDocumentService,
+    ExportFormat, FindingAutoFixPreview, ProposalProvenance,
 };
-use p2a_ports::{
-    AiProviderCapabilities, ApprovalAction, ApprovalActor, ApprovalDecision, NetworkState,
-    NeverCancelled,
-};
+use p2a_ports::{AiProviderCapabilities, ApprovalDecision, NetworkState, NeverCancelled};
 use p2a_schema::layout::ThemePreset;
-use p2a_schema::{fingerprint_full, fingerprint_topology, ArchitectureDocument};
+use p2a_schema::{fingerprint_full, ArchitectureDocument};
 use serde_json::json;
 
 use crate::{
@@ -23,64 +20,6 @@ use crate::{
 };
 
 impl DesktopIpcBridge {
-    pub fn cmd_list_versions(&self, document_id: &str) -> DesktopIpcResponse {
-        DesktopIpcResponse::from_res((|| {
-            let versions = self.ws().list_versions(document_id)?;
-            Ok(json!({ "api_version": API_CONTRACT_VERSION, "versions": versions }))
-        })())
-    }
-
-    pub fn cmd_restore_version(
-        &self,
-        document_id: &str,
-        version_id: &str,
-        expected_revision: u64,
-        approved: bool,
-    ) -> DesktopIpcResponse {
-        DesktopIpcResponse::from_res((|| {
-            if !approved {
-                return Err(DesktopIpcResponse::err(
-                    "APP_APPROVAL_REQUIRED",
-                    "explicit human approval is required to restore a historical version",
-                ));
-            }
-            let doc = self.open_doc(document_id)?;
-            let live_fp = fingerprint_topology(&doc).map_err(|_| {
-                DesktopIpcResponse::err(
-                    "FINGERPRINT_ERROR",
-                    "failed computing topology fingerprint",
-                )
-            })?;
-            let nonce = next_random_nonce()?;
-            let now = unix_now();
-            let token = WorkspaceDocumentService::issue_signed_action_token(
-                version_id,
-                ApprovalAction::RestoreVersion,
-                ApprovalActor::WebUser,
-                document_id,
-                expected_revision,
-                &live_fp,
-                now,
-                300,
-                nonce,
-                self.services.approval_verifier.as_ref(),
-            )?;
-            let restored = self.ws().restore_version(
-                document_id,
-                version_id,
-                expected_revision,
-                &ApprovalActor::WebUser,
-                &token,
-                self.services.approval_verifier.as_ref(),
-                now,
-            )?;
-            Ok(json!({
-                "api_version": API_CONTRACT_VERSION, "document": restored.document,
-                "version": restored.version, "target_version_revision": restored.target_version_revision
-            }))
-        })())
-    }
-
     pub fn cmd_preview_autofix(
         &self,
         document_id: &str,

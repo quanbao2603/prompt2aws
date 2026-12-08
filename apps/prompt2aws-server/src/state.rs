@@ -12,12 +12,11 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use p2a_ai::SemanticHealStatus;
-use p2a_application::{AiProposalPreview, AppServices, ApplicationError};
-use p2a_ports::{ApprovalActor, ApprovalToken, ChatMessageRecord};
+use p2a_application::{AiProposalPreview, AppServices};
+use p2a_ports::{ApprovalActor, ApprovalToken};
 use tokio::sync::{broadcast, Notify};
 
-use crate::dto::ApiError;
-use crate::middleware::{constant_time_eq, generate_random_nonce};
+use crate::middleware::constant_time_eq;
 
 pub const MAX_CONCURRENT_SSE_STREAMS: usize = 16;
 pub const DEFAULT_SESSION_TOKEN_TTL_SECS: u64 = 12 * 3600;
@@ -324,49 +323,4 @@ impl ServerState {
             .and_then(|guard| guard.get(&(doc_id.to_string(), revision)).copied())
             .is_some_and(|ts| now.saturating_duration_since(ts) <= INTERNAL_REVISION_SUPPRESS_TTL)
     }
-}
-
-pub(crate) fn next_chat_message_id() -> Result<String, ApiError> {
-    let nonce = generate_random_nonce().map_err(|err| {
-        ApiError::new(
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "SECURITY_RNG_ERROR",
-            err,
-            false,
-        )
-    })?;
-    Ok(format!("chat_{nonce}"))
-}
-
-pub(crate) fn make_chat_record(
-    message_id: String,
-    document_id: &str,
-    role: &str,
-    content_redacted: String,
-    proposal_id: &str,
-    model_id: Option<&str>,
-    created_at: u64,
-) -> ChatMessageRecord {
-    ChatMessageRecord {
-        message_id,
-        document_id: document_id.to_string(),
-        role: role.to_string(),
-        content_redacted,
-        proposal_id: Some(proposal_id.to_string()),
-        model_id: model_id.map(str::to_string),
-        created_at,
-    }
-}
-
-pub(crate) fn append_chat_records(
-    services: &AppServices,
-    records: &[ChatMessageRecord],
-) -> Result<(), ApiError> {
-    for record in records {
-        services
-            .chat_history
-            .append_message(record)
-            .map_err(|err| ApiError::from_app(ApplicationError::Port(err)))?;
-    }
-    Ok(())
 }

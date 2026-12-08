@@ -16,10 +16,13 @@ import type {
   DeleteDocumentResponseDto,
   DocumentLayoutResponse,
   DocumentSummary,
+  DuplicateElementsRequest,
+  DuplicateElementsResponse,
   ExportArtifactResponse,
   ExportBundleFormat,
   ExportFormat,
   HealthResponse,
+  HistoryCursorDto,
   LayoutPatchRequestPayload,
   LayoutResult,
   MoveNodeParentRequest,
@@ -29,8 +32,10 @@ import type {
   SseEnvelope,
   ThemePreset,
   TopologyPatchRequestPayload,
+  UndoRedoResponse,
   ValidationReport,
   VersionDiffResponseDto,
+  VersionListResponseDto,
   VersionSummary
 } from "./types";
 
@@ -115,13 +120,18 @@ export interface DocumentApiPort {
   addElementAtomic(docId: string, payload: AddElementRequest): Promise<AddElementResponse>;
   moveNodeParentAtomic(docId: string, payload: MoveNodeParentRequest): Promise<DocumentMutationResult>;
   autoLayoutAtomic(docId: string, payload: AutoLayoutRequest): Promise<AutoLayoutResponse>;
+  duplicateElementsAtomic(docId: string, payload: DuplicateElementsRequest): Promise<DuplicateElementsResponse>;
   listVersions(docId: string): Promise<VersionSummary[]>;
+  listVersionHistory?(docId: string): Promise<VersionListResponseDto>;
+  getCachedHistoryCursor?(docId: string): HistoryCursorDto | null;
   getVersionDiff(docId: string, versionId: string): Promise<VersionDiffResponseDto>;
   restoreVersion(
     docId: string,
     versionId: string,
     expectedRevision: number
   ): Promise<{ document: ArchitectureDocument; version: VersionSummary }>;
+  undoDocument(docId: string, expectedRevision: number): Promise<UndoRedoResponse>;
+  redoDocument(docId: string, expectedRevision: number): Promise<UndoRedoResponse>;
   exportArtifact(
     docId: string,
     format: ExportFormat,

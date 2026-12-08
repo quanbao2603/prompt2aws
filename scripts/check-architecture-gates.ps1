@@ -407,15 +407,27 @@ try {
     Write-Output "PASS [Gate 1/10]: 13 pure core crates, p2a-layout isolation, p2a-adapters/infrastructure direction, 4 inbound crates + src-tauri lints verified."
 
     # =========================================================================
-    # GATE 2/10 — Single Composition Root Guard (File-Level)
+    # GATE 2/10 — Single Composition Root & Narrow AppServices Boundary Guard
     # =========================================================================
-    Write-Output "=== [Gate 2/10] Single Composition Root Guard (File-Level) ==="
+    Write-Output "=== [Gate 2/10] Single Composition Root & Narrow AppServices Boundary Guard ==="
     $compositionRootAllowlist = @(
         "apps/prompt2aws-server/src/main.rs",
         "apps/prompt2aws-cli/src/composition.rs",
         "apps/prompt2aws-mcp/src/main.rs",
         "apps/prompt2aws-desktop/src/main.rs",
         "apps/prompt2aws-desktop/src-tauri/src/main.rs"
+    )
+    $rawUniquePortRegex = [regex]::new(
+        '\.(chat_history|approval_verifier|secret_store|cloud_discovery_factory|aws_profiles|workspace_iac|cloud_pricing|drift_intents|workspace_lease|entropy)\b',
+        [System.Text.RegularExpressions.RegexOptions]::Compiled
+    )
+    $rawServicesPortRegex = [regex]::new(
+        '(?:services(?:\(\))?)\s*\.(docs|versions|audit|policy|runs)\b|\.(docs|versions|audit|policy|runs)\s*\.\s*(?:as_ref|clone|get_document|save_document|list_documents|delete_document|commit_document|create_version|list_versions|get_version_snapshot|get_history_cursor|restore_version|record_event|list_events|evaluate_approval|save_run|get_run|list_runs|save_proposal|get_proposal|transition_run_cas|query_proposals_paged|list_proposal_sync_summaries_paged|get_terminal_receipt|purge_expired)',
+        [System.Text.RegularExpressions.RegexOptions]::Compiled
+    )
+    $forbiddenAppServicesTestHelpersRegex = [regex]::new(
+        '\b(?:AppServicePorts|AppServicePortOverrides|from_ports|with_port_overrides|with_wrapped_versions|seed_raw_document_for_test|try_acquire_write_lease_for_test)\b',
+        [System.Text.RegularExpressions.RegexOptions]::Compiled
     )
     $g2Violations = @()
     foreach ($f in $appRustSrcFiles) {
@@ -436,6 +448,33 @@ try {
                 $g2Violations += "${rel}:$($pl.LineNumber): p2a_infrastructure:: outside composition root allowlist: $($pl.Text.Trim())"
             }
         }
+        foreach ($m in $rawUniquePortRegex.Matches($entry.ProdText)) {
+            $ln = Get-LineNumberAtOffset $entry.ProdText $m.Index
+            $g2Violations += "${rel}:${ln}: inbound app accesses raw AppServices port '$($m.Value)' (F-R17-08)"
+        }
+        foreach ($m in $rawServicesPortRegex.Matches($entry.ProdText)) {
+            $ln = Get-LineNumberAtOffset $entry.ProdText $m.Index
+            $g2Violations += "${rel}:${ln}: inbound app accesses raw AppServices port '$($m.Value)' (F-R17-08)"
+        }
+        foreach ($m in $forbiddenAppServicesTestHelpersRegex.Matches($entry.ProdText)) {
+            $ln = Get-LineNumberAtOffset $entry.ProdText $m.Index
+            $g2Violations += "${rel}:${ln}: inbound production code references composition/test-only AppServices API '$($m.Value)'"
+        }
+    }
+    $wiringRel = "crates/p2a-application/src/app_services/wiring.rs"
+    $wiringFile = $allRustSrcFiles | Where-Object { (Get-RelPath $repoRoot $_.FullName) -eq $wiringRel } | Select-Object -First 1
+    if (-not $wiringFile) {
+        $g2Violations += "${wiringRel}: missing AppServices wiring module"
+    } else {
+        $wiringProd = $rustCache[$wiringFile.FullName].ProdText
+        if ($wiringProd -match '(?s)pub\s+struct\s+AppServices\s*\{([^}]*)\}') {
+            $appServicesBody = $Matches[1]
+            if ($appServicesBody -match '\bpub\s+(docs|versions|audit|chat_history|policy|approval_verifier|cloud_discovery_factory|aws_profiles|workspace_iac|workspace_lease|cloud_pricing|secret_store|entropy)\s*:') {
+                $g2Violations += "${wiringRel}: AppServices raw port field MUST be pub(crate), found public field '$($Matches[0])'"
+            }
+        } else {
+            $g2Violations += "${wiringRel}: could not locate 'pub struct AppServices { ... }'"
+        }
     }
     $infraSrcFiles = @($allRustSrcFiles | Where-Object {
         (Get-RelPath $repoRoot $_.FullName).StartsWith("crates/p2a-infrastructure/src/")
@@ -451,7 +490,7 @@ try {
     if ($g2Violations.Count -gt 0) {
         throw ("Gate 2 FAILED (COMPOSITION ROOT VIOLATION):`n" + ($g2Violations -join "`n"))
     }
-    Write-Output "PASS [Gate 2/10]: Single Composition Root enforced across $($appRustSrcFiles.Count) app files and $($infraSrcFiles.Count) infrastructure files."
+    Write-Output "PASS [Gate 2/10]: Single Composition Root & narrow AppServices boundary (zero raw port accesses) enforced across $($appRustSrcFiles.Count) app files and $($infraSrcFiles.Count) infrastructure files."
 
     # =========================================================================
     # GATE 3/10 — Production Panic/Unsafe Hygiene (Brace-Tracked, incl. src-tauri)

@@ -10,10 +10,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use p2a_application::{
     CommitHumanApprovedProposalRequest, CreateDeleteRequestProposal, CreateRestoreRequestProposal,
     CreateTypedMcpProposalRequest, DriftCompareDirectionalRequest, DriftComparePathRequest,
-    DriftSyncDirection, ProposalSubtype, WorkspaceDocumentService,
+    DriftSyncDirection, ProposalSubtype,
 };
 use p2a_infrastructure::{AppContainer, AppContainerConfig, P2aConfig};
-use p2a_ports::{ApprovalAction, ApprovalActor, DocumentRepository, RuntimeRunRecord};
+use p2a_ports::{ApprovalActor, RuntimeRunRecord};
 use p2a_schema::{fingerprint_topology, parse_yaml};
 use serde_json::Value;
 
@@ -88,14 +88,9 @@ fn cli1_proposals_five_kinds_mark_only_cas_and_delete_receipt() {
     doc.meta.id = "cli1-doc".to_string();
     doc.document_revision = 0;
     let now = now_secs();
-    assert!(
-        DocumentRepository::save_document(container.services.docs.as_ref(), None, &doc, now)
-            .is_ok()
-    );
-    let v0 = container
+    let (_, v0) = container
         .services
-        .versions
-        .create_version(&doc, None, "cli-user", "initial v0", now)
+        .save_document(None, &doc, &ApprovalActor::CliUser, "initial v0", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
     let fp = fingerprint_topology(&doc)
@@ -108,24 +103,10 @@ fn cli1_proposals_five_kinds_mark_only_cas_and_delete_receipt() {
     let mcp_actor = ApprovalActor::McpAgent {
         client: "claude".to_string(),
     };
-    let mcp_binding = WorkspaceDocumentService::issue_signed_action_token(
-        "prop_patch_1",
-        ApprovalAction::CommitAiProposal,
-        mcp_actor.clone(),
-        "cli1-doc",
-        0,
-        &fp,
-        now,
-        900,
-        "bind_nonce_1".to_string(),
-        container.services.approval_verifier.as_ref(),
-    )
-    .ok()
-    .unwrap_or_else(|| unreachable!());
     assert!(container
         .services
         .runtime_runs
-        .create_typed_mcp_proposal(CreateTypedMcpProposalRequest {
+        .create_signed_typed_mcp_proposal(CreateTypedMcpProposalRequest {
             proposal_id: "prop_patch_1".to_string(),
             document_id: "cli1-doc".to_string(),
             subtype: ProposalSubtype::TopologyPatch,
@@ -135,7 +116,7 @@ fn cli1_proposals_five_kinds_mark_only_cas_and_delete_receipt() {
             proposer_actor: mcp_actor,
             proposed_document: patched_doc.clone(),
             diff: serde_json::json!({ "patch_summary": "Update title" }),
-            approval_binding: Some(mcp_binding),
+            approval_binding: None,
             engine_version: "0.1.0".to_string(),
             created_at_epoch_secs: now,
             ttl_secs: 900,
@@ -371,12 +352,12 @@ fn cli1_proposals_five_kinds_mark_only_cas_and_delete_receipt() {
         "pre-doc approve failed: {}",
         String::from_utf8_lossy(&gen_approve.stderr)
     );
-    assert!(
-        DocumentRepository::get_document(container.services.docs.as_ref(), "cli1-predoc")
-            .ok()
-            .flatten()
-            .is_some()
-    );
+    assert!(container
+        .services
+        .get_document("cli1-predoc")
+        .ok()
+        .flatten()
+        .is_some());
 
     // 8. Reject `prop_restore_1` -> visible with `--include-decided`.
     let rej = Command::new(bin)

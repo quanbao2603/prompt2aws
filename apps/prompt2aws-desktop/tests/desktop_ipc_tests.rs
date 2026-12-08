@@ -916,3 +916,70 @@ fn desktop_session_models_clear_api_key_storage_mode_and_byok_session_parity(
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn desktop_ipc_undo_redo_and_history_cursor_parity() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_test_dir("undo_redo");
+    let container = AppContainer::in_memory_with_workspace(&dir)?;
+    let bridge = DesktopIpcBridge::from_container(&container);
+    let mut doc = parse_yaml(GOLDEN_AWS)?;
+    doc.meta.id = "doc_desk_undo".to_string();
+    doc.meta.title = "Step 1".to_string();
+    assert!(bridge.cmd_save_document(None, &doc, "v1").ok);
+
+    doc.document_revision = 1;
+    doc.meta.title = "Step 2".to_string();
+    assert!(bridge.cmd_save_document(Some(0), &doc, "v2").ok);
+
+    doc.document_revision = 2;
+    doc.meta.title = "Step 3".to_string();
+    assert!(bridge.cmd_save_document(Some(1), &doc, "v3").ok);
+
+    let list = bridge.cmd_list_versions("doc_desk_undo");
+    assert!(list.ok);
+    let list_data = list.data.as_ref().ok_or("missing list data")?;
+    assert_eq!(list_data["history_cursor"]["can_undo"], true);
+    assert_eq!(list_data["history_cursor"]["can_redo"], false);
+    assert_eq!(list_data["history_cursor"]["redo_count"], 0);
+
+    let u1 = bridge.cmd_undo_document("doc_desk_undo", 2, None);
+    assert!(u1.ok, "undo 1 failed: {:?}", u1.error_message);
+    let u1_data = u1.data.as_ref().ok_or("missing u1 data")?;
+    assert_eq!(u1_data["document"]["meta"]["title"], "Step 2");
+    assert_eq!(u1_data["history_cursor"]["can_undo"], true);
+    assert_eq!(u1_data["history_cursor"]["can_redo"], true);
+    assert_eq!(u1_data["history_cursor"]["redo_count"], 1);
+
+    let u2 = bridge.cmd_undo_document("doc_desk_undo", 3, None);
+    assert!(u2.ok);
+    let u2_data = u2.data.as_ref().ok_or("missing u2 data")?;
+    assert_eq!(u2_data["document"]["meta"]["title"], "Step 1");
+    assert_eq!(u2_data["history_cursor"]["can_undo"], false);
+    assert_eq!(u2_data["history_cursor"]["redo_count"], 2);
+
+    let u3 = bridge.cmd_undo_document("doc_desk_undo", 4, None);
+    assert!(!u3.ok);
+    assert_eq!(u3.error_code.as_deref(), Some("APP_CANNOT_UNDO"));
+
+    let r1 = bridge.cmd_redo_document("doc_desk_undo", 4, None);
+    assert!(r1.ok);
+    assert_eq!(
+        r1.data
+            .as_ref()
+            .and_then(|d| d["document"]["meta"]["title"].as_str()),
+        Some("Step 2")
+    );
+
+    let r2 = bridge.cmd_redo_document("doc_desk_undo", 5, None);
+    assert!(r2.ok);
+    let r2_data = r2.data.as_ref().ok_or("missing r2 data")?;
+    assert_eq!(r2_data["document"]["meta"]["title"], "Step 3");
+    assert_eq!(r2_data["history_cursor"]["can_redo"], false);
+
+    let r3 = bridge.cmd_redo_document("doc_desk_undo", 6, None);
+    assert!(!r3.ok);
+    assert_eq!(r3.error_code.as_deref(), Some("APP_CANNOT_REDO"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

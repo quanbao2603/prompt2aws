@@ -60,7 +60,6 @@ function LifecycleHarness({
       full_fingerprint: "sha256:active_full"
     }
   ]);
-  const [, setRedo] = useState<string[]>([]);
   const latestDocRef = useRef<LatestDocSnapshot>({
     docId: "active_doc",
     revision: 3,
@@ -80,7 +79,6 @@ function LifecycleHarness({
     enqueueWrite: (task) => task(),
     commitDocState: () => undefined,
     setDocuments: setDocs,
-    setRedoStack: setRedo,
     loadDocument: async () => undefined,
     refreshDocLists: async () => undefined,
     refreshAll: async () => undefined,

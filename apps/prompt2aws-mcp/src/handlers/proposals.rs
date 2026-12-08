@@ -1,9 +1,7 @@
 //! Proposal inspection and delete request MCP handlers (`MCP-3`).
 
-use p2a_application::{
-    CreateDeleteRequestProposal, ProposalInspectionSummary, WorkspaceDocumentService,
-};
-use p2a_ports::{ApprovalAction, ProposalQueryFilter, ProposalRecord};
+use p2a_application::{CreateDeleteRequestProposal, ProposalInspectionSummary};
+use p2a_ports::{ProposalQueryFilter, ProposalRecord};
 use p2a_schema::{fingerprint_topology, ArchitectureDocument};
 use serde_json::{json, Map, Value};
 
@@ -98,38 +96,24 @@ impl McpExecutionContext {
                 &nonce,
             ],
         );
-        let bound_id = format!(
-            "delete_doc:{}:r{}",
-            args.document_id, args.expected_document_revision
-        );
-        let token = WorkspaceDocumentService::issue_signed_action_token(
-            &bound_id,
-            ApprovalAction::DeleteDocument,
-            self.actor.clone(),
-            &args.document_id,
-            args.expected_document_revision,
-            &fp,
-            now,
-            900,
-            nonce,
-            self.shared.services.approval_verifier.as_ref(),
-        )
-        .map_err(ToolExecError::from_app_err)?;
 
         let _ = self.shared.services.runtime_runs.purge_expired_runs(now);
         let record = self
             .shared
             .services
             .runtime_runs
-            .create_delete_request_proposal(CreateDeleteRequestProposal {
-                proposal_id,
-                document_id: args.document_id.clone(),
-                expected_revision: args.expected_document_revision,
-                proposer_actor: self.actor.clone(),
-                approval_binding: Some(token),
-                created_at_epoch_secs: now,
-                ttl_secs: 900,
-            })
+            .create_signed_delete_request_proposal(
+                CreateDeleteRequestProposal {
+                    proposal_id,
+                    document_id: args.document_id.clone(),
+                    expected_revision: args.expected_document_revision,
+                    proposer_actor: self.actor.clone(),
+                    approval_binding: None,
+                    created_at_epoch_secs: now,
+                    ttl_secs: 900,
+                },
+                &fp,
+            )
             .map_err(ToolExecError::from_app_err)?;
 
         self.audit(

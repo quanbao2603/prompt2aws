@@ -4,8 +4,8 @@ use p2a_ai::AiProgressSink;
 use p2a_export::{DrawioImportOptions, NoIconAssets};
 use p2a_ports::{
     AiProviderPort, ApprovalActor, ApprovalToken, CancellationCheck, CloudDiscoveryTargetRequest,
-    DiscoveryRequest, DocumentVersionSummary, WorkspaceIacFileEntry, MAX_IAC_DIR_DEPTH,
-    MAX_IAC_LIST_FILES,
+    DiscoveryRequest, DocumentHistoryState, DocumentVersionSummary, WorkspaceIacFileEntry,
+    MAX_IAC_DIR_DEPTH, MAX_IAC_LIST_FILES,
 };
 use p2a_schema::ArchitectureDocument;
 use p2a_validator::ValidatorOptions;
@@ -22,7 +22,8 @@ use crate::drift_sync::{
 use crate::governance_service::IacImportPreviewBundle;
 use crate::workspace_service::{
     AddElementRequest, AddElementResult, AutoLayoutRequest, AutoLayoutResult,
-    MoveNodeParentRequest, MoveNodeParentResult,
+    DuplicateElementsRequest, DuplicateElementsResult, MoveNodeParentRequest, MoveNodeParentResult,
+    UndoRedoResult,
 };
 use crate::{
     ApplicationError, DocumentExportRequest, DocumentExportResult, ExportArchitectureRequest,
@@ -141,6 +142,26 @@ impl AppServices {
     ) -> Result<MoveNodeParentResult, ApplicationError> {
         let snap = self.catalog.snapshot();
         self.workspace().move_node_parent_atomic(
+            document_id,
+            req,
+            &snap,
+            actor,
+            now_epoch_secs,
+            cancel,
+        )
+    }
+
+    /// Atomically duplicates selected elements or pastes a canonical clipboard snapshot in 1 revision.
+    pub fn duplicate_elements_atomic(
+        &self,
+        document_id: &str,
+        req: &DuplicateElementsRequest,
+        actor: &ApprovalActor,
+        now_epoch_secs: u64,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<DuplicateElementsResult, ApplicationError> {
+        let snap = self.catalog.snapshot();
+        self.workspace().duplicate_elements_atomic(
             document_id,
             req,
             &snap,
@@ -365,5 +386,51 @@ impl AppServices {
     ) -> Result<DriftSyncApplyOutcome, ApplicationError> {
         self.runtime_runs
             .apply_drift_sync(self.workspace_iac.as_ref(), req)
+    }
+
+    /// Returns the document's version list combined with its persistent logical undo/redo cursor (`F-R17-06`).
+    pub fn get_history_state(
+        &self,
+        document_id: &str,
+    ) -> Result<DocumentHistoryState, ApplicationError> {
+        self.workspace().get_history_state(document_id)
+    }
+
+    /// Steps one logical version backward along the persistent parent chain (`F-R17-06`).
+    pub fn undo_document(
+        &self,
+        document_id: &str,
+        expected_revision: u64,
+        actor: &ApprovalActor,
+        approval_token: Option<&ApprovalToken>,
+        now_epoch_secs: u64,
+    ) -> Result<UndoRedoResult, ApplicationError> {
+        self.workspace().undo_document(
+            document_id,
+            expected_revision,
+            actor,
+            approval_token,
+            self.approval_verifier.as_ref(),
+            now_epoch_secs,
+        )
+    }
+
+    /// Steps one logical version forward along the persistent redo stack (`F-R17-06`).
+    pub fn redo_document(
+        &self,
+        document_id: &str,
+        expected_revision: u64,
+        actor: &ApprovalActor,
+        approval_token: Option<&ApprovalToken>,
+        now_epoch_secs: u64,
+    ) -> Result<UndoRedoResult, ApplicationError> {
+        self.workspace().redo_document(
+            document_id,
+            expected_revision,
+            actor,
+            approval_token,
+            self.approval_verifier.as_ref(),
+            now_epoch_secs,
+        )
     }
 }

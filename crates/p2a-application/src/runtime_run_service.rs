@@ -5,12 +5,14 @@
 use std::sync::Arc;
 
 use p2a_ports::{
-    ApprovalTokenVerifierPort, AuditLogPort, DocumentRepository, DriftIntentRepository,
-    EntropySourcePort, PolicyPort, RuntimeRunRecord, RuntimeRunRepository, RuntimeRunSyncSummary,
-    VersionRepository, WorkspaceLeaseGuard, WorkspaceLeasePort, DEFAULT_WORKSPACE_LEASE_TTL_SECS,
+    ApprovalAction, ApprovalActor, ApprovalTokenVerifierPort, AuditLogPort, DocumentRepository,
+    DriftIntentRepository, EntropySourcePort, PolicyPort, ProposalRecord, RuntimeRunRecord,
+    RuntimeRunRepository, RuntimeRunSyncSummary, VersionRepository, WorkspaceLeaseGuard,
+    WorkspaceLeasePort, DEFAULT_WORKSPACE_LEASE_TTL_SECS,
 };
 
 use crate::catalog_service::CatalogService;
+use crate::drift_sync::DRIFT_SYNC_PROPOSAL_RUN_KIND;
 pub use crate::runtime_run_preview::{
     DeleteImpactPreviewInfo, DriftSyncPreviewInfo, McpProposalInboxItem, McpProposalPreviewBundle,
     RestoreSnapshotPreviewInfo,
@@ -168,6 +170,148 @@ impl RuntimeRunService {
                     == "pending_approval"
             })
             .collect())
+    }
+
+    /// Persists a typed `mcp_proposal` with an internally minted HMAC `approval_binding` (`F-R17-08`).
+    pub fn create_signed_typed_mcp_proposal(
+        &self,
+        mut req: CreateTypedMcpProposalRequest,
+    ) -> Result<ProposalRecord, ApplicationError> {
+        if req.approval_binding.is_none() {
+            let nonce = hex::encode(self.entropy.random_nonce_128()?);
+            let action = if !req.is_pre_document_draft
+                && req.subtype.target_action(true) == "import_overwrite"
+            {
+                ApprovalAction::ImportOverwrite
+            } else {
+                ApprovalAction::CommitAiProposal
+            };
+            let token = WorkspaceDocumentService::issue_signed_action_token(
+                &req.proposal_id,
+                action,
+                req.proposer_actor.clone(),
+                &req.document_id,
+                req.base_document_revision,
+                &req.base_topology_fingerprint,
+                req.created_at_epoch_secs,
+                req.ttl_secs,
+                nonce,
+                self.verifier.as_ref(),
+            )?;
+            req.approval_binding = Some(token);
+        }
+        self.create_typed_mcp_proposal(req)
+    }
+
+    /// Persists a `mcp_restore_request` with an internally minted HMAC `approval_binding` (`F-R17-08`).
+    pub fn create_signed_restore_request_proposal(
+        &self,
+        mut req: CreateRestoreRequestProposal,
+        topology_fingerprint: &str,
+    ) -> Result<ProposalRecord, ApplicationError> {
+        if req.approval_binding.is_none() {
+            let nonce = hex::encode(self.entropy.random_nonce_128()?);
+            let token = WorkspaceDocumentService::issue_signed_action_token(
+                &req.proposal_id,
+                ApprovalAction::RestoreVersion,
+                req.proposer_actor.clone(),
+                &req.document_id,
+                req.expected_revision,
+                topology_fingerprint,
+                req.created_at_epoch_secs,
+                req.ttl_secs,
+                nonce,
+                self.verifier.as_ref(),
+            )?;
+            req.approval_binding = Some(token);
+        }
+        self.create_restore_request_proposal(req)
+    }
+
+    /// Persists a `mcp_delete_request` with an internally minted HMAC `approval_binding` (`F-R17-08`).
+    pub fn create_signed_delete_request_proposal(
+        &self,
+        mut req: CreateDeleteRequestProposal,
+        topology_fingerprint: &str,
+    ) -> Result<ProposalRecord, ApplicationError> {
+        if req.approval_binding.is_none() {
+            let nonce = hex::encode(self.entropy.random_nonce_128()?);
+            let bound_id = crate::workspace_service::delete_document_proposal_id(
+                &req.document_id,
+                req.expected_revision,
+            );
+            let token = WorkspaceDocumentService::issue_signed_action_token(
+                &bound_id,
+                ApprovalAction::DeleteDocument,
+                req.proposer_actor.clone(),
+                &req.document_id,
+                req.expected_revision,
+                topology_fingerprint,
+                req.created_at_epoch_secs,
+                req.ttl_secs,
+                nonce,
+                self.verifier.as_ref(),
+            )?;
+            req.approval_binding = Some(token);
+        }
+        self.create_delete_request_proposal(req)
+    }
+
+    /// Persists a `drift_sync_proposal` (`diagram_to_iac`) with an internally minted HMAC `approval_binding` (`F-R17-08`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_signed_diagram_to_iac_proposal(
+        &self,
+        proposal_id: String,
+        document_id: &str,
+        document_revision: u64,
+        topology_fingerprint: &str,
+        actor: &ApprovalActor,
+        source_rel_path: &str,
+        source_kind: &str,
+        source_fingerprint: &str,
+        proposed_hcl_preview: &str,
+        now_epoch_secs: u64,
+        ttl_secs: u64,
+    ) -> Result<RuntimeRunRecord, ApplicationError> {
+        let nonce = hex::encode(self.entropy.random_nonce_128()?);
+        let ttl = ttl_secs.clamp(60, 86_400);
+        let token = WorkspaceDocumentService::issue_signed_action_token(
+            &proposal_id,
+            ApprovalAction::DriftSyncApply,
+            actor.clone(),
+            document_id,
+            document_revision,
+            topology_fingerprint,
+            now_epoch_secs,
+            ttl,
+            nonce,
+            self.verifier.as_ref(),
+        )?;
+        let exp = now_epoch_secs.saturating_add(ttl);
+        let record = RuntimeRunRecord {
+            run_id: proposal_id,
+            document_id: document_id.to_string(),
+            kind: DRIFT_SYNC_PROPOSAL_RUN_KIND.to_string(),
+            document_revision,
+            fingerprint: topology_fingerprint.to_string(),
+            engine_version: "p2a-drift/2".to_string(),
+            status: "pending_approval".to_string(),
+            artifact: serde_json::json!({
+                "schema_version": 2,
+                "proposer_actor": actor.audit_label(),
+                "source_rel_path": source_rel_path,
+                "source_kind": source_kind,
+                "source_fingerprint": source_fingerprint,
+                "direction": "diagram_to_iac",
+                "target_rel_path": source_rel_path,
+                "diagram_to_iac_hcl": proposed_hcl_preview,
+                "approval_binding": token,
+            }),
+            created_at_epoch_secs: now_epoch_secs,
+            expires_at_epoch_secs: Some(exp),
+        };
+        self.save_run(&record)?;
+        Ok(record)
     }
 
     pub(crate) fn workspace(&self) -> WorkspaceDocumentService<'_> {

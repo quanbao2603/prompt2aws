@@ -75,7 +75,7 @@ pub fn run_discover(
 ) -> Result<(), CliFailure> {
     if args.list_profiles {
         let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
-        let profiles = ro.services.aws_profiles.list_available_profiles();
+        let profiles = ro.services.list_aws_profiles();
         if args.json_report {
             let pretty = serde_json::to_string_pretty(&profiles)
                 .map_err(|err| CliFailure::runtime(err.to_string()))?;

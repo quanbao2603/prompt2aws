@@ -3,11 +3,11 @@
 use p2a_persistence::CURRENT_DB_MIGRATION_VERSION;
 use p2a_ports::{
     ArchitectureDocument, AuditEventRecord, AuditLogPort, CancellationCheck, CatalogSyncPort,
-    CatalogSyncResult, ChatHistoryRepository, ChatMessageRecord, DocumentRepository,
-    DocumentSummary, DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary,
-    DriftIntentRepository, DriftSyncIntentRecord, ModelProfileMetadataRecord,
-    ModelProfileMetadataRepository, PortError, ProposalQueryFilter, ProposalRecord,
-    ProposalSyncSummary, ProposalTerminalReceipt, RunCasSpec, RuntimeRunRecord,
+    CatalogSyncResult, ChatHistoryRepository, ChatMessageRecord, DocumentHistoryCursor,
+    DocumentRepository, DocumentSummary, DocumentVersionRecord, DocumentVersionSnapshot,
+    DocumentVersionSummary, DriftIntentRepository, DriftSyncIntentRecord,
+    ModelProfileMetadataRecord, ModelProfileMetadataRepository, PortError, ProposalQueryFilter,
+    ProposalRecord, ProposalSyncSummary, ProposalTerminalReceipt, RunCasSpec, RuntimeRunRecord,
     RuntimeRunRepository, RuntimeRunSyncSummary, VersionRepository, WorkspaceIacFileEntry,
     WorkspaceIacFilePort, WorkspaceLeaseGuard, WorkspaceLeasePort,
 };
@@ -166,6 +166,39 @@ impl DocumentRepository for ReadExistingFallbackRepo {
     fn delete_document(&self, _expected_revision: u64, _id: &str) -> Result<(), PortError> {
         Err(self.write_err())
     }
+
+    fn commit_document_change_with_cas_v6(
+        &self,
+        _doc: &ArchitectureDocument,
+        _expected_rev: Option<u64>,
+        _version_snapshot: Option<&DocumentVersionRecord>,
+        _audit_event: Option<&AuditEventRecord>,
+        _run_cas: Option<RunCasSpec<'_>>,
+    ) -> Result<DocumentSummary, PortError> {
+        Err(self.write_err())
+    }
+
+    fn delete_document_with_receipt_atomic(
+        &self,
+        _expected_revision: u64,
+        _id: &str,
+        _audit_event: &AuditEventRecord,
+        _run_cas: Option<RunCasSpec<'_>>,
+        _receipt: &ProposalTerminalReceipt,
+    ) -> Result<(), PortError> {
+        Err(self.write_err())
+    }
+
+    fn apply_history_cursor_transition_atomic(
+        &self,
+        _doc: &ArchitectureDocument,
+        _expected_rev: u64,
+        _next_cursor: &DocumentHistoryCursor,
+        _audit_event: &AuditEventRecord,
+        _now_epoch_secs: u64,
+    ) -> Result<DocumentSummary, PortError> {
+        Err(self.write_err())
+    }
 }
 
 impl VersionRepository for ReadExistingFallbackRepo {
@@ -192,6 +225,16 @@ impl VersionRepository for ReadExistingFallbackRepo {
         _document_id: &str,
         _version_id: &str,
     ) -> Result<Option<DocumentVersionSnapshot>, PortError> {
+        if let Some(err) = self.read_err() {
+            return Err(err);
+        }
+        Ok(None)
+    }
+
+    fn get_history_cursor(
+        &self,
+        _document_id: &str,
+    ) -> Result<Option<DocumentHistoryCursor>, PortError> {
         if let Some(err) = self.read_err() {
             return Err(err);
         }
@@ -287,11 +330,22 @@ impl RuntimeRunRepository for ReadExistingFallbackRepo {
         Ok(Vec::new())
     }
 
+    fn save_proposal(&self, _record: &ProposalRecord) -> Result<(), PortError> {
+        Err(self.write_err())
+    }
+
     fn get_proposal(&self, _run_id: &str) -> Result<Option<ProposalRecord>, PortError> {
         if let Some(err) = self.read_err() {
             return Err(err);
         }
         Ok(None)
+    }
+
+    fn transition_run_cas(
+        &self,
+        _update: p2a_ports::RunStateCasUpdate<'_>,
+    ) -> Result<ProposalRecord, PortError> {
+        Err(self.write_err())
     }
 
     fn query_proposals_paged(
@@ -324,6 +378,14 @@ impl RuntimeRunRepository for ReadExistingFallbackRepo {
             return Err(err);
         }
         Ok(None)
+    }
+
+    fn purge_expired_with_retention(
+        &self,
+        _now_epoch_secs: u64,
+        _retention_secs: u64,
+    ) -> Result<usize, PortError> {
+        Err(self.write_err())
     }
 }
 

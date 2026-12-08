@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use p2a_application::{AddElementRequest, AutoLayoutRequest, ExportFormat};
+use p2a_application::{
+    AddElementRequest, AutoLayoutRequest, DuplicateElementsRequest, ExportFormat,
+};
 use p2a_schema::{ArchitectureDocument, LayoutPatch, TopologyPatch};
 use prompt2aws_desktop::{ApprovalToken, DesktopIpcBridge, DesktopIpcResponse};
 use tauri::State;
@@ -237,6 +239,18 @@ pub(crate) async fn cmd_auto_layout_atomic(
 }
 
 #[tauri::command]
+pub(crate) async fn cmd_duplicate_elements_atomic(
+    state: State<'_, DesktopAppState>,
+    document_id: String,
+    request: DuplicateElementsRequest,
+) -> Result<DesktopIpcResponse, ()> {
+    ipc(&state, move |b| {
+        b.cmd_duplicate_elements_atomic(&document_id, &request)
+    })
+    .await
+}
+
+#[tauri::command]
 pub(crate) async fn cmd_list_versions(
     state: State<'_, DesktopAppState>,
     document_id: String,
@@ -254,6 +268,40 @@ pub(crate) async fn cmd_restore_version(
 ) -> Result<DesktopIpcResponse, ()> {
     ipc(&state, move |b| {
         b.cmd_restore_version(&document_id, &version_id, expected_revision, approved)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn cmd_undo_document(
+    state: State<'_, DesktopAppState>,
+    document_id: String,
+    expected_document_revision: u64,
+    approval_token: Option<ApprovalToken>,
+) -> Result<DesktopIpcResponse, ()> {
+    ipc(&state, move |b| {
+        b.cmd_undo_document(
+            &document_id,
+            expected_document_revision,
+            approval_token.as_ref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn cmd_redo_document(
+    state: State<'_, DesktopAppState>,
+    document_id: String,
+    expected_document_revision: u64,
+    approval_token: Option<ApprovalToken>,
+) -> Result<DesktopIpcResponse, ()> {
+    ipc(&state, move |b| {
+        b.cmd_redo_document(
+            &document_id,
+            expected_document_revision,
+            approval_token.as_ref(),
+        )
     })
     .await
 }

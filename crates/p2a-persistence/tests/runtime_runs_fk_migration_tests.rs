@@ -103,9 +103,9 @@ fn v4_to_v5_migration_retains_orphan_runs_cascades_delete_retains_audit_and_reje
     let repo = SqliteRepository::open(&db_path)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 6);
-    assert_eq!(repo.migration_version().ok(), Some(6));
-    assert!(db_path.with_extension("sqlite.bak-pre-v6").exists());
+    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 7);
+    assert_eq!(repo.migration_version().ok(), Some(7));
+    assert!(db_path.with_extension("sqlite.bak-pre-v7").exists());
 
     // Both linked and orphan runtime_runs rows are retained after v4 -> v5 rebuild.
     assert_eq!(
@@ -226,12 +226,13 @@ fn v4_to_v5_migration_retains_orphan_runs_cascades_delete_retains_audit_and_reje
         1
     );
 
-    // Future v7 DB is rejected with FUTURE_MIGRATION.
+    // Future DB (> CURRENT_DB_MIGRATION_VERSION) is rejected with FUTURE_MIGRATION.
     drop(repo);
+    let future_ver = CURRENT_DB_MIGRATION_VERSION + 1;
     assert!(conn
         .execute(
-            "INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (7, 'v7', 9999)",
-            [],
+            "INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (?1, 'v_future', 9999)",
+            [future_ver],
         )
         .is_ok());
     drop(conn);
@@ -268,8 +269,8 @@ fn v5_to_v6_quarantines_anomalous_orphans_and_preserves_pre_doc_drafts(
     drop(conn);
 
     let repo = SqliteRepository::open(&db_path)?;
-    assert_eq!(repo.migration_version().ok(), Some(6));
-    assert!(db_path.with_extension("sqlite.bak-pre-v6").exists());
+    assert_eq!(repo.migration_version().ok(), Some(7));
+    assert!(db_path.with_extension("sqlite.bak-pre-v7").exists());
 
     // Anomalous row quarantined, not in runtime_runs; audit row recorded.
     assert!(repo.get_proposal("run_bad_orphan")?.is_none());

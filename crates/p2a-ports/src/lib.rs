@@ -19,6 +19,7 @@ pub mod model_profile;
 pub mod network;
 pub mod persistence;
 pub mod persistence_iac;
+pub mod persistence_runs;
 pub mod policy;
 pub mod secret;
 
@@ -49,14 +50,15 @@ pub use model_profile::{
 pub use network::NetworkState;
 pub use p2a_schema::ArchitectureDocument;
 pub use persistence::{
-    AuditEventRecord, AuditLogPort, ChatHistoryRepository, ChatMessageRecord, DocumentRepository,
-    DocumentSummary, DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary,
-    DriftIntentRepository, DriftSyncIntentRecord, ProposalQueryFilter, ProposalRecord,
-    ProposalSyncSummary, ProposalTerminalReceipt, RunCasSpec, RunStateCasUpdate, RuntimeRunRecord,
-    RuntimeRunRepository, RuntimeRunSyncSummary, VersionRepository, WorkspaceIacFileEntry,
-    WorkspaceIacFilePort, WorkspaceLeaseGuard, WorkspaceLeaseHandle, WorkspaceLeaseInfo,
-    WorkspaceLeasePort, DEFAULT_WORKSPACE_LEASE_TTL_SECS, MAX_IAC_DIR_DEPTH, MAX_IAC_FILE_BYTES,
-    MAX_IAC_LIST_FILES,
+    AuditEventRecord, AuditLogPort, ChatHistoryRepository, ChatMessageRecord,
+    DocumentHistoryCursor, DocumentHistoryState, DocumentRepository, DocumentSummary,
+    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, DriftIntentRepository,
+    DriftSyncIntentRecord, ProposalQueryFilter, ProposalRecord, ProposalSyncSummary,
+    ProposalTerminalReceipt, RunCasSpec, RunStateCasUpdate, RuntimeRunRecord, RuntimeRunRepository,
+    RuntimeRunSyncSummary, VersionRepository, WorkspaceIacFileEntry, WorkspaceIacFilePort,
+    WorkspaceLeaseGuard, WorkspaceLeaseHandle, WorkspaceLeaseInfo, WorkspaceLeasePort,
+    DEFAULT_WORKSPACE_LEASE_TTL_SECS, MAX_IAC_DIR_DEPTH, MAX_IAC_FILE_BYTES, MAX_IAC_LIST_FILES,
+    MAX_REDO_STACK,
 };
 pub use policy::{
     ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalToken, ApprovalTokenVerifierPort,

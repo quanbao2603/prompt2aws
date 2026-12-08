@@ -178,6 +178,10 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
             post(canvas_commands::move_node_parent_command_handler),
         )
         .route(
+            "/documents/{id}/commands/duplicate",
+            post(canvas_commands::duplicate_elements_command_handler),
+        )
+        .route(
             "/documents/{id}/versions",
             get(versions::list_versions_handler),
         )
@@ -188,6 +192,14 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
         .route(
             "/documents/{id}/versions/{vid}/restore",
             post(versions::restore_version_handler),
+        )
+        .route(
+            "/documents/{id}/undo",
+            post(versions::undo_document_handler),
+        )
+        .route(
+            "/documents/{id}/redo",
+            post(versions::redo_document_handler),
         )
         .route(
             "/documents/{id}/ai/propose",

@@ -26,17 +26,13 @@ fn setup_session() -> (McpSession, Arc<AppServices>, String, String) {
         .ok()
         .unwrap_or_else(|| unreachable!());
     let topo_fp = fingerprint_topology(&doc).ok().unwrap_or_default();
-    let snap = services.catalog.snapshot();
     let (_sum, ver) = services
-        .workspace()
         .save_document(
             None,
             &doc,
-            &snap,
             &ApprovalActor::CliUser,
             "Seed Golden #1",
             None,
-            services.approval_verifier.as_ref(),
             1_700_000_000,
         )
         .ok()

@@ -1,9 +1,7 @@
 //! `docs pages` (`list`, `add`, `rename`, `delete`) CLI subcommands (`CLI-2`).
 
 use clap::Subcommand;
-use p2a_application::WorkspaceDocumentService;
-use p2a_ports::{ApprovalAction, ApprovalActor};
-use p2a_schema::fingerprint_topology;
+use p2a_ports::ApprovalActor;
 
 use crate::commands::output::confirm_or_require_yes;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
@@ -65,13 +63,6 @@ pub enum PagesCommands {
         #[arg(long)]
         json: bool,
     },
-}
-
-fn generate_nonce() -> Result<String, CliFailure> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes)
-        .map_err(|err| CliFailure::runtime(format!("OS CSPRNG failed: {err}")))?;
-    Ok(hex::encode(bytes))
 }
 
 pub fn run_pages(cmd: PagesCommands, global: &GlobalCliArgs) -> Result<(), CliFailure> {
@@ -218,39 +209,15 @@ pub fn run_pages(cmd: PagesCommands, global: &GlobalCliArgs) -> Result<(), CliFa
             let now = unix_now_secs();
             let runtime =
                 composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-            let token = if element_count > 0 {
-                let fp = fingerprint_topology(&current)
-                    .map_err(|err| CliFailure::runtime(err.to_string()))?;
-                let nonce = generate_nonce()?;
-                let pid = format!("delete_page:{page_id}");
-                Some(
-                    WorkspaceDocumentService::issue_signed_action_token(
-                        &pid,
-                        ApprovalAction::DeleteContainerWithChildren,
-                        ApprovalActor::CliUser,
-                        &id,
-                        expected_revision,
-                        &fp,
-                        now,
-                        300,
-                        nonce,
-                        runtime.services.approval_verifier.as_ref(),
-                    )
-                    .map_err(|err| CliFailure::from_application_error(&err))?,
-                )
-            } else {
-                None
-            };
             let res = runtime
                 .services
-                .workspace()
-                .delete_page(
+                .delete_page_with_approval(
                     &id,
                     expected_revision,
                     &page_id,
                     &ApprovalActor::CliUser,
-                    token.as_ref(),
-                    runtime.services.approval_verifier.as_ref(),
+                    element_count > 0,
+                    None,
                     now,
                 )
                 .map_err(|err| CliFailure::from_application_error(&err))?;

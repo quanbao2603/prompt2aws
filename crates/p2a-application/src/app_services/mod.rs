@@ -5,9 +5,14 @@
 //! concrete outbound adapters or persistence types directly.
 //! `PureAppServices` provides the zero-persistence, zero-network subset for offline execution and pure tests.
 
+mod approvals;
+mod approvals_patch;
+mod auth_chat;
 mod facades;
 mod wiring;
 
+pub use auth_chat::{AuthDeleteOutcome, NewChatTurn};
 pub use wiring::{
-    canonicalize_discovery_target, validate_loopback_http_endpoint, AppServices, PureAppServices,
+    canonicalize_discovery_target, validate_loopback_http_endpoint, AppServicePortOverrides,
+    AppServicePorts, AppServices, PureAppServices,
 };

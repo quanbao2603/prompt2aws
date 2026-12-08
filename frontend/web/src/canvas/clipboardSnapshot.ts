@@ -13,6 +13,11 @@ export interface CanvasClipboardSnapshot {
   edges: TopologyEdge[];
 }
 
+function deepClone<T>(value: T): T {
+  if (typeof structuredClone === "function") return structuredClone(value);
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
 /** Captures selected containers, nodes, and internal connecting edges into a RAM-only snapshot. */
 export function captureClipboardSnapshot(
   selectedIds: ReadonlySet<string>,
@@ -24,15 +29,15 @@ export function captureClipboardSnapshot(
   const containers = (page.topology?.containers ?? [])
     .filter((c) => selectedIds.has(c.id))
     .map((container) => ({
-      container: { ...container },
-      rect: layout?.containers?.[container.id]?.outer_rect ?? null
+      container: deepClone(container),
+      rect: layout?.containers?.[container.id]?.outer_rect ? { ...layout.containers[container.id].outer_rect } : null
     }));
 
   const nodes = (page.topology?.nodes ?? [])
     .filter((n) => selectedIds.has(n.id))
     .map((node) => ({
-      node: { ...node },
-      rect: layout?.nodes?.[node.id]?.body_rect ?? null
+      node: deepClone(node),
+      rect: layout?.nodes?.[node.id]?.body_rect ? { ...layout.nodes[node.id].body_rect } : null
     }));
 
   if (containers.length === 0 && nodes.length === 0) return null;
@@ -43,13 +48,7 @@ export function captureClipboardSnapshot(
   ]);
   const edges = (page.topology?.edges ?? [])
     .filter((e) => copiedIds.has(e.from) && copiedIds.has(e.to))
-    .map((e) => ({
-      ...e,
-      ...(e.style && typeof e.style === "object" ? { style: { ...e.style } } : {}),
-      ...(e.simulation_action && typeof e.simulation_action === "object"
-        ? { simulation_action: { ...e.simulation_action } }
-        : {})
-    }));
+    .map((e) => deepClone(e));
 
   return { containers, nodes, edges };
 }

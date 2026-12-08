@@ -176,7 +176,7 @@ pub fn run_doctor(args: DoctorArgs, global: &GlobalCliArgs) -> Result<(), CliFai
     };
 
     let byok = ro.services.models.byok_status();
-    let aws_profiles = ro.services.aws_profiles.list_available_profiles();
+    let aws_profiles = ro.services.list_aws_profiles();
     let aws_status = match aws_profiles.redacted_status.as_str() {
         "permission_denied" | "is_directory" | "invalid_profile" => CheckStatus::Warn,
         _ => CheckStatus::Pass,
