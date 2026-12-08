@@ -109,13 +109,21 @@ pub fn generate_terraform_bundle(
 
     let header = build_file_header(&canonical, page, &topo_fp);
     let providers_tf = emit_providers_tf(&header, provider_ver);
-    let variables_tf = emit_variables_tf(&header, &canonical, default_region);
 
     let mut emitter = MainTfEmitter::new(&header);
     emitter.emit_containers(page);
-    let mapping = resolve_node_mappings(page, registry, &mut emitter.tf_ref_by_element);
+    let mut mapping = resolve_node_mappings(page, registry, &mut emitter.tf_ref_by_element);
+    let variables_tf = emit_variables_tf(
+        &header,
+        &canonical,
+        page,
+        &mapping.node_tf_type,
+        &emitter.tf_ref_by_element,
+        default_region,
+    );
     let deps_by_node = build_dependency_map(&page.topology.edges, &emitter.tf_ref_by_element)?;
     emitter.emit_nodes(page, &mapping.node_tf_type, &deps_by_node);
+    mapping.warnings.append(&mut emitter.warnings);
 
     let mut existing_addrs: BTreeSet<String> = emitter.mapped_resources.iter().cloned().collect();
     for addr in emitter.tf_ref_by_element.values() {
@@ -126,16 +134,18 @@ pub fn generate_terraform_bundle(
         existing_addrs.insert(addr.clone());
         emitter.mapped_resources.push(addr.clone());
     }
-    let sec_out = emit_security_and_iam(
+    let mut sec_out = emit_security_and_iam(
         &header,
         page,
         &mapping.node_tf_type,
+        &mapping.bedrock_targets,
         &existing_addrs,
         &emitter.tf_ref_by_element,
     );
     for addr in &sec_out.emitted_resources {
         emitter.mapped_resources.push(addr.clone());
     }
+    mapping.warnings.append(&mut sec_out.warnings);
 
     let resolved_page_id = page.id.clone();
     let mut files = BTreeMap::new();
@@ -193,15 +203,17 @@ fn generate_non_tf_bundle(
     })?;
 
     let mut tf_ref_by_element = BTreeMap::new();
-    let mapping = resolve_node_mappings(page, registry, &mut tf_ref_by_element);
+    let mut mapping = resolve_node_mappings(page, registry, &mut tf_ref_by_element);
     let _deps = build_dependency_map(&page.topology.edges, &tf_ref_by_element)?;
 
     let (files, mapped_resources) = match format {
         IacTargetFormat::CloudFormation => {
-            let (yaml, mapped) = emit_cloudformation_yaml(&canonical, page, &topo_fp, &mapping)?;
+            let mut cfn_res = emit_cloudformation_yaml(&canonical, page, &topo_fp, &mapping)?;
+            mapping.warnings.append(&mut cfn_res.warnings);
+            mapping.unmapped_ids.append(&mut cfn_res.extra_unmapped_ids);
             let mut f = BTreeMap::new();
-            f.insert("template.yaml".to_string(), yaml);
-            (f, mapped)
+            f.insert("template.yaml".to_string(), cfn_res.yaml);
+            (f, cfn_res.mapped_resources)
         }
         IacTargetFormat::CdkTypeScript => {
             emit_cdk_typescript_bundle(&canonical, page, &topo_fp, &mapping)

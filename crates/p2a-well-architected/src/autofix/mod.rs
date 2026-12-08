@@ -5,9 +5,11 @@
 //! - Never mutates `ArchitectureDocument`; emits preview `TopologyPatch` with `requires_approval = true`.
 //! - Every `UpdateNode` operation clones and merges existing `node.metadata` so unrelated keys are preserved.
 
+mod iam_ssm_fixes;
 mod ops_fixes;
 mod reliability_fixes;
 mod security_fixes;
+mod serverless_fixes;
 
 use std::collections::BTreeSet;
 
@@ -25,7 +27,7 @@ use crate::error::WellArchitectedError;
 use crate::model::{ArchitectureFinding, FindingStatus, ReviewOptions};
 use crate::rules::evaluate_document;
 
-const SUPPORTED_AUTOFIX_RULES: [&str; 8] = [
+const SUPPORTED_AUTOFIX_RULES: [&str; 13] = [
     "SEC-PUBLIC-DATABASE-001",
     "REL-MULTI-AZ-MISSING-001",
     "REL-BACKUP-MISSING-001",
@@ -34,6 +36,11 @@ const SUPPORTED_AUTOFIX_RULES: [&str; 8] = [
     "SEC-TLS-MISSING-001",
     "REL-SINGLE-INSTANCE-001",
     "OPS-AUDIT-LOGGING-MISSING-001",
+    "REL-LAMBDA-FAILURE-001",
+    "REL-EVENTBRIDGE-DELIVERY-001",
+    "OPS-LOG-RETENTION-001",
+    "SEC-SSM-SECURESTRING-KMS-001",
+    "SEC-IAM-WILDCARD-001",
 ];
 
 /// Previewable remediation proposal for a single Well-Architected finding (requires user approval).
@@ -50,6 +57,43 @@ pub struct AutoFixPlan {
 /// Returns `true` if `rule_id` has a deterministic 1-click Auto-Fix generator.
 pub fn is_autofix_supported(rule_id: &str) -> bool {
     SUPPORTED_AUTOFIX_RULES.contains(&rule_id)
+}
+
+/// Returns `true` if `finding` is eligible for non-fabricating Auto-Fix given `doc`'s evidence.
+pub(crate) fn is_finding_autofix_available(
+    doc: &ArchitectureDocument,
+    finding: &ArchitectureFinding,
+) -> bool {
+    if !matches!(finding.status, FindingStatus::Open | FindingStatus::Unknown) {
+        return false;
+    }
+    if !is_autofix_supported(&finding.rule_id) {
+        return false;
+    }
+    let find_node = || -> Option<&Node> {
+        let target_id = finding.affected_ids.first()?;
+        doc.pages
+            .iter()
+            .flat_map(|p| p.topology.nodes.iter())
+            .find(|n| &n.id == target_id)
+    };
+    match finding.rule_id.as_str() {
+        "REL-LAMBDA-FAILURE-001" => {
+            find_node().is_some_and(|n| serverless_fixes::can_fix_lambda_failure(doc, finding, n))
+        }
+        "REL-EVENTBRIDGE-DELIVERY-001" => find_node()
+            .is_some_and(|n| serverless_fixes::can_fix_eventbridge_delivery(doc, finding, n)),
+        "OPS-LOG-RETENTION-001" => {
+            find_node().is_some_and(|n| ops_fixes::can_fix_log_retention(doc, finding, n))
+        }
+        "SEC-SSM-SECURESTRING-KMS-001" => {
+            find_node().is_some_and(|n| iam_ssm_fixes::can_fix_ssm_securestring(doc, finding, n))
+        }
+        "SEC-IAM-WILDCARD-001" => {
+            find_node().is_some_and(|n| iam_ssm_fixes::can_fix_iam_wildcard(finding, n))
+        }
+        _ => true,
+    }
 }
 
 /// Proposes a deterministic `AutoFixPlan` (`TopologyPatch`) for `finding_id` without mutating `doc`.
@@ -103,10 +147,15 @@ pub fn propose_finding_autofix(
         "SEC-S3-PUBLIC-001" => security_fixes::fix_s3_public_access(&ctx),
         "SEC-ENCRYPTION-MISSING-001" => security_fixes::fix_encryption_at_rest(&ctx),
         "SEC-TLS-MISSING-001" => security_fixes::fix_tls_in_transit(&ctx),
+        "SEC-SSM-SECURESTRING-KMS-001" => iam_ssm_fixes::fix_ssm_securestring_kms(&ctx),
+        "SEC-IAM-WILDCARD-001" => iam_ssm_fixes::fix_iam_wildcard(&ctx),
         "REL-MULTI-AZ-MISSING-001" => reliability_fixes::fix_multi_az_database(&ctx),
         "REL-BACKUP-MISSING-001" => reliability_fixes::fix_database_backup_retention(&ctx),
         "REL-SINGLE-INSTANCE-001" => reliability_fixes::fix_single_instance_compute(&ctx),
+        "REL-LAMBDA-FAILURE-001" => serverless_fixes::fix_lambda_failure_handling(&ctx),
+        "REL-EVENTBRIDGE-DELIVERY-001" => serverless_fixes::fix_eventbridge_delivery_failure(&ctx),
         "OPS-AUDIT-LOGGING-MISSING-001" => ops_fixes::fix_audit_logging_missing(&ctx),
+        "OPS-LOG-RETENTION-001" => ops_fixes::fix_log_retention(&ctx),
         other => Err(WellArchitectedError::InvalidInput {
             reason: format!("rule '{other}' does not support deterministic autofix"),
         }),

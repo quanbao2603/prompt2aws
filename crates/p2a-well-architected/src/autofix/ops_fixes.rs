@@ -4,14 +4,22 @@ use std::collections::BTreeMap;
 
 use p2a_schema::patch::TopologyOperation;
 use p2a_schema::{
-    ArchitecturePage, CatalogEntryKind, CatalogRef, ContainerKind, Edge, EdgeDirection,
-    EdgeRelation, Node, NodeKind, AWS_CATALOG_ID,
+    ArchitectureDocument, ArchitecturePage, CatalogEntryKind, CatalogRef, ContainerKind, Edge,
+    EdgeDirection, EdgeRelation, Node, NodeKind, AWS_CATALOG_ID,
 };
 use serde_json::json;
 
-use crate::autofix::{collect_page_entity_ids, next_unique_id, AutoFixContext, AutoFixPlan};
+use crate::autofix::{
+    collect_page_entity_ids, merge_node_metadata_op, next_unique_id, AutoFixContext, AutoFixPlan,
+};
 use crate::error::WellArchitectedError;
-use crate::rules::helpers::{is_compute_node, is_public_entry, node_slug};
+use crate::model::{ArchitectureFinding, FindingStatus};
+use crate::rules::helpers::{
+    is_compute_node, is_public_entry, is_valid_log_retention_days, node_slug,
+};
+use crate::rules::operational_excellence::{
+    current_log_retention_days, policy_log_retention_target,
+};
 
 pub(crate) fn fix_audit_logging_missing(
     ctx: &AutoFixContext<'_>,
@@ -127,4 +135,66 @@ fn find_primary_compute_or_entry(page: &ArchitecturePage) -> Option<&Node> {
         let slug = node_slug(n);
         is_public_entry(n) || slug.contains("appsync") || slug.contains("amplify")
     })
+}
+
+pub(crate) fn can_fix_log_retention(
+    doc: &ArchitectureDocument,
+    finding: &ArchitectureFinding,
+    node: &Node,
+) -> bool {
+    if finding.status != FindingStatus::Open {
+        return false;
+    }
+    let Some(target) = policy_log_retention_target(doc, node) else {
+        return false;
+    };
+    if !is_valid_log_retention_days(target) {
+        return false;
+    }
+    current_log_retention_days(node).is_none_or(|cur| target >= cur)
+}
+
+pub(crate) fn fix_log_retention(
+    ctx: &AutoFixContext<'_>,
+) -> Result<AutoFixPlan, WellArchitectedError> {
+    let (page, node) = ctx.target_node()?;
+    let target = policy_log_retention_target(ctx.doc, node).ok_or_else(|| {
+        WellArchitectedError::InvalidInput {
+            reason: "no user/policy-specified CloudWatch log retention target found; refusing to invent retention".to_string(),
+        }
+    })?;
+    if !is_valid_log_retention_days(target) {
+        return Err(WellArchitectedError::InvalidInput {
+            reason: format!(
+                "retention target {target} days is not a valid AWS CloudWatch retention value"
+            ),
+        });
+    }
+    if let Some(current) = current_log_retention_days(node) {
+        if target < current {
+            return Err(WellArchitectedError::InvalidInput {
+                reason: format!(
+                    "refusing to shorten log retention from {current} days to {target} days"
+                ),
+            });
+        }
+    }
+
+    let mut updates = vec![("retention_in_days", json!(target))];
+    if node.metadata.contains_key("retention_days") {
+        updates.push(("retention_days", json!(target)));
+    }
+    if node.metadata.contains_key("RetentionInDays") {
+        updates.push(("RetentionInDays", json!(target)));
+    }
+    let op = merge_node_metadata_op(node, &updates);
+    Ok(ctx.build_plan(
+        &page.id,
+        format!(
+            "Set CloudWatch Log Group '{}' retention_in_days = {} days",
+            node.label, target
+        ),
+        "Applies the user/policy-specified valid AWS CloudWatch retention while preserving log group identity and never shortening existing retention.".to_string(),
+        vec![op],
+    ))
 }

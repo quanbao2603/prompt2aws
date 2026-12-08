@@ -14,15 +14,16 @@ use crate::rules::cost::{
     BudgetExceededRule, IdleResourceRule, NatGatewayCountRule, UnknownPricingRule,
 };
 use crate::rules::helpers::make_finding_id;
-use crate::rules::operational_excellence::AuditLoggingMissingRule;
+use crate::rules::operational_excellence::{AuditLoggingMissingRule, LogRetentionPolicyRule};
 use crate::rules::performance::SyncBottleneckRule;
 use crate::rules::reliability::{
-    DatabaseBackupRetentionRule, MultiAzDatabaseRule, SingleAzNatGatewayRule,
-    SingleInstanceComputeRule,
+    DatabaseBackupRetentionRule, EventBridgeDeliveryRule, LambdaFailureHandlingRule,
+    MultiAzDatabaseRule, SingleAzNatGatewayRule, SingleInstanceComputeRule,
 };
 use crate::rules::security::{
     EncryptionAtRestRule, IamWildcardRule, PublicDatabaseRule, S3PublicAccessRule,
-    SecretsExposureRule, SecurityGroupPublicIngressRule, TlsInTransitRule,
+    SecretsExposureRule, SecurityGroupPublicIngressRule, SsmRuntimeDecryptRule,
+    SsmSecureStringKmsRule, TlsInTransitRule,
 };
 use crate::rules::sustainability::DataTransferEdgeCachingRule;
 use crate::rules::{RuleEvalContext, WellArchitectedRule, ENGINE_VERSION, RULESET_VERSION};
@@ -65,7 +66,7 @@ impl RuleRegistry {
         self
     }
 
-    /// Returns the default AWS Well-Architected 6-pillar & Guardrail ruleset (18 rules).
+    /// Returns the default AWS Well-Architected 6-pillar & Guardrail ruleset (23 rules).
     pub fn default_aws_rules() -> Self {
         Self::new()
             .with_rule(S3PublicAccessRule)
@@ -75,15 +76,20 @@ impl RuleRegistry {
             .with_rule(SecretsExposureRule)
             .with_rule(TlsInTransitRule)
             .with_rule(PublicDatabaseRule)
+            .with_rule(SsmSecureStringKmsRule)
+            .with_rule(SsmRuntimeDecryptRule)
             .with_rule(MultiAzDatabaseRule)
             .with_rule(DatabaseBackupRetentionRule)
             .with_rule(SingleAzNatGatewayRule)
             .with_rule(SingleInstanceComputeRule)
+            .with_rule(LambdaFailureHandlingRule)
+            .with_rule(EventBridgeDeliveryRule)
             .with_rule(NatGatewayCountRule)
             .with_rule(IdleResourceRule)
             .with_rule(BudgetExceededRule)
             .with_rule(UnknownPricingRule)
             .with_rule(AuditLoggingMissingRule)
+            .with_rule(LogRetentionPolicyRule)
             .with_rule(SyncBottleneckRule)
             .with_rule(DataTransferEdgeCachingRule)
     }
@@ -146,8 +152,7 @@ impl RuleRegistry {
 
         let expired_waivers_count = apply_waivers(&mut findings, options);
         for f in &mut findings {
-            f.autofix_available = matches!(f.status, FindingStatus::Open | FindingStatus::Unknown)
-                && crate::autofix::is_autofix_supported(&f.rule_id);
+            f.autofix_available = crate::autofix::is_finding_autofix_available(&canonical, f);
         }
         findings.sort_by(|a, b| {
             a.severity

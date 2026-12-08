@@ -1,4 +1,4 @@
-//! Reliability pillar rules (`REL-*`).
+//! Reliability rules for databases, NAT gateways, and compute replicas.
 
 use p2a_schema::{ContainerKind, Node};
 
@@ -7,7 +7,7 @@ use crate::model::{
     WellArchitectedPillar,
 };
 use crate::rules::helpers::{
-    is_compute_node, is_nat, is_relational_db, meta_bool, meta_u64, FindingDraft,
+    is_compute_node, is_nat, is_relational_db, meta_bool, meta_u64, rule_def, FindingDraft,
 };
 use crate::rules::{Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule};
 
@@ -18,25 +18,19 @@ impl WellArchitectedRule for MultiAzDatabaseRule {
     fn id(&self) -> &'static str {
         "REL-MULTI-AZ-MISSING-001"
     }
-
     fn pillar(&self) -> Pillar {
         WellArchitectedPillar::Reliability
     }
-
     fn definition(&self) -> RuleDefinition {
-        RuleDefinition {
-            rule_id: self.id().to_string(),
-            version: "1.0".to_string(),
-            pillar: self.pillar(),
-            default_severity: FindingSeverity::High,
-            title: "Production databases should enable Multi-AZ failover".to_string(),
-            description:
-                "Relational databases serving production traffic should configure multi_az = true."
-                    .to_string(),
-            guardrail: true,
-        }
+        rule_def(
+            self.id(),
+            self.pillar(),
+            FindingSeverity::High,
+            "Production databases should enable Multi-AZ failover",
+            "Relational databases serving production traffic should configure multi_az = true.",
+            true,
+        )
     }
-
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
         ctx.all_nodes.iter().any(|(_, n)| is_relational_db(n))
     }
@@ -109,25 +103,19 @@ impl WellArchitectedRule for DatabaseBackupRetentionRule {
     fn id(&self) -> &'static str {
         "REL-BACKUP-MISSING-001"
     }
-
     fn pillar(&self) -> Pillar {
         WellArchitectedPillar::Reliability
     }
-
     fn definition(&self) -> RuleDefinition {
-        RuleDefinition {
-            rule_id: self.id().to_string(),
-            version: "1.0".to_string(),
-            pillar: self.pillar(),
-            default_severity: FindingSeverity::Medium,
-            title: "Stateful databases should define automated backup retention".to_string(),
-            description:
-                "Configure backup_retention_period >= 7 days or DynamoDB PITR for recovery."
-                    .to_string(),
-            guardrail: false,
-        }
+        rule_def(
+            self.id(),
+            self.pillar(),
+            FindingSeverity::Medium,
+            "Stateful databases should define automated backup retention",
+            "Configure backup_retention_period >= 7 days or DynamoDB PITR for recovery.",
+            false,
+        )
     }
-
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
         ctx.all_nodes.iter().any(|(_, n)| is_relational_db(n))
     }
@@ -205,21 +193,18 @@ impl WellArchitectedRule for SingleAzNatGatewayRule {
     fn id(&self) -> &'static str {
         "REL-NAT-SINGLE-AZ-001"
     }
-
     fn pillar(&self) -> Pillar {
         WellArchitectedPillar::Reliability
     }
-
     fn definition(&self) -> RuleDefinition {
-        RuleDefinition {
-            rule_id: self.id().to_string(),
-            version: "1.0".to_string(),
-            pillar: self.pillar(),
-            default_severity: FindingSeverity::Medium,
-            title: "Single NAT Gateway creates a single-AZ egress point of failure".to_string(),
-            description: "Multi-AZ private subnets relying on a single NAT Gateway lose outbound internet if that AZ fails.".to_string(),
-            guardrail: false,
-        }
+        rule_def(
+            self.id(),
+            self.pillar(),
+            FindingSeverity::Medium,
+            "Single NAT Gateway creates a single-AZ egress point of failure",
+            "Multi-AZ private subnets relying on a single NAT Gateway lose outbound internet if that AZ fails.",
+            false,
+        )
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
@@ -270,21 +255,18 @@ impl WellArchitectedRule for SingleInstanceComputeRule {
     fn id(&self) -> &'static str {
         "REL-SINGLE-INSTANCE-001"
     }
-
     fn pillar(&self) -> Pillar {
         WellArchitectedPillar::Reliability
     }
-
     fn definition(&self) -> RuleDefinition {
-        RuleDefinition {
-            rule_id: self.id().to_string(),
-            version: "1.0".to_string(),
-            pillar: self.pillar(),
-            default_severity: FindingSeverity::Medium,
-            title: "Compute workloads should avoid single-instance SPOFs".to_string(),
-            description: "EC2 or ECS compute tiers should specify desired_count >= 2 or Auto Scaling Group protection.".to_string(),
-            guardrail: false,
-        }
+        rule_def(
+            self.id(),
+            self.pillar(),
+            FindingSeverity::Medium,
+            "Compute workloads should avoid single-instance SPOFs",
+            "EC2 or ECS compute tiers should specify desired_count >= 2 or Auto Scaling Group protection.",
+            false,
+        )
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {

@@ -1,5 +1,6 @@
 //! Open/Closed AWS Well-Architected + Security/Cost Guardrail rule engine.
 
+pub(crate) mod classifiers;
 pub mod cost;
 pub mod helpers;
 pub mod operational_excellence;
@@ -11,7 +12,7 @@ pub mod sustainability;
 
 use std::collections::BTreeMap;
 
-use p2a_schema::{ArchitectureDocument, Container, Node};
+use p2a_schema::{ArchitectureDocument, Container, Edge, Node};
 
 use crate::error::WellArchitectedError;
 use crate::model::{
@@ -71,6 +72,26 @@ impl<'a> RuleEvalContext<'a> {
             container_maps,
         }
     }
+
+    /// Returns nodes belonging to `page_id`, or an empty slice if `page_id` is absent.
+    pub fn nodes_on_page(&self, page_id: &str) -> &[Node] {
+        self.canonical
+            .pages
+            .iter()
+            .find(|p| p.id == page_id)
+            .map(|p| p.topology.nodes.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Returns edges belonging to `page_id`, or an empty slice if `page_id` is absent.
+    pub fn edges_on_page(&self, page_id: &str) -> &[Edge] {
+        self.canonical
+            .pages
+            .iter()
+            .find(|p| p.id == page_id)
+            .map(|p| p.topology.edges.as_slice())
+            .unwrap_or(&[])
+    }
 }
 
 /// Extensible Open/Closed trait for AWS Well-Architected & Security/Cost guardrail rules.
@@ -105,7 +126,7 @@ pub trait WellArchitectedRule: Send + Sync {
     }
 }
 
-/// Returns the deterministic, versioned catalog of all 18 built-in AWS Well-Architected & Guardrail rules.
+/// Returns the deterministic, versioned catalog of all 23 built-in AWS Well-Architected & Guardrail rules.
 pub fn builtin_rule_catalog() -> Vec<RuleDefinition> {
     RuleRegistry::default_aws_rules().catalog()
 }
@@ -115,7 +136,7 @@ pub fn ruleset_hash() -> String {
     RuleRegistry::default_aws_rules().ruleset_hash()
 }
 
-/// Evaluates all 18 default AWS Well-Architected & Guardrails rules deterministically on a canonical document.
+/// Evaluates all 23 default AWS Well-Architected & Guardrails rules deterministically on a canonical document.
 pub fn evaluate_document(
     doc: &ArchitectureDocument,
     options: &ReviewOptions,

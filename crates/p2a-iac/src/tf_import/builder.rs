@@ -1,0 +1,187 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use p2a_schema::model::{Container, Edge, EdgeDirection, EdgeRelation, Node};
+use p2a_security_core::Redactor;
+use serde_json::{json, Value};
+
+use super::mapping::{map_terraform_resource_type, TfMapping};
+use super::serverless::{
+    apply_companion_wiring, enrich_serverless_tf_metadata, is_companion_wiring_type,
+};
+use crate::mapping::{
+    build_imported_container, build_imported_node, build_root_cloud_container, ImportedNodeSpec,
+};
+use crate::tf_import::OpaqueIacResource;
+use crate::IacWarning;
+
+pub(super) struct ParsedTfResource {
+    pub(super) addr: String,
+    pub(super) rtype: String,
+    pub(super) rname: String,
+    pub(super) attrs: BTreeMap<String, String>,
+    pub(super) body: String,
+}
+
+pub(super) struct TfImportBuilder {
+    pub(super) containers: Vec<Container>,
+    pub(super) nodes: Vec<Node>,
+    pub(super) edges: Vec<Edge>,
+    pub(super) unknown_resources: Vec<OpaqueIacResource>,
+    pub(super) warnings: Vec<IacWarning>,
+    pub(super) container_ids: BTreeSet<String>,
+    redactor: Redactor,
+}
+
+impl TfImportBuilder {
+    pub(super) fn new(source_id: &str) -> Self {
+        Self {
+            containers: vec![build_root_cloud_container(
+                "AWS Cloud (Terraform Import)",
+                source_id,
+            )],
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            unknown_resources: Vec::new(),
+            warnings: Vec::new(),
+            container_ids: BTreeSet::from(["aws_cloud".to_string()]),
+            redactor: Redactor::new(),
+        }
+    }
+
+    pub(super) fn register_resource(&mut self, res: &ParsedTfResource, stable_id: String) {
+        if is_companion_wiring_type(&res.rtype) {
+            return;
+        }
+        let mut metadata = build_tf_metadata(&res.addr, &res.rtype, &res.attrs, &self.redactor);
+        enrich_serverless_tf_metadata(res, &mut metadata, &mut self.warnings, &self.redactor);
+        match map_terraform_resource_type(&res.rtype, &res.body) {
+            Some(TfMapping::Container(ckind)) => {
+                self.container_ids.insert(stable_id.clone());
+                self.containers.push(build_imported_container(
+                    stable_id, ckind, &res.rname, &res.rtype, metadata, None,
+                ));
+            }
+            Some(TfMapping::Node {
+                slug,
+                entry_id,
+                category,
+                kind,
+            }) => {
+                let spec = ImportedNodeSpec {
+                    slug,
+                    entry_id,
+                    category,
+                    kind,
+                };
+                self.nodes.push(build_imported_node(
+                    stable_id, spec, &res.rname, &res.rtype, metadata, None,
+                ));
+            }
+            None => {
+                let (safe_summary, _) = self.redactor.redact_text(&res.body);
+                self.unknown_resources.push(OpaqueIacResource {
+                    address: res.addr.clone(),
+                    resource_type: res.rtype.clone(),
+                    raw_summary: safe_summary.chars().take(240).collect(),
+                });
+                self.warnings.push(IacWarning {
+                    code: "IAC_UNKNOWN_RESOURCE".to_string(),
+                    element_id: res.addr.clone(),
+                    message: format!(
+                        "Terraform resource type '{}' is preserved as opaque (not guessed)",
+                        res.rtype
+                    ),
+                });
+            }
+        }
+    }
+
+    pub(super) fn wire_references(
+        &mut self,
+        parsed_resources: &[ParsedTfResource],
+        addr_to_id: &BTreeMap<String, String>,
+    ) {
+        let mut edge_seen = BTreeSet::new();
+        apply_companion_wiring(
+            parsed_resources,
+            addr_to_id,
+            &mut self.nodes,
+            &mut self.edges,
+            &mut edge_seen,
+            &self.redactor,
+        );
+
+        let node_ids: BTreeSet<String> = self.nodes.iter().map(|n| n.id.clone()).collect();
+        for res in parsed_resources {
+            if is_companion_wiring_type(&res.rtype) {
+                continue;
+            }
+            let Some(src_id) = addr_to_id.get(&res.addr).cloned() else {
+                continue;
+            };
+            for (target_addr, target_id) in addr_to_id {
+                if target_addr == &res.addr || !res.body.contains(target_addr.as_str()) {
+                    continue;
+                }
+                if self.container_ids.contains(target_id) {
+                    self.assign_default_parent(&src_id, target_id);
+                } else if node_ids.contains(&src_id)
+                    && node_ids.contains(target_id)
+                    && edge_seen.insert((src_id.clone(), target_id.clone()))
+                {
+                    self.edges.push(Edge {
+                        id: format!("e_{src_id}_{target_id}"),
+                        from: src_id.clone(),
+                        to: target_id.clone(),
+                        label: None,
+                        description: None,
+                        direction: EdgeDirection::OneWay,
+                        relation: Some(EdgeRelation::Traffic),
+                        style: None,
+                        iac_dependency: Some(true),
+                        simulation_action: None,
+                    });
+                }
+            }
+        }
+    }
+
+    fn assign_default_parent(&mut self, src_id: &str, target_id: &str) {
+        if let Some(c) = self.containers.iter_mut().find(|c| c.id == src_id) {
+            if c.parent.as_deref() == Some("aws_cloud") {
+                c.parent = Some(target_id.to_string());
+            }
+        }
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == src_id) {
+            if n.parent.as_deref() == Some("aws_cloud") {
+                n.parent = Some(target_id.to_string());
+            }
+        }
+    }
+}
+
+fn build_tf_metadata(
+    addr: &str,
+    rtype: &str,
+    attrs: &BTreeMap<String, String>,
+    redactor: &Redactor,
+) -> BTreeMap<String, Value> {
+    let mut metadata = BTreeMap::new();
+    metadata.insert("terraform_address".to_string(), json!(addr));
+    metadata.insert("terraform_type".to_string(), json!(rtype));
+    for (k, v) in attrs {
+        let (safe_v, _) = redactor.redact_text(v);
+        if k == "storage_encrypted" || k == "multi_az" || k == "publicly_accessible" {
+            metadata.insert(k.clone(), json!(safe_v.trim_matches('"') == "true"));
+        } else if k == "backup_retention_period" {
+            if let Ok(n) = safe_v.trim_matches('"').parse::<u64>() {
+                metadata.insert(k.clone(), json!(n));
+            }
+        } else if k == "cidr_blocks" || k == "ingress_cidr" {
+            metadata.insert("ingress_cidr".to_string(), json!(safe_v));
+        } else {
+            metadata.insert(k.clone(), json!(safe_v.trim_matches('"')));
+        }
+    }
+    metadata
+}

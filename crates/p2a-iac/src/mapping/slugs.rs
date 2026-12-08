@@ -1,96 +1,3 @@
-//! AWS catalog-to-Terraform resource type resolution and topology hierarchy lookups.
-
-use std::collections::BTreeMap;
-
-use p2a_catalog::{CatalogRegistry, ResolvedRule};
-use p2a_schema::model::{
-    ArchitecturePage, AwsResourceRef, CatalogEntryKind, CatalogRef, ContainerIacSlot, Node,
-    NodeIacSlot, NodeKind,
-};
-use p2a_schema::{Container, ContainerKind};
-use serde_json::Value;
-
-use crate::hcl_emit::hcl_ident;
-use crate::types::IacWarning;
-
-/// Resolved Terraform node addresses, resource types, and unmapped node diagnostics.
-pub(crate) struct NodeMappingResult {
-    pub(crate) node_tf_type: BTreeMap<String, String>,
-    pub(crate) unmapped_ids: Vec<String>,
-    pub(crate) warnings: Vec<IacWarning>,
-}
-
-/// Pre-registers all mapped node resource addresses so `depends_on` resolves cleanly across edges.
-pub(crate) fn resolve_node_mappings(
-    page: &ArchitecturePage,
-    registry: &CatalogRegistry,
-    tf_ref_by_element: &mut BTreeMap<String, String>,
-) -> NodeMappingResult {
-    let mut node_tf_type = BTreeMap::new();
-    let mut unmapped_ids = Vec::new();
-    let mut warnings = Vec::new();
-
-    for node in &page.topology.nodes {
-        let explicit = node.iac.as_ref().and_then(|s| s.resource_type.clone());
-        let curated =
-            node.catalog_ref
-                .as_ref()
-                .and_then(|cref| match registry.rule_for(&cref.entry_id) {
-                    ResolvedRule::Curated(rule) => rule.terraform_resource.clone(),
-                    ResolvedRule::Fallback(_) => None,
-                });
-        let inferred = node
-            .catalog_ref
-            .as_ref()
-            .and_then(|cref| infer_terraform_resource_by_slug(&cref.slug))
-            .map(str::to_string);
-
-        if let Some(tf_type) = explicit.or(curated).or(inferred) {
-            let ident = node
-                .iac
-                .as_ref()
-                .and_then(|s| s.resource_name.as_deref())
-                .map(hcl_ident)
-                .unwrap_or_else(|| hcl_ident(&node.id));
-            let addr = format!("{tf_type}.{ident}");
-            tf_ref_by_element.insert(node.id.clone(), addr);
-            node_tf_type.insert(node.id.clone(), tf_type);
-        } else {
-            unmapped_ids.push(node.id.clone());
-            warnings.push(IacWarning {
-                code: "IAC_UNSUPPORTED_RESOURCE".to_string(),
-                element_id: node.id.clone(),
-                message: format!(
-                    "node '{}' has no curated Terraform resource template; omitted from main.tf",
-                    node.id
-                ),
-            });
-        }
-    }
-
-    NodeMappingResult {
-        node_tf_type,
-        unmapped_ids,
-        warnings,
-    }
-}
-
-pub(crate) fn find_ancestor_vpc<'a>(
-    parent: &'a Option<String>,
-    containers: &'a [Container],
-) -> Option<&'a str> {
-    let mut cur = parent.as_deref();
-    for _ in 0..16 {
-        let id = cur?;
-        let found = containers.iter().find(|c| c.id == id)?;
-        if found.kind == ContainerKind::Vpc {
-            return Some(found.id.as_str());
-        }
-        cur = found.parent.as_deref();
-    }
-    None
-}
-
 /// Infers the canonical Terraform `aws_*` resource type from a catalog service slug or alias.
 pub fn infer_terraform_resource_by_slug(raw_slug: &str) -> Option<&'static str> {
     let s = raw_slug.to_ascii_lowercase();
@@ -149,6 +56,10 @@ pub fn infer_terraform_resource_by_slug(raw_slug: &str) -> Option<&'static str> 
             &["simple-notification-service", "simple_notification_service"],
             "aws_sns_topic",
         ),
+        (
+            &["lambda-permission", "lambda_permission"],
+            "aws_lambda_permission",
+        ),
         (&["lambda"], "aws_lambda_function"),
         (&["ecs-service", "ecs_service"], "aws_ecs_service"),
         (&["fargate"], "aws_ecs_task_definition"),
@@ -198,6 +109,15 @@ pub fn infer_terraform_resource_by_slug(raw_slug: &str) -> Option<&'static str> 
                 "parameter_store",
             ],
             "aws_ssm_parameter",
+        ),
+        (
+            &[
+                "eventbridge-rule",
+                "eventbridge_rule",
+                "event-rule",
+                "event_rule",
+            ],
+            "aws_cloudwatch_event_rule",
         ),
         (&["eventbridge"], "aws_cloudwatch_event_bus"),
         (
@@ -254,6 +174,10 @@ pub fn infer_terraform_resource_by_slug(raw_slug: &str) -> Option<&'static str> 
         (&["direct-connect", "direct_connect"], "aws_dx_connection"),
         (&["amazon-emr", "aws-emr"], "aws_emr_cluster"),
         (&["sagemaker"], "aws_sagemaker_notebook_instance"),
+        (
+            &["bedrock-inference-profile", "bedrock_inference_profile"],
+            "aws_bedrock_inference_profile",
+        ),
         (&["bedrock"], "aws_bedrock_custom_model"),
         (&["aws-iot", "iot-core", "iot_core"], "aws_iot_thing"),
         (&["amazon-mq", "amazon_mq"], "aws_mq_broker"),
@@ -306,93 +230,4 @@ pub fn infer_terraform_resource_by_slug(raw_slug: &str) -> Option<&'static str> 
         }
     }
     None
-}
-
-/// Shared catalog descriptor for offline Terraform / CloudFormation resource imports.
-#[derive(Clone)]
-pub(crate) struct ImportedNodeSpec {
-    pub(crate) slug: &'static str,
-    pub(crate) entry_id: &'static str,
-    pub(crate) category: &'static str,
-    pub(crate) kind: NodeKind,
-}
-
-pub(crate) fn build_root_cloud_container(label: &str, source_id: &str) -> Container {
-    Container {
-        id: "aws_cloud".to_string(),
-        kind: ContainerKind::AwsCloud,
-        label: label.to_string(),
-        subtitle: Some(source_id.to_string()),
-        parent: None,
-        icon_ref: None,
-        border_style: None,
-        metadata: BTreeMap::new(),
-        iac: None,
-        aws_ref: None,
-    }
-}
-
-pub(crate) fn build_imported_container(
-    id: String,
-    kind: ContainerKind,
-    label: &str,
-    resource_type: &str,
-    metadata: BTreeMap<String, Value>,
-    aws_ref: Option<AwsResourceRef>,
-) -> Container {
-    Container {
-        id,
-        kind,
-        label: label.to_string(),
-        subtitle: Some(resource_type.to_string()),
-        parent: Some("aws_cloud".to_string()),
-        icon_ref: None,
-        border_style: None,
-        metadata,
-        iac: Some(ContainerIacSlot {
-            resource_type: Some(resource_type.to_string()),
-            resource_name: Some(label.to_string()),
-            custom_args: BTreeMap::new(),
-        }),
-        aws_ref,
-    }
-}
-
-pub(crate) fn build_imported_node(
-    id: String,
-    spec: ImportedNodeSpec,
-    label: &str,
-    resource_type: &str,
-    metadata: BTreeMap<String, Value>,
-    aws_ref: Option<AwsResourceRef>,
-) -> Node {
-    Node {
-        id,
-        kind: spec.kind,
-        label: label.to_string(),
-        subtitle: Some(resource_type.to_string()),
-        parent: Some("aws_cloud".to_string()),
-        catalog_ref: Some(CatalogRef {
-            catalog_id: "aws-icons".to_string(),
-            entry_id: spec.entry_id.to_string(),
-            kind: CatalogEntryKind::Service,
-            category: Some(spec.category.to_string()),
-            slug: spec.slug.to_string(),
-            asset: None,
-            service_entry_id: None,
-            aliases: Vec::new(),
-            catalog_content_hash: None,
-        }),
-        icon_ref: None,
-        metadata,
-        iac: Some(NodeIacSlot {
-            resource_type: Some(resource_type.to_string()),
-            resource_name: Some(label.to_string()),
-            custom_args: BTreeMap::new(),
-        }),
-        pricing: None,
-        simulation: None,
-        aws_ref,
-        custom_data: BTreeMap::new(),
-    }
 }

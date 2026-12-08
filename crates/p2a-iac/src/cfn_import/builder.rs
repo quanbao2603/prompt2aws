@@ -1,0 +1,361 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use p2a_schema::model::{Container, Edge, EdgeDirection, EdgeRelation, Node, NodeKind};
+use p2a_security_core::Redactor;
+use serde_json::{json, Map, Value};
+
+use super::mapping::{build_cfn_metadata, extract_depends_on, map_cfn_type, CfnMapping};
+use crate::mapping::{
+    build_imported_container, build_imported_node, build_root_cloud_container, ImportedNodeSpec,
+};
+use crate::tf_import::OpaqueIacResource;
+use crate::IacWarning;
+
+pub(super) struct CfnImportBuilder {
+    pub(super) containers: Vec<Container>,
+    pub(super) nodes: Vec<Node>,
+    pub(super) edges: Vec<Edge>,
+    pub(super) unknown_resources: Vec<OpaqueIacResource>,
+    pub(super) warnings: Vec<IacWarning>,
+    pub(super) container_ids: BTreeSet<String>,
+    redactor: Redactor,
+}
+
+impl CfnImportBuilder {
+    pub(super) fn new(source_id: &str, is_cdk: bool) -> Self {
+        let label = if is_cdk {
+            "AWS Cloud (CDK Synthesized)"
+        } else {
+            "AWS Cloud (CloudFormation)"
+        };
+        Self {
+            containers: vec![build_root_cloud_container(label, source_id)],
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            unknown_resources: Vec::new(),
+            warnings: Vec::new(),
+            container_ids: BTreeSet::from(["aws_cloud".to_string()]),
+            redactor: Redactor::new(),
+        }
+    }
+
+    pub(super) fn register_resource(&mut self, logical_id: &str, stable_id: String, entry: &Value) {
+        let rtype = entry
+            .get("Type")
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown");
+        if rtype == "AWS::CDK::Metadata" || rtype == "AWS::Lambda::Permission" {
+            return;
+        }
+        let props = entry.get("Properties").cloned().unwrap_or(Value::Null);
+        let metadata = build_cfn_metadata(logical_id, rtype, entry, &props, &self.redactor);
+
+        if rtype == "AWS::SSM::Parameter"
+            && props
+                .get("Type")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.eq_ignore_ascii_case("SecureString"))
+        {
+            self.warnings.push(IacWarning {
+                code: "IAC_CFN_SECURESTRING_UNSUPPORTED".to_string(),
+                element_id: logical_id.to_string(),
+                message: format!(
+                    "CloudFormation template declares AWS::SSM::Parameter '{logical_id}' with Type=SecureString, which CloudFormation does not support creating"
+                ),
+            });
+        }
+
+        match map_cfn_type(rtype, &props) {
+            Some(CfnMapping::Container(ckind)) => {
+                self.container_ids.insert(stable_id.clone());
+                self.containers.push(build_imported_container(
+                    stable_id, ckind, logical_id, rtype, metadata, None,
+                ));
+            }
+            Some(CfnMapping::Node {
+                slug,
+                entry_id,
+                category,
+                kind,
+            }) => {
+                let spec = ImportedNodeSpec {
+                    slug,
+                    entry_id,
+                    category,
+                    kind,
+                };
+                self.nodes.push(build_imported_node(
+                    stable_id, spec, logical_id, rtype, metadata, None,
+                ));
+            }
+            None => {
+                let (safe_raw, _) = self.redactor.redact_text(&entry.to_string());
+                self.unknown_resources.push(OpaqueIacResource {
+                    address: logical_id.to_string(),
+                    resource_type: rtype.to_string(),
+                    raw_summary: safe_raw.chars().take(240).collect(),
+                });
+                self.warnings.push(IacWarning {
+                    code: "IAC_UNKNOWN_RESOURCE".to_string(),
+                    element_id: logical_id.to_string(),
+                    message: format!("CloudFormation resource type '{rtype}' preserved as opaque"),
+                });
+            }
+        }
+    }
+
+    pub(super) fn wire_relationships(
+        &mut self,
+        resources_map: &Map<String, Value>,
+        logical_to_id: &BTreeMap<String, String>,
+    ) {
+        let mut edge_seen = BTreeSet::new();
+        let node_ids: BTreeSet<String> = self.nodes.iter().map(|n| n.id.clone()).collect();
+        for (logical_id, entry) in resources_map {
+            let rtype = entry
+                .get("Type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if rtype == "AWS::Lambda::Permission" {
+                self.wire_lambda_permission(logical_id, entry, logical_to_id, &mut edge_seen);
+                continue;
+            }
+            let Some(src_id) = logical_to_id.get(logical_id) else {
+                continue;
+            };
+            for dep in extract_depends_on(entry) {
+                if let Some(dst_id) = logical_to_id.get(&dep) {
+                    if node_ids.contains(src_id)
+                        && node_ids.contains(dst_id)
+                        && src_id != dst_id
+                        && edge_seen.insert((src_id.clone(), dst_id.clone()))
+                    {
+                        self.edges.push(Edge {
+                            id: format!("e_{src_id}_{dst_id}"),
+                            from: src_id.clone(),
+                            to: dst_id.clone(),
+                            label: Some("DependsOn".to_string()),
+                            description: None,
+                            direction: EdgeDirection::OneWay,
+                            relation: Some(EdgeRelation::Traffic),
+                            style: None,
+                            iac_dependency: Some(true),
+                            simulation_action: None,
+                        });
+                    }
+                }
+            }
+            if rtype == "AWS::Events::Rule" {
+                self.wire_event_rule_targets(
+                    src_id,
+                    entry,
+                    logical_to_id,
+                    &node_ids,
+                    &mut edge_seen,
+                );
+            }
+            if rtype == "AWS::CloudWatch::Alarm" {
+                self.wire_alarm_refs(src_id, entry, logical_to_id, &node_ids, &mut edge_seen);
+            }
+            self.wire_container_parent(src_id, entry, logical_to_id);
+        }
+    }
+
+    fn wire_event_rule_targets(
+        &mut self,
+        rule_id: &str,
+        entry: &Value,
+        logical_to_id: &BTreeMap<String, String>,
+        node_ids: &BTreeSet<String>,
+        edge_seen: &mut BTreeSet<(String, String)>,
+    ) {
+        let Some(targets) = entry
+            .get("Properties")
+            .and_then(|p| p.get("Targets"))
+            .and_then(Value::as_array)
+        else {
+            return;
+        };
+        for t in targets {
+            let Some(target_lid) = t.get("Arn").and_then(extract_ref_logical_id) else {
+                continue;
+            };
+            if let Some(dst_id) = logical_to_id.get(target_lid) {
+                if node_ids.contains(dst_id)
+                    && edge_seen.insert((rule_id.to_string(), dst_id.clone()))
+                {
+                    self.edges.push(Edge {
+                        id: format!("e_{rule_id}_{dst_id}"),
+                        from: rule_id.to_string(),
+                        to: dst_id.clone(),
+                        label: Some("EventBridge Target".to_string()),
+                        description: None,
+                        direction: EdgeDirection::OneWay,
+                        relation: Some(EdgeRelation::EventTrigger),
+                        style: None,
+                        iac_dependency: Some(true),
+                        simulation_action: None,
+                    });
+                }
+            }
+        }
+    }
+
+    fn wire_alarm_refs(
+        &mut self,
+        alarm_id: &str,
+        entry: &Value,
+        logical_to_id: &BTreeMap<String, String>,
+        node_ids: &BTreeSet<String>,
+        edge_seen: &mut BTreeSet<(String, String)>,
+    ) {
+        let Some(dims) = entry
+            .get("Properties")
+            .and_then(|p| p.get("Dimensions"))
+            .and_then(Value::as_array)
+        else {
+            return;
+        };
+        for d in dims {
+            let Some(target_lid) = d.get("Value").and_then(extract_ref_logical_id) else {
+                continue;
+            };
+            if let Some(dst_id) = logical_to_id.get(target_lid) {
+                if node_ids.contains(dst_id)
+                    && edge_seen.insert((dst_id.clone(), alarm_id.to_string()))
+                {
+                    self.edges.push(Edge {
+                        id: format!("e_{dst_id}_{alarm_id}"),
+                        from: dst_id.clone(),
+                        to: alarm_id.to_string(),
+                        label: Some("Alarm Dimension".to_string()),
+                        description: None,
+                        direction: EdgeDirection::OneWay,
+                        relation: Some(EdgeRelation::Monitoring),
+                        style: None,
+                        iac_dependency: None,
+                        simulation_action: None,
+                    });
+                }
+            }
+        }
+    }
+
+    fn wire_lambda_permission(
+        &mut self,
+        logical_id: &str,
+        entry: &Value,
+        logical_to_id: &BTreeMap<String, String>,
+        edge_seen: &mut BTreeSet<(String, String)>,
+    ) {
+        let props = entry.get("Properties").cloned().unwrap_or(Value::Null);
+        let fn_id = props
+            .get("FunctionName")
+            .and_then(extract_ref_logical_id)
+            .and_then(|lid| logical_to_id.get(lid))
+            .cloned();
+        let src_rule_id = props
+            .get("SourceArn")
+            .and_then(extract_ref_logical_id)
+            .and_then(|lid| logical_to_id.get(lid))
+            .cloned();
+
+        let mut perm = Map::new();
+        for k in ["Action", "Principal", "FunctionName", "SourceArn"] {
+            if let Some(v) = props.get(k) {
+                let mut cloned = v.clone();
+                self.redactor.redact_json_value(&mut cloned);
+                perm.insert(k.to_string(), cloned);
+            }
+        }
+
+        if let Some(fid) = fn_id {
+            if let Some(fn_node) = self.nodes.iter_mut().find(|n| n.id == fid) {
+                let arr = fn_node
+                    .metadata
+                    .entry("lambda_permissions".to_string())
+                    .or_insert_with(|| json!([]));
+                if let Some(vec) = arr.as_array_mut() {
+                    vec.push(Value::Object(perm));
+                }
+            }
+            if let Some(rid) = src_rule_id {
+                if edge_seen.insert((rid.clone(), fid.clone())) {
+                    self.edges.push(Edge {
+                        id: format!("e_{rid}_{fid}"),
+                        from: rid,
+                        to: fid,
+                        label: Some("Invoke Permission".to_string()),
+                        description: None,
+                        direction: EdgeDirection::OneWay,
+                        relation: Some(EdgeRelation::EventTrigger),
+                        style: None,
+                        iac_dependency: Some(true),
+                        simulation_action: None,
+                    });
+                }
+            }
+        } else if let Some(stable_id) = logical_to_id.get(logical_id).cloned() {
+            let mut meta = BTreeMap::new();
+            meta.insert("cfn_logical_id".to_string(), json!(logical_id));
+            meta.insert(
+                "cfn_resource_type".to_string(),
+                json!("AWS::Lambda::Permission"),
+            );
+            meta.insert("lambda_permission".to_string(), Value::Object(perm));
+            self.nodes.push(build_imported_node(
+                stable_id,
+                ImportedNodeSpec {
+                    slug: "aws-lambda",
+                    entry_id: "service:compute:aws-lambda",
+                    category: "compute",
+                    kind: NodeKind::Resource,
+                },
+                logical_id,
+                "AWS::Lambda::Permission",
+                meta,
+                None,
+            ));
+        }
+    }
+
+    fn wire_container_parent(
+        &mut self,
+        src_id: &str,
+        entry: &Value,
+        logical_to_id: &BTreeMap<String, String>,
+    ) {
+        let Some(props) = entry.get("Properties").and_then(Value::as_object) else {
+            return;
+        };
+        for ref_key in ["SubnetId", "VpcId"] {
+            let Some(target_logical) = props
+                .get(ref_key)
+                .and_then(|v| v.get("Ref"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            if let Some(target_id) = logical_to_id.get(target_logical) {
+                if self.container_ids.contains(target_id) {
+                    if let Some(c) = self.containers.iter_mut().find(|c| c.id == src_id) {
+                        c.parent = Some(target_id.clone());
+                    }
+                    if let Some(n) = self.nodes.iter_mut().find(|n| n.id == src_id) {
+                        n.parent = Some(target_id.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn extract_ref_logical_id(val: &Value) -> Option<&str> {
+    if let Some(s) = val.get("Ref").and_then(Value::as_str) {
+        return Some(s);
+    }
+    if let Some(arr) = val.get("Fn::GetAtt").and_then(Value::as_array) {
+        return arr.first().and_then(Value::as_str);
+    }
+    None
+}
