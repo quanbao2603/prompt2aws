@@ -726,3 +726,40 @@ fn adaptive_spacing_icon_vs_card_metrics_validation_and_clamp_after_snap() -> Te
     assert_eq!(serde_json::to_string(&a)?, serde_json::to_string(&b)?);
     Ok(())
 }
+
+#[test]
+fn serverless_all_directions_and_modes_have_zero_port_or_label_collisions() -> TestResult {
+    let base_doc = parse_yaml(include_str!(
+        "../../../fixtures/schema/serverless_incident_remediation.p2a.yaml"
+    ))?;
+    let measurer = ApproxTextMeasurer;
+    let opts = LayoutOptions::default();
+
+    for mode in [NodeDisplayMode::Icon, NodeDisplayMode::Card] {
+        for dir in [
+            FlowDirection::Lr,
+            FlowDirection::Rl,
+            FlowDirection::Tb,
+            FlowDirection::Bt,
+        ] {
+            let mut doc = base_doc.clone();
+            doc.pages[0].direction = dir;
+            doc.pages[0].layout_overrides.theme = Some(LayoutTheme {
+                preset: ThemePreset::AwsOfficial,
+                edge_routing: EdgeRoutingStyle::Orthogonal,
+                node_display: mode,
+            });
+            let res = layout_page(&doc, "page_main", &opts, &measurer, &|| false)?;
+            let ctx = format!("serverless mode={mode:?} dir={dir:?}");
+            assert!(res.quality.hard.is_clean(), "{ctx}: {:?}", res.quality.hard);
+            assert_eq!(res.quality.edge_label_body_overlaps, 0, "{ctx}");
+            assert_eq!(res.quality.edge_label_header_overlaps, 0, "{ctx}");
+            assert_eq!(res.quality.edge_label_annotation_overlaps, 0, "{ctx}");
+            assert_eq!(res.quality.edge_label_label_overlaps, 0, "{ctx}");
+            assert_eq!(res.quality.soft.label_overlaps, 0, "{ctx}");
+            assert_eq!(res.quality.missing_visible_edge_labels, 0, "{ctx}");
+            assert!(!res.quality.label_search_budget_exhausted, "{ctx}");
+        }
+    }
+    Ok(())
+}

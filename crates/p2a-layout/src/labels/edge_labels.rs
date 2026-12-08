@@ -186,10 +186,12 @@ fn build_edge_candidates(
     let first_pt = points[0];
     let last_pt = points[points.len() - 1];
     let last_seg_idx = points.len().saturating_sub(2);
+    let longest_len = segs.first().map_or(0, |(_, s)| s.length());
     let mut candidates = Vec::with_capacity(segs.len() * 10);
 
     for (seg_rank, (seg_idx, seg)) in segs.into_iter().enumerate() {
         let seg_len = seg.length();
+        let seg_len_pen = longest_len.saturating_sub(seg_len) / 4;
         let horiz_dom = (seg.b.x - seg.a.x).abs() >= (seg.b.y - seg.a.y).abs();
         let chip_along = if horiz_dom { lw } else { lh };
         let arrow_zone = i64::from(chip_along / 2 + 12).min(seg_len / 2);
@@ -203,7 +205,7 @@ fn build_edge_candidates(
             );
             let pt = IntPoint::new(px, py);
 
-            let mut dist_pen = i64::from((pct - 50).abs()) * 2;
+            let mut dist_pen = i64::from((pct - 50).abs()) * 2 + seg_len_pen;
             if seg_idx == 0 {
                 let d0 = pt.manhattan_distance(first_pt);
                 if d0 < arrow_zone {

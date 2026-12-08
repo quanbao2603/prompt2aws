@@ -36,6 +36,7 @@ pub(super) fn try_alternate_side_pairs(
     grid: GridSpec,
     ctx: &EdgeObstacleContext,
     occ: &OccupancyGrid,
+    active_ports: &BTreeMap<String, ResolvedEdgePorts>,
     primary_pts: &[IntPoint],
     primary_origin: RouteOrigin,
     remaining_budget: usize,
@@ -79,18 +80,18 @@ pub(super) fn try_alternate_side_pairs(
         let alt_src_pt = pick_face_point(
             &se.effective_from,
             alt_src_side,
-            req.containers,
-            req.nodes,
+            &se.id,
+            req,
+            active_ports,
             dst_rect.center(),
-            req.scene.grid,
         );
         let alt_dst_pt = pick_face_point(
             &se.effective_to,
             alt_dst_side,
-            req.containers,
-            req.nodes,
+            &se.id,
+            req,
+            active_ports,
             src_rect.center(),
-            req.scene.grid,
         );
 
         let (start_stub, start_cell) = snap_port_to_grid_stub(
@@ -187,23 +188,88 @@ fn entity_rect(
 fn pick_face_point(
     entity_id: &str,
     side: PortSide,
-    containers: &BTreeMap<String, ContainerGeometry>,
-    nodes: &BTreeMap<String, NodeGeometry>,
-    _other_center: IntPoint,
-    grid: i32,
+    cur_edge_id: &str,
+    req: &RouteRequest<'_>,
+    active_ports: &BTreeMap<String, ResolvedEdgePorts>,
+    other_center: IntPoint,
 ) -> IntPoint {
-    let (fixed, start, end) = side_usable_span(entity_id, side, containers, nodes);
+    let grid = req.scene.grid;
+    let is_horizontal = matches!(side, PortSide::Top | PortSide::Bottom);
+    let (fixed, start, end) = side_usable_span(entity_id, side, req.containers, req.nodes);
     let len = end.saturating_sub(start).max(0);
     let raw = start.saturating_add(len / 2);
-    let along = if len >= grid * 2 {
+    let mid = if len >= grid * 2 {
         crate::geometry::snap_to_grid(raw, grid).clamp(start, end)
     } else {
         raw.clamp(start, end)
     };
-    match side {
-        PortSide::Top | PortSide::Bottom => IntPoint::new(along, fixed),
-        PortSide::Left | PortSide::Right => IntPoint::new(fixed, along),
+
+    let slot_gap = grid.min(6);
+    let mut occupied: Vec<i32> = Vec::new();
+    for (eid, ep) in active_ports {
+        if eid == cur_edge_id {
+            continue;
+        }
+        let Some(se) = req.scene.edges.get(eid) else {
+            continue;
+        };
+        if se.effective_from == entity_id && ep.source_side == side {
+            occupied.push(if is_horizontal {
+                ep.source_point.x
+            } else {
+                ep.source_point.y
+            });
+        }
+        if se.effective_to == entity_id && ep.target_side == side {
+            occupied.push(if is_horizontal {
+                ep.target_point.x
+            } else {
+                ep.target_point.y
+            });
+        }
     }
+
+    let make_pt = |pos: i32| {
+        if is_horizontal {
+            IntPoint::new(pos, fixed)
+        } else {
+            IntPoint::new(fixed, pos)
+        }
+    };
+    let slot_free = |pos: i32| !occupied.iter().any(|&o| (o - pos).abs() < slot_gap);
+
+    let mut along = mid;
+    if len >= grid && !slot_free(along) {
+        let other_along = if is_horizontal {
+            other_center.x
+        } else {
+            other_center.y
+        };
+        let prefer_plus = other_along >= mid;
+        let step = grid.max(4);
+        let max_steps = (len / step).clamp(1, 16);
+        for d in 1..=max_steps {
+            let first = if prefer_plus {
+                mid.saturating_add(step * d)
+            } else {
+                mid.saturating_sub(step * d)
+            };
+            if first >= start && first <= end && slot_free(first) {
+                along = first;
+                break;
+            }
+            let second = if prefer_plus {
+                mid.saturating_sub(step * d)
+            } else {
+                mid.saturating_add(step * d)
+            };
+            if second >= start && second <= end && slot_free(second) {
+                along = second;
+                break;
+            }
+        }
+    }
+    make_pt(along)
 }
 
 pub(super) fn compute_routing_canvas(req: &RouteRequest<'_>) -> Result<IntRect, LayoutError> {

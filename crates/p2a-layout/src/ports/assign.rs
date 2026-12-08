@@ -279,6 +279,8 @@ fn assign_auto_face_ports(
         })
         .collect();
 
+    let mut used_auto_alongs: Vec<i32> = Vec::with_capacity(k);
+
     for (i, req) in auto_reqs.into_iter().enumerate() {
         let permille_u64 = ((i as u64 + 1) * 1000) / (k as u64 + 1);
         let permille = u16::try_from(permille_u64.min(1000)).unwrap_or(500);
@@ -290,7 +292,7 @@ fn assign_auto_face_ports(
         } else {
             raw_along.clamp(span.start, span.end)
         };
-        // Avoid colliding with a manually pinned port or blocked outward stub on the same face.
+        // Avoid colliding with a manually pinned port, previously placed auto port, or blocked outward stub.
         let make_pt = |pos: i32| {
             if span.is_horizontal {
                 IntPoint::new(pos, span.fixed_coord)
@@ -298,15 +300,17 @@ fn assign_auto_face_ports(
                 IntPoint::new(span.fixed_coord, pos)
             }
         };
+        let slot_gap = grid.min(6);
         let is_slot_bad = |pos: i32| {
-            let collides_pin = pinned_alongs.iter().any(|&p| (p - pos).abs() < grid.min(6));
+            let collides_pin = pinned_alongs.iter().any(|&p| (p - pos).abs() < slot_gap);
+            let collides_auto = used_auto_alongs.iter().any(|&u| (u - pos).abs() < slot_gap);
             let stub_blocked =
                 !has_clear_outward_stub(make_pt(pos), span.side, obstacle_index, &[], clearance);
-            collides_pin || stub_blocked
+            collides_pin || collides_auto || stub_blocked
         };
         if span.usable_len >= grid && is_slot_bad(along) {
             let step = grid.max(4);
-            let max_steps = (span.usable_len / step).clamp(1, 8);
+            let max_steps = (span.usable_len / step).clamp(1, 16);
             for d in 1..=max_steps {
                 let cand_plus = along.saturating_add(step * d);
                 if cand_plus <= span.end && !is_slot_bad(cand_plus) {
@@ -320,6 +324,7 @@ fn assign_auto_face_ports(
                 }
             }
         }
+        used_auto_alongs.push(along);
         let point = make_pt(along);
         let ap = AssignedPort {
             edge_id: req.edge_id.clone(),

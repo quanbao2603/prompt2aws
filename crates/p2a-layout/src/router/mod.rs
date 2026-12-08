@@ -119,6 +119,7 @@ struct RouteAccum<'a> {
     grid: GridSpec,
     canvas: IntRect,
     occ: OccupancyGrid,
+    active_ports: BTreeMap<String, ResolvedEdgePorts>,
     updated_ports: BTreeMap<String, ResolvedEdgePorts>,
     total_expanded: usize,
     fallback_count: usize,
@@ -145,6 +146,7 @@ pub fn route_all_edges(
         grid,
         canvas,
         occ: OccupancyGrid::new(grid),
+        active_ports: req.ports.clone(),
         updated_ports: BTreeMap::new(),
         total_expanded: 0,
         fallback_count: 0,
@@ -339,6 +341,7 @@ fn route_auto_orthogonal(
         acc.grid,
         &ctx,
         &acc.occ,
+        &acc.active_ports,
         &primary_pts,
         primary_origin,
         remaining_budget,
@@ -353,6 +356,7 @@ fn route_auto_orthogonal(
             target_side: alt.target_side,
             target_point: alt.target_point,
         };
+        acc.active_ports.insert(se.id.clone(), alt_ep.clone());
         acc.updated_ports.insert(se.id.clone(), alt_ep.clone());
         return Ok(make_edge_route(se, &alt_ep, alt.points, alt.origin));
     }
