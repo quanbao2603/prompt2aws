@@ -37,7 +37,10 @@ fn cli2_init_zero_db_and_docs_lifecycle_roundtrip() {
     let samples_json: Value = serde_json::from_slice(&list_samples.stdout)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(samples_json["samples"].as_array().map(|a| a.len()), Some(6));
+    assert_eq!(samples_json["samples"].as_array().map(|a| a.len()), Some(7));
+    assert!(samples_json["samples"].as_array().is_some_and(|a| a
+        .iter()
+        .any(|s| s["key"] == "serverless_incident_remediation")));
     assert!(!empty_ws.join(".prompt2aws").exists());
 
     let init_file = empty_ws.join("ha.p2a.yaml");

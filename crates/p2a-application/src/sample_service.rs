@@ -93,7 +93,7 @@ impl SampleDocumentService {
             return Err(ApplicationError::InvalidInput {
                 code: "UNKNOWN_SAMPLE",
                 message: format!(
-                    "unknown sample_id '{sample_id}'; expected blank | aws_workload_discovery | ha_three_tier | event_driven_eda | logical_architecture | shorthand_single_page"
+                    "unknown sample_id '{sample_id}'; expected blank | aws_workload_discovery | ha_three_tier | event_driven_eda | logical_architecture | shorthand_single_page | serverless_incident_remediation"
                 ),
             });
         };

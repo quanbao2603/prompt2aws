@@ -5,7 +5,7 @@
  */
 
 import { CANONICAL_SAMPLES, DEFAULT_DRIFT_HCL, DEFAULT_HCL_SAMPLE } from "./samples.js";
-import { downloadText } from "./dom.js";
+import { downloadText, syncPageOptions, syncSampleOptions } from "./dom.js";
 import {
   renderBootError,
   renderExportTextTab,
@@ -22,9 +22,14 @@ import { renderDriftTab, renderIacValidateTab, renderReviewTab } from "./governa
 
 let wasm = null;
 let inputRevision = 0;
+let requestToken = 0;
 
 const state = {
   activeTab: "svg",
+  activePageId: "",
+  knownPages: [],
+  selectedEdgeId: "",
+  capabilities: null,
   zoom: 1.0,
   activeTfFile: "main.tf",
   rawHcl: DEFAULT_HCL_SAMPLE,
@@ -43,22 +48,12 @@ const cache = new Map();
 
 const yamlEl = document.getElementById("yaml-input");
 const sampleEl = document.getElementById("sample-select");
+const pageEl = document.getElementById("page-select");
 const strictEl = document.getElementById("strict-aws");
 const issuesEl = document.getElementById("issues-box");
 const viewportEl = document.getElementById("viewport");
 const statusLeftEl = document.getElementById("status-left");
 const statusRightEl = document.getElementById("status-right");
-
-function syncSampleOptions() {
-  const existing = new Set(Array.from(sampleEl.options, (o) => o.value));
-  for (const s of CANONICAL_SAMPLES) {
-    if (existing.has(s.id)) continue;
-    const opt = document.createElement("option");
-    opt.value = s.id;
-    opt.textContent = s.label;
-    sampleEl.append(opt);
-  }
-}
 
 function parseWasmJson(raw, fnName) {
   try {
@@ -106,25 +101,36 @@ function ensureValidation() {
   return out;
 }
 
-const computeSvg = () =>
-  cachedWasm("svg", String(inputRevision), "wasm_export_yaml(svg)", () =>
-    wasm.wasm_export_yaml(yamlEl.value, "svg", undefined)
-  );
+const activePageKey = () => state.activePageId || "__first__";
+const activePageArg = () => (state.activePageId ? state.activePageId : undefined);
 
-const computeDrawio = () =>
-  cachedWasm("drawio", String(inputRevision), "wasm_export_yaml(drawio)", () =>
-    wasm.wasm_export_yaml(yamlEl.value, "drawio", undefined)
+const computeSvg = () => {
+  const pid = activePageKey();
+  return cachedWasm(`svg:${pid}`, `${inputRevision}:${pid}`, "wasm_export_yaml(svg)", () =>
+    wasm.wasm_export_yaml(yamlEl.value, "svg", activePageArg())
   );
+};
 
-const computeMermaid = () =>
-  cachedWasm("mermaid", String(inputRevision), "wasm_export_yaml(mermaid)", () =>
-    wasm.wasm_export_yaml(yamlEl.value, "mermaid", undefined)
+const computeDrawio = () => {
+  const pid = activePageKey();
+  return cachedWasm(`drawio:${pid}`, `${inputRevision}:${pid}`, "wasm_export_yaml(drawio)", () =>
+    wasm.wasm_export_yaml(yamlEl.value, "drawio", activePageArg())
   );
+};
 
-const computeLayout = () =>
-  cachedWasm("layout", String(inputRevision), "wasm_layout_yaml", () =>
-    wasm.wasm_layout_yaml(yamlEl.value, undefined)
+const computeMermaid = () => {
+  const pid = activePageKey();
+  return cachedWasm(`mermaid:${pid}`, `${inputRevision}:${pid}`, "wasm_export_yaml(mermaid)", () =>
+    wasm.wasm_export_yaml(yamlEl.value, "mermaid", activePageArg())
   );
+};
+
+const computeLayout = () => {
+  const pid = activePageKey();
+  return cachedWasm(`layout:${pid}`, `${inputRevision}:${pid}`, "wasm_layout_yaml", () =>
+    wasm.wasm_layout_yaml(yamlEl.value, activePageArg())
+  );
+};
 
 const computeTerraform = () =>
   cachedWasm("terraform", String(inputRevision), "wasm_generate_terraform", () =>
@@ -178,6 +184,7 @@ function computeSimulation() {
 
 function selectTab(tabId) {
   state.activeTab = tabId;
+  revokeActiveSvgUrl();
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     const active = btn.getAttribute("data-tab") === tabId;
     btn.classList.toggle("active", active);
@@ -198,32 +205,42 @@ function loadGeneratedTfMain(onLoaded) {
 
 function runActiveTab(force = false) {
   if (!wasm) return;
+  const token = ++requestToken;
   if (force) {
     inputRevision += 1;
     cache.clear();
   }
 
+  revokeActiveSvgUrl();
   const valOut = ensureValidation();
-  if (state.activeTab !== "svg") revokeActiveSvgUrl();
+  if (token !== requestToken) return;
+  syncPageOptions(pageEl, state, valOut.result);
 
   let tabOut = { elapsedMs: 0, cached: true };
   if (state.activeTab === "svg") {
-    tabOut = computeSvg();
-    renderSvgTab(viewportEl, tabOut.result, state.zoom);
+    const svgOut = computeSvg();
+    const layoutOut = computeLayout();
+    if (token !== requestToken) return;
+    tabOut = { elapsedMs: svgOut.elapsedMs + layoutOut.elapsedMs, cached: svgOut.cached && layoutOut.cached };
+    renderSvgTab(viewportEl, svgOut.result, layoutOut.result, state, state.zoom);
   } else if (state.activeTab === "layout") {
     tabOut = computeLayout();
-    renderLayoutTab(viewportEl, tabOut.result);
+    if (token !== requestToken) return;
+    renderLayoutTab(viewportEl, tabOut.result, state);
   } else if (state.activeTab === "validation") {
     tabOut = valOut;
     renderValidationTab(viewportEl, valOut.result);
   } else if (state.activeTab === "drawio") {
     tabOut = computeDrawio();
+    if (token !== requestToken) return;
     renderExportTextTab(viewportEl, tabOut.result, "Draw.io XML");
   } else if (state.activeTab === "mermaid") {
     tabOut = computeMermaid();
+    if (token !== requestToken) return;
     renderExportTextTab(viewportEl, tabOut.result, "Mermaid");
   } else if (state.activeTab === "terraform") {
     tabOut = computeTerraform();
+    if (token !== requestToken) return;
     renderTerraformTab(viewportEl, tabOut.result, state, {
       onSelectFile: (fileName) => {
         state.activeTfFile = fileName;
@@ -245,6 +262,7 @@ function runActiveTab(force = false) {
   } else if (state.activeTab === "iac_validate") {
     const iacOut = computeIacValidation();
     const hclOut = computeRawHclValidation();
+    if (token !== requestToken) return;
     tabOut = { elapsedMs: iacOut.elapsedMs + hclOut.elapsedMs, cached: iacOut.cached && hclOut.cached };
     const applyRawHcl = (text) => {
       state.rawHcl = text;
@@ -261,6 +279,7 @@ function runActiveTab(force = false) {
     });
   } else if (state.activeTab === "review") {
     tabOut = computeReview();
+    if (token !== requestToken) return;
     renderReviewTab(viewportEl, tabOut.result, state, {
       onRunReview: (budget, strict) => {
         state.reviewBudget = String(budget || "").trim();
@@ -275,6 +294,7 @@ function runActiveTab(force = false) {
     });
   } else if (state.activeTab === "drift") {
     tabOut = computeDrift();
+    if (token !== requestToken) return;
     const applyDrift = (kind, id, content) => {
       state.driftSourceKind = kind;
       state.driftSourceId = id;
@@ -297,6 +317,7 @@ function runActiveTab(force = false) {
     });
   } else if (state.activeTab === "pricing") {
     tabOut = computePricing();
+    if (token !== requestToken) return;
     renderPricingTab(viewportEl, tabOut.result, state, (region) => {
       state.pricingRegion = region;
       cache.delete("pricing");
@@ -304,6 +325,7 @@ function runActiveTab(force = false) {
     });
   } else if (state.activeTab === "simulation") {
     tabOut = computeSimulation();
+    if (token !== requestToken) return;
     renderSimulationTab(viewportEl, tabOut.result, state, (seed, maxEvents) => {
       const s = Number.parseInt(String(seed), 10);
       const m = Number.parseInt(String(maxEvents), 10);
@@ -316,17 +338,22 @@ function runActiveTab(force = false) {
 
   const totalMs = (valOut.elapsedMs + tabOut.elapsedMs).toFixed(1);
   const modeLabel = valOut.cached && tabOut.cached ? "cached" : `${totalMs} ms`;
-  statusLeftEl.textContent = `Engine: p2a-wasm/1 · Active tab: ${state.activeTab} (lazy · ${modeLabel})`;
+  const pageTag = state.activePageId ? ` · page: ${state.activePageId}` : "";
+  statusLeftEl.textContent = `Engine: p2a-wasm/1 · Active tab: ${state.activeTab}${pageTag} (lazy · ${modeLabel})`;
 }
 
 function loadSample(sampleId) {
   if (!wasm) return;
+  requestToken += 1;
+  revokeActiveSvgUrl();
   try {
     yamlEl.value = wasm.wasm_sample_yaml(sampleId);
   } catch (err) {
     renderBootError(issuesEl, err);
     return;
   }
+  state.activePageId = "";
+  state.selectedEdgeId = "";
   inputRevision += 1;
   cache.clear();
   runActiveTab(false);
@@ -352,11 +379,16 @@ function downloadArtifact(computeFn, fileName, mimeType, extractFn, label) {
 }
 
 async function boot() {
-  syncSampleOptions();
+  syncSampleOptions(sampleEl, CANONICAL_SAMPLES);
+  const bootToken = ++requestToken;
   try {
     const mod = await import("./pkg/p2a_wasm.js");
     await mod.default();
+    if (bootToken !== requestToken) return;
     wasm = mod;
+    if (typeof mod.wasm_capabilities === "function") {
+      state.capabilities = parseWasmJson(mod.wasm_capabilities(), "wasm_capabilities");
+    }
     loadSample(sampleEl.value);
   } catch (err) {
     renderBootError(issuesEl, err);
@@ -364,8 +396,19 @@ async function boot() {
 }
 
 sampleEl.addEventListener("change", () => loadSample(sampleEl.value));
+pageEl.addEventListener("change", () => {
+  state.activePageId = pageEl.value;
+  state.selectedEdgeId = "";
+  revokeActiveSvgUrl();
+  runActiveTab(false);
+});
 yamlEl.addEventListener("input", () => {
   inputRevision += 1;
+  if (!wasm) return;
+  const token = ++requestToken;
+  const valOut = ensureValidation();
+  if (token !== requestToken) return;
+  syncPageOptions(pageEl, state, valOut.result);
 });
 strictEl.addEventListener("change", () => {
   inputRevision += 1;
@@ -380,10 +423,10 @@ document.getElementById("btn-zoom-out").addEventListener("click", () =>
 );
 document.getElementById("btn-zoom-reset").addEventListener("click", () => updateZoom(1.0));
 document.getElementById("btn-dl-svg").addEventListener("click", () =>
-  downloadArtifact(computeSvg, `${sampleEl.value}.svg`, "image/svg+xml;charset=utf-8", (r) => r?.ok && r.data, ".svg")
+  downloadArtifact(computeSvg, `${sampleEl.value}-${state.activePageId || "page"}.svg`, "image/svg+xml;charset=utf-8", (r) => r?.ok && r.data, ".svg")
 );
 document.getElementById("btn-dl-drawio").addEventListener("click", () =>
-  downloadArtifact(computeDrawio, `${sampleEl.value}.drawio`, "application/xml;charset=utf-8", (r) => r?.ok && r.data, ".drawio")
+  downloadArtifact(computeDrawio, `${sampleEl.value}-${state.activePageId || "page"}.drawio`, "application/xml;charset=utf-8", (r) => r?.ok && r.data, ".drawio")
 );
 document.getElementById("btn-dl-tf").addEventListener("click", () =>
   downloadArtifact(computeTerraform, "main.tf", "text/plain;charset=utf-8", (r) => r?.bundle?.files?.["main.tf"], "main.tf")

@@ -6,6 +6,7 @@
  */
 
 import { DEFAULT_DRIFT_CFN, DEFAULT_DRIFT_HCL, DEFAULT_HCL_SAMPLE, HOSTILE_HCL_SAMPLE } from "./samples.js";
+import { createDocumentScopeBanner } from "./renderers.js";
 import {
   clearEl,
   createButton,
@@ -59,6 +60,7 @@ function renderHclReportCard(title, res) {
 export function renderIacValidateTab(container, iacRes, hclRes, state, handlers) {
   clearEl(container);
   const stack = el("div", "panel-stack");
+  stack.append(createDocumentScopeBanner("IaC/HCL Validation", state.knownPages));
 
   stack.append(renderHclReportCard("Generated Terraform Static Check (wasm_validate_iac)", iacRes));
 
@@ -91,6 +93,7 @@ export function renderIacValidateTab(container, iacRes, hclRes, state, handlers)
 export function renderReviewTab(container, res, state, handlers) {
   clearEl(container);
   const stack = el("div", "panel-stack");
+  stack.append(createDocumentScopeBanner("Well-Architected Review", state.knownPages));
   const toolbar = el("div", "panel-toolbar");
 
   const budgetLabel = el("label", "", "Monthly Budget (USD):");
@@ -176,6 +179,7 @@ export function renderReviewTab(container, res, state, handlers) {
 export function renderDriftTab(container, res, state, handlers) {
   clearEl(container);
   const stack = el("div", "panel-stack");
+  stack.append(createDocumentScopeBanner("Drift Comparison", state.knownPages));
 
   const inputCard = el("div", "panel-card");
   inputCard.append(el("strong", "", "External IaC Source for Offline Drift Comparison (wasm_compare_iac)"));

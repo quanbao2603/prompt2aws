@@ -78,3 +78,48 @@ export function severityVariant(severity) {
   if (s === "pass" || s === "ok") return "ok";
   return "neutral";
 }
+
+export function syncSampleOptions(sampleEl, samples) {
+  const existing = new Set(Array.from(sampleEl.options, (o) => o.value));
+  for (const s of samples) {
+    if (existing.has(s.id)) continue;
+    const opt = document.createElement("option");
+    opt.value = s.id;
+    opt.textContent = s.label;
+    sampleEl.append(opt);
+  }
+}
+
+export function syncPageOptions(pageEl, state, valResult) {
+  pageEl.replaceChildren();
+  const pages = Array.isArray(valResult?.pages) ? valResult.pages : null;
+  if (!pages) {
+    state.knownPages = [];
+    pageEl.append(el("option", "", "Invalid YAML (pages unavailable)"));
+    pageEl.firstElementChild.value = "";
+    pageEl.disabled = true;
+    return false;
+  }
+  state.knownPages = pages;
+  if (pages.length === 0) {
+    state.activePageId = "";
+    state.selectedEdgeId = "";
+    pageEl.append(el("option", "", "No pages"));
+    pageEl.firstElementChild.value = "";
+    pageEl.disabled = true;
+    return true;
+  }
+  for (const p of pages) {
+    const label = p.name && p.name !== p.id ? `${p.name} (${p.id})` : p.id;
+    const opt = el("option", "", label);
+    opt.value = p.id;
+    pageEl.append(opt);
+  }
+  if (!pages.some((p) => p.id === state.activePageId)) {
+    state.activePageId = pages[0].id;
+    state.selectedEdgeId = "";
+  }
+  pageEl.value = state.activePageId;
+  pageEl.disabled = false;
+  return true;
+}

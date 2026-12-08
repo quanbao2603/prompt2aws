@@ -133,8 +133,8 @@ impl CloudPricingPort for StubCloudPricingPort {
 fn pure_app_services_executes_validation_simulation_iac_samples_and_cancellation() -> TestResult {
     let pure = PureAppServices::from_embedded()?;
 
-    // Verify all 6 canonical samples resolve and parse cleanly.
-    assert_eq!(SampleDocumentService::list_sample_keys().len(), 6);
+    // Verify all 7 canonical samples resolve and parse cleanly.
+    assert_eq!(SampleDocumentService::list_sample_keys().len(), 7);
     for key in SampleDocumentService::list_sample_keys() {
         let (spec, doc) = SampleDocumentService::parse_sample(key)?;
         assert_eq!(spec.key, *key);

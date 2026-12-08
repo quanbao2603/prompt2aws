@@ -4,6 +4,7 @@
  */
 
 import { AWS_REGIONS } from "./samples.js";
+import { renderEdgeInspector } from "./edge_inspector.js";
 import {
   clearEl,
   createButton,
@@ -15,6 +16,35 @@ import {
   prettyJson,
   severityVariant
 } from "./dom.js";
+
+export function createDocumentScopeBanner(tabLabel, knownPages) {
+  const count = Array.isArray(knownPages) ? knownPages.length : 0;
+  const pageText = count > 1 ? `all ${count} pages in document` : "full architecture document";
+  const banner = el("div", "scope-banner");
+  banner.append(createPill("Document-Wide Scope", "neutral"));
+  banner.append(
+    el(
+      "span",
+      "muted",
+      `${tabLabel} operates across ${pageText} (not filtered by Page Selector).`
+    )
+  );
+  return banner;
+}
+
+function appendWarnings(stack, warnings) {
+  if (!Array.isArray(warnings) || warnings.length === 0) return;
+  const box = el("div", "panel-card");
+  const list = el("div", "item-list");
+  for (const w of warnings) {
+    const row = el("div", "issue-warn");
+    row.append(el("strong", "", `[${w.code || "EXPORT_WARNING"}] `));
+    row.append(document.createTextNode(String(w.message || "")));
+    list.append(row);
+  }
+  box.append(list);
+  stack.append(box);
+}
 
 let activeSvgBlobUrl = null;
 
@@ -63,7 +93,7 @@ export function renderIssuesBox(issuesEl, val) {
   }
 }
 
-export function renderSvgTab(container, res, zoom) {
+export function renderSvgTab(container, res, layoutRes, state, zoom, onSelectEdge) {
   clearEl(container);
   revokeActiveSvgUrl();
 
@@ -80,6 +110,9 @@ export function renderSvgTab(container, res, zoom) {
   const stack = el("div", "panel-stack");
   const metaBar = el("div", "panel-toolbar");
   metaBar.append(createPill("Safe Blob URL Render", "ok"));
+  if (res.page_id || state?.activePageId) {
+    metaBar.append(createPill(`Page: ${res.page_id || state.activePageId}`, "neutral"));
+  }
   if (res.fidelity) {
     metaBar.append(createPill(`Fidelity: ${res.fidelity}`, "neutral"));
   }
@@ -87,6 +120,7 @@ export function renderSvgTab(container, res, zoom) {
     metaBar.append(el("span", "muted", `Engine: ${res.provenance.engine_version}`));
   }
   stack.append(metaBar);
+  appendWarnings(stack, res.warnings);
 
   const blob = new Blob([res.data], { type: "image/svg+xml;charset=utf-8" });
   const url = URL.createObjectURL(blob);
@@ -105,6 +139,9 @@ export function renderSvgTab(container, res, zoom) {
   const stageWrap = el("div");
   stageWrap.append(stage);
   stack.append(stageWrap);
+  if (layoutRes) {
+    stack.append(renderEdgeInspector(layoutRes, state, onSelectEdge));
+  }
   container.append(stack);
 }
 
@@ -154,29 +191,30 @@ export function renderValidationTab(container, res) {
   container.append(stack);
 }
 
-export function renderLayoutTab(container, res) {
+export function renderLayoutTab(container, res, state, onSelectEdge) {
   clearEl(container);
   if (!res || !res.ok) {
     container.append(createErrorBox(res?.code || "LAYOUT_ERROR", res?.message || "Layout unavailable."));
     return;
   }
   const layouts = Array.isArray(res.layouts) ? res.layouts : [];
-  const totalNodes = layouts.reduce((acc, p) => acc + (Array.isArray(p.nodes) ? p.nodes.length : 0), 0);
+  const totalNodes = layouts.reduce((acc, p) => acc + (Array.isArray(p.nodes) ? p.nodes.length : Object.keys(p.nodes || {}).length), 0);
   const totalContainers = layouts.reduce(
-    (acc, p) => acc + (Array.isArray(p.containers) ? p.containers.length : 0),
+    (acc, p) => acc + (Array.isArray(p.containers) ? p.containers.length : Object.keys(p.containers || {}).length),
     0
   );
-  const totalEdges = layouts.reduce((acc, p) => acc + (Array.isArray(p.edges) ? p.edges.length : 0), 0);
+  const totalEdges = layouts.reduce((acc, p) => acc + (Array.isArray(p.edges) ? p.edges.length : Object.keys(p.edges || {}).length), 0);
 
   const stack = el("div", "panel-stack");
   stack.append(
     createMetricGrid([
-      { label: "Pages Laid Out", value: String(layouts.length) },
+      { label: "Active Page", value: layouts[0]?.page_id || state?.activePageId || String(layouts.length) },
       { label: "Containers", value: String(totalContainers) },
       { label: "Nodes", value: String(totalNodes) },
       { label: "Routed Edges", value: String(totalEdges) }
     ])
   );
+  stack.append(renderEdgeInspector(res, state, onSelectEdge));
   stack.append(createCodeBlock(prettyJson(res)));
   container.append(stack);
 }
@@ -192,11 +230,14 @@ export function renderExportTextTab(container, res, formatLabel) {
   const stack = el("div", "panel-stack");
   const bar = el("div", "panel-toolbar");
   bar.append(createPill(`${formatLabel} Export OK`, "ok"));
+  if (res.page_id) bar.append(createPill(`Page: ${res.page_id}`, "neutral"));
   if (res.fidelity) bar.append(createPill(`Fidelity: ${res.fidelity}`, "neutral"));
   if (res.provenance?.catalog_content_hash) {
     bar.append(el("span", "muted", `Catalog: ${res.provenance.catalog_content_hash.slice(0, 16)}...`));
   }
-  stack.append(bar, createCodeBlock(res.data || ""));
+  stack.append(bar);
+  appendWarnings(stack, res.warnings);
+  stack.append(createCodeBlock(res.data || ""));
   container.append(stack);
 }
 
@@ -212,6 +253,7 @@ export function renderTerraformTab(container, res, state, actions) {
   const fileNames = Object.keys(files);
   const activeFile = fileNames.includes(state.activeTfFile) ? state.activeTfFile : fileNames[0] || "";
   const stack = el("div", "panel-stack");
+  stack.append(createDocumentScopeBanner("Terraform HCL", state.knownPages));
 
   const bar = el("div", "panel-toolbar");
   for (const name of fileNames) {
@@ -230,6 +272,7 @@ export function renderTerraformTab(container, res, state, actions) {
 export function renderPricingTab(container, res, state, onRunPricing) {
   clearEl(container);
   const stack = el("div", "panel-stack");
+  stack.append(createDocumentScopeBanner("Offline Pricing", state.knownPages));
   const toolbar = el("div", "panel-toolbar");
 
   const regionLabel = el("label", "", "AWS Region:");
@@ -297,6 +340,7 @@ export function renderPricingTab(container, res, state, onRunPricing) {
 export function renderSimulationTab(container, res, state, onRunSimulation) {
   clearEl(container);
   const stack = el("div", "panel-stack");
+  stack.append(createDocumentScopeBanner("Discrete-Event Simulation", state.knownPages));
   const toolbar = el("div", "panel-toolbar");
 
   const seedLabel = el("label", "", "Seed:");

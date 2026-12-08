@@ -20,6 +20,11 @@ export const CANONICAL_SAMPLES = [
     description: "API Gateway -> EventBridge -> SQS/SNS/S3 -> Lambda -> DynamoDB"
   },
   {
+    id: "serverless_incident_remediation",
+    label: "Serverless Incident Remediation",
+    description: "Synthetic regional serverless incident remediation with SSM SecureString, Bedrock Converse, and human PR approval"
+  },
+  {
     id: "logical_architecture",
     label: "Golden #2 — Logical Order Platform",
     description: "Multi-tier logical AWS order processing reference architecture"

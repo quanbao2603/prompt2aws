@@ -61,14 +61,52 @@ fn check_budget(yaml: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn pages_metadata(doc: &ArchitectureDocument) -> Vec<Value> {
+    doc.pages
+        .iter()
+        .map(|p| json!({ "id": p.id, "name": p.name }))
+        .collect()
+}
+
+fn edge_semantics_for_pages(
+    doc: &ArchitectureDocument,
+    page_id: Option<&str>,
+) -> BTreeMap<String, BTreeMap<String, Value>> {
+    let mut by_page = BTreeMap::new();
+    for page in &doc.pages {
+        if page_id.is_some_and(|target| target != page.id) {
+            continue;
+        }
+        let mut by_edge = BTreeMap::new();
+        for edge in &page.topology.edges {
+            let mut meta = serde_json::Map::new();
+            if let Some(label) = &edge.label {
+                meta.insert("label".to_string(), json!(label));
+            }
+            if let Some(desc) = &edge.description {
+                meta.insert("description".to_string(), json!(desc));
+            }
+            by_edge.insert(edge.id.clone(), Value::Object(meta));
+        }
+        by_page.insert(page.id.clone(), by_edge);
+    }
+    by_page
+}
+
 fn err_envelope(code: &str, message: &str) -> String {
-    json!({
-        "ok": false,
-        "contract_version": WASM_CONTRACT_VERSION,
-        "code": code,
-        "message": message
-    })
-    .to_string()
+    err_envelope_opt(code, message, None)
+}
+
+fn err_envelope_opt(code: &str, message: &str, doc: Option<&ArchitectureDocument>) -> String {
+    let mut obj = serde_json::Map::new();
+    obj.insert("ok".into(), json!(false));
+    obj.insert("contract_version".into(), json!(WASM_CONTRACT_VERSION));
+    obj.insert("code".into(), json!(code));
+    obj.insert("message".into(), json!(message));
+    if let Some(d) = doc {
+        obj.insert("pages".into(), json!(pages_metadata(d)));
+    }
+    Value::Object(obj).to_string()
 }
 
 fn pure_services() -> Result<PureAppServices, String> {
@@ -99,7 +137,8 @@ pub fn validate_yaml_json(yaml: &str, strict_aws: bool) -> String {
         "ok": !report.has_errors(),
         "contract_version": WASM_CONTRACT_VERSION,
         "has_errors": report.has_errors(),
-        "issues": report.issues
+        "issues": report.issues,
+        "pages": pages_metadata(&doc)
     })
     .to_string()
 }
@@ -119,11 +158,13 @@ pub fn layout_yaml_json(yaml: &str, page_id: Option<&str>) -> String {
         &NeverCancelled,
     ) {
         Ok(r) => r,
-        Err(err) => return err_envelope(err.error_code(), &err.to_string()),
+        Err(err) => return err_envelope_opt(err.error_code(), &err.to_string(), Some(&doc)),
     };
     json!({
         "ok": true,
         "contract_version": WASM_CONTRACT_VERSION,
+        "pages": pages_metadata(&doc),
+        "edge_semantics": edge_semantics_for_pages(&doc, page_id),
         "validation": res.validation,
         "layouts": res.layouts
     })
@@ -157,14 +198,17 @@ pub fn export_yaml_json(yaml: &str, format: &str, page_id: Option<&str>) -> Stri
         &NeverCancelled,
     ) {
         Ok(r) => r,
-        Err(err) => return err_envelope(err.error_code(), &err.to_string()),
+        Err(err) => return err_envelope_opt(err.error_code(), &err.to_string(), Some(&doc)),
     };
     let text = res.output.as_str().unwrap_or_default();
     json!({
         "ok": true,
         "contract_version": WASM_CONTRACT_VERSION,
+        "page_id": res.layout.page_id,
+        "pages": pages_metadata(&doc),
         "format": res.output.format,
         "fidelity": res.output.fidelity,
+        "warnings": res.output.warnings,
         "provenance": res.output.provenance,
         "data": text
     })
@@ -468,6 +512,11 @@ mod wasm_exports {
     #[wasm_bindgen]
     pub fn wasm_sample_yaml(sample_id: &str) -> String {
         crate::sample_yaml(sample_id).to_string()
+    }
+
+    #[wasm_bindgen]
+    pub fn wasm_capabilities() -> String {
+        crate::capabilities_json()
     }
 }
 

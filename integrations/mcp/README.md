@@ -19,10 +19,10 @@ If you prefer not to install onto `PATH`, set `"command"` in your client config 
 
 ### Verified CLI Flags (`prompt2aws-mcp --help`)
 - `--workspace <DIR>` — allowlisted project root for workspace IaC reads and exports
-- `--db <PATH>` — SQLite WAL database (`${PWD}/.prompt2aws/prompt2aws.sqlite`) shared via CAS with CLI, Web Canvas, and Desktop
+- `--db <PATH>` — SQLite WAL database (`${PWD}/.prompt2aws/prompt2aws.sqlite`, migration `v6`) shared via CAS with CLI, Web Canvas, and Desktop
 - `--catalog <DIR>` — optional synced AWS Architecture Icons directory
 - `--read-only` — blocks mutating tools (`ToolExecutionPolicy::MutatesWorkspaceOrDb`) pre-dispatch while keeping read/compute/ask tools enabled
-- `--toolsets <all|comma-list>` — filters both `tools/list` and `tools/call` (`core,workbench,eca,ai,lifecycle`; unknown toolset exits with code `2`)
+- `--toolsets <all|comma-list>` — filters `tools/list`, `tools/call`, resources, and prompts (`core,lifecycle,ai,workbench,eca`; unknown toolset exits with code `2`)
 - `--max-active <1..=16>` — bounded concurrent worker semaphore (default `4`)
 - `--deadline-secs <5..=600>` — per-request worker timeout (default `120`)
 
@@ -39,22 +39,31 @@ Pick the config template matching your client, and replace `${PWD}` (or `${works
 | **Cline** | [`cline-mcp.json`](./cline-mcp.json) | VS Code Cline `cline_mcp_settings.json` (`autoApprove` kept `[]`) | Verified in `fixtures/mcp/protocol-replay.jsonl` + `stdio_e2e_tests` |
 | **Antigravity** | [`antigravity-mcp.json`](./antigravity-mcp.json) | Antigravity MCP servers config (`mcp_config.json`) | Schema aligned to MCP `2025-03-26` stdio |
 
-> **Verification Note:** Automated end-to-end verification covers the `prompt2aws-mcp` stdio binary via `tests/stdio_e2e_tests.rs` (including the `cline-compat` protocol replay fixture). Native host UI launches (Claude Desktop / Cursor / Antigravity) depend on local client installation and should be smoke-checked manually per target client version.
+> **Verification Note:** Automated end-to-end verification covers the `prompt2aws-mcp` stdio binary via `tests/stdio_e2e_tests.rs`, `tests/edge_description_dqa1_tests.rs`, `tests/cross_process_parity_tests.rs`, and `fixtures/mcp/protocol-replay.jsonl`. Native host UI launches (Claude Desktop / Cursor / Antigravity) depend on local client installation and should be smoke-checked manually per target client version.
 
 ---
 
 ## Step 3: Protocol Capabilities & Output Contract (`x-p2a-result-version: 2`)
 
-- **Protocol Version:** `2025-03-26` (`tools`, `resources` + `resources/templates/list`, `prompts`, `logging/setLevel` across `debug..emergency`).
-- **38 Tools across 5 Toolsets:** `core`, `lifecycle`, `ai`, `workbench`, `eca`.
+- **Protocol Version:** `2025-03-26` (`tools`, `resources` + `resources/templates/list`, `prompts`, `logging/setLevel` across `debug..emergency`, JSON-RPC batches up to 16 items).
+- **Additive Capability Advertisement (`initialize`):** Returns `capabilities.experimental.edge_description: true` and `capabilities.experimental.max_edge_description_bytes: 16384` alongside `x-p2a-schema-version: 1` (backward-compatible additive Q2 contract: `schema_version = 1`, `spec_revision = "1.2"`, `patch_version = 1`, DB `v6`). Peers should check this capability before emitting `Edge.description` mutations.
+- **38 Tools across 5 Toolsets (`apps/prompt2aws-mcp/src/tools/`):**
+  - `core` (13): `p2a_list_documents`, `p2a_get_topology`, `p2a_search_catalog`, `p2a_validate_architecture`, `p2a_propose_topology_patch`, `p2a_generate_architecture_preview`, `p2a_commit_proposal`, `p2a_export_architecture`, `p2a_list_versions`, `p2a_request_restore_version`, `p2a_list_pages`, `p2a_diff_version`, `p2a_duplicate_document` *(note: `p2a_generate_architecture_preview` belongs to both `core` and `ai` toolsets)*.
+  - `lifecycle` (4): `p2a_list_proposals`, `p2a_get_proposal`, `p2a_request_delete_document`, `p2a_list_audit_events`.
+  - `ai` (3): `p2a_ask_architecture`, `p2a_propose_ai_edit`, `p2a_list_model_profiles` *(plus shared `p2a_generate_architecture_preview`)*.
+  - `workbench` (6): `p2a_create_document`, `p2a_generate_terraform`, `p2a_estimate_pricing`, `p2a_run_simulation`, `p2a_discover_preview`, `p2a_render_layout_summary`.
+  - `eca` (12): `p2a_review_architecture`, `p2a_evaluate_guardrails`, `p2a_validate_iac`, `p2a_import_iac_preview`, `p2a_import_cloudformation_preview`, `p2a_compare_sources`, `p2a_propose_diagram_to_iac`, `p2a_propose_iac_to_diagram`, `p2a_get_drift_report`, `p2a_preview_finding_autofix`, `p2a_list_workspace_iac_files`, `p2a_compare_workspace_drift`.
+- **Bounded & Redacted `Edge.description` + `NormalizationReport`:**
+  - `p2a_get_topology`, `p2a_get_proposal`, and `p2a_propose_topology_patch` round-trip optional `Edge.description` (omitted preserves, string sets, `null` clears via `update_edge`), automatically redacted by `Redactor` (`sanitize_mcp_value`), bounded to `16 KiB` per edge (`1 MiB` per document), and paginated under the `256 KiB` preview target / `512 KiB` hard JSON-RPC frame cap.
+  - AI previews (`p2a_generate_architecture_preview`, `p2a_propose_ai_edit`) run conservative hygiene (`p2a-hygiene/1`) and attach a bounded, redacted `NormalizationReport` onto `McpProposalPreviewBundle` (`normalization_report`) for human reviewers in Web Canvas, CLI `proposals show`, and Desktop prior to approval, while `p2a_get_proposal` inspects the post-hygiene candidate (`proposed_doc` / `preview.proposed_document`) without re-invoking AI.
 - **Error Separation (`v2`):** JSON-RPC transport errors (`-32700/-32600/-32601/-32602/-32603`) return top-level `error`. Tool execution failures return `result` with `"isError": true`, `"x-p2a-result-version": 2`, text `content`, and `"structuredContent": { "x-p2a-result-version": 2, "error": { "code", "message", "retryable", "legacy_rpc_code" } }`.
 - **10 Resource URI Shapes (Zero-Mutation):**
-  - Static: `p2a://catalog/summary`, `p2a://samples`, `p2a://models`
-  - Templates: `p2a://documents/{id}/{topology,validation,pages,review,pricing,versions}`, `p2a://proposals/{id}`
+  - Static (3): `p2a://catalog/summary`, `p2a://samples`, `p2a://models`
+  - Templates (7): `p2a://documents/{id}/{topology,validation,pages,review,pricing,versions}`, `p2a://proposals/{id}`
 - **5 Advisory Prompts:** `design_from_prd`, `well_architected_audit`, `guardrail_remediation`, `iac_drift_triage`, `cost_review`.
 
 ---
 
 ## Step 4: Load the Safe Workflow Skill (`SKILL.md`)
 
-Point your agent instructions to [`SKILL.md`](./SKILL.md) so the model uses paginated reads (`p2a_get_topology` with `section`/`cursor`), inspects proposals (`p2a_list_proposals` / `p2a_get_proposal`) without re-invoking AI, and respects the **Human Approval Gate** before committing or applying any changes.
+Point your agent instructions to [`SKILL.md`](./SKILL.md) so the model checks `capabilities.experimental.edge_description` on `initialize`, uses paginated reads (`p2a_get_topology` with `section`/`cursor`), inspects proposals (`p2a_list_proposals` / `p2a_get_proposal`) without re-invoking AI, and respects the **Human Approval Gate** before committing or applying any changes.

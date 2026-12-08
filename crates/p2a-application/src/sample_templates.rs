@@ -9,6 +9,8 @@ pub const SAMPLE_LOGICAL_ARCH: &str =
     include_str!("../../../fixtures/schema/logical-architecture.p2a.yaml");
 pub const SAMPLE_SHORTHAND: &str =
     include_str!("../../../fixtures/schema/shorthand-single-page.p2a.yaml");
+pub const SAMPLE_SERVERLESS_REMEDIATION: &str =
+    include_str!("../../../fixtures/schema/serverless_incident_remediation.p2a.yaml");
 
 pub const SAMPLE_BLANK: &str = r#"schema_version: 1
 spec_revision: "1.2"
@@ -224,6 +226,7 @@ pub const CANONICAL_SAMPLE_KEYS: &[&str] = &[
     "event_driven_eda",
     "logical_architecture",
     "shorthand_single_page",
+    "serverless_incident_remediation",
 ];
 
 /// Metadata describing a resolved built-in AWS sample architecture template.
@@ -251,6 +254,11 @@ pub fn resolve_sample_spec(sample_id: &str) -> Option<SampleTemplateSpec> {
         "event_driven_eda" | "eda" | "event_driven" => {
             ("event_driven_eda", SAMPLE_EVENT_DRIVEN, true)
         }
+        "serverless_incident_remediation" | "serverless_remediation" | "incident_remediation" => (
+            "serverless_incident_remediation",
+            SAMPLE_SERVERLESS_REMEDIATION,
+            true,
+        ),
         _ => return None,
     };
     Some(SampleTemplateSpec {
@@ -287,6 +295,9 @@ pub fn infer_sample_key_from_doc(doc: &p2a_schema::ArchitectureDocument) -> Opti
     }
     if doc.meta.id.starts_with("sample_event_driven_eda") {
         return Some("event_driven_eda".to_string());
+    }
+    if doc.meta.id.starts_with("serverless_incident_remediation") {
+        return Some("serverless_incident_remediation".to_string());
     }
     None
 }
