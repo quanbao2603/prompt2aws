@@ -289,6 +289,7 @@ pub fn build_router(state: Arc<ServerState>) -> Router {
     let api_routes = build_api_routes(Arc::clone(&state));
     Router::new()
         .route("/", get(bootstrap::index_bootstrap_handler))
+        .route("/favicon.ico", get(bootstrap::favicon_handler))
         .route(
             "/assets/{*asset_path}",
             get(bootstrap::static_asset_handler),

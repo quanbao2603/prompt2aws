@@ -44,6 +44,7 @@ export interface CanvasViewportProps {
   api: CatalogApiPort;
   catalogEntries: CatalogIconEntry[];
   catalogMetadata: CatalogMetadataResponse | null;
+  catalogMode?: string;
   rfNodes: RfNode[];
   rfEdges: RfEdge[];
   theme: ThemePreset;
@@ -70,7 +71,7 @@ export interface CanvasViewportProps {
 }
 
 export const CanvasViewport: React.FC<CanvasViewportProps> = ({
-  api, catalogEntries, catalogMetadata, rfNodes, rfEdges, theme, resolvedTheme,
+  api, catalogEntries, catalogMetadata, catalogMode = "metadata-only", rfNodes, rfEdges, theme, resolvedTheme,
   fitSignal, showMiniMap, snapToGrid = false, selectedId, topologyFingerprint,
   previewOverlay, viewportCenterRef, viewportFocusRef, onSelect, onPinElements,
   onMoveNodeParent, onDeleteElements, onSetEdgeWaypoints, onAlignSelected,
@@ -320,6 +321,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               api={api}
               catalogEntries={catalogEntries}
               catalogMetadata={catalogMetadata}
+              catalogMode={catalogMode}
               anchor={quickConnectAnchor}
               containerSize={containerSize}
               onClose={() => setQuickConnectAnchor(null)}

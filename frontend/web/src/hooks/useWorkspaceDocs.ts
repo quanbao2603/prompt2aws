@@ -234,14 +234,17 @@ export function useWorkspaceDocs({
         api.getCatalogMetadata().catch(() => null)
       ]);
       setNetworkState(health.network_state);
-      setCatalogMode(health.catalog_asset_mode ?? "metadata-only");
+      const resolvedCatalogMode = catalog?.asset_mode ?? health.catalog_asset_mode ?? "metadata-only";
+      setCatalogMode(resolvedCatalogMode);
       if (health.capabilities) setCapabilities(health.capabilities);
       setDocuments(docs);
       onSessionModelsLoaded(models);
       if (metadata) setCatalogMetadata(metadata);
       if (catalog) {
         setCatalogEntries(catalog.results);
-        if (catalog.asset_mode === "with-assets") setIconAssetBySlug(buildIconAssetIndex(catalog.results));
+        setIconAssetBySlug(
+          resolvedCatalogMode === "with-assets" ? buildIconAssetIndex(catalog.results) : {}
+        );
       }
       const hashDocId = readDocIdFromHash(), curId = latestDocRef.current.docId;
       const targetId = preferredDocId ?? (curId && docs.some((d) => d.id === curId) ? curId : hashDocId && docs.some((d) => d.id === hashDocId) ? hashDocId : docs.find((d) => !isExampleDocumentId(d.id))?.id ?? "");

@@ -104,6 +104,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
                   api={api} document={previews.previewDocument ?? null} layout={previews.previewLayout}
                   theme={theme} resolvedTheme={resolvedTheme} selected={selected} bottleneckNodeIds={bottleneckNodeIds}
                   iconAssetBySlug={ws.iconAssetBySlug} catalogEntries={ws.catalogEntries} catalogMetadata={ws.catalogMetadata}
+                  catalogMode={ws.catalogMode}
                   fitSignal={ws.fitSignal} showMiniMap={showMiniMap} snapToGrid={snapToGrid} busy={ws.busy}
                   topologyFingerprint={ws.topoFp} previewDiff={previews.previewDiff}
                   previewOverlay={previews.activePreviewOverlay ? {

@@ -3164,4 +3164,82 @@ describe("App Workbench UI (Sprint 1)", () => {
     await waitFor(() => expect(getLayoutSpy.mock.calls.length).toBeGreaterThan(callsAfterMount));
     await waitFor(() => expect(screen.queryByTestId("external-update-banner")).toBeNull());
   });
+
+  it("never fetches /api/v1/catalog/icons SVGs for containers or nodes in metadata-only mode", async () => {
+    const client = createStubClient(true);
+    const metaOnlyDoc: ArchitectureDocument = {
+      schema_version: 2,
+      document_revision: 1,
+      meta: { id: "aws_sample", title: "Metadata-Only Icon Gate" },
+      pages: [
+        {
+          id: "page_main",
+          name: "Main",
+          topology: {
+            containers: [
+              { id: "aws_cloud", kind: "aws_cloud", label: "AWS Cloud" },
+              { id: "region_1", kind: "region", label: "us-east-1", parent: "aws_cloud" }
+            ],
+            nodes: [
+              {
+                id: "lambda_1",
+                kind: "service",
+                label: "Demo Lambda",
+                parent: "region_1",
+                catalog_ref: {
+                  entry_id: "service:compute:aws-lambda",
+                  slug: "aws-lambda",
+                  asset: "icons/services/compute/aws-lambda.svg"
+                }
+              }
+            ],
+            edges: []
+          }
+        }
+      ]
+    };
+    const metaOnlyLayout: LayoutResult = {
+      page_id: "page_main",
+      bounds: { x: 0, y: 0, w: 600, h: 320 },
+      topology_fingerprint: "sha256:topo-meta",
+      full_fingerprint: "sha256:full-meta",
+      containers: {
+        aws_cloud: {
+          outer_rect: { x: 10, y: 10, w: 560, h: 280 },
+          header_rect: { x: 10, y: 10, w: 560, h: 28 },
+          content_rect: { x: 20, y: 42, w: 540, h: 238 }
+        },
+        region_1: {
+          outer_rect: { x: 30, y: 50, w: 500, h: 220 },
+          header_rect: { x: 30, y: 50, w: 500, h: 28 },
+          content_rect: { x: 40, y: 82, w: 480, h: 178 }
+        }
+      },
+      nodes: {
+        lambda_1: {
+          body_rect: { x: 80, y: 110, w: 64, h: 64 },
+          label_rect: { x: 64, y: 180, w: 96, h: 20 },
+          label_lines: ["Demo Lambda"]
+        }
+      },
+      edges: {}
+    };
+
+    vi.spyOn(client, "getLayout").mockResolvedValue({
+      api_version: "1",
+      document_revision: 1,
+      topology_fingerprint: "sha256:topo-meta",
+      full_fingerprint: "sha256:full-meta",
+      document: metaOnlyDoc,
+      validation: { issues: [] },
+      layouts: [metaOnlyLayout]
+    });
+    const fetchIconSpy = vi.spyOn(client, "fetchIconDataUrl").mockResolvedValue(null);
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+    await screen.findByTestId("node-label-lambda_1");
+
+    expect(fetchIconSpy).not.toHaveBeenCalled();
+  });
 });

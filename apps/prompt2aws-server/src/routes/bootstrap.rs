@@ -61,7 +61,6 @@ pub async fn static_asset_handler(
         "css" => "text/css; charset=utf-8",
         "svg" => "image/svg+xml",
         "png" => "image/png",
-        "wasm" => "application/wasm",
         "json" | "map" => "application/json; charset=utf-8",
         "html" => "text/html; charset=utf-8",
         _ => "application/octet-stream",
@@ -189,6 +188,20 @@ pub async fn index_bootstrap_handler(State(state): State<Arc<ServerState>>) -> R
         Html(format!(
             "<!doctype html><html><head><meta charset=\"utf-8\"><title>prompt2aws Local Canvas</title>{bootstrap_script}</head><body><div id=\"root\">prompt2aws local server running (build frontend/web to load full canvas UI).</div></body></html>"
         )),
+    )
+        .into_response()
+}
+
+const FAVICON_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" rx=\"6\" fill=\"#0f172a\"/><path d=\"M7 21l5-10h4l-5 10H7zm9 0l5-10h4l-5 10h-4z\" fill=\"#ff9900\"/></svg>";
+
+pub async fn favicon_handler() -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        FAVICON_SVG,
     )
         .into_response()
 }

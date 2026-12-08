@@ -20,6 +20,7 @@ interface QuickConnectPickerProps {
   api: CatalogApiPort;
   catalogEntries: CatalogIconEntry[];
   catalogMetadata?: CatalogMetadataResponse | null;
+  catalogMode?: string;
   anchor: QuickConnectAnchor;
   containerSize: { width: number; height: number };
   onSelect: (entry: CatalogIconEntry) => void;
@@ -30,7 +31,7 @@ const PICKER_WIDTH = 276;
 const PICKER_HEIGHT = 348;
 
 const ServiceGridTile: React.FC<{
-  iconLoader: IconLoaderPort;
+  iconLoader: IconLoaderPort | null;
   entry: CatalogIconEntry;
   shortLabel: string;
   onSelect: (entry: CatalogIconEntry) => void;
@@ -69,11 +70,13 @@ export const QuickConnectPicker: React.FC<QuickConnectPickerProps> = ({
   api,
   catalogEntries,
   catalogMetadata = null,
+  catalogMode = "metadata-only",
   anchor,
   containerSize,
   onSelect,
   onClose
 }) => {
+  const iconLoader = catalogMode === "with-assets" ? api : null;
   const [query, setQuery] = useState("");
   const [remoteEntries, setRemoteEntries] = useState<CatalogIconEntry[] | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -215,7 +218,7 @@ export const QuickConnectPicker: React.FC<QuickConnectPickerProps> = ({
           visibleItems.map(({ entry, shortLabel }) => (
             <ServiceGridTile
               key={entry.id}
-              iconLoader={api}
+              iconLoader={iconLoader}
               entry={entry}
               shortLabel={shortLabel}
               onSelect={onSelect}

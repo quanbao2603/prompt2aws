@@ -7174,3 +7174,62 @@ async fn b73_server_long_spec_admission_bounded_chat_and_restart_commit() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn server_serves_favicon_with_svg_headers_and_enforces_loopback_host() {
+    let (app, _token) = make_test_app();
+
+    let ok_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/favicon.ico")
+                .header("host", "127.0.0.1:47831")
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    assert_eq!(
+        ok_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("image/svg+xml")
+    );
+    assert_eq!(
+        ok_resp
+            .headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    let body = String::from_utf8(
+        axum::body::to_bytes(ok_resp.into_body(), 16 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!())
+            .to_vec(),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(body.contains("<svg"));
+    assert!(!body.contains("<foreignObject"));
+
+    let foreign_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/favicon.ico")
+                .header("host", "evil.example.com:47831")
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(foreign_resp.status(), StatusCode::FORBIDDEN);
+}

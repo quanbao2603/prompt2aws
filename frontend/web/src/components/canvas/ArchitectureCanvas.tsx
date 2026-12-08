@@ -45,6 +45,7 @@ export interface ArchitectureCanvasProps {
   iconAssetBySlug: Readonly<Record<string, string>>;
   catalogEntries?: CatalogIconEntry[];
   catalogMetadata?: CatalogMetadataResponse | null;
+  catalogMode?: string;
   fitSignal: number;
   showMiniMap?: boolean;
   snapToGrid?: boolean;
@@ -92,6 +93,7 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   iconAssetBySlug,
   catalogEntries = [],
   catalogMetadata = null,
+  catalogMode = "metadata-only",
   fitSignal,
   showMiniMap = false,
   snapToGrid = false,
@@ -176,7 +178,7 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   }
 
   return (
-    <CanvasIconContext.Provider value={api}>
+    <CanvasIconContext.Provider value={catalogMode === "with-assets" ? api : null}>
       <CanvasThemeContext.Provider value={themeCtxValue}>
         <CanvasServiceMetadataContext.Provider value={serviceMetadataIndex}>
           <CanvasResizeContext.Provider value={resizeCtxValue}>
@@ -186,6 +188,7 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
                   api={api}
                   catalogEntries={catalogEntries}
                   catalogMetadata={catalogMetadata}
+                  catalogMode={catalogMode}
                   rfNodes={rfNodes}
                   rfEdges={rfEdges}
                   theme={theme}
