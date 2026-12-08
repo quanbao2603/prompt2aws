@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::LayoutError;
@@ -367,4 +369,60 @@ pub fn simplify_orthogonal_polyline(points: Vec<IntPoint>) -> Vec<IntPoint> {
         }
     }
     out
+}
+
+/// Deterministically finds all `(i, j)` (`i < j`) pairs whose rectangles overlap inclusively,
+/// using a `256px` spatial grid when `rects.len() > 64` to avoid quadratic blowup on 5,000-edge pages.
+pub(crate) fn overlapping_rect_pairs(rects: &[Option<IntRect>]) -> Vec<(usize, usize)> {
+    let n = rects.len();
+    if n <= 64 {
+        let mut pairs = Vec::new();
+        for i in 0..n {
+            let Some(ra) = rects[i] else { continue };
+            for (j, slot) in rects.iter().enumerate().skip(i + 1) {
+                let Some(rb) = *slot else { continue };
+                if ra.intersects_inclusive(rb) {
+                    pairs.push((i, j));
+                }
+            }
+        }
+        return pairs;
+    }
+
+    const CELL: i32 = 256;
+    let mut cells: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
+    for (idx, slot) in rects.iter().enumerate() {
+        let Some(r) = *slot else { continue };
+        let cx0 = r.x.div_euclid(CELL);
+        let cx1 = r.right().div_euclid(CELL);
+        let cy0 = r.y.div_euclid(CELL);
+        let cy1 = r.bottom().div_euclid(CELL);
+        for cx in cx0..=cx1 {
+            for cy in cy0..=cy1 {
+                cells.entry((cx, cy)).or_default().push(idx);
+            }
+        }
+    }
+
+    let mut unique: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for bucket in cells.values() {
+        if bucket.len() < 2 {
+            continue;
+        }
+        for a in 0..bucket.len() {
+            let i = bucket[a];
+            let Some(ra) = rects[i] else { continue };
+            for &j in bucket.iter().skip(a + 1) {
+                let (lo, hi) = if i < j { (i, j) } else { (j, i) };
+                if lo == hi {
+                    continue;
+                }
+                let Some(rb) = rects[j] else { continue };
+                if ra.intersects_inclusive(rb) {
+                    unique.insert((lo, hi));
+                }
+            }
+        }
+    }
+    unique.into_iter().collect()
 }

@@ -6,12 +6,12 @@ use p2a_schema::layout::PortSide;
 
 use crate::geometry::{IntPoint, IntRect, Segment};
 use crate::hierarchy::{EdgeHierarchyKind, Hierarchy};
-use crate::result::{ContainerGeometry, NodeGeometry};
+use crate::result::{AnnotationGeometry, ContainerGeometry, NodeGeometry};
 use crate::scene::SceneEdge;
 
 use super::{GridDir, GridSpec};
 
-pub(super) struct EdgeObstacleContext {
+pub(crate) struct EdgeObstacleContext {
     pub hard_rects: Vec<IntRect>,
     pub near_rects: Vec<IntRect>,
     pub header_rects: Vec<IntRect>,
@@ -20,11 +20,12 @@ pub(super) struct EdgeObstacleContext {
 }
 
 impl EdgeObstacleContext {
-    pub(super) fn build(
+    pub(crate) fn build(
         edge: &SceneEdge,
         hierarchy: &Hierarchy,
         containers: &BTreeMap<String, ContainerGeometry>,
         nodes: &BTreeMap<String, NodeGeometry>,
+        annotations: &BTreeMap<String, AnnotationGeometry>,
         clearance: i32,
     ) -> Self {
         let mut hard_rects = Vec::new();
@@ -77,6 +78,19 @@ impl EdgeObstacleContext {
             }
         }
 
+        // Annotations finalized before routing act as hard routing obstacles so wires avoid them.
+        for a in annotations.values() {
+            if !a.rect.is_empty() {
+                hard_rects.push(a.rect);
+                near_rects.push(IntRect::new(
+                    a.rect.x.saturating_sub(clearance),
+                    a.rect.y.saturating_sub(clearance),
+                    a.rect.w.saturating_add(clearance * 2),
+                    a.rect.h.saturating_add(clearance * 2),
+                ));
+            }
+        }
+
         let lca_rect = hierarchy
             .edge_info
             .get(&edge.id)
@@ -93,11 +107,11 @@ impl EdgeObstacleContext {
         }
     }
 
-    pub(super) fn point_inside_hard(&self, p: IntPoint) -> bool {
+    pub(crate) fn point_inside_hard(&self, p: IntPoint) -> bool {
         self.hard_rects.iter().any(|r| r.contains_point_strict(p))
     }
 
-    pub(super) fn segment_hits_hard(&self, a: IntPoint, b: IntPoint) -> bool {
+    pub(crate) fn segment_hits_hard(&self, a: IntPoint, b: IntPoint) -> bool {
         let seg = Segment::new(a, b);
         self.hard_rects
             .iter()
@@ -125,7 +139,7 @@ pub(super) fn segment_crosses_border(seg: Segment, r: IntRect) -> bool {
     a_in != b_in
 }
 
-pub(super) fn snap_port_to_grid_stub(
+pub(crate) fn snap_port_to_grid_stub(
     port: IntPoint,
     side: PortSide,
     grid: GridSpec,

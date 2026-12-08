@@ -3,14 +3,14 @@
   "source_fixture": "fixtures/schema/logical-architecture.p2a.yaml",
   "schema_version": 1,
   "spec_revision": "1.2",
-  "layout_version": 1,
+  "layout_version": 2,
   "topology_fingerprint": "sha256:cce7a9ade6a240e19668cf22dc4dd0c72c90a8472f9c1d3c19b74f160b8b64b0",
   "full_fingerprint": "sha256:ac89f63dded67b5ae8e3478393c45569617abf4c81ec08e687ee7cdd6b3a0327",
-  "options_hash": "sha256:1ef179e86c1f1bf3baa568f7eb7cec36239df12ab93f74d21feb58745e490234",
+  "options_hash": "sha256:6d60b2ddaded0d2840256f5e83b1758dc98b47de18f1efba5983180d6d26ac75",
   "result": {
     "page_id": "page_logical",
-    "layout_version": 1,
-    "options_hash": "sha256:1ef179e86c1f1bf3baa568f7eb7cec36239df12ab93f74d21feb58745e490234",
+    "layout_version": 2,
+    "options_hash": "sha256:6d60b2ddaded0d2840256f5e83b1758dc98b47de18f1efba5983180d6d26ac75",
     "topology_fingerprint": "sha256:cce7a9ade6a240e19668cf22dc4dd0c72c90a8472f9c1d3c19b74f160b8b64b0",
     "full_fingerprint": "sha256:ac89f63dded67b5ae8e3478393c45569617abf4c81ec08e687ee7cdd6b3a0327",
     "bounds": {
@@ -151,7 +151,7 @@
             "offset_permille": 500,
             "point": {
               "x": 352,
-              "y": 104
+              "y": 128
             }
           }
         ]
@@ -318,7 +318,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e_api_pay": {
@@ -341,7 +341,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e_api_queue": {
@@ -361,18 +361,18 @@
           },
           {
             "x": 344,
-            "y": 104
+            "y": 128
           },
           {
             "x": 352,
-            "y": 104
+            "y": 128
           }
         ],
         "source_side": "right",
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e_cust_api": {
@@ -403,14 +403,15 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": {
-          "x": 104,
-          "y": 122,
-          "w": 56,
-          "h": 24
+          "x": 108,
+          "y": 130,
+          "w": 48,
+          "h": 16
         },
         "label_lines": [
           "HTTPS"
         ],
+        "label_truncated": false,
         "color": null
       }
     },
@@ -438,7 +439,7 @@
       "crossing_sweeps_run": 2,
       "pin_push_iterations": 0,
       "router_grid_step": 8,
-      "router_cells_expanded": 1069,
+      "router_cells_expanded": 163,
       "fallback_route_count": 0,
       "nudged_segments": 0
     },
@@ -455,13 +456,23 @@
       "soft": {
         "edge_crossings": 0,
         "total_bends": 6,
-        "total_edge_length": 736,
+        "total_edge_length": 712,
         "bounds_area": 185920,
         "aspect_ratio_permille": 2371,
         "label_overlaps": 0,
         "fallback_routes": 0,
         "unresolved_overlaps": 0
-      }
+      },
+      "edge_label_body_overlaps": 0,
+      "edge_label_header_overlaps": 0,
+      "edge_label_annotation_overlaps": 0,
+      "edge_label_label_overlaps": 0,
+      "edge_label_foreign_wire_overlaps": 0,
+      "edge_label_own_wire_non_anchor_overlaps": 0,
+      "missing_visible_edge_labels": 0,
+      "truncated_edge_labels": 0,
+      "label_search_checks": 7,
+      "label_search_budget_exhausted": false
     }
   }
 }

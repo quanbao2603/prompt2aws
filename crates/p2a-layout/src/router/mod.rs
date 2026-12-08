@@ -3,6 +3,7 @@
 //! orthogonalization, and controlled L/Z fallback.
 
 mod astar;
+mod candidates;
 mod fallback;
 mod obstacles;
 mod occupancy;
@@ -19,10 +20,13 @@ use crate::geometry::{simplify_orthogonal_polyline, IntPoint, IntRect};
 use crate::hierarchy::{EdgeHierarchyKind, Hierarchy};
 use crate::limits::{CancelGuard, LayoutLimits};
 use crate::ports::ResolvedEdgePorts;
-use crate::result::{ContainerGeometry, EdgeRoute, NodeGeometry, RouteOrigin};
+use crate::result::{AnnotationGeometry, ContainerGeometry, EdgeRoute, NodeGeometry, RouteOrigin};
 use crate::scene::{Scene, SceneEdge};
 
 use self::astar::{run_grid_astar, AStarRequest};
+use self::candidates::{
+    choose_adaptive_grid, compute_routing_canvas, order_edges_by_span, try_alternate_side_pairs,
+};
 use self::fallback::{build_controlled_fallback_route, build_self_loop};
 use self::obstacles::{
     polyline_intersects_unrelated_node, snap_port_to_grid_stub, EdgeObstacleContext,
@@ -95,6 +99,7 @@ pub struct RouteRequest<'a> {
     pub hierarchy: &'a Hierarchy,
     pub containers: &'a BTreeMap<String, ContainerGeometry>,
     pub nodes: &'a BTreeMap<String, NodeGeometry>,
+    pub annotations: &'a BTreeMap<String, AnnotationGeometry>,
     pub ports: &'a BTreeMap<String, ResolvedEdgePorts>,
     pub edge_routing_style: EdgeRoutingStyle,
     pub limits: &'a LayoutLimits,
@@ -104,6 +109,7 @@ pub struct RouteRequest<'a> {
 #[derive(Debug, Clone)]
 pub struct RoutingOutput {
     pub edges: BTreeMap<String, EdgeRoute>,
+    pub updated_ports: BTreeMap<String, ResolvedEdgePorts>,
     pub router_grid_step: i32,
     pub cells_expanded: usize,
     pub fallback_count: usize,
@@ -113,6 +119,7 @@ struct RouteAccum<'a> {
     grid: GridSpec,
     canvas: IntRect,
     occ: OccupancyGrid,
+    updated_ports: BTreeMap<String, ResolvedEdgePorts>,
     total_expanded: usize,
     fallback_count: usize,
     diagnostics: &'a mut Vec<ValidationIssue>,
@@ -126,7 +133,7 @@ pub fn route_all_edges(
         diagnostics.push(ValidationIssue::warning(
             codes::LAYOUT_ROUTING_STYLE_FALLBACK,
             "layout_overrides.theme.edge_routing",
-            "bezier edge routing falls back to orthogonal geometry in layout engine v1",
+            "bezier edge routing falls back to orthogonal geometry in layout engine v2",
         ));
     }
 
@@ -138,6 +145,7 @@ pub fn route_all_edges(
         grid,
         canvas,
         occ: OccupancyGrid::new(grid),
+        updated_ports: BTreeMap::new(),
         total_expanded: 0,
         fallback_count: 0,
         diagnostics,
@@ -155,6 +163,7 @@ pub fn route_all_edges(
 
     Ok(RoutingOutput {
         edges: routes,
+        updated_ports: acc.updated_ports,
         router_grid_step: grid.step,
         cells_expanded: acc.total_expanded,
         fallback_count: acc.fallback_count,
@@ -195,6 +204,14 @@ fn route_single_edge(
                 format!("layout_overrides.edges.{}.waypoints", se.id),
                 format!(
                     "pinned edge '{}' crosses an unrelated node; user waypoints preserved",
+                    se.id
+                ),
+            ));
+            acc.diagnostics.push(ValidationIssue::warning(
+                codes::LAYOUT_INFEASIBLE_MANUAL_PIN,
+                format!("layout_overrides.edges.{}.waypoints", se.id),
+                format!(
+                    "manual waypoint pin on edge '{}' intersects an unrelated node; waypoints preserved",
                     se.id
                 ),
             ));
@@ -240,6 +257,7 @@ fn route_auto_orthogonal(
         req.hierarchy,
         req.containers,
         req.nodes,
+        req.annotations,
         req.scene.metrics.clearance,
     );
     let (start_stub, start_cell) = snap_port_to_grid_stub(
@@ -259,8 +277,15 @@ fn route_auto_orthogonal(
 
     let start_dir = GridDir::from_port_side(ep.source_side);
     let goal_entry_dir = GridDir::from_port_side(ep.target_side).opposite();
+    let mut remaining_budget = req.limits.max_astar_expansions_per_edge;
 
-    // Attempt 1: Full A* with hard obstacles + soft penalties.
+    // Attempt 1: Full A* with hard obstacles + soft penalties (cap at 1/3 budget so relaxed
+    // retry and alternate side-pairs keep full headroom within the single shared budget).
+    let attempt1_cap = if remaining_budget >= 3 {
+        remaining_budget / 3
+    } else {
+        remaining_budget
+    };
     let mut astar_req = AStarRequest {
         start: start_cell,
         goal: goal_cell,
@@ -270,30 +295,70 @@ fn route_auto_orthogonal(
         ctx: &ctx,
         occ: &acc.occ,
         use_soft_penalties: true,
-        max_expansions: req.limits.max_astar_expansions_per_edge,
+        max_expansions: attempt1_cap,
         cancel: req.cancel,
     };
     let mut astar_res = run_grid_astar(&astar_req)?;
     acc.total_expanded = acc.total_expanded.saturating_add(astar_res.expanded);
+    remaining_budget = remaining_budget.saturating_sub(astar_res.expanded);
 
     // Attempt 2: Relax soft penalties (keep hard node obstacles!) if Attempt 1 failed.
-    if astar_res.path.is_none() {
+    if astar_res.path.is_none() && remaining_budget > 0 {
         astar_req.use_soft_penalties = false;
+        astar_req.max_expansions = remaining_budget;
         astar_res = run_grid_astar(&astar_req)?;
         acc.total_expanded = acc.total_expanded.saturating_add(astar_res.expanded);
+        remaining_budget = remaining_budget.saturating_sub(astar_res.expanded);
     }
 
-    let (points, origin) = if let Some(grid_cells) = astar_res.path {
-        acc.occ.record_cells(&grid_cells);
+    let (primary_cells, primary_pts, primary_origin) = if let Some(grid_cells) = astar_res.path {
         let mut full_pts = start_stub;
-        for (gx, gy) in grid_cells {
+        for &(gx, gy) in &grid_cells {
             full_pts.push(acc.grid.cell_point(gx, gy));
         }
         for pt in end_stub.into_iter().rev() {
             full_pts.push(pt);
         }
         let cleaned = simplify_orthogonal_polyline(orthogonalize_waypoint_chain(&full_pts));
-        (cleaned, RouteOrigin::AutoOrthogonal)
+        (Some(grid_cells), cleaned, RouteOrigin::AutoOrthogonal)
+    } else {
+        let fb = build_controlled_fallback_route(
+            (ep.source_point, ep.source_side),
+            (ep.target_point, ep.target_side),
+            req.scene.metrics.clearance,
+            &ctx,
+            acc.canvas,
+        );
+        (None, fb, RouteOrigin::FallbackOrthogonal)
+    };
+
+    if let Some(alt) = try_alternate_side_pairs(
+        se,
+        ep,
+        req,
+        acc.grid,
+        &ctx,
+        &acc.occ,
+        &primary_pts,
+        primary_origin,
+        remaining_budget,
+    )? {
+        acc.total_expanded = acc.total_expanded.saturating_add(alt.expanded);
+        if let Some(cells) = &alt.cells {
+            acc.occ.record_cells(cells);
+        }
+        let alt_ep = ResolvedEdgePorts {
+            source_side: alt.source_side,
+            source_point: alt.source_point,
+            target_side: alt.target_side,
+            target_point: alt.target_point,
+        };
+        acc.updated_ports.insert(se.id.clone(), alt_ep.clone());
+        return Ok(make_edge_route(se, &alt_ep, alt.points, alt.origin));
+    }
+
+    if let Some(cells) = &primary_cells {
+        acc.occ.record_cells(cells);
     } else {
         // Controlled L/Z fallback (never silent).
         acc.fallback_count += 1;
@@ -305,17 +370,19 @@ fn route_auto_orthogonal(
                 se.id
             ),
         ));
-        let fb = build_controlled_fallback_route(
-            (ep.source_point, ep.source_side),
-            (ep.target_point, ep.target_side),
-            req.scene.metrics.clearance,
-            &ctx,
-            acc.canvas,
-        );
-        (fb, RouteOrigin::FallbackOrthogonal)
-    };
+        if se.ov.source_port.is_some() || se.ov.target_port.is_some() {
+            acc.diagnostics.push(ValidationIssue::warning(
+                codes::LAYOUT_INFEASIBLE_MANUAL_PIN,
+                format!("layout_overrides.edges.{}", se.id),
+                format!(
+                    "manual port pin on edge '{}' forced controlled fallback route; pin preserved",
+                    se.id
+                ),
+            ));
+        }
+    }
 
-    Ok(make_edge_route(se, ep, points, origin))
+    Ok(make_edge_route(se, ep, primary_pts, primary_origin))
 }
 
 fn make_edge_route(
@@ -336,75 +403,7 @@ fn make_edge_route(
         origin,
         label_rect: None,
         label_lines: se.label_lines.clone(),
+        label_truncated: se.label_truncated,
         color: se.ov.color.clone(),
     }
-}
-
-fn compute_routing_canvas(req: &RouteRequest<'_>) -> Result<IntRect, LayoutError> {
-    let margin = (req.scene.grid * 6).max(48);
-    let mut canvas_opt: Option<IntRect> = None;
-    for c in req.containers.values() {
-        canvas_opt = Some(match canvas_opt {
-            None => c.outer_rect,
-            Some(acc) => acc.union_checked(c.outer_rect, req.limits.coord_bound)?,
-        });
-    }
-    for n in req.nodes.values() {
-        let tb = n.total_bounds();
-        canvas_opt = Some(match canvas_opt {
-            None => tb,
-            Some(acc) => acc.union_checked(tb, req.limits.coord_bound)?,
-        });
-    }
-    canvas_opt
-        .unwrap_or_else(|| IntRect::new(0, 0, 200, 200))
-        .inflate_checked(margin, margin, req.limits.coord_bound)
-}
-
-fn choose_adaptive_grid(canvas: IntRect, base_grid: i32, max_cells: usize) -> GridSpec {
-    let mut step = base_grid.max(4);
-    for _ in 0..8 {
-        let ox = canvas.x.div_euclid(step) * step;
-        let oy = canvas.y.div_euclid(step) * step;
-        let gw = ((canvas.right() - ox) / step) + 2;
-        let gh = ((canvas.bottom() - oy) / step) + 2;
-        let cells = (gw.max(1) as usize).saturating_mul(gh.max(1) as usize);
-        if cells <= max_cells {
-            return GridSpec {
-                step,
-                ox,
-                oy,
-                w: gw.max(2),
-                h: gh.max(2),
-            };
-        }
-        step = step.saturating_mul(2);
-    }
-    let ox = canvas.x.div_euclid(step) * step;
-    let oy = canvas.y.div_euclid(step) * step;
-    let gw = (((canvas.right() - ox) / step) + 2).max(2);
-    let gh = (((canvas.bottom() - oy) / step) + 2).max(2);
-    GridSpec {
-        step,
-        ox,
-        oy,
-        w: gw,
-        h: gh,
-    }
-}
-
-fn order_edges_by_span(scene: &Scene, ports: &BTreeMap<String, ResolvedEdgePorts>) -> Vec<String> {
-    let mut ordered_edge_ids: Vec<String> = scene.edges.keys().cloned().collect();
-    ordered_edge_ids.sort_by(|a, b| {
-        let da = ports
-            .get(a)
-            .map(|p| p.source_point.manhattan_distance(p.target_point))
-            .unwrap_or(0);
-        let db = ports
-            .get(b)
-            .map(|p| p.source_point.manhattan_distance(p.target_point))
-            .unwrap_or(0);
-        da.cmp(&db).then_with(|| a.cmp(b))
-    });
-    ordered_edge_ids
 }

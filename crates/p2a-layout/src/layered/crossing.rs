@@ -158,7 +158,14 @@ fn transpose_layer(
     v_out: &[Vec<(usize, usize)>],
 ) {
     let len = orders[layer_idx].len();
-    if len < 2 {
+    if !(2..=48).contains(&len) {
+        return;
+    }
+    let incident_edges: usize = orders[layer_idx]
+        .iter()
+        .map(|&u| v_in[u].len() + v_out[u].len())
+        .sum();
+    if incident_edges > 256 {
         return;
     }
     let mut improved = true;

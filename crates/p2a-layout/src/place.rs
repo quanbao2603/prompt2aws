@@ -15,7 +15,16 @@ pub struct CrossCoordRequest<'a, F> {
     pub rev_adj: &'a [Vec<(usize, usize)>],
     pub cross_extent: &'a F,
     pub node_spacing: i32,
+    pub cross_pad: &'a [i32],
     pub grid: i32,
+}
+
+impl<F> CrossCoordRequest<'_, F> {
+    fn gap_between(&self, a: usize, b: usize) -> i32 {
+        let pa = self.cross_pad.get(a).copied().unwrap_or(0);
+        let pb = self.cross_pad.get(b).copied().unwrap_or(0);
+        self.node_spacing.saturating_add(pa.max(pb))
+    }
 }
 
 struct BiasedLayoutPass<'a, F> {
@@ -24,9 +33,18 @@ struct BiasedLayoutPass<'a, F> {
     neighbors: &'a [Vec<(usize, usize)>],
     cross_extent: &'a F,
     node_spacing: i32,
+    cross_pad: &'a [i32],
     grid: i32,
     forward_layers: bool,
     top_down: bool,
+}
+
+impl<F> BiasedLayoutPass<'_, F> {
+    fn gap_between(&self, a: usize, b: usize) -> i32 {
+        let pa = self.cross_pad.get(a).copied().unwrap_or(0);
+        let pb = self.cross_pad.get(b).copied().unwrap_or(0);
+        self.node_spacing.saturating_add(pa.max(pb))
+    }
 }
 
 /// Computes balanced, non-overlapping cross-axis coordinates for all real nodes across layers.
@@ -44,6 +62,7 @@ where
         neighbors: req.rev_adj,
         cross_extent: req.cross_extent,
         node_spacing: req.node_spacing,
+        cross_pad: req.cross_pad,
         grid: req.grid,
         forward_layers: true,
         top_down: true,
@@ -54,6 +73,7 @@ where
         neighbors: req.rev_adj,
         cross_extent: req.cross_extent,
         node_spacing: req.node_spacing,
+        cross_pad: req.cross_pad,
         grid: req.grid,
         forward_layers: true,
         top_down: false,
@@ -64,6 +84,7 @@ where
         neighbors: req.adj,
         cross_extent: req.cross_extent,
         node_spacing: req.node_spacing,
+        cross_pad: req.cross_pad,
         grid: req.grid,
         forward_layers: false,
         top_down: true,
@@ -74,6 +95,7 @@ where
         neighbors: req.adj,
         cross_extent: req.cross_extent,
         node_spacing: req.node_spacing,
+        cross_pad: req.cross_pad,
         grid: req.grid,
         forward_layers: false,
         top_down: false,
@@ -100,7 +122,7 @@ where
     // Enforce strict non-overlap invariant inside every layer after balancing.
     for members in req.real_layers {
         let mut min_cursor = i32::MIN;
-        for &u in members {
+        for (idx, &u) in members.iter().enumerate() {
             let ext = (req.cross_extent)(u);
             let pos = if min_cursor == i32::MIN {
                 balanced[u]
@@ -109,10 +131,10 @@ where
             };
             let snapped = snap_up_to_grid(pos, req.grid);
             balanced[u] = snapped;
-            min_cursor = snap_up_to_grid(
-                snapped.saturating_add(ext).saturating_add(req.node_spacing),
-                req.grid,
-            );
+            let gap = members
+                .get(idx + 1)
+                .map_or(req.node_spacing, |&next_u| req.gap_between(u, next_u));
+            min_cursor = snap_up_to_grid(snapped.saturating_add(ext).saturating_add(gap), req.grid);
         }
     }
 
@@ -132,12 +154,15 @@ where
     // Initial compact packing per layer.
     for members in pass.real_layers {
         let mut cursor = 0i32;
-        for &u in members {
+        for (idx, &u) in members.iter().enumerate() {
             pos[u] = cursor;
+            let gap = members
+                .get(idx + 1)
+                .map_or(pass.node_spacing, |&next_u| pass.gap_between(u, next_u));
             cursor = snap_up_to_grid(
                 cursor
                     .saturating_add((pass.cross_extent)(u))
-                    .saturating_add(pass.node_spacing),
+                    .saturating_add(gap),
                 pass.grid,
             );
         }
@@ -187,10 +212,13 @@ where
                 };
                 let snapped = snap_up_to_grid(target, pass.grid);
                 pos[u] = snapped;
+                let gap = members
+                    .get(i + 1)
+                    .map_or(pass.node_spacing, |&next_u| pass.gap_between(u, next_u));
                 cursor = snap_up_to_grid(
                     snapped
                         .saturating_add((pass.cross_extent)(u))
-                        .saturating_add(pass.node_spacing),
+                        .saturating_add(gap),
                     pass.grid,
                 );
             }
@@ -202,11 +230,8 @@ where
                 let max_start = if next_upper == i32::MAX {
                     desired[i]
                 } else {
-                    desired[i].min(
-                        next_upper
-                            .saturating_sub(ext)
-                            .saturating_sub(pass.node_spacing),
-                    )
+                    let gap = pass.gap_between(u, members[i + 1]);
+                    desired[i].min(next_upper.saturating_sub(ext).saturating_sub(gap))
                 };
                 let snapped = snap_to_grid(max_start, pass.grid);
                 pos[u] = snapped;
@@ -235,6 +260,7 @@ mod tests {
             rev_adj: &rev_adj,
             cross_extent: &extent,
             node_spacing: 24,
+            cross_pad: &[],
             grid: 8,
         });
         assert_eq!(coords[0], coords[1]);

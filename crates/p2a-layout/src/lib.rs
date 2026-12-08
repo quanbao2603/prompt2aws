@@ -50,16 +50,21 @@ pub use result::{
     LayoutOptions, LayoutQualityMetrics, LayoutResult, LayoutStats, NodeGeometry, RouteOrigin,
     SoftQualityMetrics, StabilityMode, LAYOUT_ENGINE_VERSION,
 };
-pub use text::{wrap_text, ApproxTextMeasurer, TextMeasurer, WrappedText};
+pub use text::{
+    edge_label_chip_outer_size, grapheme_clusters, wrap_edge_label_bounded, wrap_text,
+    ApproxTextMeasurer, TextMeasurer, WrappedEdgeLabel, WrappedText, EDGE_LABEL_ASCENT,
+    EDGE_LABEL_CHIP_STROKE_CLEARANCE, EDGE_LABEL_FONT_SIZE, EDGE_LABEL_LINE_HEIGHT,
+    EDGE_LABEL_MAX_CONTENT_WIDTH, EDGE_LABEL_MAX_LINES, EDGE_LABEL_PAD_X, EDGE_LABEL_PAD_Y,
+};
 
 use crate::hierarchy::Hierarchy;
-use crate::labels::place_labels_and_annotations;
+use crate::labels::{place_annotations, place_edge_labels, EdgeLabelRequest};
 use crate::limits::CancelGuard;
 use crate::nudging::nudge_collinear_edges;
 use crate::overrides::parse_overrides;
 use crate::pack::{compute_hierarchical_placement, PlacedGeometry};
 use crate::pins::apply_pins_and_resolve_conflicts;
-use crate::ports::assign_and_spread_ports;
+use crate::ports::{assign_and_spread_ports, ResolvedEdgePorts};
 use crate::quality::{compute_quality_metrics, QualityAuditInput};
 use crate::router::{route_all_edges, RouteRequest};
 use crate::scene::{build_scene, Scene};
@@ -206,22 +211,33 @@ fn route_and_finalize(
     input: FinalizeInput<'_>,
     mut diagnostics: Vec<ValidationIssue>,
 ) -> Result<LayoutResult, LayoutError> {
+    // P6.9: Finalize annotation geometry BEFORE port selection & routing so wires avoid annotations.
+    let annotations = place_annotations(
+        &scene,
+        &placed.containers,
+        &placed.nodes,
+        &input.options.limits,
+        &mut diagnostics,
+    )?;
+
     // P7: Assign and spread ports across nodes (body/label) and container borders.
     let resolved_ports = assign_and_spread_ports(
         &scene,
         hierarchy,
         &mut placed.containers,
         &mut placed.nodes,
+        &annotations,
         &mut diagnostics,
     );
 
-    // P8.1: Orthogonal adaptive-grid A* routing.
+    // P8.1: Orthogonal adaptive-grid A* routing (including shared-budget candidate refinement).
     let mut routing = route_all_edges(
         &RouteRequest {
             scene: &scene,
             hierarchy,
             containers: &placed.containers,
             nodes: &placed.nodes,
+            annotations: &annotations,
             ports: &resolved_ports,
             edge_routing_style: input.edge_routing,
             limits: &input.options.limits,
@@ -229,22 +245,32 @@ fn route_and_finalize(
         },
         &mut diagnostics,
     )?;
+    sync_updated_ports(
+        &routing.updated_ports,
+        &mut placed.containers,
+        &mut placed.nodes,
+    );
 
     // P8.2: Collinear segment nudging into parallel tracks.
     let nudged_segments = nudge_collinear_edges(
         &mut routing.edges,
         &placed.nodes,
+        &annotations,
         scene.metrics.track_spacing,
         &mut diagnostics,
     );
 
-    // P9.1: Edge labels and annotations.
-    let annotations = place_labels_and_annotations(
-        &scene,
-        &placed.containers,
-        &placed.nodes,
+    // P9.1: Bounded lexicographic edge-label placement after routing and nudging.
+    let label_summary = place_edge_labels(
+        &EdgeLabelRequest {
+            scene: &scene,
+            containers: &placed.containers,
+            nodes: &placed.nodes,
+            annotations: &annotations,
+            limits: &input.options.limits,
+            cancel: input.cancel,
+        },
         &mut routing.edges,
-        &input.options.limits,
         &mut diagnostics,
     )?;
 
@@ -259,6 +285,7 @@ fn route_and_finalize(
 
     // P9.2: Quality metrics audit.
     let quality = compute_quality_metrics(&QualityAuditInput {
+        scene: &scene,
         bounds,
         containers: &placed.containers,
         nodes: &placed.nodes,
@@ -266,6 +293,8 @@ fn route_and_finalize(
         annotations: &annotations,
         diagnostics: &diagnostics,
         fallback_routes: routing.fallback_count,
+        label_search_checks: label_summary.checks,
+        label_search_budget_exhausted: label_summary.budget_exhausted,
         limits: &input.options.limits,
     });
 
@@ -361,4 +390,44 @@ fn compute_page_bounds(
     }
 
     Ok(acc.unwrap_or(IntRect::ZERO))
+}
+
+fn sync_updated_ports(
+    updated: &BTreeMap<String, ResolvedEdgePorts>,
+    containers: &mut BTreeMap<String, ContainerGeometry>,
+    nodes: &mut BTreeMap<String, NodeGeometry>,
+) {
+    if updated.is_empty() {
+        return;
+    }
+    for n in nodes.values_mut() {
+        for p in &mut n.ports {
+            if let Some(up) = updated.get(&p.edge_id) {
+                if p.is_source {
+                    p.side = up.source_side;
+                    p.point = up.source_point;
+                    p.offset_permille = 500;
+                } else {
+                    p.side = up.target_side;
+                    p.point = up.target_point;
+                    p.offset_permille = 500;
+                }
+            }
+        }
+    }
+    for c in containers.values_mut() {
+        for p in &mut c.ports {
+            if let Some(up) = updated.get(&p.edge_id) {
+                if p.is_source {
+                    p.side = up.source_side;
+                    p.point = up.source_point;
+                    p.offset_permille = 500;
+                } else {
+                    p.side = up.target_side;
+                    p.point = up.target_point;
+                    p.offset_permille = 500;
+                }
+            }
+        }
+    }
 }

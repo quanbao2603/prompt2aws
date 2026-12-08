@@ -11,7 +11,7 @@ use crate::limits::LayoutLimits;
 use crate::metrics::LayoutMetrics;
 
 /// Engine contract version baked into every `LayoutResult` and snapshot.
-pub const LAYOUT_ENGINE_VERSION: u32 = 1;
+pub const LAYOUT_ENGINE_VERSION: u32 = 2;
 
 /// Stability mode controlling layout determinism vs incremental preservation (Chặng 2F.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -55,6 +55,9 @@ impl LayoutOptions {
             });
         }
         self.limits.validate()?;
+        if let Some(metrics) = &self.metrics_override {
+            metrics.validate(self.limits.coord_bound)?;
+        }
         Ok(())
     }
 
@@ -183,7 +186,10 @@ pub struct EdgeRoute {
     pub target_side: PortSide,
     pub origin: RouteOrigin,
     pub label_rect: Option<IntRect>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub label_lines: Vec<String>,
+    #[serde(default)]
+    pub label_truncated: bool,
     pub color: Option<String>,
 }
 
@@ -258,6 +264,26 @@ pub struct SoftQualityMetrics {
 pub struct LayoutQualityMetrics {
     pub hard: HardQualityMetrics,
     pub soft: SoftQualityMetrics,
+    #[serde(default)]
+    pub edge_label_body_overlaps: u32,
+    #[serde(default)]
+    pub edge_label_header_overlaps: u32,
+    #[serde(default)]
+    pub edge_label_annotation_overlaps: u32,
+    #[serde(default)]
+    pub edge_label_label_overlaps: u32,
+    #[serde(default)]
+    pub edge_label_foreign_wire_overlaps: u32,
+    #[serde(default)]
+    pub edge_label_own_wire_non_anchor_overlaps: u32,
+    #[serde(default)]
+    pub missing_visible_edge_labels: u32,
+    #[serde(default)]
+    pub truncated_edge_labels: u32,
+    #[serde(default)]
+    pub label_search_checks: u64,
+    #[serde(default)]
+    pub label_search_budget_exhausted: bool,
 }
 
 #[cfg(feature = "json-schema")]

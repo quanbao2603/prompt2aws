@@ -55,3 +55,4 @@ export const CanvasServiceMetadataContext = createContext<
   ReadonlyMap<string, CatalogServiceMetadata> | null
 >(null);
 export const CanvasInlineRenameContext = createContext<CanvasInlineRenameState | null>(null);
+export const CanvasEdgeSelectContext = createContext<((edgeId: string) => void) | null>(null);

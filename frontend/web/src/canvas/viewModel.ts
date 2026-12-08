@@ -37,6 +37,10 @@ export interface AwsContainerNodeData extends Record<string, unknown> {
   pinned: boolean;
   iconAsset?: string | null;
   headerHeight: number;
+  headerRect?: IntRect;
+  titleRect?: IntRect;
+  iconRect?: IntRect | null;
+  collapsed?: boolean;
   width: number;
   height: number;
   depth: number;
@@ -52,7 +56,11 @@ export interface AwsServiceNodeData extends Record<string, unknown> {
   pinned: boolean;
   bottleneck: boolean;
   iconAsset?: string | null;
+  bodyRect?: IntRect;
+  labelRect?: IntRect | null;
   labelLines: string[];
+  subtitleLines?: string[];
+  labelPosition?: "bottom" | "top" | "right" | "left";
   width: number;
   height: number;
   previewStatus?: PreviewDiffStatus;
@@ -61,7 +69,10 @@ export interface AwsServiceNodeData extends Record<string, unknown> {
 export interface OrthogonalRustEdgeData extends Record<string, unknown> {
   points: IntPoint[];
   label?: string | null;
+  labelLines: string[];
+  labelTruncated?: boolean;
   labelRect?: IntRect | null;
+  description?: string | null;
   relation?: string | null;
   style?: EdgeSemanticStylePayload | string | null;
   direction?: string;
@@ -125,7 +136,11 @@ export function layoutResultToReactFlow(
       data: {
         kind, label: m?.label ?? id, subtitle: m?.subtitle ?? null, parent: m?.parent ?? null,
         pinned: pinnedContainers.has(id), iconAsset: m?.icon_ref?.asset ?? resolveContainerGroupAsset(kind, builtins, true),
-        headerHeight: geom.header_rect.h, width: r.w, height: r.h, depth,
+        headerHeight: geom.header_rect.h, headerRect: geom.header_rect,
+        ...(geom.title_rect ? { titleRect: geom.title_rect } : {}),
+        ...(geom.icon_rect !== undefined ? { iconRect: geom.icon_rect } : {}),
+        ...(geom.collapsed !== undefined ? { collapsed: geom.collapsed } : {}),
+        width: r.w, height: r.h, depth,
         previewStatus: resolvePreviewStatus(id, diff?.addedContainers, diff?.updatedContainers, diff?.deletedContainers)
       }
     };
@@ -147,7 +162,10 @@ export function layoutResultToReactFlow(
       data: {
         kind: m?.kind ?? "aws_service", label: m?.label ?? (geom.label_lines.join(" ") || id),
         subtitle: m?.subtitle ?? null, slug, parent: m?.parent ?? null, pinned: pinnedNodes.has(id),
-        bottleneck: bottlenecks.has(id), iconAsset, labelLines: geom.label_lines,
+        bottleneck: bottlenecks.has(id), iconAsset, bodyRect: r, labelRect: geom.label_rect,
+        labelLines: geom.label_lines,
+        ...(geom.subtitle_lines ? { subtitleLines: geom.subtitle_lines } : {}),
+        ...(geom.label_position ? { labelPosition: geom.label_position } : {}),
         width: r.w, height: r.h, previewStatus: resolvePreviewStatus(id, diff?.addedNodes, diff?.updatedNodes, diff?.deletedNodes)
       }
     });
@@ -159,9 +177,17 @@ export function layoutResultToReactFlow(
     if (!m) continue;
     const previewStatus = resolvePreviewStatus(id, diff?.addedEdges, diff?.updatedEdges, diff?.deletedEdges);
     const direction = (m.direction ?? "one_way").toLowerCase();
+    const labelLines =
+      Array.isArray(route.label_lines) && route.label_lines.length > 0
+        ? route.label_lines
+        : m.label?.trim()
+          ? [m.label.trim()]
+          : [];
     const data: OrthogonalRustEdgeData = {
-      points: route.points, label: m.label ?? null, labelRect: route.label_rect ?? null,
-      relation: m.relation ?? null, style: m.style ?? null, direction, previewStatus
+      points: route.points, label: m.label ?? null, labelLines,
+      labelTruncated: Boolean(route.label_truncated), labelRect: route.label_rect ?? null,
+      description: m.description ?? null, relation: m.relation ?? null,
+      style: m.style ?? null, direction, previewStatus
     };
     rfEdges.push({
       id, source: m.from, target: m.to, type: "orthogonalRust", zIndex: 50,

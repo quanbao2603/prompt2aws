@@ -17,7 +17,10 @@ export interface IntPoint {
 export interface ContainerGeometry {
   outer_rect: IntRect;
   header_rect: IntRect;
+  icon_rect?: IntRect | null;
+  title_rect?: IntRect;
   content_rect: IntRect;
+  collapsed?: boolean;
   pinned?: boolean;
 }
 
@@ -25,12 +28,16 @@ export interface NodeGeometry {
   body_rect: IntRect;
   label_rect: IntRect;
   label_lines: string[];
+  subtitle_lines?: string[];
+  label_position?: "bottom" | "top" | "right" | "left";
   pinned?: boolean;
 }
 
 export interface EdgeRoute {
   points: IntPoint[];
   label_rect?: IntRect | null;
+  label_lines?: string[];
+  label_truncated?: boolean;
 }
 
 export interface LayoutResult {
@@ -133,13 +140,22 @@ export interface EdgeSemanticStylePayload {
   emphasis?: "normal" | "primary" | "muted";
 }
 
+export interface EdgeSimActionPayload {
+  action_type: "read" | "write" | "trigger";
+  query?: string | null;
+  payload_template?: string | null;
+}
+
 export interface EdgeChangesPayload {
   from?: string;
   to?: string;
   label?: string | null;
+  description?: string | null;
   direction?: EdgeDirectionValue;
   relation?: EdgeRelationValue | null;
   style?: EdgeSemanticStylePayload | null;
+  iac_dependency?: boolean | null;
+  simulation_action?: EdgeSimActionPayload | null;
 }
 
 export type TopologyOperationPayload =
@@ -217,9 +233,12 @@ export type TopologyOperationPayload =
         from: string;
         to: string;
         label?: string | null;
+        description?: string | null;
         direction?: EdgeDirectionValue | string;
         relation?: EdgeRelationValue | string | null;
         style?: EdgeSemanticStylePayload | null;
+        iac_dependency?: boolean | null;
+        simulation_action?: EdgeSimActionPayload | null;
       };
     }
   | {

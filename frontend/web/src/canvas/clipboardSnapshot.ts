@@ -43,7 +43,13 @@ export function captureClipboardSnapshot(
   ]);
   const edges = (page.topology?.edges ?? [])
     .filter((e) => copiedIds.has(e.from) && copiedIds.has(e.to))
-    .map((e) => ({ ...e }));
+    .map((e) => ({
+      ...e,
+      ...(e.style && typeof e.style === "object" ? { style: { ...e.style } } : {}),
+      ...(e.simulation_action && typeof e.simulation_action === "object"
+        ? { simulation_action: { ...e.simulation_action } }
+        : {})
+    }));
 
   return { containers, nodes, edges };
 }

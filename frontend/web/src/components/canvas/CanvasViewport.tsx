@@ -13,6 +13,7 @@ import type { PinElementTarget, QuickConnectDirection } from "../../canvas/pinPa
 import type { DeleteElementTarget } from "../../canvas/topologyPatchBuilder";
 import type { SelectedElement } from "../../hooks/useCanvasMutations";
 import { AwsContainerNode, AwsServiceNode, CanvasQuickConnectContext, OrthogonalRustEdge } from "./CanvasNodes";
+import { CanvasEdgeSelectContext } from "./canvasContext";
 import type { CanvasPreviewOverlay } from "./CanvasPreviewBanner";
 import { CanvasEdgeRouteContext } from "./OrthogonalRustEdge";
 import type { QuickConnectAnchor } from "./QuickConnectPicker";
@@ -211,6 +212,24 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   }, [previewActive, onCopySelected, onPasteClipboard, onDuplicateSelected]);
 
   const edgeRouteCtxValue = useMemo(() => (!previewActive && onSetEdgeWaypoints ? onSetEdgeWaypoints : null), [previewActive, onSetEdgeWaypoints]);
+  const selectEdgeFromLabel = useCallback((edgeId: string) => {
+    lastExternalSelectedRef.current = edgeId;
+    setNodes((prev) => prev.map((n) => (n.selected ? { ...n, selected: false } : n)));
+    setEdges((prev) => prev.map((e) => ({ ...e, selected: e.id === edgeId })));
+    onSelect({ type: "edge", id: edgeId });
+  }, [onSelect, setNodes, setEdges]);
+  const handleSelectionChange = useCallback(
+    ({ nodes: sn, edges: se }: { nodes: RfNode[]; edges: RfEdge[] }) => {
+      if (sn.length === 1 && se.length === 0 && lastExternalSelectedRef.current !== sn[0].id) {
+        lastExternalSelectedRef.current = sn[0].id;
+        onSelect({ type: sn[0].type === "awsContainer" ? "container" : "node", id: sn[0].id });
+      } else if (se.length === 1 && sn.length === 0 && lastExternalSelectedRef.current !== se[0].id) {
+        lastExternalSelectedRef.current = se[0].id;
+        onSelect({ type: "edge", id: se[0].id });
+      }
+    },
+    [onSelect]
+  );
   const quickConnectCtxValue = useMemo(
     () => (!previewActive && onQuickConnectService ? { activeNodeId: quickConnectAnchor?.sourceNodeId ?? null, openPicker: openQuickConnectPicker } : null),
     [previewActive, onQuickConnectService, quickConnectAnchor?.sourceNodeId, openQuickConnectPicker]
@@ -222,6 +241,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   return (
     <CanvasQuickConnectContext.Provider value={quickConnectCtxValue}>
       <CanvasEdgeRouteContext.Provider value={edgeRouteCtxValue}>
+        <CanvasEdgeSelectContext.Provider value={selectEdgeFromLabel}>
         <div
           ref={canvasWrapRef}
           className={`relative h-full w-full ${ctrlPanning ? "cursor-grabbing" : ""}`}
@@ -233,7 +253,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         <ReactFlow
           style={{ colorScheme: resolvedTheme, backgroundColor: bgHex, "--xy-background-color": bgHex } as React.CSSProperties}
           nodes={renderedNodes} edges={edges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES}
-          onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
+          onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onSelectionChange={handleSelectionChange}
           snapToGrid={snapToGrid} snapGrid={SNAP_GRID} selectionOnDrag selectionMode={SelectionMode.Full}
           autoPanOnNodeDrag={false} autoPanOnConnect={false} elevateNodesOnSelect={false} elevateEdgesOnSelect={false}
           connectionMode={ConnectionMode.Loose} connectionLineType={ConnectionLineType.SmoothStep}
@@ -253,7 +273,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           }}
           onNodeClick={(ev, n) => { if (!ev.shiftKey) { lastExternalSelectedRef.current = n.id; onSelect({ type: n.type === "awsContainer" ? "container" : "node", id: n.id }); } }}
           onEdgeClick={(_ev, e) => { lastExternalSelectedRef.current = e.id; onSelect({ type: "edge", id: e.id }); }}
-          onPaneClick={() => { setQuickConnectAnchor(null); onSelect(null); }}
+          onPaneClick={() => { lastExternalSelectedRef.current = null; setQuickConnectAnchor(null); onSelect(null); }}
           onNodeDrag={(_ev, n) => { if (!previewActive && n.type === "awsService") { const hit = findDropTargetContainer(toNodeBox(n), containerBoxes); setDropTargetId((p) => (p === hit ? p : hit)); } }}
           onNodeDragStop={(_ev, n, dragged) => {
             setDropTargetId(null);
@@ -312,6 +332,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           </Suspense>
         ) : null}
         </div>
+        </CanvasEdgeSelectContext.Provider>
       </CanvasEdgeRouteContext.Provider>
     </CanvasQuickConnectContext.Provider>
   );

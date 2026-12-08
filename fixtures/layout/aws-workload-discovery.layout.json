@@ -3,14 +3,14 @@
   "source_fixture": "fixtures/schema/aws-workload-discovery.p2a.yaml",
   "schema_version": 1,
   "spec_revision": "1.2",
-  "layout_version": 1,
+  "layout_version": 2,
   "topology_fingerprint": "sha256:1154c014a1072b085164ef355f29017849f91934a02b3217159f245dc083fb56",
   "full_fingerprint": "sha256:e6751534da452f5deb03aa01e1a4bac0ac5659f689f9e5f4a06856a908978cd7",
-  "options_hash": "sha256:1ef179e86c1f1bf3baa568f7eb7cec36239df12ab93f74d21feb58745e490234",
+  "options_hash": "sha256:6d60b2ddaded0d2840256f5e83b1758dc98b47de18f1efba5983180d6d26ac75",
   "result": {
     "page_id": "page_main",
-    "layout_version": 1,
-    "options_hash": "sha256:1ef179e86c1f1bf3baa568f7eb7cec36239df12ab93f74d21feb58745e490234",
+    "layout_version": 2,
+    "options_hash": "sha256:6d60b2ddaded0d2840256f5e83b1758dc98b47de18f1efba5983180d6d26ac75",
     "topology_fingerprint": "sha256:1154c014a1072b085164ef355f29017849f91934a02b3217159f245dc083fb56",
     "full_fingerprint": "sha256:e6751534da452f5deb03aa01e1a4bac0ac5659f689f9e5f4a06856a908978cd7",
     "bounds": {
@@ -1561,11 +1561,11 @@
             "y": 680
           },
           {
-            "x": 168,
+            "x": 80,
             "y": 680
           },
           {
-            "x": 168,
+            "x": 80,
             "y": 1080
           },
           {
@@ -1577,7 +1577,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e02": {
@@ -1608,7 +1608,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e03": {
@@ -1631,11 +1631,11 @@
             "y": 1152
           },
           {
-            "x": 944,
+            "x": 856,
             "y": 1152
           },
           {
-            "x": 944,
+            "x": 856,
             "y": 1136
           },
           {
@@ -1647,7 +1647,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e04": {
@@ -1678,7 +1678,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e05": {
@@ -1701,7 +1701,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e06": {
@@ -1732,7 +1732,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e07": {
@@ -1747,11 +1747,11 @@
             "y": 1088
           },
           {
-            "x": 944,
+            "x": 840,
             "y": 1088
           },
           {
-            "x": 944,
+            "x": 840,
             "y": 1008
           },
           {
@@ -1763,7 +1763,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e08": {
@@ -1786,7 +1786,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e09": {
@@ -1801,11 +1801,11 @@
             "y": 1088
           },
           {
-            "x": 576,
+            "x": 512,
             "y": 1088
           },
           {
-            "x": 576,
+            "x": 512,
             "y": 1256
           },
           {
@@ -1817,7 +1817,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e10": {
@@ -1848,7 +1848,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e11": {
@@ -1887,7 +1887,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e12": {
@@ -1918,7 +1918,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e13": {
@@ -1949,7 +1949,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e14": {
@@ -1964,11 +1964,11 @@
             "y": 1032
           },
           {
-            "x": 1976,
+            "x": 1896,
             "y": 1032
           },
           {
-            "x": 1976,
+            "x": 1896,
             "y": 976
           },
           {
@@ -1980,7 +1980,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e15": {
@@ -2011,7 +2011,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e16": {
@@ -2026,11 +2026,11 @@
             "y": 1064
           },
           {
-            "x": 856,
+            "x": 848,
             "y": 1064
           },
           {
-            "x": 856,
+            "x": 848,
             "y": 272
           },
           {
@@ -2042,7 +2042,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e17": {
@@ -2073,7 +2073,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e18": {
@@ -2093,14 +2093,14 @@
           },
           {
             "x": 928,
-            "y": 952
+            "y": 960
           },
           {
-            "x": 1376,
-            "y": 952
+            "x": 1280,
+            "y": 960
           },
           {
-            "x": 1376,
+            "x": 1280,
             "y": 424
           },
           {
@@ -2112,7 +2112,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e19": {
@@ -2135,7 +2135,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e20": {
@@ -2166,7 +2166,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e21": {
@@ -2197,7 +2197,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e22": {
@@ -2221,11 +2221,11 @@
           },
           {
             "x": 1272,
-            "y": 960
+            "y": 952
           },
           {
             "x": 800,
-            "y": 960
+            "y": 952
           },
           {
             "x": 800,
@@ -2236,7 +2236,7 @@
         "target_side": "top",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e23": {
@@ -2256,11 +2256,11 @@
           },
           {
             "x": 1680,
-            "y": 592
+            "y": 600
           },
           {
             "x": 2200,
-            "y": 592
+            "y": 600
           },
           {
             "x": 2200,
@@ -2275,7 +2275,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e24": {
@@ -2295,14 +2295,14 @@
           },
           {
             "x": 1672,
-            "y": 600
+            "y": 592
           },
           {
-            "x": 2192,
-            "y": 600
+            "x": 2016,
+            "y": 592
           },
           {
-            "x": 2192,
+            "x": 2016,
             "y": 304
           },
           {
@@ -2314,7 +2314,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e25": {
@@ -2345,7 +2345,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e26": {
@@ -2368,7 +2368,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       },
       "e27": {
@@ -2383,16 +2383,16 @@
             "y": 440
           },
           {
-            "x": 1512,
+            "x": 1528,
             "y": 440
           },
           {
-            "x": 1512,
-            "y": 616
+            "x": 1528,
+            "y": 456
           },
           {
             "x": 1888,
-            "y": 616
+            "y": 456
           },
           {
             "x": 1888,
@@ -2407,7 +2407,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       }
     },
@@ -2418,9 +2418,9 @@
       "crossing_sweeps_run": 11,
       "pin_push_iterations": 0,
       "router_grid_step": 8,
-      "router_cells_expanded": 161889,
+      "router_cells_expanded": 65043,
       "fallback_route_count": 0,
-      "nudged_segments": 0
+      "nudged_segments": 1
     },
     "quality": {
       "hard": {
@@ -2441,7 +2441,17 @@
         "label_overlaps": 0,
         "fallback_routes": 0,
         "unresolved_overlaps": 0
-      }
+      },
+      "edge_label_body_overlaps": 0,
+      "edge_label_header_overlaps": 0,
+      "edge_label_annotation_overlaps": 0,
+      "edge_label_label_overlaps": 0,
+      "edge_label_foreign_wire_overlaps": 0,
+      "edge_label_own_wire_non_anchor_overlaps": 0,
+      "missing_visible_edge_labels": 0,
+      "truncated_edge_labels": 0,
+      "label_search_checks": 0,
+      "label_search_budget_exhausted": false
     }
   }
 }

@@ -60,6 +60,7 @@ pub struct SceneEdge {
     pub label: Option<String>,
     pub label_lines: Vec<String>,
     pub label_size: IntSize,
+    pub label_truncated: bool,
     pub ov: ParsedEdgeOverride,
 }
 

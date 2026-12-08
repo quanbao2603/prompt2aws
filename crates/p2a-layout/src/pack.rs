@@ -76,6 +76,7 @@ pub fn compute_hierarchical_placement(
         children: root_children,
         child_sizes: &state.child_sizes,
         lifted_edges: root_lifted,
+        scene_edges: &scene.edges,
         direction: scene.direction,
         metrics: &scene.metrics,
         grid: scene.grid,
@@ -160,6 +161,7 @@ fn size_container_bottom_up(
         children,
         child_sizes: &state.child_sizes,
         lifted_edges: lifted,
+        scene_edges: &scene.edges,
         direction: scope_direction,
         metrics: &scene.metrics,
         grid: scene.grid,
@@ -201,9 +203,16 @@ fn resolve_container_size(
     diagnostics: &mut Vec<ValidationIssue>,
 ) -> IntSize {
     let pad = scene.metrics.container_padding;
+    let mut content_w = packed_size.w;
+    let mut content_h = packed_size.h;
+    for ann in scene.annotations.values() {
+        if !ann.ov.pinned && ann.parent.as_deref() == Some(cid) {
+            content_w = content_w.max(ann.size.w);
+            content_h = content_h.max(ann.size.h);
+        }
+    }
     let req_w = snap_up_to_grid(
-        packed_size
-            .w
+        content_w
             .saturating_add(pad * 2)
             .max(sc.header_min_w)
             .max(scene.metrics.container_min_w),
@@ -211,7 +220,7 @@ fn resolve_container_size(
     );
     let req_h = snap_up_to_grid(
         sc.header_h
-            .saturating_add(packed_size.h)
+            .saturating_add(content_h)
             .saturating_add(pad * 2)
             .max(scene.metrics.container_min_h),
         scene.grid,

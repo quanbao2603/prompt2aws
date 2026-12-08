@@ -2,6 +2,7 @@ use p2a_schema::layout::NodeDisplayMode;
 use p2a_schema::{Container, ContainerKind, NodeKind};
 use serde::{Deserialize, Serialize};
 
+use crate::error::LayoutError;
 use crate::geometry::IntSize;
 
 /// Nominal integer geometry constants for `p2a-layout` (never reads SVG files at runtime).
@@ -111,6 +112,58 @@ impl LayoutMetrics {
         } else {
             self.container_header_plain_h
         }
+    }
+
+    /// Validates `LayoutMetrics` overrides against `coord_bound` and positivity invariants.
+    pub fn validate(&self, coord_bound: i32) -> Result<(), LayoutError> {
+        let pos = [
+            self.service_body_w,
+            self.service_body_h,
+            self.actor_body_w,
+            self.actor_body_h,
+            self.card_min_w,
+            self.card_min_h,
+            self.label_font_size,
+            self.subtitle_font_size,
+            self.label_line_height,
+            self.label_max_width,
+            self.container_header_icon_h,
+            self.container_header_plain_h,
+            self.container_header_icon_size,
+            self.container_min_w,
+            self.container_min_h,
+            self.collapsed_min_w,
+            self.collapsed_body_h,
+            self.annotation_default_w,
+            self.annotation_default_h,
+        ];
+        if pos.into_iter().any(|v| v <= 0 || v > coord_bound) {
+            return Err(LayoutError::InvalidOptions {
+                reason: "LayoutMetrics positive dimension/font field out of range",
+            });
+        }
+        let non_neg = [
+            self.label_gap,
+            self.container_padding,
+            self.node_spacing,
+            self.layer_gap_base,
+            self.layer_gap_max,
+            self.component_gap,
+            self.page_margin,
+            self.clearance,
+            self.track_spacing,
+        ];
+        if non_neg.into_iter().any(|v| v < 0 || v > coord_bound) {
+            return Err(LayoutError::InvalidOptions {
+                reason: "LayoutMetrics spacing/margin field must be in 0..=coord_bound",
+            });
+        }
+        if self.layer_gap_max < self.layer_gap_base {
+            return Err(LayoutError::InvalidOptions {
+                reason: "LayoutMetrics layer_gap_max must be >= layer_gap_base",
+            });
+        }
+        Ok(())
     }
 }
 

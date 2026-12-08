@@ -30,7 +30,7 @@ import {
   type EdgeSide
 } from "../../canvas/rustEdgePath";
 import type { OrthogonalRustEdgeData } from "../../canvas/viewModel";
-import { CanvasInlineRenameContext, CanvasThemeContext } from "./canvasContext";
+import { CanvasEdgeSelectContext, CanvasInlineRenameContext, CanvasThemeContext } from "./canvasContext";
 
 const InlineRenameInput = React.lazy(() =>
   import("./InlineRenameInput").then((m) => ({ default: m.InlineRenameInput }))
@@ -77,6 +77,7 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
   const { resolvedTheme } = useContext(CanvasThemeContext);
   const onSetEdgeWaypoints = useContext(CanvasEdgeRouteContext);
   const inlineRename = useContext(CanvasInlineRenameContext);
+  const onSelectEdge = useContext(CanvasEdgeSelectContext);
   const { screenToFlowPosition } = useReactFlow();
   const isDark = resolvedTheme === "dark";
   const [editing, setEditing] = useState(false);
@@ -160,6 +161,14 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
   const isAnimated = isPreviewAdded || Boolean(styleObj?.animated);
   const isDashed = isPreviewAdded || Boolean(styleObj?.dashed) || d.style === "dashed" || ["async", "event", "event_trigger", "publishes"].includes(d.relation ?? "");
   const strokeColor = isPreviewAdded ? (isDark ? "#34d399" : "#10b981") : selected ? "#FF9900" : isDark ? "#94a3b8" : "#475569";
+  const displayLines =
+    Array.isArray(d.labelLines) && d.labelLines.length > 0
+      ? d.labelLines
+      : d.label?.trim()
+        ? [d.label.trim()]
+        : [];
+  const rustChipRect = useRustRoute && !dragPreview && d.labelRect && d.labelRect.w > 0 && d.labelRect.h > 0 ? d.labelRect : null;
+  const fullTip = [d.label?.trim(), d.description?.trim()].filter(Boolean).join(" — ") || undefined;
 
   return (
     <g
@@ -229,7 +238,7 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
           />
         );
       })}
-      {d.label || (editing && canRename) ? (
+      {displayLines.length > 0 || (editing && canRename) ? (
         <EdgeLabelRenderer>
           <div
             style={{
@@ -258,11 +267,38 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
                 data-edge-label={id}
                 data-label-x={labelX}
                 data-label-y={labelY}
+                data-label-truncated={d.labelTruncated ? "true" : "false"}
+                data-selected={selected ? "true" : undefined}
+                role={onSelectEdge ? "button" : undefined}
+                tabIndex={onSelectEdge ? 0 : undefined}
+                aria-label={fullTip ? `Edge ${id}: ${fullTip}` : `Edge ${id}`}
+                title={fullTip}
+                onClick={onSelectEdge ? (ev) => { ev.stopPropagation(); onSelectEdge(id); } : undefined}
+                onKeyDown={onSelectEdge ? (ev) => {
+                  if (ev.key === "Enter" || ev.key === " ") {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    onSelectEdge(id);
+                  }
+                } : undefined}
                 onDoubleClick={canRename ? (ev) => { stopEvt(ev); setEditing(true); } : undefined}
-                style={{ pointerEvents: canRename ? "auto" : "none" }}
-                className={`p2a-drawer p2a-sh rounded-md border px-1.5 py-0.5 p2a-xs font-medium ${canRename ? "cursor-text" : ""}`}
+                style={{
+                  pointerEvents: canRename || onSelectEdge ? "auto" : "none",
+                  ...(rustChipRect ? { width: rustChipRect.w, height: rustChipRect.h } : {})
+                }}
+                className={
+                  rustChipRect
+                    ? `p2a-drawer p2a-edge-chip ${canRename ? "cursor-text" : onSelectEdge ? "cursor-pointer" : ""}`
+                    : `p2a-drawer p2a-sh rounded-md border px-1.5 py-0.5 p2a-xs font-medium ${canRename ? "cursor-text" : ""}`
+                }
               >
-                {d.label}
+                {displayLines.length === 1
+                  ? displayLines[0]
+                  : displayLines.map((line, idx) => (
+                      <span key={idx} className="block whitespace-pre">
+                        {line}
+                      </span>
+                    ))}
               </div>
             )}
           </div>

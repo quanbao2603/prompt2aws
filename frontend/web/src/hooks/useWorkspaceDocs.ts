@@ -12,6 +12,7 @@ import type {
   CatalogIconEntry,
   CatalogMetadataResponse,
   DocumentSummary,
+  HealthCapabilities,
   LayoutResult,
   NetworkState,
   ResolvedTheme,
@@ -79,6 +80,7 @@ export function useWorkspaceDocs({
 }: UseWorkspaceDocsOptions) {
   const [networkState, setNetworkState] = useState<NetworkState>("local-only");
   const [catalogMode, setCatalogMode] = useState("metadata-only");
+  const [capabilities, setCapabilities] = useState<HealthCapabilities | undefined>();
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [activeDocId, setActiveDocId] = useState("");
   const [activePageId, setActivePageId] = useState("page_main");
@@ -233,6 +235,7 @@ export function useWorkspaceDocs({
       ]);
       setNetworkState(health.network_state);
       setCatalogMode(health.catalog_asset_mode ?? "metadata-only");
+      if (health.capabilities) setCapabilities(health.capabilities);
       setDocuments(docs);
       onSessionModelsLoaded(models);
       if (metadata) setCatalogMetadata(metadata);
@@ -312,6 +315,7 @@ export function useWorkspaceDocs({
   return {
     networkState,
     catalogMode,
+    capabilities,
     documents,
     setDocuments,
     activeDocId,

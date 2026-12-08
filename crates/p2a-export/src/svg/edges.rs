@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use p2a_layout::{EdgeRoute, LayoutResult};
+use p2a_layout::{
+    EdgeRoute, LayoutResult, EDGE_LABEL_ASCENT, EDGE_LABEL_FONT_SIZE, EDGE_LABEL_LINE_HEIGHT,
+};
 use p2a_schema::layout::EdgeRoutingStyle;
 use p2a_schema::{Edge, EdgeDirection, EdgeEmphasis};
 
@@ -147,20 +149,23 @@ fn render_edge(
         let _ = write!(
             out,
             "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\" \
-             fill-opacity=\"0.85\" rx=\"2\"/>",
-            lr.x - 2,
-            lr.y - 2,
-            lr.w + 4,
-            lr.h + 4,
-            theme.background
+             fill-opacity=\"0.9\" stroke=\"{}\" stroke-width=\"0.75\" rx=\"2\"/>",
+            lr.x, lr.y, lr.w, lr.h, theme.background, theme.edge_muted
         );
+        let text_block_h = i32::try_from(route.label_lines.len())
+            .unwrap_or(1)
+            .saturating_mul(EDGE_LABEL_LINE_HEIGHT);
+        let top_pad = lr.h.saturating_sub(text_block_h).max(0) / 2;
+        let start_y =
+            lr.y.saturating_add(top_pad)
+                .saturating_add(EDGE_LABEL_ASCENT);
         out.push_str(&render_lines(
             &route.label_lines,
             &TextBlock {
                 x: lr.x + lr.w / 2,
-                start_y: lr.y + 11,
-                line_height: 12,
-                font_size: 10,
+                start_y,
+                line_height: EDGE_LABEL_LINE_HEIGHT,
+                font_size: EDGE_LABEL_FONT_SIZE,
                 fill,
                 weight: "400",
                 centered: true,

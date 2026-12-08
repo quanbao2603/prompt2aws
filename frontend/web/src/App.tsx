@@ -186,6 +186,8 @@ export const App: React.FC<AppProps> = ({ client }) => {
             <Suspense fallback={null}>
               <PropertiesPanel
                 document={ws.activeDoc} activePageId={ws.activePageId} selected={selected} busy={ws.busy}
+                edgeDescriptionSupported={ws.capabilities?.edge_description}
+                maxEdgeDescriptionBytes={ws.capabilities?.max_edge_description_bytes}
                 onClose={clearSelection}
                 onUpdateNode={mutations.handleUpdateNode} onUpdateContainer={mutations.handleUpdateContainer}
                 onUpdateEdge={mutations.handleUpdateEdge} onReverseEdge={mutations.handleReverseEdge}

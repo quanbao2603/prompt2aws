@@ -59,8 +59,10 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
         }}
       />
       <div
-        className="p2a-container-drag-handle p2a-ck-hdr pointer-events-auto flex cursor-grab items-center justify-between gap-2 px-2 py-1 text-xs font-semibold active:cursor-grabbing"
-        style={{ minHeight: Math.max(24, Math.min(d.headerHeight || 28, 36)) }}
+        data-header-height={d.headerHeight || 28}
+        title={d.subtitle ? `${d.label} (${d.subtitle})` : d.label}
+        className="p2a-container-drag-handle p2a-ck-hdr pointer-events-auto flex cursor-grab items-center justify-between gap-2 overflow-hidden whitespace-nowrap px-2 py-0 text-xs font-semibold active:cursor-grabbing"
+        style={{ height: d.headerHeight || 28, boxSizing: "border-box", lineHeight: "16px" }}
       >
         <div className="flex min-w-0 items-center gap-1.5">
           {spec.minimalHeader ? null : groupIconUrl ? (

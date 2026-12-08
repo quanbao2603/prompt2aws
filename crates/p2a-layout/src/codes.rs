@@ -48,3 +48,13 @@ pub const LAYOUT_LABEL_TOO_LONG: &str = "LAYOUT_LABEL_TOO_LONG";
 
 /// No completely free edge label candidate was found; least-overlapping candidate chosen.
 pub const LAYOUT_LABEL_OVERLAP_UNRESOLVED: &str = "LAYOUT_LABEL_OVERLAP_UNRESOLVED";
+
+/// Edge label exceeded bounded chip dimensions (160px x 2 lines) and was ellipsized on render.
+pub const LAYOUT_EDGE_LABEL_TRUNCATED: &str = "LAYOUT_EDGE_LABEL_TRUNCATED";
+
+/// Bounded edge-label collision search hit its deterministic per-page check cap.
+pub const LAYOUT_LABEL_SEARCH_BUDGET_EXHAUSTED: &str = "LAYOUT_LABEL_SEARCH_BUDGET_EXHAUSTED";
+
+/// User-pinned ports, waypoints, or node/container pins form an infeasible geometric constraint;
+/// manual overrides were preserved verbatim.
+pub const LAYOUT_INFEASIBLE_MANUAL_PIN: &str = "LAYOUT_INFEASIBLE_MANUAL_PIN";

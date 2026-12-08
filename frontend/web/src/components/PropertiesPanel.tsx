@@ -13,6 +13,8 @@ interface PropertiesPanelProps {
   activePageId?: string;
   selected: SelectedElement | null;
   busy: boolean;
+  edgeDescriptionSupported?: boolean;
+  maxEdgeDescriptionBytes?: number;
   onClose: () => void;
   onUpdateNode: (nodeId: string, changes: { label?: string; subtitle?: string | null; parent?: string | null }) => void;
   onUpdateContainer: (containerId: string, changes: { label?: string; subtitle?: string | null; parent?: string | null }) => void;
@@ -23,7 +25,7 @@ interface PropertiesPanelProps {
 }
 
 export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
-  document, activePageId, selected, busy, onClose,
+  document, activePageId, selected, busy, edgeDescriptionSupported = true, maxEdgeDescriptionBytes = 16384, onClose,
   onUpdateNode, onUpdateContainer, onUpdateEdge, onReverseEdge, onResetEdgeWaypoints, onDelete
 }) => {
   const page =
@@ -104,7 +106,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           </div>
           {edge ? (
             <Suspense fallback={null}>
-              <EdgePropertiesForm edge={edge} reverseConflictId={findReverseDuplicateEdge(pageEdges, edge)?.id ?? null} busy={busy} onUpdateEdge={onUpdateEdge ?? (() => undefined)} onReverseEdge={onReverseEdge ?? (() => undefined)} onResetWaypoints={onResetEdgeWaypoints ?? (() => undefined)} onDeleteEdge={(id) => onDelete("edge", id)} />
+              <EdgePropertiesForm edge={edge} reverseConflictId={findReverseDuplicateEdge(pageEdges, edge)?.id ?? null} busy={busy} edgeDescriptionSupported={edgeDescriptionSupported} maxEdgeDescriptionBytes={maxEdgeDescriptionBytes} onUpdateEdge={onUpdateEdge ?? (() => undefined)} onReverseEdge={onReverseEdge ?? (() => undefined)} onResetWaypoints={onResetEdgeWaypoints ?? (() => undefined)} onDeleteEdge={(id) => onDelete("edge", id)} />
             </Suspense>
           ) : (
             <form onSubmit={(e) => { e.preventDefault(); commitIfDirty(label, subtitle, parent); }} className="p2a-s2">
@@ -124,6 +126,18 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                   {availableParents.map((c) => <option key={c.id} value={c.id} className="p2a-option">{c.label} ({c.kind})</option>)}
                 </select>
               </div>
+              {typeof (node ?? ctr)?.metadata?.description === "string" && ((node ?? ctr)?.metadata?.description as string).trim() ? (
+                <div data-testid="metadata-description-readonly">
+                  <label className={lblCls}>Description (read-only)</label>
+                  <p className="p2a-bg-s p2a-bdr rounded border px-2 py-1 text-xs whitespace-pre-wrap break-words p2a-sub">
+                    {(node ?? ctr)?.metadata?.description as string}
+                  </p>
+                </div>
+              ) : (node ?? ctr)?.metadata?.description !== undefined ? (
+                <p data-testid="metadata-description-nonstring" className="p2a-xs p2a-muted italic">
+                  Structured metadata description preserved (read-only).
+                </p>
+              ) : null}
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                 <button type="submit" disabled={busy || !label.trim()} className="p2a-btn-navy p2a-sm"><IcoCheck className="h-3 w-3" /> Save</button>
                 {!confirmDelete ? (

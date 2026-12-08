@@ -8,12 +8,15 @@ use std::collections::BTreeMap;
 use p2a_schema::ValidationIssue;
 
 use crate::codes;
-use crate::geometry::{simplify_orthogonal_polyline, IntPoint, Segment};
-use crate::result::{EdgeRoute, NodeGeometry, RouteOrigin};
+use crate::geometry::{
+    overlapping_rect_pairs, simplify_orthogonal_polyline, IntPoint, IntRect, Segment,
+};
+use crate::result::{AnnotationGeometry, EdgeRoute, NodeGeometry, RouteOrigin};
 
 pub fn nudge_collinear_edges(
     edges: &mut BTreeMap<String, EdgeRoute>,
     nodes: &BTreeMap<String, NodeGeometry>,
+    annotations: &BTreeMap<String, AnnotationGeometry>,
     track_spacing: i32,
     diagnostics: &mut Vec<ValidationIssue>,
 ) -> usize {
@@ -32,7 +35,7 @@ pub fn nudge_collinear_edges(
 
     // Up to 4 deterministic passes resolving collinear overlapping segments.
     for _pass in 0..4 {
-        let pass_nudged = run_nudging_pass(edges, nodes, &candidate_offsets);
+        let pass_nudged = run_nudging_pass(edges, nodes, annotations, &candidate_offsets);
         total_nudged += pass_nudged;
         if pass_nudged == 0 {
             break;
@@ -46,67 +49,78 @@ pub fn nudge_collinear_edges(
 fn run_nudging_pass(
     edges: &mut BTreeMap<String, EdgeRoute>,
     nodes: &BTreeMap<String, NodeGeometry>,
+    annotations: &BTreeMap<String, AnnotationGeometry>,
     candidate_offsets: &[i32],
 ) -> usize {
     let mut pass_nudged = 0usize;
     let edge_ids: Vec<String> = edges.keys().cloned().collect();
+    let bboxes: Vec<Option<IntRect>> = edge_ids
+        .iter()
+        .map(|id| edges.get(id).and_then(|e| route_bbox(&e.points)))
+        .collect();
+    let pairs = overlapping_rect_pairs(&bboxes);
 
-    for i in 0..edge_ids.len() {
-        for j in (i + 1)..edge_ids.len() {
-            let id_a = &edge_ids[i];
-            let id_b = &edge_ids[j];
+    for (i, j) in pairs {
+        let id_a = &edge_ids[i];
+        let id_b = &edge_ids[j];
 
-            let (origin_a, origin_b) = match (edges.get(id_a), edges.get(id_b)) {
-                (Some(a), Some(b)) => (a.origin, b.origin),
-                _ => continue,
-            };
-            if matches!(origin_a, RouteOrigin::AutoStraight)
-                || matches!(origin_b, RouteOrigin::AutoStraight)
+        let (origin_a, origin_b) = match (edges.get(id_a), edges.get(id_b)) {
+            (Some(a), Some(b)) => (a.origin, b.origin),
+            _ => continue,
+        };
+        if matches!(origin_a, RouteOrigin::AutoStraight)
+            || matches!(origin_b, RouteOrigin::AutoStraight)
+        {
+            continue;
+        }
+
+        // Prefer nudging an auto-routed edge (never mutate user-pinned waypoints).
+        let target_id = if !matches!(origin_b, RouteOrigin::PinnedWaypoints) {
+            id_b.clone()
+        } else if !matches!(origin_a, RouteOrigin::PinnedWaypoints) {
+            id_a.clone()
+        } else {
+            continue;
+        };
+        let other_id = if target_id == *id_b {
+            id_a.clone()
+        } else {
+            id_b.clone()
+        };
+
+        let overlapping_seg_idx = match (edges.get(&target_id), edges.get(&other_id)) {
+            (Some(te), Some(oe)) => find_first_collinear_overlap_seg(&te.points, &oe.points),
+            _ => None,
+        };
+        let Some(seg_idx) = overlapping_seg_idx else {
+            continue;
+        };
+
+        let original = match edges.get(&target_id) {
+            Some(e) => e.clone(),
+            None => continue,
+        };
+
+        for &delta in candidate_offsets {
+            if let Some(mut cand_pts) =
+                shift_segment_perpendicular(&original.points, seg_idx, delta)
             {
-                continue;
-            }
-
-            // Prefer nudging an auto-routed edge (never mutate user-pinned waypoints).
-            let target_id = if !matches!(origin_b, RouteOrigin::PinnedWaypoints) {
-                id_b.clone()
-            } else if !matches!(origin_a, RouteOrigin::PinnedWaypoints) {
-                id_a.clone()
-            } else {
-                continue;
-            };
-            let other_id = if target_id == *id_b {
-                id_a.clone()
-            } else {
-                id_b.clone()
-            };
-
-            let overlapping_seg_idx = match (edges.get(&target_id), edges.get(&other_id)) {
-                (Some(te), Some(oe)) => find_first_collinear_overlap_seg(&te.points, &oe.points),
-                _ => None,
-            };
-            let Some(seg_idx) = overlapping_seg_idx else {
-                continue;
-            };
-
-            let original = match edges.get(&target_id) {
-                Some(e) => e.clone(),
-                None => continue,
-            };
-
-            for &delta in candidate_offsets {
-                if let Some(mut cand_pts) =
-                    shift_segment_perpendicular(&original.points, seg_idx, delta)
-                {
-                    cand_pts = simplify_orthogonal_polyline(cand_pts);
-                    if !is_valid_nudged_route(&cand_pts, &original, &target_id, edges, nodes) {
-                        continue;
-                    }
-                    if let Some(slot) = edges.get_mut(&target_id) {
-                        slot.points = cand_pts;
-                    }
-                    pass_nudged += 1;
-                    break;
+                cand_pts = simplify_orthogonal_polyline(cand_pts);
+                if !is_valid_nudged_route(
+                    &cand_pts,
+                    &original,
+                    &target_id,
+                    edges,
+                    nodes,
+                    annotations,
+                ) {
+                    continue;
                 }
+                if let Some(slot) = edges.get_mut(&target_id) {
+                    slot.points = cand_pts;
+                }
+                pass_nudged += 1;
+                break;
             }
         }
     }
@@ -119,28 +133,50 @@ fn report_unresolved_overlaps(
     diagnostics: &mut Vec<ValidationIssue>,
 ) {
     let edge_ids: Vec<String> = edges.keys().cloned().collect();
-    for i in 0..edge_ids.len() {
-        for j in (i + 1)..edge_ids.len() {
-            let (Some(ea), Some(eb)) = (edges.get(&edge_ids[i]), edges.get(&edge_ids[j])) else {
-                continue;
-            };
-            if matches!(ea.origin, RouteOrigin::AutoStraight)
-                || matches!(eb.origin, RouteOrigin::AutoStraight)
-            {
-                continue;
-            }
-            if find_first_collinear_overlap_seg(&ea.points, &eb.points).is_some() {
-                diagnostics.push(ValidationIssue::warning(
-                    codes::LAYOUT_EDGE_OVERLAP_UNRESOLVED,
-                    format!("topology.edges.{}", ea.id),
-                    format!(
-                        "edges '{}' and '{}' still share a collinear segment after nudging",
-                        ea.id, eb.id
-                    ),
-                ));
-            }
+    let bboxes: Vec<Option<IntRect>> = edge_ids
+        .iter()
+        .map(|id| edges.get(id).and_then(|e| route_bbox(&e.points)))
+        .collect();
+    for (i, j) in overlapping_rect_pairs(&bboxes) {
+        let (Some(ea), Some(eb)) = (edges.get(&edge_ids[i]), edges.get(&edge_ids[j])) else {
+            continue;
+        };
+        if matches!(ea.origin, RouteOrigin::AutoStraight)
+            || matches!(eb.origin, RouteOrigin::AutoStraight)
+        {
+            continue;
+        }
+        if find_first_collinear_overlap_seg(&ea.points, &eb.points).is_some() {
+            diagnostics.push(ValidationIssue::warning(
+                codes::LAYOUT_EDGE_OVERLAP_UNRESOLVED,
+                format!("topology.edges.{}", ea.id),
+                format!(
+                    "edges '{}' and '{}' still share a collinear segment after nudging",
+                    ea.id, eb.id
+                ),
+            ));
         }
     }
+}
+
+fn route_bbox(points: &[IntPoint]) -> Option<IntRect> {
+    let first = *points.first()?;
+    let mut min_x = first.x;
+    let mut max_x = first.x;
+    let mut min_y = first.y;
+    let mut max_y = first.y;
+    for p in &points[1..] {
+        min_x = min_x.min(p.x);
+        max_x = max_x.max(p.x);
+        min_y = min_y.min(p.y);
+        max_y = max_y.max(p.y);
+    }
+    Some(IntRect::new(
+        min_x,
+        min_y,
+        max_x.saturating_sub(min_x),
+        max_y.saturating_sub(min_y),
+    ))
 }
 
 fn find_first_collinear_overlap_seg(a: &[IntPoint], b: &[IntPoint]) -> Option<usize> {
@@ -253,8 +289,9 @@ fn is_valid_nudged_route(
     self_id: &str,
     all_edges: &BTreeMap<String, EdgeRoute>,
     nodes: &BTreeMap<String, NodeGeometry>,
+    annotations: &BTreeMap<String, AnnotationGeometry>,
 ) -> bool {
-    // Must stay 100% orthogonal and never hit any unrelated node body/label.
+    // Must stay 100% orthogonal and never hit any unrelated node body/label or annotation.
     for w in cand.windows(2) {
         let seg = Segment::new(w[0], w[1]);
         if !seg.is_orthogonal() {
@@ -268,6 +305,11 @@ fn is_valid_nudged_route(
                 || (!n.label_rect.is_empty()
                     && seg.orthogonal_intersects_rect_interior(n.label_rect))
             {
+                return false;
+            }
+        }
+        for a in annotations.values() {
+            if !a.rect.is_empty() && seg.orthogonal_intersects_rect_interior(a.rect) {
                 return false;
             }
         }

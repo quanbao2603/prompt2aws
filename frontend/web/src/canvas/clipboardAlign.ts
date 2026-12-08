@@ -257,9 +257,16 @@ function buildPastePlanInternal(
         from: newFrom,
         to: newTo,
         ...(edge.label != null ? { label: edge.label } : {}),
+        ...(edge.description != null ? { description: edge.description } : {}),
         ...(edge.direction ? { direction: edge.direction } : {}),
         ...(edge.relation != null ? { relation: edge.relation } : {}),
-        ...(edge.style && typeof edge.style === "object" ? { style: edge.style } : {})
+        ...(edge.style && typeof edge.style === "object" ? { style: { ...edge.style } } : {}),
+        ...(edge.iac_dependency !== undefined && edge.iac_dependency !== null
+          ? { iac_dependency: edge.iac_dependency }
+          : {}),
+        ...(edge.simulation_action && typeof edge.simulation_action === "object"
+          ? { simulation_action: { ...edge.simulation_action } }
+          : {})
       }
     });
   }

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 import type { EdgeChangesPayload, EdgeDirectionValue, EdgeRelationValue, EdgeSemanticStylePayload, TopologyEdge } from "../api/types";
 
@@ -6,6 +6,8 @@ export interface EdgePropertiesFormProps {
   edge: TopologyEdge;
   reverseConflictId?: string | null;
   busy: boolean;
+  edgeDescriptionSupported?: boolean;
+  maxEdgeDescriptionBytes?: number;
   onUpdateEdge: (edgeId: string, changes: EdgeChangesPayload) => void;
   onReverseEdge: (edgeId: string) => void;
   onResetWaypoints: (edgeId: string) => void;
@@ -22,15 +24,26 @@ const readStyle = (style: TopologyEdge["style"]): EdgeSemanticStylePayload =>
     : { dashed: style === "dashed", animated: false };
 
 export const EdgePropertiesForm: React.FC<EdgePropertiesFormProps> = ({
-  edge, reverseConflictId = null, busy, onUpdateEdge, onReverseEdge, onResetWaypoints, onDeleteEdge
+  edge, reverseConflictId = null, busy, edgeDescriptionSupported = true, maxEdgeDescriptionBytes = 16384,
+  onUpdateEdge, onReverseEdge, onResetWaypoints, onDeleteEdge
 }) => {
   const [label, setLabel] = useState(edge.label ?? "");
+  const [description, setDescription] = useState(edge.description ?? "");
+  const committedTextRef = useRef<{ id: string; label: string | null; description: string | null }>({
+    id: edge.id,
+    label: edge.label ?? null,
+    description: edge.description ?? null
+  });
   const initSt = readStyle(edge.style);
   const [dashed, setDashed] = useState(Boolean(initSt.dashed));
   const [animated, setAnimated] = useState(Boolean(initSt.animated));
 
   useEffect(() => {
-    setLabel(edge.label ?? "");
+    const nextLabel = edge.label ?? null;
+    const nextDesc = edge.description ?? null;
+    setLabel(nextLabel ?? "");
+    setDescription(nextDesc ?? "");
+    committedTextRef.current = { id: edge.id, label: nextLabel, description: nextDesc };
     const st = readStyle(edge.style);
     setDashed(Boolean(st.dashed));
     setAnimated(Boolean(st.animated));
@@ -38,10 +51,24 @@ export const EdgePropertiesForm: React.FC<EdgePropertiesFormProps> = ({
 
   const dir = (edge.direction ?? "one_way").toLowerCase() as EdgeDirectionValue;
   const rel = (edge.relation ?? "") as EdgeRelationValue | "";
+  const descBytes = description.trim() ? new TextEncoder().encode(description.trim()).length : 0;
+  const descTooLarge = descBytes > maxEdgeDescriptionBytes;
 
-  const commitLabel = () => {
-    const next = label.trim() || null;
-    if (next !== (edge.label ?? null)) onUpdateEdge(edge.id, { label: next });
+  const commitTextFields = () => {
+    if (descTooLarge) return;
+    const nextLabel = label.trim() || null;
+    const nextDesc = description.trim() || null;
+    const prev = committedTextRef.current;
+    const changes: EdgeChangesPayload = {};
+    if (nextLabel !== prev.label) changes.label = nextLabel;
+    if (edgeDescriptionSupported && nextDesc !== prev.description) changes.description = nextDesc;
+    if (Object.keys(changes).length === 0) return;
+    committedTextRef.current = {
+      id: edge.id,
+      label: nextLabel,
+      description: edgeDescriptionSupported ? nextDesc : prev.description
+    };
+    onUpdateEdge(edge.id, changes);
   };
   const commitStyle = (d: boolean, a: boolean) =>
     onUpdateEdge(edge.id, { style: { ...readStyle(edge.style), dashed: d, animated: a } });
@@ -50,7 +77,7 @@ export const EdgePropertiesForm: React.FC<EdgePropertiesFormProps> = ({
   const inpCls = "p2a-input w-full rounded border px-2 py-1 text-xs";
 
   return (
-    <form onSubmit={(e) => { e.preventDefault(); commitLabel(); }} className="p2a-s2">
+    <form onSubmit={(e) => { e.preventDefault(); commitTextFields(); }} className="p2a-s2">
       <div className="flex items-center justify-between gap-2 rounded p2a-bg-s px-2 py-1 p2a-sm">
         <span className="truncate font-mono" data-testid="edge-endpoints">{edge.from} → {edge.to}</span>
         <button
@@ -72,10 +99,29 @@ export const EdgePropertiesForm: React.FC<EdgePropertiesFormProps> = ({
           data-testid="edge-label-input"
           value={label}
           onChange={(e) => setLabel(e.target.value)}
-          onBlur={commitLabel}
+          onBlur={commitTextFields}
           placeholder="HTTPS 443..."
           className={inpCls}
         />
+      </div>
+      <div>
+        <label className={lblCls}>Description</label>
+        <textarea
+          aria-label="Description"
+          data-testid="edge-description-input"
+          rows={3}
+          value={description}
+          disabled={busy || !edgeDescriptionSupported}
+          onChange={(e) => setDescription(e.target.value)}
+          onBlur={commitTextFields}
+          placeholder={edgeDescriptionSupported ? "Protocol, API call, IAM/security notes..." : "Edge description unsupported by peer"}
+          className={inpCls}
+        />
+        {descTooLarge ? (
+          <p data-testid="edge-description-limit-error" className="p2a-xs p2a-terr">
+            Description exceeds {maxEdgeDescriptionBytes} UTF-8 bytes ({descBytes}).
+          </p>
+        ) : null}
       </div>
       <div className="flex gap-2">
         <div className="flex-1">
@@ -104,7 +150,7 @@ export const EdgePropertiesForm: React.FC<EdgePropertiesFormProps> = ({
         ))}
       </div>
       <div className="flex flex-wrap items-center gap-1.5 pt-1">
-        <button type="submit" disabled={busy} className="p2a-btn-navy p2a-sm">
+        <button type="submit" disabled={busy || descTooLarge} className="p2a-btn-navy p2a-sm">
           Save
         </button>
         <button type="button" data-testid="edge-reset-waypoints-btn" disabled={busy} onClick={() => onResetWaypoints(edge.id)} className="p2a-btn-card p2a-sm">

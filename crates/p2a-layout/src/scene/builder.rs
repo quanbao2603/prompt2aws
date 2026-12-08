@@ -11,7 +11,11 @@ use crate::geometry::{snap_up_to_grid, IntSize};
 use crate::limits::LayoutLimits;
 use crate::metrics::{container_has_header_icon, LayoutMetrics};
 use crate::overrides::ParsedOverrides;
-use crate::text::{wrap_text, TextMeasurer, WrappedText};
+use crate::text::{
+    edge_label_chip_outer_size, wrap_edge_label_bounded, wrap_text, TextMeasurer, WrappedText,
+    EDGE_LABEL_FONT_SIZE, EDGE_LABEL_LINE_HEIGHT, EDGE_LABEL_MAX_CONTENT_WIDTH,
+    EDGE_LABEL_MAX_LINES,
+};
 
 use super::{
     compute_container_depth, compute_node_footprint, highest_collapsed_ancestor, Scene,
@@ -307,33 +311,30 @@ fn build_edges(
         }
 
         let ov = ctx.overrides.edges.get(&e.id).cloned().unwrap_or_default();
-        let (label_lines, label_size) = match e.label.as_deref() {
+        let (label_lines, label_size, label_truncated) = match e.label.as_deref() {
             Some(text) if !text.trim().is_empty() => {
-                let w = wrap_text(
+                let w = wrap_edge_label_bounded(
                     text,
-                    ctx.metrics.label_max_width,
-                    ctx.metrics.label_font_size,
-                    ctx.metrics.label_line_height,
-                    ctx.limits.max_label_lines,
+                    EDGE_LABEL_MAX_CONTENT_WIDTH,
+                    EDGE_LABEL_FONT_SIZE,
+                    EDGE_LABEL_LINE_HEIGHT,
+                    EDGE_LABEL_MAX_LINES,
                     ctx.measurer,
                 );
-                if w.widened {
+                if w.truncated {
                     diagnostics.push(ValidationIssue::warning(
-                        codes::LAYOUT_LABEL_TOO_LONG,
+                        codes::LAYOUT_EDGE_LABEL_TRUNCATED,
                         format!("topology.edges.{}.label", e.id),
                         format!(
-                            "edge '{}' label exceeded {} lines and was widened",
-                            e.id, ctx.limits.max_label_lines
+                            "edge '{}' label exceeded {}px x {} lines and was ellipsized on render",
+                            e.id, EDGE_LABEL_MAX_CONTENT_WIDTH, EDGE_LABEL_MAX_LINES
                         ),
                     ));
                 }
-                let sz = IntSize::new(
-                    snap_up_to_grid(w.width + 8, ctx.grid),
-                    snap_up_to_grid(w.height + 4, ctx.grid),
-                );
-                (w.lines, sz)
+                let sz = edge_label_chip_outer_size(w.content_width, w.content_height, ctx.grid);
+                (w.lines, sz, w.truncated)
             }
-            _ => (Vec::new(), IntSize::ZERO),
+            _ => (Vec::new(), IntSize::ZERO, false),
         };
 
         edges.insert(
@@ -347,6 +348,7 @@ fn build_edges(
                 label: e.label.clone(),
                 label_lines,
                 label_size,
+                label_truncated,
                 ov,
             },
         );

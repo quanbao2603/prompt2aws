@@ -2,11 +2,12 @@
 //! header-avoidance ports (O2), and deterministic port spreading `(i+1)/(k+1)`.
 
 mod assign;
+pub(crate) mod candidates;
+pub(crate) mod corridor;
 
 use std::collections::BTreeMap;
 
 use p2a_schema::layout::{LabelPosition, PortSide};
-use p2a_schema::FlowDirection;
 
 use crate::geometry::{IntPoint, IntRect};
 use crate::hierarchy::Hierarchy;
@@ -61,7 +62,7 @@ pub(super) fn entity_anchor_box(
 ///
 /// Enforces O5 (bottom port of an icon node with bottom label attaches to `label_rect.bottom()`)
 /// and O2 (top port of a container avoids its header title rect).
-pub(super) fn side_usable_span(
+pub(crate) fn side_usable_span(
     entity_id: &str,
     side: PortSide,
     containers: &BTreeMap<String, ContainerGeometry>,
@@ -160,90 +161,6 @@ fn container_side_usable_span(c: &ContainerGeometry, side: PortSide) -> (i32, i3
             let start = c.header_rect.bottom().saturating_add(8).min(r.bottom());
             let end = r.bottom().saturating_sub(inset).max(start);
             (r.right(), start, end)
-        }
-    }
-}
-
-pub(super) fn choose_sides(
-    src: IntRect,
-    dst: IntRect,
-    direction: FlowDirection,
-) -> (PortSide, PortSide) {
-    let sc = src.center();
-    let dc = dst.center();
-    let dx = dc.x - sc.x;
-    let dy = dc.y - sc.y;
-
-    match direction {
-        FlowDirection::Lr => {
-            if dst.x >= src.right() {
-                (PortSide::Right, PortSide::Left)
-            } else if src.x >= dst.right() {
-                // Back-edge in LR: prefer vertical corridor exit/entry when offset vertically,
-                // or top-to-top loop when roughly aligned horizontally.
-                if dy.abs() <= src.h.max(dst.h) {
-                    (PortSide::Top, PortSide::Top)
-                } else if dy > 0 {
-                    (PortSide::Bottom, PortSide::Top)
-                } else {
-                    (PortSide::Top, PortSide::Bottom)
-                }
-            } else if dy >= 0 {
-                (PortSide::Bottom, PortSide::Top)
-            } else {
-                (PortSide::Top, PortSide::Bottom)
-            }
-        }
-        FlowDirection::Rl => {
-            if src.x >= dst.right() {
-                (PortSide::Left, PortSide::Right)
-            } else if dst.x >= src.right() {
-                if dy.abs() <= src.h.max(dst.h) {
-                    (PortSide::Top, PortSide::Top)
-                } else if dy > 0 {
-                    (PortSide::Bottom, PortSide::Top)
-                } else {
-                    (PortSide::Top, PortSide::Bottom)
-                }
-            } else if dy >= 0 {
-                (PortSide::Bottom, PortSide::Top)
-            } else {
-                (PortSide::Top, PortSide::Bottom)
-            }
-        }
-        FlowDirection::Tb => {
-            if dst.y >= src.bottom() {
-                (PortSide::Bottom, PortSide::Top)
-            } else if src.y >= dst.bottom() {
-                if dx.abs() <= src.w.max(dst.w) {
-                    (PortSide::Right, PortSide::Right)
-                } else if dx > 0 {
-                    (PortSide::Right, PortSide::Left)
-                } else {
-                    (PortSide::Left, PortSide::Right)
-                }
-            } else if dx >= 0 {
-                (PortSide::Right, PortSide::Left)
-            } else {
-                (PortSide::Left, PortSide::Right)
-            }
-        }
-        FlowDirection::Bt => {
-            if src.y >= dst.bottom() {
-                (PortSide::Top, PortSide::Bottom)
-            } else if dst.y >= src.bottom() {
-                if dx.abs() <= src.w.max(dst.w) {
-                    (PortSide::Right, PortSide::Right)
-                } else if dx > 0 {
-                    (PortSide::Right, PortSide::Left)
-                } else {
-                    (PortSide::Left, PortSide::Right)
-                }
-            } else if dx >= 0 {
-                (PortSide::Right, PortSide::Left)
-            } else {
-                (PortSide::Left, PortSide::Right)
-            }
         }
     }
 }

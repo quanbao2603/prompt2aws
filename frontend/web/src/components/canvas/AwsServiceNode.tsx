@@ -27,6 +27,9 @@ const InlineRenameInput = React.lazy(() =>
   import("./InlineRenameInput").then((m) => ({ default: m.InlineRenameInput }))
 );
 
+const renderTextLines = (lines: string[]) =>
+  lines.length === 1 ? lines[0] : lines.map((line, i) => <span key={i} className="block whitespace-pre">{line}</span>);
+
 const QC_DIRS: ReadonlyArray<{ dir: QuickConnectDirection; position: Position; offsetStyle: React.CSSProperties; label: string }> = (
   [["top", Position.Top, { top: -14 }, "above"], ["right", Position.Right, { right: -14 }, "right"], ["bottom", Position.Bottom, { bottom: -14 }, "below"], ["left", Position.Left, { left: -14 }, "left"]] as const
 ).map(([dir, position, offsetStyle, word]) => ({ dir, position, offsetStyle, label: `Add or connect ${word}` }));
@@ -59,12 +62,110 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const pickerOpenHere = quickConnect?.activeNodeId === id;
   const showQuickControls = (!isConnecting && (hovered || pickerOpenHere)) || isApproachedTarget;
   const serviceDescription = lookupServiceDescription(d.slug, d.label, serviceMetadataIndex);
+  const labelLines = Array.isArray(d.labelLines) && d.labelLines.length > 0 ? d.labelLines : [d.label];
+  const subtitleLines =
+    Array.isArray(d.subtitleLines) && d.subtitleLines.length > 0
+      ? d.subtitleLines
+      : d.subtitle
+        ? [d.subtitle]
+        : [];
+  const hasRustLabelRect = Boolean(d.labelRect && d.labelRect.w > 0 && d.labelRect.h > 0 && d.bodyRect);
+  const isCardMode = Boolean(d.labelRect && d.labelRect.w === 0 && d.labelRect.h === 0 && (d.width ?? 0) >= 120);
+  const labelBoxStyle: React.CSSProperties | undefined =
+    hasRustLabelRect && d.labelRect && d.bodyRect
+      ? {
+          left: d.labelRect.x - d.bodyRect.x,
+          top: d.labelRect.y - d.bodyRect.y,
+          width: d.labelRect.w,
+          minHeight: d.labelRect.h
+        }
+      : undefined;
+  const labelAlignCls =
+    d.labelPosition === "right"
+      ? "items-start text-left"
+      : d.labelPosition === "left"
+        ? "items-end text-right"
+        : "items-center text-center";
   const previewRing =
     d.previewStatus === "deleted"
       ? "rounded-sm p2a-del-ring outline-2 outline-dashed outline-red-400"
       : d.previewStatus && PREVIEW_RING[d.previewStatus]
         ? `rounded-sm ${PREVIEW_RING[d.previewStatus]}`
         : "";
+
+  const iconBlock = iconUrl ? (
+    <img
+      src={iconUrl}
+      alt={d.label}
+      data-aws-icon="official"
+      data-icon-inverted={invertForDark ? "true" : undefined}
+      className={`${isCardMode ? "h-8 w-8 shrink-0" : "h-full w-full"} object-contain${invertForDark ? " brightness-0 invert opacity-95" : ""}`}
+      draggable={false}
+    />
+  ) : (
+    <div className={isCardMode ? "p2a-bg-s flex h-8 w-8 shrink-0 items-center justify-center rounded border p2a-bdr" : "p2a-card flex h-full w-full items-center justify-center rounded-md border"}>
+      <IcoServer className={isCardMode ? "h-5 w-5" : "h-6 w-6"} />
+    </div>
+  );
+
+  const labelBlock = (
+    <div
+      data-node-display-mode={isCardMode ? undefined : "icon"}
+      style={isCardMode ? undefined : labelBoxStyle}
+      className={
+        isCardMode
+          ? "flex min-w-0 flex-1 flex-col justify-center text-left"
+          : hasRustLabelRect
+            ? `pointer-events-none absolute flex flex-col ${labelAlignCls}`
+            : "pointer-events-none absolute top-full left-1/2 mt-2 flex w-max max-w-36 -translate-x-1/2 flex-col items-center text-center"
+      }
+    >
+      {editing && canRename ? (
+        <Suspense fallback={null}>
+          <InlineRenameInput
+            initialValue={d.label}
+            ariaLabel={`Rename ${d.label}`}
+            testId={`node-rename-input-${id}`}
+            className={`pointer-events-auto ${isCardMode ? "w-full" : "w-32 text-center"}`}
+            onCommit={(next) => {
+              setEditing(false);
+              inlineRename?.onRenameNode(id, next);
+            }}
+            onCancel={() => setEditing(false)}
+          />
+        </Suspense>
+      ) : (
+        <span
+          data-testid={`node-label-${id}`}
+          onDoubleClick={
+            canRename
+              ? (e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  setEditing(true);
+                }
+              : undefined
+          }
+          className={`${canRename ? "pointer-events-auto cursor-text " : ""}w-full p2a-nline font-semibold p2a-txt`}
+          style={isCardMode ? undefined : { textShadow: "var(--p2a-node-label-shadow)" }}
+        >
+          {renderTextLines(labelLines)}
+        </span>
+      )}
+      {subtitleLines.length > 0 ? (
+        <span
+          className="w-full p2a-nsline font-medium p2a-sub"
+          style={isCardMode ? undefined : { textShadow: "var(--p2a-node-label-shadow)" }}
+        >
+          {renderTextLines(subtitleLines)}
+        </span>
+      ) : !isCardMode && !iconUrl ? (
+        <span className="w-full truncate p2a-xs font-medium tracking-tight p2a-muted">
+          {d.slug.replace(/^aws[_-]/i, "").replace(/[_-]/g, " ").slice(0, 14).toUpperCase()}
+        </span>
+      ) : null}
+    </div>
+  );
 
   return (
     <div
@@ -105,19 +206,16 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         </span>
       ) : null}
 
-      {iconUrl ? (
-        <img
-          src={iconUrl}
-          alt={d.label}
-          data-aws-icon="official"
-          data-icon-inverted={invertForDark ? "true" : undefined}
-          className={`h-full w-full object-contain${invertForDark ? " brightness-0 invert opacity-95" : ""}`}
-          draggable={false}
-        />
-      ) : (
-        <div className="p2a-card flex h-full w-full items-center justify-center rounded-md border">
-          <IcoServer className="h-6 w-6" />
+      {isCardMode ? (
+        <div
+          data-node-display-mode="card"
+          className="p2a-card flex h-full w-full items-center gap-2 rounded-md border px-2 py-1 text-left"
+        >
+          {iconBlock}
+          {labelBlock}
         </div>
+      ) : (
+        iconBlock
       )}
 
       {QC_DIRS.map(({ dir, position, offsetStyle, label }) => (
@@ -165,52 +263,7 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         </div>
       ) : null}
 
-      <div className="pointer-events-none absolute top-full left-1/2 mt-2 flex w-max max-w-36 -translate-x-1/2 flex-col items-center text-center">
-        {editing && canRename ? (
-          <Suspense fallback={null}>
-            <InlineRenameInput
-              initialValue={d.label}
-              ariaLabel={`Rename ${d.label}`}
-              testId={`node-rename-input-${id}`}
-              className="pointer-events-auto w-32 text-center"
-              onCommit={(next) => {
-                setEditing(false);
-                inlineRename?.onRenameNode(id, next);
-              }}
-              onCancel={() => setEditing(false)}
-            />
-          </Suspense>
-        ) : (
-          <span
-            data-testid={`node-label-${id}`}
-            onDoubleClick={
-              canRename
-                ? (e) => {
-                    e.stopPropagation();
-                    e.preventDefault();
-                    setEditing(true);
-                  }
-                : undefined
-            }
-            className={`${canRename ? "pointer-events-auto cursor-text " : ""}w-full truncate p2a-sm font-semibold leading-tight p2a-txt`}
-            style={{ textShadow: "var(--p2a-node-label-shadow)" }}
-          >
-            {d.label}
-          </span>
-        )}
-        {d.subtitle ? (
-          <span
-            className="w-full truncate p2a-xs font-medium leading-tight p2a-sub"
-            style={{ textShadow: "var(--p2a-node-label-shadow)" }}
-          >
-            {d.subtitle}
-          </span>
-        ) : !iconUrl ? (
-          <span className="w-full truncate p2a-xs font-medium tracking-tight p2a-muted">
-            {d.slug.replace(/^aws[_-]/i, "").replace(/[_-]/g, " ").slice(0, 14).toUpperCase()}
-          </span>
-        ) : null}
-      </div>
+      {!isCardMode ? labelBlock : null}
     </div>
   );
 };

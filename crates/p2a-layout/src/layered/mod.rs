@@ -15,6 +15,7 @@ use crate::geometry::{IntPoint, IntSize};
 use crate::hierarchy::LiftedEdge;
 use crate::limits::{CancelGuard, LayoutLimits};
 use crate::metrics::LayoutMetrics;
+use crate::scene::SceneEdge;
 
 use self::crossing::{build_virtual_layers, reduce_crossings};
 use self::cycle_break::{assign_layers, build_oriented_dag};
@@ -38,6 +39,7 @@ pub struct ScopeLayoutRequest<'a> {
     pub children: &'a [String],
     pub child_sizes: &'a BTreeMap<String, IntSize>,
     pub lifted_edges: &'a [LiftedEdge],
+    pub scene_edges: &'a BTreeMap<String, SceneEdge>,
     pub direction: FlowDirection,
     pub metrics: &'a LayoutMetrics,
     pub grid: i32,
@@ -177,6 +179,9 @@ fn layout_connected_component(
     let placement = place_layered_component(&LayeredPlacementInput {
         nodes,
         child_sizes: req.child_sizes,
+        lifted_edges: edges,
+        scene_edges: req.scene_edges,
+        layer: &layer,
         real_layers: &real_layers,
         gap_edge_counts: &virtual_layers.gap_edge_counts,
         adj: &dag.adj,

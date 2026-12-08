@@ -3,14 +3,14 @@
   "source_fixture": "fixtures/schema/shorthand-single-page.p2a.yaml",
   "schema_version": 1,
   "spec_revision": "1.2",
-  "layout_version": 1,
+  "layout_version": 2,
   "topology_fingerprint": "sha256:1112b0824fcceb88e087388391cceeaf77fbc2fc2fe4540ea024269d40137c6f",
   "full_fingerprint": "sha256:f1b41a0459227a4c4daf30542e01ec478bfd7cb3937f7314b38bdd4167e7ac17",
-  "options_hash": "sha256:1ef179e86c1f1bf3baa568f7eb7cec36239df12ab93f74d21feb58745e490234",
+  "options_hash": "sha256:6d60b2ddaded0d2840256f5e83b1758dc98b47de18f1efba5983180d6d26ac75",
   "result": {
     "page_id": "page_main",
-    "layout_version": 1,
-    "options_hash": "sha256:1ef179e86c1f1bf3baa568f7eb7cec36239df12ab93f74d21feb58745e490234",
+    "layout_version": 2,
+    "options_hash": "sha256:6d60b2ddaded0d2840256f5e83b1758dc98b47de18f1efba5983180d6d26ac75",
     "topology_fingerprint": "sha256:1112b0824fcceb88e087388391cceeaf77fbc2fc2fe4540ea024269d40137c6f",
     "full_fingerprint": "sha256:f1b41a0459227a4c4daf30542e01ec478bfd7cb3937f7314b38bdd4167e7ac17",
     "bounds": {
@@ -160,7 +160,7 @@
         "target_side": "left",
         "origin": "auto_orthogonal",
         "label_rect": null,
-        "label_lines": [],
+        "label_truncated": false,
         "color": null
       }
     },
@@ -171,7 +171,7 @@
       "crossing_sweeps_run": 1,
       "pin_push_iterations": 0,
       "router_grid_step": 8,
-      "router_cells_expanded": 114,
+      "router_cells_expanded": 14,
       "fallback_route_count": 0,
       "nudged_segments": 0
     },
@@ -194,7 +194,17 @@
         "label_overlaps": 0,
         "fallback_routes": 0,
         "unresolved_overlaps": 0
-      }
+      },
+      "edge_label_body_overlaps": 0,
+      "edge_label_header_overlaps": 0,
+      "edge_label_annotation_overlaps": 0,
+      "edge_label_label_overlaps": 0,
+      "edge_label_foreign_wire_overlaps": 0,
+      "edge_label_own_wire_non_anchor_overlaps": 0,
+      "missing_visible_edge_labels": 0,
+      "truncated_edge_labels": 0,
+      "label_search_checks": 0,
+      "label_search_budget_exhausted": false
     }
   }
 }

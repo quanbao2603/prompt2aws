@@ -1,0 +1,728 @@
+//! DQA-3 comprehensive verification suite:
+//! - Bounded edge-label wrapping & Unicode NFC/NFD/ZWJ/CJK/control-char safety
+//! - Short/degenerate route label preservation (no vanishing labels)
+//! - Annotation routing obstacles & page bounds inclusion
+//! - 5,000-edge bounded search cap (`<= 1,000,000` checks) & mid-search cancellation
+//! - Infeasible manual pin diagnostics with override preservation
+//! - 4-direction smart port selection + `Orchestrator -> GitHub` no-detour
+//! - `icon_defaults` vs `card_defaults` adaptive spacing, `LayoutMetrics` validation, clamp-after-snap
+//! - Backward-compatible serde deserialization of `LayoutQualityMetrics`
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use p2a_layout::codes;
+use p2a_layout::{
+    grapheme_clusters, layout_page, wrap_edge_label_bounded, wrap_text, ApproxTextMeasurer,
+    LayoutError, LayoutLimits, LayoutMetrics, LayoutOptions, LayoutQualityMetrics,
+    EDGE_LABEL_FONT_SIZE, EDGE_LABEL_LINE_HEIGHT, EDGE_LABEL_MAX_CONTENT_WIDTH,
+    EDGE_LABEL_MAX_LINES, LAYOUT_ENGINE_VERSION,
+};
+use p2a_schema::layout::{
+    AnnotationLayoutOverride, ContainerLayoutOverride, EdgeLayoutOverride, EdgeRoutingStyle,
+    LayoutOverrides, LayoutTheme, NodeDisplayMode, NodeLayoutOverride, Point2D, PortAnchor,
+    PortSide, ThemePreset,
+};
+use p2a_schema::{
+    parse_yaml, Annotation, ArchitectureDocument, ArchitecturePage, Container, ContainerKind,
+    DocumentMeta, Edge, EdgeDirection, FlowDirection, Node, NodeKind, Topology,
+    CURRENT_SCHEMA_VERSION, CURRENT_SPEC_REVISION,
+};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn make_node(id: &str, label: &str, parent: Option<&str>) -> Node {
+    Node {
+        id: id.to_string(),
+        kind: NodeKind::Service,
+        label: label.to_string(),
+        subtitle: None,
+        parent: parent.map(str::to_string),
+        catalog_ref: None,
+        icon_ref: None,
+        metadata: BTreeMap::new(),
+        iac: None,
+        pricing: None,
+        simulation: None,
+        aws_ref: None,
+        custom_data: BTreeMap::new(),
+    }
+}
+
+fn make_edge(id: &str, from: &str, to: &str, label: Option<&str>) -> Edge {
+    Edge {
+        id: id.to_string(),
+        from: from.to_string(),
+        to: to.to_string(),
+        label: label.map(str::to_string),
+        description: None,
+        direction: EdgeDirection::OneWay,
+        relation: None,
+        style: None,
+        iac_dependency: None,
+        simulation_action: None,
+    }
+}
+
+fn wrap_doc(
+    id: &str,
+    direction: FlowDirection,
+    containers: Vec<Container>,
+    nodes: Vec<Node>,
+    edges: Vec<Edge>,
+    annotations: Vec<Annotation>,
+    layout_overrides: LayoutOverrides,
+) -> ArchitectureDocument {
+    ArchitectureDocument {
+        schema_version: CURRENT_SCHEMA_VERSION,
+        spec_revision: CURRENT_SPEC_REVISION.to_string(),
+        document_revision: 1,
+        meta: DocumentMeta {
+            id: id.to_string(),
+            title: id.to_string(),
+            description: None,
+            default_region: Some("us-east-1".to_string()),
+            aws_account_alias: None,
+            catalog_ref: None,
+            tags: Vec::new(),
+        },
+        pages: vec![ArchitecturePage {
+            id: "p1".to_string(),
+            name: "Page 1".to_string(),
+            direction,
+            profiles: vec!["aws".to_string()],
+            topology: Topology {
+                containers,
+                nodes,
+                edges,
+                annotations,
+            },
+            layout_overrides,
+            projections: Default::default(),
+        }],
+        profiles: Default::default(),
+        extensions: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn edge_label_bounded_wrap_preserves_unicode_combining_zwj_cjk_and_keeps_node_wrap_intact(
+) -> TestResult {
+    let measurer = ApproxTextMeasurer;
+
+    // 1. NFD Vietnamese combining marks & ZWJ emoji sequences must never be split mid-cluster.
+    let nfd = "Đo\u{0323}c ca\u{0302}\u{0301}u hi\u{0300}nh tham so\u{0302}\u{0301} he\u{0323}\u{0302} tho\u{0302}\u{0301}ng ba\u{0309}o ma\u{0323}t va\u{0300} kie\u{0302}\u{0309}m tra ti\u{0301}nh toa\u{0300}n ve\u{0323}n du\u{031B}\u{0303} lie\u{0323}\u{0302}u ra\u{0302}\u{0301}t da\u{0300}i";
+    let zwj_unit = "👨\u{200D}👩\u{200D}👧\u{200D}👦👩\u{200D}💻🏳\u{FE0F}\u{200D}🌈";
+    let zwj = zwj_unit.repeat(10);
+    let cjk = "読み取り専用パラメータ検証および自動修復ワークフロー実行ログ記録処理";
+    let unbroken =
+        "VeryLongUnbrokenServiceIdentifierTokenWithoutAnySpacesAtAll1234567890ABCDEFGHIJK";
+    let ctrl_multiline = "Line1\x00\x07\tPart\r\nLine2\nLine3Extra";
+
+    for sample in [nfd, zwj.as_str(), cjk, unbroken, ctrl_multiline] {
+        let w = wrap_edge_label_bounded(
+            sample,
+            EDGE_LABEL_MAX_CONTENT_WIDTH,
+            EDGE_LABEL_FONT_SIZE,
+            EDGE_LABEL_LINE_HEIGHT,
+            EDGE_LABEL_MAX_LINES,
+            &measurer,
+        );
+        assert!(!w.lines.is_empty());
+        assert!(w.lines.len() <= EDGE_LABEL_MAX_LINES);
+        assert!(w.content_width <= EDGE_LABEL_MAX_CONTENT_WIDTH);
+        assert!(w.truncated, "expected truncation for sample: {sample}");
+        assert!(w.lines.last().is_some_and(|l| l.ends_with('…')));
+
+        // Every line must have valid intact grapheme clusters (never orphan combining mark or trailing ZWJ).
+        for line in &w.lines {
+            assert!(!line.contains('\x00') && !line.contains('\x07'));
+            let clusters = grapheme_clusters(line);
+            for cl in clusters {
+                assert!(
+                    !cl.ends_with('\u{200D}'),
+                    "ZWJ must never be stranded at end of cluster: {cl:?}"
+                );
+                let first_ch = cl.chars().next().ok_or("empty cluster")?;
+                assert!(
+                    !('\u{0300}'..='\u{036F}').contains(&first_ch),
+                    "combining mark must never start a cluster: {cl:?}"
+                );
+            }
+        }
+    }
+
+    // 2. End-to-end layout emits LAYOUT_EDGE_LABEL_TRUNCATED and outer chip <= 168px on grid 8.
+    let doc = wrap_doc(
+        "edge_trunc",
+        FlowDirection::Lr,
+        vec![],
+        vec![make_node("a", "A", None), make_node("b", "B", None)],
+        vec![make_edge("e1", "a", "b", Some(nfd))],
+        vec![],
+        LayoutOverrides::default(),
+    );
+    let res = layout_page(&doc, "p1", &LayoutOptions::default(), &measurer, &|| false)?;
+    assert_eq!(res.layout_version, LAYOUT_ENGINE_VERSION);
+    assert!(res.edges["e1"].label_truncated);
+    assert!(res.edges["e1"].label_lines.len() <= 2);
+    let lr = res.edges["e1"].label_rect.ok_or("missing label_rect")?;
+    assert!(lr.w <= 168, "outer chip width {} exceeded 168", lr.w);
+    assert_eq!(res.quality.truncated_edge_labels, 1);
+    assert_eq!(res.quality.missing_visible_edge_labels, 0);
+    assert!(res
+        .diagnostics
+        .iter()
+        .any(|d| d.code == codes::LAYOUT_EDGE_LABEL_TRUNCATED));
+
+    // 3. Node `wrap_text` (ADR-001 D8) remains intact and widens without truncation.
+    let node_wrapped = wrap_text(unbroken, 80, 12, 16, 4, &measurer);
+    assert!(node_wrapped.widened);
+    assert_eq!(node_wrapped.lines.concat(), unbroken);
+    Ok(())
+}
+
+#[test]
+fn short_and_degenerate_routes_never_drop_visible_edge_labels() -> TestResult {
+    let mut ov = LayoutOverrides::default();
+    ov.nodes.insert(
+        "a".to_string(),
+        NodeLayoutOverride {
+            x: Some(40.0),
+            y: Some(80.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov.nodes.insert(
+        "b".to_string(),
+        NodeLayoutOverride {
+            x: Some(112.0), // Only 8px gap from a.right() = 104!
+            y: Some(80.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov.nodes.insert(
+        "c".to_string(),
+        NodeLayoutOverride {
+            x: Some(112.0), // Exact overlap / 0-length degenerate route with b!
+            y: Some(80.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+
+    let doc = wrap_doc(
+        "short_routes",
+        FlowDirection::Lr,
+        vec![],
+        vec![
+            make_node("a", "A", None),
+            make_node("b", "B", None),
+            make_node("c", "C", None),
+        ],
+        vec![
+            make_edge("e_short", "a", "b", Some("Tiny")),
+            make_edge("e_zero", "b", "c", Some("ZeroLen")),
+        ],
+        vec![],
+        ov,
+    );
+    let res = layout_page(
+        &doc,
+        "p1",
+        &LayoutOptions::default(),
+        &ApproxTextMeasurer,
+        &|| false,
+    )?;
+    assert_eq!(res.quality.missing_visible_edge_labels, 0);
+    assert!(res.edges["e_short"].label_rect.is_some());
+    assert_eq!(res.edges["e_short"].label_lines, vec!["Tiny"]);
+    assert!(res.edges["e_zero"].label_rect.is_some());
+    assert_eq!(res.edges["e_zero"].label_lines, vec!["ZeroLen"]);
+    Ok(())
+}
+
+#[test]
+fn annotations_are_routing_obstacles_and_bounds_cover_chips_annotations_and_waypoints() -> TestResult
+{
+    let mut ov = LayoutOverrides::default();
+    ov.nodes.insert(
+        "a".to_string(),
+        NodeLayoutOverride {
+            x: Some(40.0),
+            y: Some(160.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov.nodes.insert(
+        "b".to_string(),
+        NodeLayoutOverride {
+            x: Some(400.0),
+            y: Some(160.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov.annotations.insert(
+        "blocker_note".to_string(),
+        AnnotationLayoutOverride {
+            x: Some(180.0),
+            y: Some(152.0),
+            w: Some(120.0),
+            h: Some(80.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov.edges.insert(
+        "e_wp".to_string(),
+        EdgeLayoutOverride {
+            waypoints: vec![Point2D { x: 240.0, y: 40.0 }],
+            ..Default::default()
+        },
+    );
+
+    let doc = wrap_doc(
+        "ann_obstacles",
+        FlowDirection::Lr,
+        vec![],
+        vec![make_node("a", "A", None), make_node("b", "B", None)],
+        vec![
+            make_edge("e_auto", "a", "b", Some("Auto Route Label")),
+            make_edge("e_wp", "a", "b", Some("Pinned WP Label")),
+        ],
+        vec![Annotation {
+            id: "blocker_note".to_string(),
+            kind: p2a_schema::AnnotationKind::Callout,
+            text: "Blocking note".to_string(),
+            parent: None,
+            attach_to: None,
+        }],
+        ov,
+    );
+
+    let res = layout_page(
+        &doc,
+        "p1",
+        &LayoutOptions::default(),
+        &ApproxTextMeasurer,
+        &|| false,
+    )?;
+    let ann_rect = res.annotations["blocker_note"].rect;
+    // Auto wire must avoid the annotation interior.
+    for w in res.edges["e_auto"].points.windows(2) {
+        let seg = p2a_layout::Segment::new(w[0], w[1]);
+        assert!(
+            !seg.orthogonal_intersects_rect_interior(ann_rect),
+            "auto edge intersected annotation {ann_rect:?} along {seg:?}"
+        );
+    }
+    assert_eq!(res.quality.edge_label_annotation_overlaps, 0);
+    assert_eq!(res.quality.missing_visible_edge_labels, 0);
+    // Page bounds must contain all label chips, annotations, and waypoints.
+    assert!(res.bounds.contains_rect(ann_rect));
+    for e in res.edges.values() {
+        if let Some(lr) = e.label_rect {
+            assert!(res.bounds.contains_rect(lr));
+        }
+        for &pt in &e.points {
+            assert!(res.bounds.contains_point_inclusive(pt));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn stress_5000_edges_respects_1m_check_cap_and_cancellation_aborts_cleanly() -> TestResult {
+    let mut nodes = Vec::with_capacity(120);
+    for i in 0..120 {
+        nodes.push(make_node(&format!("n{i:03}"), &format!("Node {i}"), None));
+    }
+    let mut edges = Vec::with_capacity(5_000);
+    for e in 0..5_000 {
+        let tier = (e % 3) * 30;
+        let u = tier + (e / 3) % 30;
+        let v = (tier + 30) + ((e / 90) + (e % 7)) % 30;
+        edges.push(make_edge(
+            &format!("e{e:04}"),
+            &format!("n{u:03}"),
+            &format!("n{v:03}"),
+            Some(&format!("Call {e}")),
+        ));
+    }
+
+    let ov = LayoutOverrides {
+        theme: Some(LayoutTheme {
+            preset: ThemePreset::AwsOfficial,
+            edge_routing: EdgeRoutingStyle::Straight,
+            node_display: NodeDisplayMode::Icon,
+        }),
+        ..Default::default()
+    };
+    let doc = wrap_doc(
+        "stress_5000",
+        FlowDirection::Lr,
+        vec![],
+        nodes,
+        edges,
+        vec![],
+        ov,
+    );
+    let opts = LayoutOptions {
+        limits: LayoutLimits {
+            max_edges: 10_000,
+            ..LayoutLimits::default()
+        },
+        ..LayoutOptions::default()
+    };
+
+    let res = layout_page(&doc, "p1", &opts, &ApproxTextMeasurer, &|| false)?;
+    assert_eq!(res.edges.len(), 5_000);
+    assert!(
+        res.quality.label_search_checks <= 1_000_000,
+        "checks {} exceeded 1,000,000 cap",
+        res.quality.label_search_checks
+    );
+    assert!(res.quality.label_search_budget_exhausted);
+    assert_eq!(res.quality.missing_visible_edge_labels, 0);
+    assert!(res
+        .diagnostics
+        .iter()
+        .any(|d| d.code == codes::LAYOUT_LABEL_SEARCH_BUDGET_EXHAUSTED));
+
+    // Cancellation mid-search aborts cleanly with Cancelled.
+    let counter = AtomicUsize::new(0);
+    let cancel_after_15 = || counter.fetch_add(1, Ordering::Relaxed) >= 15;
+    let cancelled = layout_page(&doc, "p1", &opts, &ApproxTextMeasurer, &cancel_after_15);
+    assert!(matches!(cancelled, Err(LayoutError::Cancelled)));
+    Ok(())
+}
+
+#[test]
+fn infeasible_manual_pins_emit_diagnostic_without_deleting_overrides() -> TestResult {
+    let mut ov = LayoutOverrides::default();
+    ov.nodes.insert(
+        "a".to_string(),
+        NodeLayoutOverride {
+            x: Some(40.0),
+            y: Some(80.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov.nodes.insert(
+        "blocker".to_string(),
+        NodeLayoutOverride {
+            x: Some(104.0), // Pressed flush against a.Right!
+            y: Some(80.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov.nodes.insert(
+        "b".to_string(),
+        NodeLayoutOverride {
+            x: Some(320.0),
+            y: Some(80.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov.edges.insert(
+        "e1".to_string(),
+        EdgeLayoutOverride {
+            source_port: Some(PortAnchor {
+                side: PortSide::Right,
+                offset: 0.5,
+            }),
+            target_port: Some(PortAnchor {
+                side: PortSide::Left,
+                offset: 0.5,
+            }),
+            ..Default::default()
+        },
+    );
+    ov.edges.insert(
+        "e2".to_string(),
+        EdgeLayoutOverride {
+            source_port: Some(PortAnchor {
+                side: PortSide::Right,
+                offset: 0.5,
+            }),
+            ..Default::default()
+        },
+    );
+
+    let doc = wrap_doc(
+        "infeasible_pin",
+        FlowDirection::Lr,
+        vec![],
+        vec![
+            make_node("a", "A", None),
+            make_node("blocker", "Blocker", None),
+            make_node("b", "B", None),
+        ],
+        vec![
+            make_edge("e1", "a", "b", Some("Blocked")),
+            make_edge("e2", "a", "b", Some("Colliding")),
+        ],
+        vec![],
+        ov,
+    );
+    let doc_before = doc.clone();
+    let res = layout_page(
+        &doc,
+        "p1",
+        &LayoutOptions::default(),
+        &ApproxTextMeasurer,
+        &|| false,
+    )?;
+    assert_eq!(doc, doc_before);
+    assert_eq!(res.edges["e1"].source_side, PortSide::Right);
+    assert_eq!(res.edges["e1"].target_side, PortSide::Left);
+    assert!(res
+        .diagnostics
+        .iter()
+        .any(|d| d.code == codes::LAYOUT_INFEASIBLE_MANUAL_PIN));
+    Ok(())
+}
+
+#[test]
+fn smart_ports_prevent_orchestrator_github_detour_and_support_all_4_directions() -> TestResult {
+    for dir in [
+        FlowDirection::Lr,
+        FlowDirection::Rl,
+        FlowDirection::Tb,
+        FlowDirection::Bt,
+    ] {
+        let mut ov = LayoutOverrides::default();
+        // Orchestrator sits inside Region container; GitHub sits outside above/beside it.
+        ov.containers.insert(
+            "region".to_string(),
+            ContainerLayoutOverride {
+                direction: Some(FlowDirection::Tb),
+                ..Default::default()
+            },
+        );
+        ov.nodes.insert(
+            "orchestrator".to_string(),
+            NodeLayoutOverride {
+                x: Some(240.0),
+                y: Some(220.0),
+                pinned: true,
+                ..Default::default()
+            },
+        );
+        ov.nodes.insert(
+            "github".to_string(),
+            NodeLayoutOverride {
+                x: Some(120.0),
+                y: Some(176.0),
+                pinned: true,
+                ..Default::default()
+            },
+        );
+
+        let doc = wrap_doc(
+            "orch_gh",
+            dir,
+            vec![Container {
+                id: "region".to_string(),
+                kind: ContainerKind::Region,
+                label: "us-east-1".to_string(),
+                subtitle: None,
+                parent: None,
+                icon_ref: None,
+                border_style: None,
+                metadata: BTreeMap::new(),
+                iac: None,
+                aws_ref: None,
+            }],
+            vec![
+                make_node("orchestrator", "Orchestrator", Some("region")),
+                make_node("alarm", "Alarm", Some("region")),
+                make_node("github", "GitHub", None),
+            ],
+            vec![
+                make_edge("e_trig", "alarm", "orchestrator", Some("Trigger")),
+                make_edge("e_pr", "orchestrator", "github", Some("Open PR")),
+            ],
+            vec![],
+            ov,
+        );
+
+        let res = layout_page(
+            &doc,
+            "p1",
+            &LayoutOptions::default(),
+            &ApproxTextMeasurer,
+            &|| false,
+        )?;
+        assert!(
+            res.quality.hard.is_clean(),
+            "hard error on {dir:?}: {:?}",
+            res.quality.hard
+        );
+        assert_eq!(res.quality.missing_visible_edge_labels, 0);
+
+        let pr = &res.edges["e_pr"];
+        let bends = pr.points.len().saturating_sub(2);
+        let len: i64 = pr
+            .points
+            .windows(2)
+            .map(|w| w[0].manhattan_distance(w[1]))
+            .sum();
+        let manhattan = pr.points[0].manhattan_distance(*pr.points.last().ok_or("empty route")?);
+        assert!(
+            bends <= 3 && len <= manhattan + 64,
+            "absurd detour on {dir:?} for Orchestrator -> GitHub: bends={bends}, len={len}, manhattan={manhattan}, route={:?}",
+            pr.points
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn adaptive_spacing_icon_vs_card_metrics_validation_and_clamp_after_snap() -> TestResult {
+    // 1. Validate LayoutMetrics bounds & ordering.
+    let bad_neg = LayoutOptions {
+        metrics_override: Some(LayoutMetrics {
+            node_spacing: -4,
+            ..LayoutMetrics::icon_defaults()
+        }),
+        ..LayoutOptions::default()
+    };
+    assert!(bad_neg.validate().is_err());
+
+    let bad_gap = LayoutOptions {
+        metrics_override: Some(LayoutMetrics {
+            layer_gap_base: 100,
+            layer_gap_max: 80,
+            ..LayoutMetrics::icon_defaults()
+        }),
+        ..LayoutOptions::default()
+    };
+    assert!(bad_gap.validate().is_err());
+
+    // 2. Clamp after grid quantization (`max = 300` with `grid = 8` must NOT become `304`).
+    let clamp_opts = LayoutOptions {
+        grid: 8,
+        metrics_override: Some(LayoutMetrics {
+            layer_gap_base: 72,
+            layer_gap_max: 300,
+            ..LayoutMetrics::icon_defaults()
+        }),
+        ..LayoutOptions::default()
+    };
+    let doc_wide = wrap_doc(
+        "clamp_snap",
+        FlowDirection::Lr,
+        vec![],
+        vec![
+            make_node("hub", "Orchestrator", None),
+            make_node("t1", "Target 1", None),
+            make_node("t2", "Target 2", None),
+            make_node("t3", "Target 3", None),
+            make_node("t4", "Target 4", None),
+        ],
+        vec![
+            make_edge(
+                "e1",
+                "hub",
+                "t1",
+                Some("GetParameter SecureString Decryption True"),
+            ),
+            make_edge(
+                "e2",
+                "hub",
+                "t2",
+                Some("FilterLogEvents CloudWatch Logs Query"),
+            ),
+            make_edge(
+                "e3",
+                "hub",
+                "t3",
+                Some("Invoke Bedrock Converse API Strict Schema"),
+            ),
+            make_edge(
+                "e4",
+                "hub",
+                "t4",
+                Some("Create Pull Request Allowlist Validation"),
+            ),
+        ],
+        vec![],
+        LayoutOverrides::default(),
+    );
+    let res_clamp = layout_page(&doc_wide, "p1", &clamp_opts, &ApproxTextMeasurer, &|| false)?;
+    let hub_r = res_clamp.nodes["hub"].body_rect.right();
+    let min_target_x = ["t1", "t2", "t3", "t4"]
+        .iter()
+        .map(|id| res_clamp.nodes[*id].total_bounds().x)
+        .min()
+        .ok_or("missing targets")?;
+    assert!(
+        min_target_x - hub_r <= 300,
+        "layer gap {} exceeded layer_gap_max=300",
+        min_target_x - hub_r
+    );
+
+    // 3. Both `icon_defaults` and `card_defaults` across LR & TB keep 0 hard overlaps & 0 missing labels.
+    for mode in [NodeDisplayMode::Icon, NodeDisplayMode::Card] {
+        for dir in [FlowDirection::Lr, FlowDirection::Tb] {
+            let mut d = doc_wide.clone();
+            d.pages[0].direction = dir;
+            d.pages[0].layout_overrides.theme = Some(LayoutTheme {
+                preset: ThemePreset::AwsOfficial,
+                edge_routing: EdgeRoutingStyle::Orthogonal,
+                node_display: mode,
+            });
+            let r = layout_page(
+                &d,
+                "p1",
+                &LayoutOptions::default(),
+                &ApproxTextMeasurer,
+                &|| false,
+            )?;
+            assert!(
+                r.quality.hard.is_clean(),
+                "mode={mode:?} dir={dir:?}: {:?}",
+                r.quality.hard
+            );
+            assert_eq!(r.quality.missing_visible_edge_labels, 0);
+            assert_eq!(r.quality.edge_label_body_overlaps, 0);
+            assert_eq!(r.quality.edge_label_header_overlaps, 0);
+        }
+    }
+
+    // 4. Backward-compatible deserialization of old `{hard, soft}` LayoutQualityMetrics JSON.
+    let legacy_json = r#"{"hard":{"node_overlaps":0,"containment_violations":0,"sibling_container_overlaps":0,"edge_node_intersections":0,"non_orthogonal_segments":0,"collinear_edge_overlaps":0,"non_finite_or_overflow":0},"soft":{"edge_crossings":1,"total_bends":2,"total_edge_length":100,"bounds_area":500,"aspect_ratio_permille":1600,"label_overlaps":0,"fallback_routes":0,"unresolved_overlaps":0}}"#;
+    let parsed: LayoutQualityMetrics = serde_json::from_str(legacy_json)?;
+    assert_eq!(parsed.edge_label_body_overlaps, 0);
+    assert_eq!(parsed.label_search_checks, 0);
+    assert!(!parsed.label_search_budget_exhausted);
+
+    // 5. Determinism across YAML parse & repeated runs.
+    let yaml_doc = parse_yaml(include_str!(
+        "../../../fixtures/schema/logical-architecture.p2a.yaml"
+    ))?;
+    let a = layout_page(
+        &yaml_doc,
+        "page_logical",
+        &LayoutOptions::default(),
+        &ApproxTextMeasurer,
+        &|| false,
+    )?;
+    let b = layout_page(
+        &yaml_doc,
+        "page_logical",
+        &LayoutOptions::default(),
+        &ApproxTextMeasurer,
+        &|| false,
+    )?;
+    assert_eq!(serde_json::to_string(&a)?, serde_json::to_string(&b)?);
+    Ok(())
+}

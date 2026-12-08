@@ -60,8 +60,23 @@ pub(super) fn run_grid_astar(req: &AStarRequest<'_>) -> Result<AStarResult, Layo
     let encode = |x: i32, y: i32, d: GridDir| -> usize {
         (((y as usize) * gw_usize + (x as usize)) * 4) + (d as usize)
     };
-    let heuristic = |x: i32, y: i32| -> i32 {
-        ((x - req.goal.0).abs() + (y - req.goal.1).abs()).saturating_mul(COST_STEP)
+    let heuristic = |x: i32, y: i32, dir: GridDir| -> i32 {
+        let dx = req.goal.0 - x;
+        let dy = req.goal.1 - y;
+        let manhattan = (dx.abs() + dy.abs()).saturating_mul(COST_STEP);
+        if dx == 0 && dy == 0 {
+            return 0;
+        }
+        let (ddx, ddy) = dir.delta();
+        let aligned_straight = (dx == 0 && dy * ddy > 0) || (dy == 0 && dx * ddx > 0);
+        let min_bends = if aligned_straight {
+            0
+        } else if dx * ddx <= 0 && dy * ddy <= 0 {
+            2
+        } else {
+            1
+        };
+        manhattan.saturating_add(min_bends * COST_BEND)
     };
 
     // Priority queue: Reverse((f, g, gy, gx, dir_idx)) -> 100% deterministic tie-breaking!
@@ -70,7 +85,7 @@ pub(super) fn run_grid_astar(req: &AStarRequest<'_>) -> Result<AStarResult, Layo
     let start_idx = encode(req.start.0, req.start.1, req.start_dir);
     best_g[start_idx] = 0;
     open.push(Reverse((
-        heuristic(req.start.0, req.start.1),
+        heuristic(req.start.0, req.start.1, req.start_dir),
         0,
         req.start.1,
         req.start.0,
@@ -132,7 +147,7 @@ pub(super) fn run_grid_astar(req: &AStarRequest<'_>) -> Result<AStarResult, Layo
             if ng < best_g[next_idx] {
                 best_g[next_idx] = ng;
                 parent[next_idx] = cur_idx as u32;
-                let nf = ng.saturating_add(heuristic(nx, ny));
+                let nf = ng.saturating_add(heuristic(nx, ny, ndir));
                 open.push(Reverse((nf, ng, ny, nx, ndir as u8)));
             }
         }

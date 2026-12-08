@@ -6,6 +6,7 @@
 use std::fmt::Write as _;
 
 use crate::result::{LayoutResult, RouteOrigin};
+use crate::text::{EDGE_LABEL_ASCENT, EDGE_LABEL_FONT_SIZE, EDGE_LABEL_LINE_HEIGHT};
 
 /// Renders a deterministic wireframe SVG string in memory for visual geometry inspection.
 pub fn render_debug_svg(result: &LayoutResult) -> String {
@@ -166,15 +167,21 @@ fn write_edges(out: &mut String, result: &LayoutResult) {
                 "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"#ffffff\" fill-opacity=\"0.9\" stroke=\"#94a3b8\" stroke-width=\"0.75\"/>",
                 lr.x, lr.y, lr.w, lr.h
             );
-            let mut ly = lr.y.saturating_add(13);
+            let text_h = i32::try_from(e.label_lines.len())
+                .unwrap_or(1)
+                .saturating_mul(EDGE_LABEL_LINE_HEIGHT);
+            let top_pad = lr.h.saturating_sub(text_h).max(0) / 2;
+            let mut ly =
+                lr.y.saturating_add(top_pad)
+                    .saturating_add(EDGE_LABEL_ASCENT);
             for line in &e.label_lines {
                 let _ = writeln!(
                     out,
-                    "  <text x=\"{}\" y=\"{ly}\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"10\" fill=\"#334155\">{}</text>",
+                    "  <text x=\"{}\" y=\"{ly}\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"{EDGE_LABEL_FONT_SIZE}\" fill=\"#334155\">{}</text>",
                     lr.center().x,
                     escape_xml(line)
                 );
-                ly = ly.saturating_add(16);
+                ly = ly.saturating_add(EDGE_LABEL_LINE_HEIGHT);
             }
         }
     }

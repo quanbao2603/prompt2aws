@@ -1,3 +1,22 @@
+//! Deterministic integer text measurement, node/annotation `wrap_text` (ADR-001 D8),
+//! and bounded edge-only chip wrapping (`wrap_edge_label_bounded`, ADR-014).
+
+mod grapheme;
+
+pub use self::grapheme::grapheme_clusters;
+use self::grapheme::{is_zero_width_in_cluster, sanitize_edge_label_text};
+use crate::geometry::{snap_up_to_grid, IntSize};
+
+/// Shared edge-label chip typography & sizing contract (used by `p2a-layout`, `p2a-export` SVG, and Canvas).
+pub const EDGE_LABEL_MAX_CONTENT_WIDTH: i32 = 160;
+pub const EDGE_LABEL_MAX_LINES: usize = 2;
+pub const EDGE_LABEL_PAD_X: i32 = 4;
+pub const EDGE_LABEL_PAD_Y: i32 = 2;
+pub const EDGE_LABEL_FONT_SIZE: i32 = 10;
+pub const EDGE_LABEL_LINE_HEIGHT: i32 = 12;
+pub const EDGE_LABEL_ASCENT: i32 = 9;
+pub const EDGE_LABEL_CHIP_STROKE_CLEARANCE: i32 = 2;
+
 /// Deterministic single-line text width measurement trait.
 ///
 /// Implementations must be pure integer functions so native and WASM produce
@@ -15,6 +34,9 @@ pub struct ApproxTextMeasurer;
 
 impl ApproxTextMeasurer {
     const fn char_width_hundredths_em(ch: char) -> i32 {
+        if is_zero_width_in_cluster(ch) {
+            return 0;
+        }
         if ch.is_ascii() {
             match ch {
                 ' ' => 30,
@@ -68,13 +90,33 @@ impl TextMeasurer for ApproxTextMeasurer {
     }
 }
 
-/// Output of deterministic greedy word wrapping.
+/// Output of deterministic greedy word wrapping for nodes and annotations (ADR-001 D8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WrappedText {
     pub lines: Vec<String>,
     pub width: i32,
     pub height: i32,
     pub widened: bool,
+}
+
+/// Output of bounded edge-only display wrapping (ADR-014).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrappedEdgeLabel {
+    pub lines: Vec<String>,
+    pub content_width: i32,
+    pub content_height: i32,
+    pub truncated: bool,
+}
+
+/// Computes the grid-snapped outer chip size from edge label content dimensions.
+pub fn edge_label_chip_outer_size(content_w: i32, content_h: i32, grid: i32) -> IntSize {
+    if content_w <= 0 || content_h <= 0 {
+        return IntSize::ZERO;
+    }
+    IntSize::new(
+        snap_up_to_grid(content_w.saturating_add(EDGE_LABEL_PAD_X * 2), grid),
+        snap_up_to_grid(content_h.saturating_add(EDGE_LABEL_PAD_Y * 2), grid),
+    )
 }
 
 /// Wraps `text` greedily within `max_width`. If line count exceeds `max_lines`,
@@ -131,6 +173,154 @@ pub fn wrap_text(
     }
 }
 
+/// Edge-only bounded display wrapping: clamps to `max_width` (default `160px`) and `max_lines`
+/// (default `2`), breaking unbroken tokens by Extended Grapheme Cluster and appending `…`
+/// when truncated without ever splitting combining marks (NFC/NFD) or ZWJ sequences.
+pub fn wrap_edge_label_bounded(
+    text: &str,
+    max_width: i32,
+    font_size: i32,
+    line_height: i32,
+    max_lines: usize,
+    measurer: &dyn TextMeasurer,
+) -> WrappedEdgeLabel {
+    let sanitized = sanitize_edge_label_text(text);
+    if sanitized.is_empty() {
+        return WrappedEdgeLabel {
+            lines: Vec::new(),
+            content_width: 0,
+            content_height: 0,
+            truncated: false,
+        };
+    }
+
+    let safe_max_width = max_width.max(font_size.max(8));
+    let safe_max_lines = max_lines.max(1);
+    let all_lines = greedy_wrap_grapheme_safe(&sanitized, safe_max_width, font_size, measurer);
+
+    let (lines, truncated) = if all_lines.len() <= safe_max_lines {
+        (all_lines, false)
+    } else {
+        let mut kept: Vec<String> = all_lines.into_iter().take(safe_max_lines).collect();
+        if let Some(last) = kept.last_mut() {
+            *last = ellipsize_line_grapheme_safe(last, safe_max_width, font_size, measurer);
+        }
+        (kept, true)
+    };
+
+    let content_width = lines
+        .iter()
+        .map(|line| measurer.measure_line_width(line, font_size))
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let content_height = i32::try_from(lines.len())
+        .unwrap_or(1)
+        .saturating_mul(line_height.max(1));
+
+    WrappedEdgeLabel {
+        lines,
+        content_width,
+        content_height,
+        truncated,
+    }
+}
+
+fn ellipsize_line_grapheme_safe(
+    line: &str,
+    max_width: i32,
+    font_size: i32,
+    measurer: &dyn TextMeasurer,
+) -> String {
+    let mut clusters = grapheme_clusters(line.trim_end());
+    while !clusters.is_empty() {
+        let mut candidate = clusters.concat();
+        candidate.push('…');
+        if measurer.measure_line_width(&candidate, font_size) <= max_width {
+            return candidate;
+        }
+        clusters.pop();
+        while clusters.last().is_some_and(|c| c.trim().is_empty()) {
+            clusters.pop();
+        }
+    }
+    "…".to_string()
+}
+
+fn greedy_wrap_grapheme_safe(
+    text: &str,
+    max_width: i32,
+    font_size: i32,
+    measurer: &dyn TextMeasurer,
+) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for raw_para in text.split('\n') {
+        let words: Vec<&str> = raw_para.split_whitespace().collect();
+        if words.is_empty() {
+            continue;
+        }
+        let mut current = String::new();
+        for word in words {
+            if current.is_empty() {
+                if measurer.measure_line_width(word, font_size) <= max_width {
+                    current.push_str(word);
+                } else {
+                    push_broken_word_graphemes(
+                        word,
+                        max_width,
+                        font_size,
+                        measurer,
+                        &mut lines,
+                        &mut current,
+                    );
+                }
+            } else {
+                let candidate = format!("{current} {word}");
+                if measurer.measure_line_width(&candidate, font_size) <= max_width {
+                    current = candidate;
+                } else {
+                    lines.push(current);
+                    current = String::new();
+                    if measurer.measure_line_width(word, font_size) <= max_width {
+                        current.push_str(word);
+                    } else {
+                        push_broken_word_graphemes(
+                            word,
+                            max_width,
+                            font_size,
+                            measurer,
+                            &mut lines,
+                            &mut current,
+                        );
+                    }
+                }
+            }
+        }
+        if !current.is_empty() {
+            lines.push(current);
+        }
+    }
+    lines
+}
+
+fn push_broken_word_graphemes(
+    word: &str,
+    max_width: i32,
+    font_size: i32,
+    measurer: &dyn TextMeasurer,
+    lines: &mut Vec<String>,
+    current: &mut String,
+) {
+    for cluster in grapheme_clusters(word) {
+        let mut candidate = current.clone();
+        candidate.push_str(cluster);
+        if !current.is_empty() && measurer.measure_line_width(&candidate, font_size) > max_width {
+            lines.push(core::mem::take(current));
+        }
+        current.push_str(cluster);
+    }
+}
+
 fn greedy_wrap_once(
     text: &str,
     max_width: i32,
@@ -149,7 +339,6 @@ fn greedy_wrap_once(
                 if measurer.measure_line_width(word, font_size) <= max_width {
                     current.push_str(word);
                 } else {
-                    // Break oversized unbroken token by character so it does not explode box width.
                     push_broken_word(
                         word,
                         max_width,

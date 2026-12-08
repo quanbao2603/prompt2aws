@@ -3,7 +3,12 @@
  * Matches Rust `p2a-schema`, `p2a-application`, and `/api/v1` contracts.
  */
 
-import type { EdgeSemanticStylePayload, LayoutOverrides, LayoutResult } from "./layout";
+import type {
+  EdgeSemanticStylePayload,
+  EdgeSimActionPayload,
+  LayoutOverrides,
+  LayoutResult
+} from "./layout";
 
 export type NetworkState =
   | "local-only"
@@ -81,9 +86,12 @@ export interface TopologyEdge {
   from: string;
   to: string;
   label?: string | null;
+  description?: string | null;
   direction?: string;
   relation?: string | null;
   style?: EdgeSemanticStylePayload | string | null;
+  iac_dependency?: boolean | null;
+  simulation_action?: EdgeSimActionPayload | null;
 }
 
 export interface ArchitecturePage {
@@ -220,11 +228,17 @@ export interface VersionDiffResponseDto {
   layout_unavailable_reason?: string | null;
 }
 
+export interface HealthCapabilities {
+  edge_description?: boolean;
+  max_edge_description_bytes?: number;
+}
+
 export interface HealthResponse {
   api_version: string;
   status: string;
   network_state: NetworkState;
   catalog_asset_mode: string;
+  capabilities?: HealthCapabilities;
 }
 
 export interface DocumentLayoutResponse {

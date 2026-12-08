@@ -8,7 +8,9 @@ use p2a_export::{
     export_mermaid, export_svg, IconAssetProvider, MermaidExportOptions, SvgExportOptions,
     EXPORTER_VERSION,
 };
-use p2a_layout::{layout_page, ApproxTextMeasurer, LayoutOptions};
+use p2a_layout::{
+    layout_page, ApproxTextMeasurer, LayoutOptions, EDGE_LABEL_FONT_SIZE, EDGE_LABEL_LINE_HEIGHT,
+};
 use p2a_schema::layout::{EdgeRoutingStyle, ThemePreset};
 use p2a_schema::parse_yaml;
 use p2a_schema::projection::ExportFidelity;
@@ -184,5 +186,84 @@ fn export_is_byte_deterministic_across_repeated_runs() -> TestResult {
         first.bytes, second.bytes,
         "SVG export must be byte-deterministic"
     );
+    Ok(())
+}
+
+#[test]
+fn svg_edge_label_chip_matches_rust_outer_rect_and_typography_across_themes() -> TestResult {
+    let mut doc = parse_yaml(LOGICAL)?;
+    // Give e_cust_api a multi-line truncated label & description to test chip parity & <title>/<desc>.
+    if let Some(e) = doc.pages[0]
+        .topology
+        .edges
+        .iter_mut()
+        .find(|e| e.id == "e_cust_api")
+    {
+        e.label = Some(
+            "Invoke Bedrock Converse API with strict JSON schema validation & retry".to_string(),
+        );
+        e.description = Some("Full protocol & IAM details <preserved>".to_string());
+    }
+
+    let registry = CatalogRegistry::from_embedded()?;
+    let layout = layout_page(
+        &doc,
+        &doc.pages[0].id,
+        &LayoutOptions::default(),
+        &ApproxTextMeasurer,
+        &|| false,
+    )?;
+    let route = &layout.edges["e_cust_api"];
+    let lr = route
+        .label_rect
+        .ok_or("expected label_rect on e_cust_api")?;
+    assert!(route.label_truncated);
+    assert_eq!(route.label_lines.len(), 2);
+
+    for preset in [
+        ThemePreset::AwsOfficial,
+        ThemePreset::MinimalBw,
+        ThemePreset::Dark,
+    ] {
+        let out = export_svg(
+            &doc,
+            &layout,
+            &registry,
+            &MemoryAssets::empty(),
+            &SvgExportOptions {
+                theme: preset,
+                edge_routing: EdgeRoutingStyle::Orthogonal,
+                include_trace_attributes: true,
+            },
+        )?;
+        let svg = out.as_str()?;
+        assert!(!svg.to_ascii_lowercase().contains("<foreignobject"));
+        // Exact Rust outer chip rect (no -2/+4 ad-hoc padding).
+        let expected_rect = format!(
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
+            lr.x, lr.y, lr.w, lr.h
+        );
+        assert!(
+            svg.contains(&expected_rect),
+            "SVG missing exact chip rect `{expected_rect}` for theme {preset:?}"
+        );
+        assert!(
+            svg.contains(&format!("font-size=\"{EDGE_LABEL_FONT_SIZE}\"")),
+            "SVG missing shared EDGE_LABEL_FONT_SIZE={EDGE_LABEL_FONT_SIZE}"
+        );
+        assert!(
+            svg.contains(&format!("dy=\"{EDGE_LABEL_LINE_HEIGHT}\"")),
+            "SVG missing shared EDGE_LABEL_LINE_HEIGHT={EDGE_LABEL_LINE_HEIGHT}"
+        );
+        for line in &route.label_lines {
+            let escaped = line.replace('&', "&amp;");
+            assert!(
+                svg.contains(&escaped),
+                "SVG missing Rust-wrapped edge line `{escaped}`"
+            );
+        }
+        assert!(svg.contains("<title>Invoke Bedrock Converse API with strict JSON schema validation &amp; retry</title>"));
+        assert!(svg.contains("<desc>Full protocol &amp; IAM details &lt;preserved&gt;</desc>"));
+    }
     Ok(())
 }

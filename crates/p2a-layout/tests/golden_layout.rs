@@ -87,13 +87,21 @@ fn golden_fixtures_satisfy_hard_invariants_qualitative_checks_and_baseline_ratch
             .ok_or_else(|| format!("fixture '{name}' has zero pages"))?;
         let res = layout_page(&doc, &page_id, &opts, &measurer, &|| false)?;
 
-        // 1) All 7 hard invariants MUST equal 0 on every golden fixture.
+        // 1) All 7 hard invariants + DQA-3 edge-label collision counters MUST equal 0 on every golden fixture.
         assert_eq!(
             res.quality.hard.total_violations(),
             0,
             "golden fixture '{name}' violated hard invariants: {:?}",
             res.quality.hard
         );
+        assert_eq!(res.quality.edge_label_body_overlaps, 0);
+        assert_eq!(res.quality.edge_label_header_overlaps, 0);
+        assert_eq!(res.quality.edge_label_annotation_overlaps, 0);
+        assert_eq!(res.quality.edge_label_label_overlaps, 0);
+        assert_eq!(res.quality.edge_label_foreign_wire_overlaps, 0);
+        assert_eq!(res.quality.edge_label_own_wire_non_anchor_overlaps, 0);
+        assert_eq!(res.quality.missing_visible_edge_labels, 0);
+        assert!(!res.quality.label_search_budget_exhausted);
 
         let envelope = LayoutSnapshotEnvelope {
             generated_by: BLESS_COMMAND.to_string(),
