@@ -270,7 +270,6 @@ fn run_autofix_flow(
         &format!("Apply Well-Architected autofix '{finding_id}' to document '{doc_id}'?"),
     )?;
     let write_rt = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-    let _lock = write_rt.acquire_write_lock("cli-user", now, 60)?;
     let live_doc = write_rt
         .services
         .workspace()

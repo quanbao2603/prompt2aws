@@ -5,8 +5,8 @@ use std::sync::Arc;
 use p2a_ports::cloud::AwsProfileDiscoveryPort;
 use p2a_ports::{
     ApprovalTokenVerifierPort, AuditLogPort, ChatHistoryRepository, CloudDiscoveryFactoryPort,
-    CloudPricingPort, DocumentRepository, PolicyPort, SecretStore, VersionRepository,
-    WorkspaceIacFilePort,
+    CloudPricingPort, DocumentRepository, EntropySourcePort, PolicyPort, SecretStore,
+    VersionRepository, WorkspaceIacFilePort, WorkspaceLeasePort,
 };
 
 use crate::catalog_service::CatalogService;
@@ -78,8 +78,10 @@ pub struct AppServices {
     pub cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort>,
     pub aws_profiles: Arc<dyn AwsProfileDiscoveryPort>,
     pub workspace_iac: Arc<dyn WorkspaceIacFilePort>,
+    pub workspace_lease: Arc<dyn WorkspaceLeasePort>,
     pub cloud_pricing: Option<Arc<dyn CloudPricingPort>>,
     pub secret_store: Arc<dyn SecretStore>,
+    pub entropy: Arc<dyn EntropySourcePort>,
 }
 
 impl std::fmt::Debug for AppServices {
@@ -93,14 +95,16 @@ impl std::fmt::Debug for AppServices {
 }
 
 impl AppServices {
-    /// Returns a `WorkspaceDocumentService` view wired to the active repositories & policy.
+    /// Returns a `WorkspaceDocumentService` view wired to the active repositories, policy, entropy & lease.
     pub fn workspace(&self) -> WorkspaceDocumentService<'_> {
         WorkspaceDocumentService::new(
             self.docs.as_ref(),
             self.versions.as_ref(),
             self.audit.as_ref(),
             self.policy.as_ref(),
+            self.entropy.as_ref(),
         )
+        .with_workspace_lease(self.workspace_lease.as_ref())
     }
 
     /// Returns a `PureAppServices` projection sharing the exact same live `Arc<CatalogService>`.

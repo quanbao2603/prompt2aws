@@ -381,6 +381,111 @@ fn cli2_init_zero_db_and_docs_lifecycle_roundtrip() {
     let audit_str = String::from_utf8_lossy(&audit.stdout);
     assert!(!audit_str.contains("token_nonce"));
 
+    // 7. `docs push` rejects >32 pages and invalid AWS scope without mutating DB (`F-R17-01`).
+    let mut base_doc = p2a_schema::parse_yaml(&raw_pulled)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    base_doc.meta.id = "cli_r17_invalid".to_string();
+    let mut invalid_scope = base_doc.clone();
+    invalid_scope.pages[0].topology.containers[0].kind = p2a_schema::ContainerKind::PrivateSubnet;
+    let inv_path = ws.join("invalid_scope.p2a.yaml");
+    assert!(fs::write(
+        &inv_path,
+        p2a_schema::to_canonical_yaml(&invalid_scope)
+            .ok()
+            .unwrap_or_default()
+    )
+    .is_ok());
+    let push_inv = Command::new(bin)
+        .args(["--workspace"])
+        .arg(&ws)
+        .args(["docs", "push", &inv_path.to_string_lossy(), "--yes"])
+        .output()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(!push_inv.status.success());
+
+    let mut pages_33 = base_doc;
+    for i in 2..=33usize {
+        let mut p = pages_33.pages[0].clone();
+        p.id = format!("page_{i}");
+        p.name = format!("Page {i}");
+        pages_33.pages.push(p);
+    }
+    let pages_path = ws.join("pages_33.p2a.yaml");
+    assert!(fs::write(
+        &pages_path,
+        p2a_schema::to_canonical_yaml(&pages_33)
+            .ok()
+            .unwrap_or_default()
+    )
+    .is_ok());
+    let push_33 = Command::new(bin)
+        .args(["--workspace"])
+        .arg(&ws)
+        .args(["docs", "push", &pages_path.to_string_lossy(), "--yes"])
+        .output()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(!push_33.status.success());
+
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&empty_ws);
+}
+
+#[test]
+fn cli_shared_workspace_lease_exits_3_with_lock_busy_when_active_lock_held() {
+    let bin = env!("CARGO_BIN_EXE_prompt2aws");
+    let ws = temp_ws("cli_shared_lease");
+    let state_dir = ws.join(".prompt2aws");
+    assert!(fs::create_dir_all(&state_dir).is_ok());
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_700_000_000);
+    let lock_path = state_dir.join(".workspace_write.lock");
+    let active_lease = serde_json::json!({
+        "owner": "web-user",
+        "owner_token": "00112233445566778899aabbccddeeff",
+        "pid": 99999,
+        "acquired_at_epoch_secs": now,
+        "expires_at_epoch_secs": now.saturating_add(120),
+    });
+    assert!(fs::write(&lock_path, active_lease.to_string()).is_ok());
+
+    let blocked = Command::new(bin)
+        .args(["--workspace"])
+        .arg(&ws)
+        .args(["docs", "create", "--sample", "blank", "--id", "blocked-doc"])
+        .output()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        blocked.status.code(),
+        Some(3),
+        "expected CLI exit code 3 on LOCK_BUSY, stderr={}",
+        String::from_utf8_lossy(&blocked.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&blocked.stderr);
+    assert!(
+        stderr.contains("LOCK_BUSY"),
+        "expected LOCK_BUSY in stderr, got: {stderr}"
+    );
+
+    let _ = fs::remove_file(&lock_path);
+    let ok = Command::new(bin)
+        .args(["--workspace"])
+        .arg(&ws)
+        .args(["docs", "create", "--sample", "blank", "--id", "ok-doc"])
+        .output()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(
+        ok.status.success(),
+        "expected create to succeed after lease release, stderr={}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&ws);
 }

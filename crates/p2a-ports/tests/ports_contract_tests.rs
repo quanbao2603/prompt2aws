@@ -17,11 +17,17 @@ impl ModelProfileStore for StubProfileStore {
         Ok(Vec::new())
     }
 
-    fn save_profile(
+    fn save_profile_with_clear(
         &self,
-        profile: SessionModelProfile,
-        _api_key: Option<&SecretString>,
+        mut profile: SessionModelProfile,
+        api_key: Option<&SecretString>,
+        clear_api_key: bool,
     ) -> Result<SessionModelProfile, PortError> {
+        if clear_api_key {
+            profile.has_api_key = false;
+        } else if api_key.is_some() {
+            profile.has_api_key = true;
+        }
         Ok(profile)
     }
 
@@ -70,6 +76,28 @@ fn model_profile_store_defaults_and_port_object_safety_compile() {
     let store: Arc<dyn ModelProfileStore> = Arc::new(StubProfileStore);
     assert_eq!(store.list_profiles().ok(), Some(Vec::new()));
     assert_eq!(
+        store.persistent_storage_mode(),
+        p2a_ports::ModelStorageMode::Memory
+    );
+    let sample_profile = SessionModelProfile {
+        id: "p1".to_string(),
+        provider_preset: "OpenAI".to_string(),
+        protocol: "openai".to_string(),
+        model_id: "gpt-4o".to_string(),
+        base_url: None,
+        has_api_key: false,
+        storage_mode: p2a_ports::ModelStorageMode::Memory,
+    };
+    let with_key = store
+        .save_profile(
+            sample_profile,
+            Some(&SecretString::new("sk-port-contract-123")),
+        )
+        .ok();
+    assert_eq!(with_key.as_ref().map(|p| p.has_api_key), Some(true));
+    let cleared = with_key.and_then(|p| store.save_profile_with_clear(p, None, true).ok());
+    assert_eq!(cleared.as_ref().map(|p| p.has_api_key), Some(false));
+    assert_eq!(
         store.get_session_provider_secret("openai").ok().flatten(),
         None
     );
@@ -77,6 +105,13 @@ fn model_profile_store_defaults_and_port_object_safety_compile() {
     assert_eq!(
         store
             .set_session_provider_secret("openai", None)
+            .err()
+            .map(|e| e.category),
+        Some(PortErrorCategory::NotSupported)
+    );
+    assert_eq!(
+        store
+            .delete_session_provider_secret("openai")
             .err()
             .map(|e| e.category),
         Some(PortErrorCategory::NotSupported)

@@ -8,13 +8,15 @@ use std::sync::Arc;
 
 use p2a_ports::{
     AiProbeRequest, AiProbeResponse, AiProviderBuildRequest, AiProviderFactoryPort,
-    AiProviderProbePort, CancellationCheck, ModelProfileStore, ModelStorageMode, PortErrorCategory,
-    SecretKey, SecretStore, SecretString, SessionModelProfile,
+    AiProviderProbePort, CancellationCheck, ModelProfileStore, PortErrorCategory, SecretKey,
+    SecretStore, SecretString, SessionModelProfile, WorkspaceLeaseGuard, WorkspaceLeasePort,
+    DEFAULT_WORKSPACE_LEASE_TTL_SECS,
 };
 
 pub use crate::model_profile_types::{
-    byok_provider_secret_key, is_supported_model_protocol, ByokProviderReadiness, ByokStatus,
-    ProbeModelRequest, ResolveAiProviderRequest, ResolvedAiProvider, SaveModelProfileRequest,
+    byok_provider_secret_key, is_supported_model_protocol, ByokProviderReadiness,
+    ByokProviderSources, ByokStatus, ProbeModelRequest, ResolveAiProviderRequest,
+    ResolvedAiProvider, SaveModelProfileRequest,
 };
 use crate::ApplicationError;
 
@@ -25,6 +27,9 @@ pub struct ModelProfileService {
     factory: Arc<dyn AiProviderFactoryPort>,
     probe: Arc<dyn AiProviderProbePort>,
     default_secrets: Arc<dyn SecretStore>,
+    persistent_only_secrets: Option<Arc<dyn SecretStore>>,
+    env_secrets: Option<Arc<dyn SecretStore>>,
+    workspace_lease: Option<Arc<dyn WorkspaceLeasePort>>,
     id_counter: AtomicU64,
 }
 
@@ -46,8 +51,40 @@ impl ModelProfileService {
             factory,
             probe,
             default_secrets,
+            persistent_only_secrets: None,
+            env_secrets: None,
+            workspace_lease: None,
             id_counter: AtomicU64::new(0),
         }
+    }
+
+    pub fn with_workspace_lease(mut self, lease: Arc<dyn WorkspaceLeasePort>) -> Self {
+        self.workspace_lease = Some(lease);
+        self
+    }
+
+    fn acquire_write_lease(
+        &self,
+        owner: &str,
+        now_epoch_secs: u64,
+    ) -> Result<Option<WorkspaceLeaseGuard>, ApplicationError> {
+        match self.workspace_lease.as_deref() {
+            Some(lease) => lease
+                .try_acquire_write_lease(owner, now_epoch_secs, DEFAULT_WORKSPACE_LEASE_TTL_SECS)
+                .map(Some)
+                .map_err(ApplicationError::Port),
+            None => Ok(None),
+        }
+    }
+
+    pub fn with_byok_source_stores(
+        mut self,
+        persistent_only_secrets: Arc<dyn SecretStore>,
+        env_secrets: Arc<dyn SecretStore>,
+    ) -> Self {
+        self.persistent_only_secrets = Some(persistent_only_secrets);
+        self.env_secrets = Some(env_secrets);
+        self
     }
 
     pub fn list_profiles(&self) -> Result<Vec<SessionModelProfile>, ApplicationError> {
@@ -71,6 +108,7 @@ impl ModelProfileService {
         req: SaveModelProfileRequest,
         now_epoch_millis: u64,
     ) -> Result<(SessionModelProfile, Vec<SessionModelProfile>), ApplicationError> {
+        let _lease = self.acquire_write_lease("model_profile", now_epoch_millis / 1000)?;
         let proto = req.protocol.trim().to_ascii_lowercase();
         if !is_supported_model_protocol(&proto) {
             return Err(ApplicationError::InvalidInput {
@@ -140,7 +178,7 @@ impl ModelProfileService {
             model_id: clean_model.to_string(),
             base_url: normalized_url,
             has_api_key: secret.is_some(),
-            storage_mode: ModelStorageMode::default(),
+            storage_mode: self.store.persistent_storage_mode(),
         };
         let saved = self
             .store
@@ -155,6 +193,7 @@ impl ModelProfileService {
         &self,
         profile_id: &str,
     ) -> Result<Vec<SessionModelProfile>, ApplicationError> {
+        let _lease = self.acquire_write_lease("model_profile", 0)?;
         let trimmed = profile_id.trim();
         if !is_valid_model_profile_id(trimmed) {
             return Err(ApplicationError::InvalidInput {
@@ -175,39 +214,101 @@ impl ModelProfileService {
         self.store.list_profiles().map_err(ApplicationError::Port)
     }
 
-    /// Reports boolean configuration status per provider without EVER exposing secret values.
+    /// Reports boolean configuration status and active storage source per provider without EVER exposing secret values.
     pub fn byok_status(&self) -> ByokStatus {
-        let configured = |provider: &str, key: SecretKey| -> bool {
-            self.store
+        let resolve_provider = |provider: &str, key: SecretKey| -> (bool, String) {
+            if self
+                .store
                 .get_session_provider_secret(provider)
                 .ok()
                 .flatten()
                 .is_some()
-                || self
+            {
+                return (true, "memory".to_string());
+            }
+            if let Some(ref persistent) = self.persistent_only_secrets {
+                if persistent.get_secret(&key).ok().flatten().is_some() {
+                    return (
+                        true,
+                        self.store.persistent_storage_mode().as_str().to_string(),
+                    );
+                }
+            }
+            if let Some(ref env_store) = self.env_secrets {
+                if env_store.get_secret(&key).ok().flatten().is_some() {
+                    return (true, "env".to_string());
+                }
+            }
+            if self.persistent_only_secrets.is_none()
+                && self.env_secrets.is_none()
+                && self
                     .default_secrets
                     .get_secret(&key)
                     .ok()
                     .flatten()
                     .is_some()
+            {
+                return (
+                    true,
+                    self.store.persistent_storage_mode().as_str().to_string(),
+                );
+            }
+            (false, "none".to_string())
+        };
+
+        let (openai, openai_src) = resolve_provider("openai", SecretKey::openai_api_key());
+        let (gemini, gemini_src) = resolve_provider("gemini", SecretKey::gemini_api_key());
+        let (bedrock, bedrock_src) = resolve_provider("bedrock", SecretKey::bedrock_api_key());
+        let (openai_compatible, openai_compat_src) =
+            resolve_provider("openai_compatible", SecretKey::openai_compatible_api_key());
+        let (anthropic_compatible, anthropic_compat_src) = resolve_provider(
+            "anthropic_compatible",
+            SecretKey::anthropic_compatible_api_key(),
+        );
+
+        let active_sources: Vec<&str> = [
+            openai_src.as_str(),
+            gemini_src.as_str(),
+            bedrock_src.as_str(),
+            openai_compat_src.as_str(),
+            anthropic_compat_src.as_str(),
+        ]
+        .into_iter()
+        .filter(|s| *s != "none")
+        .collect();
+        let storage_mode = if active_sources.is_empty() {
+            "memory".to_string()
+        } else {
+            let first = active_sources[0];
+            if active_sources.iter().all(|s| *s == first) {
+                first.to_string()
+            } else {
+                "mixed".to_string()
+            }
         };
 
         ByokStatus {
             providers: ByokProviderReadiness {
-                openai: configured("openai", SecretKey::openai_api_key()),
-                gemini: configured("gemini", SecretKey::gemini_api_key()),
-                bedrock: configured("bedrock", SecretKey::bedrock_api_key()),
-                openai_compatible: configured(
-                    "openai_compatible",
-                    SecretKey::openai_compatible_api_key(),
-                ),
-                anthropic_compatible: configured(
-                    "anthropic_compatible",
-                    SecretKey::anthropic_compatible_api_key(),
-                ),
+                openai,
+                gemini,
+                bedrock,
+                openai_compatible,
+                anthropic_compatible,
                 ollama: true,
                 mock: true,
             },
             openai_compatible_base_url: self.store.get_openai_compatible_base_url().ok().flatten(),
+            storage_mode,
+            session_storage_mode: "memory".to_string(),
+            sources: ByokProviderSources {
+                openai: openai_src,
+                gemini: gemini_src,
+                bedrock: bedrock_src,
+                openai_compatible: openai_compat_src,
+                anthropic_compatible: anthropic_compat_src,
+                ollama: "local".to_string(),
+                mock: "local".to_string(),
+            },
         }
     }
 
@@ -248,9 +349,12 @@ impl ModelProfileService {
                 None => {}
             }
         }
-        let secret = trimmed_key.map(SecretString::new);
-        self.store
-            .set_session_provider_secret(&provider_norm, secret.as_ref())?;
+        match trimmed_key {
+            Some(k) => self
+                .store
+                .set_session_provider_secret(&provider_norm, Some(&SecretString::new(k)))?,
+            None => self.store.delete_session_provider_secret(&provider_norm)?,
+        }
         Ok(self.byok_status())
     }
 

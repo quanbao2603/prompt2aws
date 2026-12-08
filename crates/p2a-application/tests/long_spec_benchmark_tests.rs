@@ -1041,7 +1041,30 @@ fn b7_4_manifest_integrity_and_full_three_prd_benchmark_suite() -> TestResult {
     let registry = Arc::new(CatalogRegistry::from_embedded()?);
     let catalog_svc = Arc::new(CatalogService::with_registry(Arc::clone(&registry)));
     let policy = Arc::new(DefaultApprovalPolicy);
-    let verifier = Arc::new(ApprovalTokenGuard::new_random()?);
+    struct DeterministicTestEntropy(std::sync::atomic::AtomicU8);
+
+    impl DeterministicTestEntropy {
+        fn new() -> Self {
+            Self(std::sync::atomic::AtomicU8::new(1))
+        }
+    }
+
+    impl p2a_ports::EntropySourcePort for DeterministicTestEntropy {
+        fn fill_bytes(&self, dest: &mut [u8]) -> Result<(), p2a_ports::PortError> {
+            let v = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            dest.fill(v);
+            Ok(())
+        }
+
+        fn random_nonce_128(&self) -> Result<[u8; 16], p2a_ports::PortError> {
+            let mut buf = [0u8; 16];
+            self.fill_bytes(&mut buf)?;
+            Ok(buf)
+        }
+    }
+
+    let verifier = Arc::new(ApprovalTokenGuard::from_key_bytes([0x55u8; 32]));
+    let entropy: Arc<dyn p2a_ports::EntropySourcePort> = Arc::new(DeterministicTestEntropy::new());
     let store = InMemoryStore::new();
     let runtime_runs = RuntimeRunService::new(
         store.clone(),
@@ -1051,6 +1074,7 @@ fn b7_4_manifest_integrity_and_full_three_prd_benchmark_suite() -> TestResult {
         policy.clone(),
         verifier.clone(),
         catalog_svc,
+        Arc::clone(&entropy),
     );
     let ai_svc = AiArchitectureService::new(&registry, policy.as_ref());
 
@@ -1245,6 +1269,7 @@ fn b7_4_manifest_integrity_and_full_three_prd_benchmark_suite() -> TestResult {
                 store.as_ref(),
                 store.as_ref(),
                 policy.as_ref(),
+                entropy.as_ref(),
             );
             let reloaded = ws.open_document(&doc_id)?.ok_or("missing committed doc")?;
             assert_eq!(reloaded.pages.len(), 3);

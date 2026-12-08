@@ -18,6 +18,7 @@ pub mod iac;
 pub mod model_profile;
 pub mod network;
 pub mod persistence;
+pub mod persistence_iac;
 pub mod policy;
 pub mod secret;
 
@@ -53,10 +54,12 @@ pub use persistence::{
     DriftIntentRepository, DriftSyncIntentRecord, ProposalQueryFilter, ProposalRecord,
     ProposalSyncSummary, ProposalTerminalReceipt, RunCasSpec, RunStateCasUpdate, RuntimeRunRecord,
     RuntimeRunRepository, RuntimeRunSyncSummary, VersionRepository, WorkspaceIacFileEntry,
-    WorkspaceIacFilePort, MAX_IAC_DIR_DEPTH, MAX_IAC_FILE_BYTES, MAX_IAC_LIST_FILES,
+    WorkspaceIacFilePort, WorkspaceLeaseGuard, WorkspaceLeaseHandle, WorkspaceLeaseInfo,
+    WorkspaceLeasePort, DEFAULT_WORKSPACE_LEASE_TTL_SECS, MAX_IAC_DIR_DEPTH, MAX_IAC_FILE_BYTES,
+    MAX_IAC_LIST_FILES,
 };
 pub use policy::{
     ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalToken, ApprovalTokenVerifierPort,
     PolicyPort, ProposalId, ProposedAction,
 };
-pub use secret::{SecretKey, SecretStore, SecretString};
+pub use secret::{EntropySourcePort, SecretKey, SecretStore, SecretString};

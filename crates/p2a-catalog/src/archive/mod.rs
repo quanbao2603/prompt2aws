@@ -10,7 +10,9 @@ use p2a_schema::catalog::GeneratedCatalog;
 
 pub use builder::compute_catalog_content_hash;
 pub use discovery::{discover_aws_icon_archive_url, release_date_from_url};
-pub use extract::{parse_aws_icon_zip, validate_archive_entry_path};
+#[cfg(feature = "archive")]
+pub use extract::parse_aws_icon_zip;
+pub use extract::validate_archive_entry_path;
 
 pub const OFFICIAL_AWS_ICONS_PAGE_URL: &str = "https://aws.amazon.com/architecture/icons/";
 pub const GENERATED_CATALOG_SCHEMA_VERSION: u32 = 2;

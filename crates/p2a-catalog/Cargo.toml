@@ -11,8 +11,11 @@ authors.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+archive = ["dep:zip"]
+
 [dependencies]
-flate2.workspace = true
 hex.workspace = true
 p2a-schema.workspace = true
 serde.workspace = true
@@ -20,4 +23,4 @@ serde_json.workspace = true
 serde_yaml_ng.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-zip.workspace = true
+zip = { workspace = true, optional = true }

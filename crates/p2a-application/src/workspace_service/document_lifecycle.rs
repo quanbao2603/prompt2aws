@@ -3,7 +3,7 @@
 use p2a_ports::{
     ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalToken, ApprovalTokenVerifierPort,
     AuditEventRecord, DocumentSummary, PortError, ProposalTerminalReceipt, ProposedAction,
-    RunCasSpec,
+    RunCasSpec, WorkspaceLeaseGuard,
 };
 use p2a_schema::{fingerprint_full, fingerprint_topology, ArchitectureDocument};
 
@@ -117,6 +117,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         verifier: &dyn ApprovalTokenVerifierPort,
         now_epoch_secs: u64,
     ) -> Result<DocumentSummary, ApplicationError> {
+        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         if matches!(
             actor,
             ApprovalActor::McpAgent { .. } | ApprovalActor::AiAssistant
@@ -259,6 +260,34 @@ impl<'a> WorkspaceDocumentService<'a> {
         receipt: &ProposalTerminalReceipt,
         now_epoch_secs: u64,
     ) -> Result<DocumentSummary, ApplicationError> {
+        let lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
+        self.delete_document_with_receipt_atomic_inner(
+            expected_revision,
+            document_id,
+            actor,
+            approval_token,
+            verifier,
+            run_cas,
+            receipt,
+            now_epoch_secs,
+            lease.as_ref(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn delete_document_with_receipt_atomic_inner(
+        &self,
+        expected_revision: u64,
+        document_id: &str,
+        actor: &ApprovalActor,
+        approval_token: &ApprovalToken,
+        verifier: &dyn ApprovalTokenVerifierPort,
+        run_cas: RunCasSpec<'_>,
+        receipt: &ProposalTerminalReceipt,
+        now_epoch_secs: u64,
+        _lease: Option<&WorkspaceLeaseGuard>,
+    ) -> Result<DocumentSummary, ApplicationError> {
+        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         if matches!(
             actor,
             ApprovalActor::McpAgent { .. } | ApprovalActor::AiAssistant
@@ -313,12 +342,7 @@ impl<'a> WorkspaceDocumentService<'a> {
 
         let actor_label = actor.audit_label();
         let audit_event = AuditEventRecord {
-            event_id: super::next_audit_event_id(
-                Some(document_id),
-                &actor_label,
-                "delete_document",
-                now_epoch_secs,
-            ),
+            event_id: super::next_audit_event_id("delete_document", self.entropy)?,
             document_id: Some(document_id.to_string()),
             actor: actor_label,
             action: "delete_document".to_string(),

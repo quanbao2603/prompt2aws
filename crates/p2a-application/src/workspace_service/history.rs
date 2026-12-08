@@ -2,7 +2,7 @@
 
 use p2a_ports::{
     ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort,
-    DocumentVersionSummary, PortError, ProposedAction, RunCasSpec,
+    DocumentVersionSummary, PortError, ProposedAction, RunCasSpec, WorkspaceLeaseGuard,
 };
 use p2a_schema::layout::LayoutOverrides;
 use p2a_schema::profiles::DocumentProfiles;
@@ -48,6 +48,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         summary: &str,
         now_epoch_secs: u64,
     ) -> Result<DocumentVersionSummary, ApplicationError> {
+        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         let canonical = canonicalize_document(doc);
         let ver = self
             .versions
@@ -150,6 +151,35 @@ impl<'a> WorkspaceDocumentService<'a> {
         run_cas: Option<RunCasSpec<'_>>,
         proposal_run_id: Option<&str>,
     ) -> Result<RestoreVersionResult, ApplicationError> {
+        let lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
+        self.restore_version_with_v6_cas_inner(
+            document_id,
+            version_id,
+            expected_revision,
+            actor,
+            approval_token,
+            verifier,
+            now_epoch_secs,
+            run_cas,
+            proposal_run_id,
+            lease.as_ref(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn restore_version_with_v6_cas_inner(
+        &self,
+        document_id: &str,
+        version_id: &str,
+        expected_revision: u64,
+        actor: &ApprovalActor,
+        approval_token: &ApprovalToken,
+        verifier: &dyn ApprovalTokenVerifierPort,
+        now_epoch_secs: u64,
+        run_cas: Option<RunCasSpec<'_>>,
+        proposal_run_id: Option<&str>,
+        _lease: Option<&WorkspaceLeaseGuard>,
+    ) -> Result<RestoreVersionResult, ApplicationError> {
         let Some(current) = self
             .docs
             .get_document(document_id)
@@ -216,12 +246,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             created_at_epoch_secs: now_epoch_secs,
         };
         let audit_event = p2a_ports::AuditEventRecord {
-            event_id: super::next_audit_event_id(
-                Some(&document.meta.id),
-                &actor_label,
-                "restore_version",
-                now_epoch_secs,
-            ),
+            event_id: super::next_audit_event_id("restore_version", self.entropy)?,
             document_id: Some(document.meta.id.clone()),
             actor: actor_label.clone(),
             action: "restore_version".to_string(),
@@ -303,6 +328,37 @@ impl<'a> WorkspaceDocumentService<'a> {
         verifier: &dyn ApprovalTokenVerifierPort,
         now_epoch_secs: u64,
         run_cas: Option<(&str, &str, &str, u64)>,
+    ) -> Result<(CommitProposalResult, DocumentVersionSummary), ApplicationError> {
+        let lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
+        self.commit_approved_proposal_with_run_cas_inner(
+            ai_service,
+            document_id,
+            preview,
+            expected_revision,
+            expected_topology_fingerprint,
+            actor,
+            approval_token,
+            verifier,
+            now_epoch_secs,
+            run_cas,
+            lease.as_ref(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_approved_proposal_with_run_cas_inner(
+        &self,
+        ai_service: &AiArchitectureService<'_>,
+        document_id: &str,
+        preview: &AiProposalPreview,
+        expected_revision: u64,
+        expected_topology_fingerprint: String,
+        actor: ApprovalActor,
+        approval_token: Option<ApprovalToken>,
+        verifier: &dyn ApprovalTokenVerifierPort,
+        now_epoch_secs: u64,
+        run_cas: Option<(&str, &str, &str, u64)>,
+        _lease: Option<&WorkspaceLeaseGuard>,
     ) -> Result<(CommitProposalResult, DocumentVersionSummary), ApplicationError> {
         let (live_doc, is_new_doc) =
             self.load_or_build_proposal_base_doc(document_id, preview, expected_revision)?;

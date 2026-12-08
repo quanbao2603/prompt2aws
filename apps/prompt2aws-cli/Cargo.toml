@@ -26,7 +26,7 @@ getrandom.workspace = true
 hex.workspace = true
 p2a-ai.workspace = true
 p2a-application = { workspace = true, features = ["png"] }
-p2a-catalog.workspace = true
+p2a-catalog = { workspace = true, features = ["archive"] }
 p2a-infrastructure.workspace = true
 p2a-layout = { workspace = true, features = ["debug-svg", "json-schema"] }
 p2a-ports.workspace = true

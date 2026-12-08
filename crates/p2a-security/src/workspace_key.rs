@@ -7,10 +7,38 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
+use p2a_ports::{EntropySourcePort, PortError};
 use p2a_security_core::{
     security_error_codes, ApprovalTokenGuard, SecretString, SecurityError,
     APPROVAL_SIGNING_KEY_BYTES,
 };
+
+/// OS CSPRNG adapter implementing [`EntropySourcePort`] (`ADR-016`).
+///
+/// Always hard-fails with `PORT_CSPRNG_UNAVAILABLE` if `getrandom::fill` fails — zero fallback.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OsEntropySource;
+
+impl EntropySourcePort for OsEntropySource {
+    fn fill_bytes(&self, dest: &mut [u8]) -> Result<(), PortError> {
+        getrandom::fill(dest).map_err(|err| {
+            PortError::csprng_unavailable(format!("OS CSPRNG failed while filling bytes: {err}"))
+        })
+    }
+
+    fn random_nonce_128(&self) -> Result<[u8; 16], PortError> {
+        let mut buf = [0u8; 16];
+        self.fill_bytes(&mut buf)?;
+        Ok(buf)
+    }
+}
+
+/// Generates an ephemeral 32-byte CSPRNG [`ApprovalTokenGuard`] using [`OsEntropySource`].
+///
+/// Hard-fails with `SECURITY_CSPRNG_UNAVAILABLE` if the OS CSPRNG is unavailable (`ADR-016`).
+pub fn new_random_approval_guard() -> Result<ApprovalTokenGuard, SecurityError> {
+    ApprovalTokenGuard::from_entropy(&OsEntropySource)
+}
 
 /// Loads an existing 32-byte CSPRNG workspace signing key from `path`, or atomically generates
 /// and persists a fresh 32-byte key with owner-only permissions (`0o600` on Unix) so sibling

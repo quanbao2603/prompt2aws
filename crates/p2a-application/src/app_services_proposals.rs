@@ -1,7 +1,9 @@
 //! Proposal inbox, 5-kind CAS decision, drift sync, and sample/import facades on `AppServices`
 //! (split from `app_services.rs` to obey Gate 9 LOC limits).
 
-use p2a_ports::{ApprovalActor, DocumentSummary, DocumentVersionSummary, ProposalQueryFilter};
+use p2a_ports::{
+    ApprovalActor, ApprovalToken, DocumentSummary, DocumentVersionSummary, ProposalQueryFilter,
+};
 use p2a_schema::{ArchitectureDocument, ValidationReport};
 
 use crate::app_services::AppServices;
@@ -111,12 +113,34 @@ impl AppServices {
         summary: &str,
         now_epoch_secs: u64,
     ) -> Result<(DocumentSummary, DocumentVersionSummary, ValidationReport), ApplicationError> {
+        self.import_or_replace_document_with_approval(
+            doc,
+            expected_revision,
+            actor,
+            summary,
+            None,
+            now_epoch_secs,
+        )
+    }
+
+    /// Validated create/replace document import accepting an explicit destructive `ApprovalToken`.
+    pub fn import_or_replace_document_with_approval(
+        &self,
+        doc: ArchitectureDocument,
+        expected_revision: Option<u64>,
+        actor: &ApprovalActor,
+        summary: &str,
+        approval_token: Option<&ApprovalToken>,
+        now_epoch_secs: u64,
+    ) -> Result<(DocumentSummary, DocumentVersionSummary, ValidationReport), ApplicationError> {
         self.workspace().import_or_replace_document(
             &self.catalog,
             doc,
             expected_revision,
             actor,
             summary,
+            approval_token,
+            self.approval_verifier.as_ref(),
             now_epoch_secs,
         )
     }

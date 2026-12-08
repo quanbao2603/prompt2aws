@@ -11,7 +11,10 @@ pub(crate) struct DesktopAppState {
     pub(crate) bridge: Arc<DesktopIpcBridge>,
 }
 
-pub(crate) async fn ipc<F>(state: &State<'_, DesktopAppState>, f: F) -> Result<DesktopIpcResponse, ()>
+pub(crate) async fn ipc<F>(
+    state: &State<'_, DesktopAppState>,
+    f: F,
+) -> Result<DesktopIpcResponse, ()>
 where
     F: FnOnce(&DesktopIpcBridge) -> DesktopIpcResponse + Send + 'static,
 {
@@ -68,9 +71,17 @@ pub(crate) async fn cmd_save_document(
     expected_revision: Option<u64>,
     document: ArchitectureDocument,
     summary: String,
+    approve_destructive: Option<bool>,
+    approval_token: Option<ApprovalToken>,
 ) -> Result<DesktopIpcResponse, ()> {
     ipc(&state, move |b| {
-        b.cmd_save_document(expected_revision, &document, &summary)
+        b.cmd_save_document_with_approval(
+            expected_revision,
+            &document,
+            &summary,
+            approve_destructive.unwrap_or(false),
+            approval_token.as_ref(),
+        )
     })
     .await
 }

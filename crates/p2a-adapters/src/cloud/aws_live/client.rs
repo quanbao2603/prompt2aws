@@ -9,7 +9,9 @@ use p2a_ports::{port_error_codes, CancellationCheck, PortError, PortErrorCategor
 use p2a_security::{OutboundNetPolicy, Redactor};
 use serde_json::Value;
 
-use crate::ai::http_transport::{read_bounded_response_bytes, validate_url_with_dns_async};
+use crate::ai::http_transport::{
+    build_http_client, read_bounded_response_bytes, validate_and_build_pinned_client, AiHttpConfig,
+};
 use crate::cloud::sigv4::{
     resolve_aws_credentials_async, sign_aws_request, AwsCredentials, SigV4Request,
 };
@@ -211,8 +213,15 @@ pub(super) async fn execute_aws_json_post(
     spec: AwsJsonPostSpec<'_>,
     cancel: &dyn CancellationCheck,
 ) -> Result<Value, PortError> {
+    let _ = client;
     let (url, host, path) = config.resolve_target(spec.default_host, spec.override_path, None)?;
-    validate_url_with_dns_async(&config.net_policy, &url).await?;
+    let (_endpoint, pinned_client) = validate_and_build_pinned_client(
+        &config.net_policy,
+        &url,
+        Duration::from_secs(5),
+        PER_REQUEST_TIMEOUT,
+    )
+    .await?;
 
     let signed = sign_aws_request(
         creds,
@@ -226,7 +235,7 @@ pub(super) async fn execute_aws_json_post(
             payload: spec.payload.as_bytes(),
         },
     );
-    let mut rb = client
+    let mut rb = pinned_client
         .post(&url)
         .header("Content-Type", "application/x-amz-json-1.1")
         .header("X-Amz-Target", spec.amz_target)
@@ -276,12 +285,12 @@ pub fn aws_percent_encode(input: &str) -> String {
 }
 
 pub(super) fn build_aws_http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(PER_REQUEST_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.to_string())
+    build_http_client(&AiHttpConfig {
+        connect_timeout: Duration::from_secs(5),
+        total_timeout: PER_REQUEST_TIMEOUT,
+        ..AiHttpConfig::default()
+    })
+    .map_err(|e| e.to_string())
 }
 
 pub(super) fn unwrap_pooled_client(

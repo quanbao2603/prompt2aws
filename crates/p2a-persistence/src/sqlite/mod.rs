@@ -21,8 +21,8 @@ pub use migrations::CURRENT_DB_MIGRATION_VERSION;
 pub use p2a_ports::DocumentVersionRecord;
 use p2a_ports::PortError;
 use p2a_schema::{
-    canonicalize_document, fingerprint_full, fingerprint_topology, to_canonical_json,
-    ArchitectureDocument,
+    canonicalize_document, check_document_limits, fingerprint_full, fingerprint_topology,
+    to_canonical_json, ArchitectureDocument, DocumentLimits,
 };
 use rusqlite::{Connection, OpenFlags};
 
@@ -223,6 +223,9 @@ pub(super) fn prepare_document(
     doc: &ArchitectureDocument,
 ) -> Result<PreparedDocument, PersistenceError> {
     let canonical = canonicalize_document(doc);
+    if let Err(err) = check_document_limits(&canonical, DocumentLimits::default()) {
+        return Err(PersistenceError::size_limit(err.to_string()));
+    }
     let topo_fp = fingerprint_topology(&canonical).map_err(|err| {
         PersistenceError::coded(
             persistence_error_codes::SERIALIZATION_FAILED,

@@ -15,18 +15,23 @@ use p2a_application::{
     SimulationService, ValidationService,
 };
 use p2a_catalog::CatalogRegistry;
-use p2a_persistence::{SqliteRepository, WorkspaceProjectStore, WorkspaceWriteLock};
+use p2a_persistence::{
+    FileWorkspaceLeaseManager, InMemoryWorkspaceLeaseManager, SqliteRepository,
+    WorkspaceProjectStore, WorkspaceWriteLock,
+};
 use p2a_ports::cloud::AwsProfileDiscoveryPort;
 use p2a_ports::{
     AiProviderFactoryPort, AiProviderProbePort, ApprovalTokenVerifierPort, AuditLogPort,
     CatalogSyncPort, ChatHistoryRepository, CloudDiscoveryFactoryPort, CloudPricingPort,
-    DocumentRepository, DriftIntentRepository, IacCliValidatorPort, IconAssetResolverPort,
-    ModelProfileMetadataRepository, ModelProfileStore, ModelStorageMode, PolicyPort,
-    RuntimeRunRepository, SecretStore, VersionRepository, WorkspaceIacFilePort,
+    DocumentRepository, DriftIntentRepository, EntropySourcePort, IacCliValidatorPort,
+    IconAssetResolverPort, ModelProfileMetadataRepository, ModelProfileStore, ModelStorageMode,
+    PolicyPort, RuntimeRunRepository, SecretStore, VersionRepository, WorkspaceIacFilePort,
+    WorkspaceLeasePort,
 };
 use p2a_security::{
-    load_or_create_workspace_approval_guard, ApprovalTokenGuard, EnvSecretStore,
-    InMemorySecretStore, LayeredSecretStore, OutboundNetPolicy,
+    load_or_create_workspace_approval_guard, new_random_approval_guard, ApprovalTokenGuard,
+    EnvSecretStore, InMemorySecretStore, KeyringSecretStore, LayeredSecretStore, OsEntropySource,
+    OutboundNetPolicy,
 };
 
 use crate::cloud_adapters::OsAwsProfileDiscovery;
@@ -139,21 +144,32 @@ impl AppContainer {
             icon_resolver,
         ));
 
-        let (secret_store, model_storage_mode): (Arc<dyn SecretStore>, ModelStorageMode) =
-            if container_cfg.disable_os_keyring {
-                (
-                    Arc::new(LayeredSecretStore::new(vec![
-                        Box::new(InMemorySecretStore::new()),
-                        Box::new(EnvSecretStore::default()),
-                    ])),
-                    ModelStorageMode::Memory,
-                )
-            } else {
-                (build_default_secret_store(), ModelStorageMode::Keyring)
-            };
+        let env_secret_store: Arc<dyn SecretStore> = Arc::new(EnvSecretStore::default());
+        let (persistent_primary_secrets, secret_store, model_storage_mode): (
+            Arc<dyn SecretStore>,
+            Arc<dyn SecretStore>,
+            ModelStorageMode,
+        ) = if container_cfg.disable_os_keyring {
+            let mem: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+            (
+                Arc::clone(&mem),
+                Arc::new(LayeredSecretStore::new(vec![
+                    Box::new(mem),
+                    Box::new(EnvSecretStore::default()),
+                ])),
+                ModelStorageMode::Memory,
+            )
+        } else {
+            (
+                Arc::new(KeyringSecretStore::new()),
+                build_default_secret_store(),
+                ModelStorageMode::Keyring,
+            )
+        };
+        let volatile_session_secrets = Arc::new(InMemorySecretStore::new());
 
         let token_guard: Arc<ApprovalTokenGuard> = if container_cfg.use_in_memory_db {
-            Arc::new(ApprovalTokenGuard::new_random()?)
+            Arc::new(new_random_approval_guard()?)
         } else {
             let state_dir = config
                 .db_path
@@ -169,11 +185,14 @@ impl AppContainer {
         let policy_override = Arc::new(RwLock::new(container_cfg.outbound_net_policy_override));
         let model_metadata_repo: Arc<dyn ModelProfileMetadataRepository> =
             Arc::clone(&repo) as Arc<dyn ModelProfileMetadataRepository>;
-        let model_store: Arc<dyn ModelProfileStore> = Arc::new(PersistentModelProfileStore::new(
-            model_metadata_repo,
-            Arc::clone(&secret_store),
-            model_storage_mode,
-        ));
+        let model_store: Arc<dyn ModelProfileStore> = Arc::new(
+            PersistentModelProfileStore::new(
+                model_metadata_repo,
+                Arc::clone(&secret_store),
+                model_storage_mode,
+            )
+            .with_volatile_session_secrets(volatile_session_secrets),
+        );
         let ai_factory: Arc<dyn AiProviderFactoryPort> = Arc::new(DefaultAiProviderFactory::new(
             Arc::clone(&secret_store),
             Arc::clone(&policy_override),
@@ -182,12 +201,20 @@ impl AppContainer {
             Arc::clone(&secret_store),
             Arc::clone(&policy_override),
         ));
-        let model_service = Arc::new(ModelProfileService::new(
-            model_store,
-            ai_factory,
-            ai_probe,
-            Arc::clone(&secret_store),
-        ));
+        let workspace_lease: Arc<dyn WorkspaceLeasePort> = if container_cfg.use_in_memory_db {
+            Arc::new(InMemoryWorkspaceLeaseManager::new())
+        } else {
+            Arc::new(FileWorkspaceLeaseManager::new(compute_write_lock_path(
+                &config.db_path,
+                &config.workspace_dir,
+            )))
+        };
+
+        let model_service = Arc::new(
+            ModelProfileService::new(model_store, ai_factory, ai_probe, Arc::clone(&secret_store))
+                .with_byok_source_stores(persistent_primary_secrets, env_secret_store)
+                .with_workspace_lease(Arc::clone(&workspace_lease)),
+        );
 
         let iac_cli_validator: Option<Arc<dyn IacCliValidatorPort>> =
             match container_cfg.iac_cli_binary.as_deref() {
@@ -215,6 +242,7 @@ impl AppContainer {
         ));
         let simulation = Arc::new(SimulationService::new(Arc::clone(&catalog_service)));
         let samples = Arc::new(SampleDocumentService::new(Arc::clone(&catalog_service)));
+        let entropy: Arc<dyn EntropySourcePort> = Arc::new(OsEntropySource);
         let runtime_runs = Arc::new(
             RuntimeRunService::new(
                 runs,
@@ -224,8 +252,10 @@ impl AppContainer {
                 Arc::clone(&policy),
                 Arc::clone(&approval_verifier),
                 Arc::clone(&catalog_service),
+                Arc::clone(&entropy),
             )
-            .with_drift_intents(drift_intents),
+            .with_drift_intents(drift_intents)
+            .with_workspace_lease(Arc::clone(&workspace_lease)),
         );
 
         let cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort> =
@@ -265,8 +295,10 @@ impl AppContainer {
             cloud_discovery_factory,
             aws_profiles,
             workspace_iac,
+            workspace_lease,
             cloud_pricing,
             secret_store,
+            entropy,
         });
 
         Ok(Self {
@@ -314,14 +346,7 @@ impl AppContainer {
 
     /// Returns the workspace-scoped path of the cross-process single-writer lock file.
     pub fn write_lock_path(&self) -> PathBuf {
-        let state_dir = self
-            .config
-            .db_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| self.config.workspace_dir.join(".prompt2aws"));
-        state_dir.join(".workspace_write.lock")
+        compute_write_lock_path(&self.config.db_path, &self.config.workspace_dir)
     }
 
     /// Acquires the cross-process RAII single-writer lease lock (`WorkspaceWriteLock`) for
@@ -351,6 +376,15 @@ impl AppContainer {
             .workspace_fs
             .write_directory_staged(target_dir, files)?)
     }
+}
+
+fn compute_write_lock_path(db_path: &Path, workspace_dir: &Path) -> PathBuf {
+    let state_dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| workspace_dir.join(".prompt2aws"));
+    state_dir.join(".workspace_write.lock")
 }
 
 pub(crate) fn load_initial_catalog(

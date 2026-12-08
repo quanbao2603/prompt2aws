@@ -51,7 +51,8 @@ export interface DocumentApiPort {
   saveDocument(
     document: ArchitectureDocument,
     expectedDocumentRevision: number | null,
-    summary?: string
+    summary?: string,
+    options?: { approveDestructive?: boolean; approvalToken?: ApprovalTokenDto | null }
   ): Promise<{ document: DocumentSummary; version: VersionSummary }>;
   createFromSample(
     sampleId: SampleId,

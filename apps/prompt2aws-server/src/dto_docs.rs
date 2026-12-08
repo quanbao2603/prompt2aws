@@ -15,6 +15,29 @@ pub struct SaveDocumentRequestDto {
     pub expected_document_revision: Option<u64>,
     pub summary: Option<String>,
     pub document: ArchitectureDocument,
+    #[serde(default)]
+    pub approve_destructive: bool,
+    #[serde(default)]
+    pub approval_token: Option<ApprovalToken>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReplacePreviewRequestDto {
+    pub expected_document_revision: Option<u64>,
+    pub document: ArchitectureDocument,
+    #[serde(default)]
+    pub issue_approval_token: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReplaceCommitRequestDto {
+    pub expected_document_revision: Option<u64>,
+    pub summary: Option<String>,
+    pub document: ArchitectureDocument,
+    #[serde(default)]
+    pub approve_destructive: bool,
+    #[serde(default)]
+    pub approval_token: Option<ApprovalToken>,
 }
 
 #[derive(Debug, Deserialize)]

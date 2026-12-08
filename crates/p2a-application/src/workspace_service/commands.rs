@@ -43,6 +43,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         actor: &ApprovalActor,
         now_epoch_secs: u64,
     ) -> Result<ApplyLayoutCommandResult, ApplicationError> {
+        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         let Some(current) = self
             .docs
             .get_document(document_id)
@@ -89,11 +90,13 @@ impl<'a> WorkspaceDocumentService<'a> {
 
         next_doc.document_revision = current.document_revision.saturating_add(1);
         let next_doc = canonicalize_document(&next_doc);
-        let (summary, version) = self.save_document(
+        let (summary, version) = self.commit_validated_document_internal(
             Some(expected_revision),
             &next_doc,
             actor,
             "Layout override update",
+            "save_document",
+            None,
             now_epoch_secs,
         )?;
         Ok(ApplyLayoutCommandResult {
@@ -162,6 +165,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         verifier: &dyn ApprovalTokenVerifierPort,
         now_epoch_secs: u64,
     ) -> Result<ApplyTopologyCommandResult, ApplicationError> {
+        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         let Some(current) = self
             .docs
             .get_document(document_id)
@@ -398,7 +402,7 @@ fn collect_destructive_delete_actions(
 }
 
 /// Counts all direct and transitive child containers and nodes nested under `root_container_id`.
-fn count_container_descendants(topology: &Topology, root_container_id: &str) -> usize {
+pub(super) fn count_container_descendants(topology: &Topology, root_container_id: &str) -> usize {
     let mut visited_containers: BTreeSet<&str> = BTreeSet::new();
     let mut queue: Vec<&str> = vec![root_container_id];
     visited_containers.insert(root_container_id);

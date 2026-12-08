@@ -1,22 +1,33 @@
+#[cfg(feature = "archive")]
 use std::io::{Cursor, Write};
 
 use p2a_catalog::{
     catalog_error_codes, clean_category_svg, discover_aws_icon_archive_url,
-    is_non_aws_external_tool, parse_aws_icon_zip, release_date_from_url, service_acronym,
-    validate_archive_entry_path, ArchiveParseOptions, ArchiveProvenance, CatalogAssetMode,
-    CatalogError, CatalogRegistry, ResolvedRule, RuleCoverageStatus,
+    is_non_aws_external_tool, release_date_from_url, validate_archive_entry_path, CatalogAssetMode,
+    CatalogError, CatalogRegistry,
 };
+#[cfg(feature = "archive")]
+use p2a_catalog::{
+    parse_aws_icon_zip, service_acronym, ArchiveParseOptions, ArchiveProvenance, ResolvedRule,
+    RuleCoverageStatus,
+};
+#[cfg(feature = "archive")]
 use zip::write::SimpleFileOptions;
+#[cfg(feature = "archive")]
 use zip::ZipWriter;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[cfg(feature = "archive")]
 const SAMPLE_CATEGORY_SVG: &str = r##"<svg width="90px" height="90px" viewBox="0 0 90 90"><rect x="1" y="1" width="88" height="88" stroke="#879196" fill="none"/><rect x="5" y="5" width="80" height="80" fill="#ED7100"/></svg>"##;
+#[cfg(feature = "archive")]
 const SAMPLE_SVG_SMALL: &str = r#"<svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="10"/></svg>"#;
 const SAMPLE_SVG_LARGE: &str = r#"<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="24"/></svg>"#;
+#[cfg(feature = "archive")]
 const SAMPLE_SVG_DARK: &str =
     r##"<svg viewBox="0 0 48 48"><rect width="48" height="48" fill="#111"/></svg>"##;
 
+#[cfg(feature = "archive")]
 fn build_zip(
     entries: &[(&str, &[u8], Option<u32>)],
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
@@ -36,6 +47,7 @@ fn build_zip(
     Ok(cursor.into_inner())
 }
 
+#[cfg(feature = "archive")]
 #[test]
 fn parses_synthetic_aws_zip_deterministically_and_preserves_unmapped_resources() -> TestResult {
     let entries_a: Vec<(&str, &[u8], Option<u32>)> = vec![
@@ -198,7 +210,7 @@ fn parses_synthetic_aws_zip_deterministically_and_preserves_unmapped_resources()
 }
 
 #[test]
-fn rejects_windows_and_unix_path_traversal_and_symlinks() -> TestResult {
+fn rejects_windows_and_unix_path_traversal() -> TestResult {
     for bad in [
         "../evil.svg",
         "Architecture-Service-Icons/../../evil.svg",
@@ -215,7 +227,12 @@ fn rejects_windows_and_unix_path_traversal_and_symlinks() -> TestResult {
             "expected PATH_TRAVERSAL for '{bad}'"
         );
     }
+    Ok(())
+}
 
+#[cfg(feature = "archive")]
+#[test]
+fn rejects_zip_symlinks() -> TestResult {
     // Unix symlink entry inside ZIP must be rejected
     let mut cursor = Cursor::new(Vec::new());
     {
@@ -240,6 +257,7 @@ fn rejects_windows_and_unix_path_traversal_and_symlinks() -> TestResult {
     Ok(())
 }
 
+#[cfg(feature = "archive")]
 #[test]
 fn rejects_zip_bomb_and_duplicate_ids() -> TestResult {
     let huge = vec![b'a'; 2048];

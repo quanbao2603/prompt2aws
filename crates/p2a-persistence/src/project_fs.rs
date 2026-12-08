@@ -23,7 +23,7 @@ fn traversal_err(msg: impl Into<String>) -> PersistenceError {
     PersistenceError::coded(persistence_error_codes::PATH_TRAVERSAL, msg)
 }
 
-fn unique_staging_tag() -> Result<String, PersistenceError> {
+pub(crate) fn unique_staging_tag() -> Result<String, PersistenceError> {
     let pid = std::process::id();
     let seq = ATOMIC_STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut nonce = [0u8; 8];

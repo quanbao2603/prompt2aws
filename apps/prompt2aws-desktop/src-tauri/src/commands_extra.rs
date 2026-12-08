@@ -192,6 +192,40 @@ pub(crate) async fn cmd_delete_session_model(
 }
 
 #[tauri::command]
+pub(crate) async fn cmd_get_byok_status(
+    state: State<'_, DesktopAppState>,
+) -> Result<DesktopIpcResponse, ()> {
+    ipc(&state, |b| b.cmd_get_byok_status()).await
+}
+
+#[tauri::command]
+pub(crate) async fn cmd_set_byok_session(
+    state: State<'_, DesktopAppState>,
+    provider: String,
+    api_key: Option<String>,
+    base_url: Option<String>,
+    clear_base_url: Option<bool>,
+) -> Result<DesktopIpcResponse, ()> {
+    ipc(&state, move |b| {
+        let base_opt = if clear_base_url == Some(true) {
+            Some(None)
+        } else {
+            base_url.as_deref().map(Some)
+        };
+        b.cmd_set_byok_session(&provider, api_key.as_deref(), base_opt)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn cmd_delete_byok_session(
+    state: State<'_, DesktopAppState>,
+    provider: String,
+) -> Result<DesktopIpcResponse, ()> {
+    ipc(&state, move |b| b.cmd_delete_byok_session(&provider)).await
+}
+
+#[tauri::command]
 pub(crate) async fn cmd_ai_propose(
     state: State<'_, DesktopAppState>,
     request: DesktopAiProposeRequest,

@@ -75,7 +75,9 @@ pub trait ModelProfileStore: Send + Sync {
         &self,
         profile: SessionModelProfile,
         api_key: Option<&SecretString>,
-    ) -> Result<SessionModelProfile, PortError>;
+    ) -> Result<SessionModelProfile, PortError> {
+        self.save_profile_with_clear(profile, api_key, false)
+    }
 
     /// Upserts a validated custom model profile, clearing any stored API key when `clear_api_key` is `true`.
     fn save_profile_with_clear(
@@ -83,9 +85,11 @@ pub trait ModelProfileStore: Send + Sync {
         profile: SessionModelProfile,
         api_key: Option<&SecretString>,
         clear_api_key: bool,
-    ) -> Result<SessionModelProfile, PortError> {
-        let _ = clear_api_key;
-        self.save_profile(profile, api_key)
+    ) -> Result<SessionModelProfile, PortError>;
+
+    /// Reports where persistent custom model profile secrets are stored (`"keyring"` vs `"memory"`).
+    fn persistent_storage_mode(&self) -> ModelStorageMode {
+        ModelStorageMode::Memory
     }
 
     /// Deletes a custom model profile and wipes its associated secret.
@@ -106,7 +110,7 @@ pub trait ModelProfileStore: Send + Sync {
         Ok(None)
     }
 
-    /// Legacy BYOK compatibility helper: sets or clears a volatile session key for `provider`.
+    /// Legacy BYOK compatibility helper: sets or clears a volatile RAM-only session key for `provider`.
     fn set_session_provider_secret(
         &self,
         _provider: &str,
@@ -115,6 +119,11 @@ pub trait ModelProfileStore: Send + Sync {
         Err(PortError::not_supported(
             "legacy session provider secrets are not supported by this ModelProfileStore",
         ))
+    }
+
+    /// Legacy BYOK compatibility helper: deletes a volatile RAM-only session key for `provider`.
+    fn delete_session_provider_secret(&self, provider: &str) -> Result<(), PortError> {
+        self.set_session_provider_secret(provider, None)
     }
 
     /// Legacy BYOK compatibility helper: reads the volatile `openai_compatible` base URL.

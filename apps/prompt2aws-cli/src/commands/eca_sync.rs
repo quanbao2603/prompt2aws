@@ -324,7 +324,6 @@ pub fn run_sync(command: SyncCommands, global: &GlobalCliArgs) -> Result<(), Cli
                 let runtime =
                     composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
                 let rel_path = workspace_relative_source_path(runtime.workspace_dir(), &source)?;
-                let _lock = runtime.acquire_write_lock("cli-user", now, 60)?;
                 let nonce = generate_sync_nonce()?;
                 let outcome = runtime
                     .services
@@ -483,7 +482,6 @@ pub fn run_sync(command: SyncCommands, global: &GlobalCliArgs) -> Result<(), Cli
             )?;
             let runtime =
                 composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-            let _lock = runtime.acquire_write_lock("cli-user", now, 60)?;
             let fallback_nonce = generate_sync_nonce()?;
             let outcome = runtime
                 .services

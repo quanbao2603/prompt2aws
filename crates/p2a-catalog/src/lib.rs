@@ -19,10 +19,12 @@ pub const EMBEDDED_CATALOG_JSON: &str = include_str!("../data/catalog.generated.
 pub const EMBEDDED_CURATED_RULES_YAML: &str = include_str!("../data/rules.curated.yaml");
 
 pub use acronym::{display_name, service_acronym, slugify};
+#[cfg(feature = "archive")]
+pub use archive::parse_aws_icon_zip;
 pub use archive::{
-    compute_catalog_content_hash, discover_aws_icon_archive_url, parse_aws_icon_zip,
-    release_date_from_url, validate_archive_entry_path, ArchiveParseOptions, ArchiveProvenance,
-    SyncedCatalogOutput, GENERATED_CATALOG_SCHEMA_VERSION, OFFICIAL_AWS_ICONS_PAGE_URL,
+    compute_catalog_content_hash, discover_aws_icon_archive_url, release_date_from_url,
+    validate_archive_entry_path, ArchiveParseOptions, ArchiveProvenance, SyncedCatalogOutput,
+    GENERATED_CATALOG_SCHEMA_VERSION, OFFICIAL_AWS_ICONS_PAGE_URL,
 };
 pub use error::{catalog_error_codes, CatalogError};
 pub use p2a_schema::catalog::CatalogServiceMetadata;

@@ -1042,7 +1042,6 @@ dependencies = [
 name = "p2a-catalog"
 version = "0.1.0"
 dependencies = [
- "flate2",
  "hex",
  "p2a-schema",
  "serde",
@@ -1192,7 +1191,6 @@ dependencies = [
 name = "p2a-security-core"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.4.3",
  "hex",
  "p2a-ports",
  "serde",

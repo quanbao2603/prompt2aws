@@ -19,4 +19,6 @@ pub use p2a_security_core::*;
 pub use store_env::{EnvSecretStore, InMemorySecretStore, LayeredSecretStore};
 #[cfg(feature = "os-keyring")]
 pub use store_keyring::KeyringSecretStore;
-pub use workspace_key::load_or_create_workspace_approval_guard;
+pub use workspace_key::{
+    load_or_create_workspace_approval_guard, new_random_approval_guard, OsEntropySource,
+};

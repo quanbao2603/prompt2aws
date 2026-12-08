@@ -285,3 +285,175 @@ fn in_memory_container_disable_os_keyring_supports_memory_save_clear_delete() ->
     let _ = BTreeMap::<String, String>::new();
     Ok(())
 }
+
+#[test]
+fn volatile_session_byok_never_touches_mock_keyring_and_reports_truthful_storage_mode() -> TestResult
+{
+    use p2a_security::{EnvSecretStore, LayeredSecretStore};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct MockKeyringStore {
+        inner: InMemorySecretStore,
+        set_calls: AtomicUsize,
+        delete_calls: AtomicUsize,
+    }
+
+    impl MockKeyringStore {
+        fn new() -> Self {
+            Self {
+                inner: InMemorySecretStore::new(),
+                set_calls: AtomicUsize::new(0),
+                delete_calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl SecretStore for MockKeyringStore {
+        fn get_secret(&self, key: &SecretKey) -> Result<Option<SecretString>, PortError> {
+            self.inner.get_secret(key)
+        }
+        fn set_secret(&self, key: &SecretKey, value: &SecretString) -> Result<(), PortError> {
+            self.set_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.set_secret(key, value)
+        }
+        fn delete_secret(&self, key: &SecretKey) -> Result<(), PortError> {
+            self.delete_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.delete_secret(key)
+        }
+    }
+
+    let dir = temp_dir("byok_mock_keyring");
+    let db_path = dir.join("byok.sqlite");
+    let repo = Arc::new(SqliteRepository::open(&db_path)?);
+    let mock_keyring = Arc::new(MockKeyringStore::new());
+    let env_store: Arc<dyn SecretStore> = Arc::new(EnvSecretStore::new(false));
+    let layered: Arc<dyn SecretStore> = Arc::new(LayeredSecretStore::new(vec![
+        Box::new(Arc::clone(&mock_keyring)),
+        Box::new(EnvSecretStore::new(false)),
+    ]));
+    let store = Arc::new(PersistentModelProfileStore::new(
+        Arc::clone(&repo) as Arc<dyn ModelProfileMetadataRepository>,
+        Arc::clone(&layered),
+        ModelStorageMode::Keyring,
+    ));
+    let policy = Arc::new(RwLock::new(None::<OutboundNetPolicy>));
+    let factory = Arc::new(DefaultAiProviderFactory::new(
+        Arc::clone(&layered),
+        Arc::clone(&policy),
+    ));
+    let probe = Arc::new(DefaultAiProviderProbe::new(Arc::clone(&layered), policy));
+    let svc = ModelProfileService::new(
+        Arc::clone(&store) as Arc<dyn ModelProfileStore>,
+        factory,
+        probe,
+        layered,
+    )
+    .with_byok_source_stores(Arc::clone(&mock_keyring) as Arc<dyn SecretStore>, env_store);
+
+    // 1. Volatile session BYOK writes ONLY to RAM, NEVER to MockKeyring.
+    let status = svc.upsert_byok_key("openai", Some("sk-ram-only-session-123"), None)?;
+    assert!(status.providers.openai);
+    assert_eq!(status.storage_mode, "memory");
+    assert_eq!(status.session_storage_mode, "memory");
+    assert_eq!(status.sources.openai, "memory");
+    assert_eq!(mock_keyring.set_calls.load(Ordering::SeqCst), 0);
+    assert!(mock_keyring
+        .get_secret(&SecretKey::openai_api_key())?
+        .is_none());
+    assert!(store.get_session_provider_secret("openai")?.is_some());
+
+    // 2. Clearing via empty string or delete_byok_key wipes RAM immediately without touching MockKeyring.
+    let cleared_empty = svc.upsert_byok_key("openai", Some("   "), None)?;
+    assert!(!cleared_empty.providers.openai);
+    assert_eq!(cleared_empty.sources.openai, "none");
+    assert!(store.get_session_provider_secret("openai")?.is_none());
+    assert_eq!(mock_keyring.delete_calls.load(Ordering::SeqCst), 0);
+
+    let _ = svc.upsert_byok_key(
+        "openai_compatible",
+        Some("sk-compat-ram-456"),
+        Some(Some("https://openrouter.ai/api/v1")),
+    )?;
+    let cleared_del = svc.delete_byok_key("openai_compatible")?;
+    assert!(!cleared_del.providers.openai_compatible);
+    assert!(cleared_del.openai_compatible_base_url.is_none());
+    assert!(store
+        .get_session_provider_secret("openai_compatible")?
+        .is_none());
+    assert_eq!(mock_keyring.delete_calls.load(Ordering::SeqCst), 0);
+
+    // 3. When a key exists in MockKeyring (e.g. `auth set`), byok_status truthfully reports "keyring".
+    mock_keyring.set_secret(
+        &SecretKey::openai_api_key(),
+        &SecretString::new("sk-keyring-persisted-789"),
+    )?;
+    let kr_status = svc.byok_status();
+    assert!(kr_status.providers.openai);
+    assert_eq!(kr_status.sources.openai, "keyring");
+    assert_eq!(kr_status.storage_mode, "keyring");
+
+    // Mixing RAM gemini + keyring openai reports "mixed" with exact per-provider sources.
+    let mixed = svc.upsert_byok_key("gemini", Some("AIzaSySessionRamKey12345"), None)?;
+    assert_eq!(mixed.sources.openai, "keyring");
+    assert_eq!(mixed.sources.gemini, "memory");
+    assert_eq!(mixed.storage_mode, "mixed");
+
+    let after_gemini_del = svc.delete_byok_key("gemini")?;
+    assert!(!after_gemini_del.providers.gemini);
+    assert_eq!(after_gemini_del.sources.openai, "keyring");
+    assert_eq!(after_gemini_del.storage_mode, "keyring");
+
+    // 4. Persistent model profile save / clear_api_key / delete_profile writes & deletes MockKeyring.
+    let (saved_prof, _) = svc.save_profile(
+        SaveModelProfileRequest {
+            id: Some("kr_prof".to_string()),
+            provider_preset: "OpenAI".to_string(),
+            protocol: "openai".to_string(),
+            model_id: "gpt-4o".to_string(),
+            api_key: Some("sk-prof-keyring-999".to_string()),
+            clear_api_key: false,
+            base_url: None,
+        },
+        1_700_000_200_000,
+    )?;
+    assert_eq!(saved_prof.storage_mode, ModelStorageMode::Keyring);
+    assert!(saved_prof.has_api_key);
+    let prof_key = SecretKey::session_model_profile_api_key("kr_prof");
+    assert!(mock_keyring.get_secret(&prof_key)?.is_some());
+
+    let (cleared_prof, _) = svc.save_profile(
+        SaveModelProfileRequest {
+            id: Some("kr_prof".to_string()),
+            provider_preset: "OpenAI".to_string(),
+            protocol: "openai".to_string(),
+            model_id: "gpt-4o".to_string(),
+            api_key: None,
+            clear_api_key: true,
+            base_url: None,
+        },
+        1_700_000_201_000,
+    )?;
+    assert!(!cleared_prof.has_api_key);
+    assert!(mock_keyring.get_secret(&prof_key)?.is_none());
+
+    // Re-add key and verify delete_profile removes it from MockKeyring too.
+    let _ = svc.save_profile(
+        SaveModelProfileRequest {
+            id: Some("kr_prof".to_string()),
+            provider_preset: "OpenAI".to_string(),
+            protocol: "openai".to_string(),
+            model_id: "gpt-4o".to_string(),
+            api_key: Some("sk-prof-keyring-888".to_string()),
+            clear_api_key: false,
+            base_url: None,
+        },
+        1_700_000_202_000,
+    )?;
+    assert!(mock_keyring.get_secret(&prof_key)?.is_some());
+    let rem = svc.delete_profile("kr_prof")?;
+    assert!(rem.is_empty());
+    assert!(mock_keyring.get_secret(&prof_key)?.is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

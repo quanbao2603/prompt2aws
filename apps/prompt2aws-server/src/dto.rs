@@ -119,6 +119,11 @@ impl ApiError {
                 PortErrorCategory::RateLimited => StatusCode::TOO_MANY_REQUESTS,
                 PortErrorCategory::Network => StatusCode::BAD_GATEWAY,
                 PortErrorCategory::SizeLimit => StatusCode::PAYLOAD_TOO_LARGE,
+                PortErrorCategory::InvalidInput
+                    if pe.message.contains("PERSISTENCE_INVALID_INPUT") =>
+                {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                }
                 PortErrorCategory::NotConfigured
                 | PortErrorCategory::NotSupported
                 | PortErrorCategory::InvalidInput => StatusCode::BAD_REQUEST,

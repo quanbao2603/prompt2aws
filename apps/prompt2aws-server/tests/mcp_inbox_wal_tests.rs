@@ -412,14 +412,18 @@ async fn wal_watcher_captures_baseline_without_false_positives_and_emits_externa
     let now = now_secs();
     doc.document_revision = 1;
     doc.meta.title = "WAL External Edit".to_string();
+    let snap = state.services.catalog.snapshot();
     assert!(state
         .services
         .workspace()
         .save_document(
             Some(0),
             &doc,
+            &snap,
             &ApprovalActor::CliUser,
             "External CLI edit",
+            None,
+            state.services.approval_verifier.as_ref(),
             now
         )
         .is_ok());
@@ -500,8 +504,11 @@ async fn wal_watcher_captures_baseline_without_false_positives_and_emits_externa
         .save_document(
             Some(1),
             &doc,
+            &snap,
             &ApprovalActor::WebUser,
             "HTTP internal save",
+            None,
+            state.services.approval_verifier.as_ref(),
             now + 1
         )
         .is_ok());
@@ -607,6 +614,7 @@ async fn wal_watcher_coalesces_over_32_events_and_propagates_retryable_backoff_e
 
     // 2. Exactly 32 external doc creations -> emits 32 individual `external_doc_updated` events.
     let now = now_secs();
+    let snap = state.services.catalog.snapshot();
     for idx in 1..=32 {
         let mut d = template_doc.clone();
         d.meta.id = format!("wal_batch_32_{idx:02}");
@@ -614,7 +622,16 @@ async fn wal_watcher_coalesces_over_32_events_and_propagates_retryable_backoff_e
         assert!(state
             .services
             .workspace()
-            .save_document(None, &d, &ApprovalActor::CliUser, "ext 32", now)
+            .save_document(
+                None,
+                &d,
+                &snap,
+                &ApprovalActor::CliUser,
+                "ext 32",
+                None,
+                state.services.approval_verifier.as_ref(),
+                now
+            )
             .is_ok());
     }
     assert_eq!(poll_wal_once(&state, &mut watcher).await.ok(), Some(32));
@@ -634,7 +651,16 @@ async fn wal_watcher_coalesces_over_32_events_and_propagates_retryable_backoff_e
         assert!(state
             .services
             .workspace()
-            .save_document(None, &d, &ApprovalActor::CliUser, "ext 33", now + 1)
+            .save_document(
+                None,
+                &d,
+                &snap,
+                &ApprovalActor::CliUser,
+                "ext 33",
+                None,
+                state.services.approval_verifier.as_ref(),
+                now + 1
+            )
             .is_ok());
     }
     assert_eq!(poll_wal_once(&state, &mut watcher).await.ok(), Some(1));
@@ -670,8 +696,10 @@ async fn wal_watcher_coalesces_over_32_events_and_propagates_retryable_backoff_e
             cloud_discovery_factory: Arc::clone(&base.cloud_discovery_factory),
             aws_profiles: Arc::clone(&base.aws_profiles),
             workspace_iac: Arc::clone(&base.workspace_iac),
+            workspace_lease: Arc::clone(&base.workspace_lease),
             cloud_pricing: base.cloud_pricing.clone(),
             secret_store: Arc::clone(&base.secret_store),
+            entropy: Arc::clone(&base.entropy),
         });
         let fail_state = ServerState::new(failing_services, token.clone(), None);
         let mut fail_watcher = WalWatcherState::default();

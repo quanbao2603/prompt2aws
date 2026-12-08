@@ -149,9 +149,19 @@ fn mcp5_exact_38_tools_workspace_iac_drift_audit_pricing_and_cfn_cdk() {
     let doc = parse_yaml(GOLDEN_AWS)
         .ok()
         .unwrap_or_else(|| unreachable!());
+    let snap = services.catalog.snapshot();
     services
         .workspace()
-        .save_document(None, &doc, &ApprovalActor::CliUser, "seed", now)
+        .save_document(
+            None,
+            &doc,
+            &snap,
+            &ApprovalActor::CliUser,
+            "seed",
+            None,
+            services.approval_verifier.as_ref(),
+            now,
+        )
         .ok()
         .unwrap_or_else(|| unreachable!());
 

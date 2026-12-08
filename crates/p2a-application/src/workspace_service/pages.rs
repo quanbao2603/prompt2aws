@@ -14,8 +14,8 @@ use p2a_ports::{
 use p2a_schema::layout::LayoutOverrides;
 use p2a_schema::projection::PageProjections;
 use p2a_schema::{
-    canonicalize_document, fingerprint_topology, ArchitectureDocument, ArchitecturePage,
-    FlowDirection, Topology,
+    canonicalize_document, check_document_limits, fingerprint_topology, ArchitectureDocument,
+    ArchitecturePage, DocumentLimits, FlowDirection, Topology,
 };
 
 use super::{AtomicCommitSpec, WorkspaceDocumentService};
@@ -46,6 +46,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         actor: &ApprovalActor,
         now_epoch_secs: u64,
     ) -> Result<PageMutationResult, ApplicationError> {
+        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         let trimmed_name = require_non_empty_page_name(name)?;
         let current = self.load_page_mutation_doc(document_id, expected_revision)?;
         let existing_ids: BTreeSet<&str> = current.pages.iter().map(|p| p.id.as_str()).collect();
@@ -104,6 +105,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         actor: &ApprovalActor,
         now_epoch_secs: u64,
     ) -> Result<PageMutationResult, ApplicationError> {
+        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         let trimmed_name = require_non_empty_page_name(name)?;
         let current = self.load_page_mutation_doc(document_id, expected_revision)?;
         let Some(page_idx) = current.pages.iter().position(|p| p.id == page_id) else {
@@ -149,6 +151,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         verifier: &dyn ApprovalTokenVerifierPort,
         now_epoch_secs: u64,
     ) -> Result<PageMutationResult, ApplicationError> {
+        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         let current = self.load_page_mutation_doc(document_id, expected_revision)?;
         let Some(page_idx) = current.pages.iter().position(|p| p.id == page_id) else {
             return Err(ApplicationError::PageNotFound {
@@ -223,6 +226,7 @@ impl<'a> WorkspaceDocumentService<'a> {
     ) -> Result<PageMutationResult, ApplicationError> {
         next_doc.document_revision = expected_revision.saturating_add(1);
         let next_doc = canonicalize_document(&next_doc);
+        check_document_limits(&next_doc, DocumentLimits::default())?;
         let next_topo_fp = fingerprint_topology(&next_doc)?;
         if let Some(obj) = audit_details.as_object_mut() {
             obj.insert(

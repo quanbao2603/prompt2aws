@@ -23,10 +23,32 @@ use p2a_ports::{
     AiProviderPort, ApprovalActor, AuditEventRecord, AuditLogPort, BoxFuture, CancellationCheck,
     CloudTargetKind, DiscoveredGraph, DiscoveredRelation, DiscoveredResource, DocumentRepository,
     DocumentSummary, DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary,
-    NetworkState, NeverCancelled, PortError, PortErrorCategory, ProposalQueryFilter,
-    ProposalRecord, RunStateCasUpdate, RuntimeRunRecord, RuntimeRunRepository,
+    EntropySourcePort, NetworkState, NeverCancelled, PortError, PortErrorCategory,
+    ProposalQueryFilter, ProposalRecord, RunStateCasUpdate, RuntimeRunRecord, RuntimeRunRepository,
     RuntimeRunSyncSummary, TokenUsage, VersionRepository,
 };
+
+struct DeterministicTestEntropy(std::sync::atomic::AtomicU8);
+
+impl DeterministicTestEntropy {
+    fn new() -> Self {
+        Self(std::sync::atomic::AtomicU8::new(1))
+    }
+}
+
+impl EntropySourcePort for DeterministicTestEntropy {
+    fn fill_bytes(&self, dest: &mut [u8]) -> Result<(), PortError> {
+        let v = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        dest.fill(v);
+        Ok(())
+    }
+
+    fn random_nonce_128(&self) -> Result<[u8; 16], PortError> {
+        let mut buf = [0u8; 16];
+        self.fill_bytes(&mut buf)?;
+        Ok(buf)
+    }
+}
 use p2a_schema::layout::LayoutOverrides;
 use p2a_schema::model::{
     ArchitecturePage, CatalogRef, Container, ContainerKind, DocumentMeta, Edge, EdgeDirection,
@@ -496,7 +518,7 @@ fn ai_preview_surfaces_normalization_report_and_commits_exact_normalized_digest(
     let reg = CatalogRegistry::from_embedded()?;
     let policy = DefaultApprovalPolicy;
     let svc = AiArchitectureService::new(&reg, &policy);
-    let verifier = ApprovalTokenGuard::new_random()?;
+    let verifier = ApprovalTokenGuard::from_key_bytes([0x11u8; 32]);
 
     let starter = starter_doc("doc_app_hygiene", "page_main");
     let base_fp = fingerprint_topology(&starter)?;
@@ -652,7 +674,8 @@ fn long_spec_preview_surfaces_normalization_report_and_mcp_bundle() -> TestResul
     let store = InMemoryStore::new();
     let policy: Arc<dyn p2a_ports::PolicyPort> = Arc::new(DefaultApprovalPolicy);
     let verifier: Arc<dyn p2a_ports::ApprovalTokenVerifierPort> =
-        Arc::new(ApprovalTokenGuard::new_random()?);
+        Arc::new(ApprovalTokenGuard::from_key_bytes([0x22u8; 32]));
+    let entropy: Arc<dyn EntropySourcePort> = Arc::new(DeterministicTestEntropy::new());
     let catalog_svc = Arc::new(CatalogService::with_registry(Arc::new(reg.clone())));
     let runtime_runs = RuntimeRunService::new(
         store.clone(),
@@ -662,6 +685,7 @@ fn long_spec_preview_surfaces_normalization_report_and_mcp_bundle() -> TestResul
         policy.clone(),
         verifier,
         catalog_svc,
+        entropy,
     );
     let ai_svc = AiArchitectureService::new(&reg, policy.as_ref());
 
@@ -743,8 +767,9 @@ fn manual_ui_mcp_iac_and_discovery_never_run_ai_hygiene() -> TestResult {
     let reg = CatalogRegistry::from_embedded()?;
     let store = InMemoryStore::new();
     let policy: Arc<dyn p2a_ports::PolicyPort> = Arc::new(DefaultApprovalPolicy);
-    let verifier_guard = Arc::new(ApprovalTokenGuard::new_random()?);
+    let verifier_guard = Arc::new(ApprovalTokenGuard::from_key_bytes([0x33u8; 32]));
     let verifier: Arc<dyn p2a_ports::ApprovalTokenVerifierPort> = verifier_guard.clone();
+    let entropy: Arc<dyn EntropySourcePort> = Arc::new(DeterministicTestEntropy::new());
     let catalog_svc = Arc::new(CatalogService::with_registry(Arc::new(reg.clone())));
     let runtime_runs = RuntimeRunService::new(
         store.clone(),
@@ -754,6 +779,7 @@ fn manual_ui_mcp_iac_and_discovery_never_run_ai_hygiene() -> TestResult {
         policy.clone(),
         verifier.clone(),
         catalog_svc,
+        Arc::clone(&entropy),
     );
 
     let mut base = starter_doc("doc_manual", "page_main");
@@ -776,8 +802,19 @@ fn manual_ui_mcp_iac_and_discovery_never_run_ai_hygiene() -> TestResult {
         store.as_ref(),
         store.as_ref(),
         policy.as_ref(),
+        entropy.as_ref(),
     );
-    ws.save_document(None, &base, &ApprovalActor::WebUser, "seed", 100)?;
+    let guard = ApprovalTokenGuard::from_key_bytes([0x44u8; 32]);
+    ws.save_document(
+        None,
+        &base,
+        &reg,
+        &ApprovalActor::WebUser,
+        "seed",
+        None,
+        &guard,
+        100,
+    )?;
     let fp = fingerprint_topology(&base)?;
 
     // 1. Manual UI patch: root Regional Lambda + >42-char edge label MUST remain completely untouched!

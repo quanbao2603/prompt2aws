@@ -16,6 +16,7 @@ use p2a_schema::{
     TopologyPatch,
 };
 
+use super::documents_replace::resolve_save_approval_token;
 use crate::dto::{
     resolve_delete_document_inputs, ApiError, ApplyLayoutPatchRequestDto,
     ApplyTopologyPatchRequestDto, DeleteApprovalRequestDto, DeleteApprovalResponseDto,
@@ -154,19 +155,34 @@ pub async fn save_document_handler(
     let state_blocking = Arc::clone(&state);
     let now = unix_now_secs();
     let (summary, version) = tokio::task::spawn_blocking(move || {
-        let (summary, version) = services.workspace().save_document(
+        let ws = services.workspace();
+        let token = resolve_save_approval_token(
+            &services,
+            &ws,
             req.expected_document_revision,
             &req.document,
-            &ApprovalActor::WebUser,
-            req.summary.as_deref().unwrap_or("Saved from local canvas"),
+            req.approve_destructive,
+            req.approval_token,
             now,
         )?;
+        let catalog_snap = services.catalog.snapshot();
+        let (summary, version) = ws
+            .save_document(
+                req.expected_document_revision,
+                &req.document,
+                &catalog_snap,
+                &ApprovalActor::WebUser,
+                req.summary.as_deref().unwrap_or("Saved from local canvas"),
+                token.as_ref(),
+                services.approval_verifier.as_ref(),
+                now,
+            )
+            .map_err(ApiError::from_app)?;
         state_blocking.record_internal_doc_revision(&summary.id, summary.document_revision);
-        Ok::<_, ApplicationError>((summary, version))
+        Ok::<_, ApiError>((summary, version))
     })
     .await
-    .map_err(server_join_error)?
-    .map_err(ApiError::from_app)?;
+    .map_err(server_join_error)??;
 
     state.emit_event(
         "document_saved",

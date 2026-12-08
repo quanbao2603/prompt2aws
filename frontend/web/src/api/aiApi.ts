@@ -14,6 +14,7 @@ import type {
   LongSpecMode,
   ModelProtocol,
   SaveSessionModelInput,
+  SessionByokStatus,
   SessionModelProfile,
   TestSessionModelInput,
   VersionSummary
@@ -79,6 +80,13 @@ export interface AiApiPort {
     id: string
   ): Promise<{ deleted_id: string; models: SessionModelProfile[] }>;
   testSessionModel(input: TestSessionModelInput): Promise<ByokTestResult>;
+  getSessionByokStatus(): Promise<SessionByokStatus>;
+  setSessionByok(
+    provider: string,
+    apiKey: string | null,
+    baseUrl?: string | null
+  ): Promise<SessionByokStatus>;
+  deleteSessionByok(provider: string): Promise<SessionByokStatus>;
   listChatMessages(docId: string, limit?: number): Promise<ChatMessageDto[]>;
   clearChatMessages(docId: string): Promise<{ document_id: string; cleared: number }>;
 }
@@ -168,6 +176,20 @@ export function createAiApi(transport: TransportPort): AiApiPort {
         ...(input.api_key !== undefined ? { api_key: input.api_key } : {}),
         ...(input.base_url !== undefined ? { base_url: input.base_url } : {})
       }, undefined, SIMULATION_TIMEOUT_MS),
+
+    getSessionByokStatus: () => transport.requestJson<SessionByokStatus>("/api/v1/session/byok"),
+
+    setSessionByok: (provider, apiKey, baseUrl) =>
+      postAi("/api/v1/session/byok", {
+        provider,
+        api_key: apiKey,
+        ...(baseUrl !== undefined ? { base_url: baseUrl } : {})
+      }),
+
+    deleteSessionByok: (provider) =>
+      transport.requestJson<SessionByokStatus>(`/api/v1/session/byok/${encodeURIComponent(provider)}`, {
+        method: "DELETE"
+      }),
 
     listChatMessages: async (docId, limit) =>
       (await transport.requestJson<{ messages?: ChatMessageDto[] }>(docUrl(docId, `/ai/messages${limit !== undefined && Number.isFinite(limit) ? `?limit=${limit}` : ""}`))).messages ?? [],

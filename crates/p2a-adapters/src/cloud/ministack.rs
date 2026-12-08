@@ -14,7 +14,7 @@ use p2a_schema::catalog::CapabilityMatrix;
 use p2a_security::{OutboundNetPolicy, Redactor};
 use serde_json::Value;
 
-use crate::ai::http_transport::{read_bounded_response_bytes, validate_url_with_dns_async};
+use crate::ai::http_transport::{read_bounded_response_bytes, validate_and_build_pinned_client};
 use crate::cloud::capabilities::ministack_capabilities;
 
 const MINISTACK_HEALTH_MAX_BYTES: usize = 64 * 1024;
@@ -84,7 +84,6 @@ impl MiniStackAction {
 pub struct MiniStackDiscoveryAdapter {
     endpoint: String,
     policy: OutboundNetPolicy,
-    client: Result<reqwest::Client, String>,
 }
 
 fn mini_err(
@@ -102,33 +101,15 @@ impl MiniStackDiscoveryAdapter {
     }
 
     pub fn new_with_policy(endpoint: impl Into<String>, policy: OutboundNetPolicy) -> Self {
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| e.to_string());
         Self {
             endpoint: endpoint.into(),
             policy,
-            client,
         }
     }
 
     pub fn with_net_policy(mut self, policy: OutboundNetPolicy) -> Self {
         self.policy = policy;
         self
-    }
-
-    fn http_client(&self) -> Result<&reqwest::Client, PortError> {
-        self.client.as_ref().map_err(|msg| {
-            mini_err(
-                port_error_codes::INTERNAL,
-                PortErrorCategory::Internal,
-                format!("failed constructing MiniStack HTTP client: {msg}"),
-                false,
-            )
-        })
     }
 
     pub fn validate_endpoint(&self) -> Result<(), PortError> {
@@ -153,25 +134,26 @@ impl MiniStackDiscoveryAdapter {
         }
         self.validate_endpoint()?;
         let health_url = format!("{}/_ministack/health", self.endpoint.trim_end_matches('/'));
-        validate_url_with_dns_async(&self.policy, &health_url).await?;
+        let (_endpoint, pinned_client) = validate_and_build_pinned_client(
+            &self.policy,
+            &health_url,
+            Duration::from_secs(5),
+            Duration::from_secs(20),
+        )
+        .await?;
 
-        let mut resp = self
-            .http_client()?
-            .get(&health_url)
-            .send()
-            .await
-            .map_err(|e| {
-                let (msg, _) = Redactor::new().redact_text(&e.to_string());
-                mini_err(
-                    port_error_codes::NETWORK_ERROR,
-                    PortErrorCategory::Network,
-                    format!(
-                        "MiniStack loopback unreachable at '{}': {msg}",
-                        self.endpoint
-                    ),
-                    true,
-                )
-            })?;
+        let mut resp = pinned_client.get(&health_url).send().await.map_err(|e| {
+            let (msg, _) = Redactor::new().redact_text(&e.to_string());
+            mini_err(
+                port_error_codes::NETWORK_ERROR,
+                PortErrorCategory::Network,
+                format!(
+                    "MiniStack loopback unreachable at '{}': {msg}",
+                    self.endpoint
+                ),
+                true,
+            )
+        })?;
         let status = resp.status().as_u16();
         let _ =
             read_bounded_response_bytes("ministack", &mut resp, MINISTACK_HEALTH_MAX_BYTES, cancel)
@@ -190,14 +172,16 @@ impl MiniStackDiscoveryAdapter {
     async fn query_action_json(
         &self,
         action: MiniStackAction,
+        pinned_client: &reqwest::Client,
         cancel: &dyn CancellationCheck,
     ) -> Result<Value, PortError> {
         let base = self.endpoint.trim().trim_end_matches('/');
         let url = format!("{base}/?Action={}", action.action_name());
-        validate_url_with_dns_async(&self.policy, &url).await?;
+        self.policy
+            .validate_url(&url)
+            .map_err(|err| PortError::policy_denied(err.to_string()))?;
 
-        let mut resp = self
-            .http_client()?
+        let mut resp = pinned_client
             .get(&url)
             .header("Accept", "application/json")
             .send()
@@ -274,7 +258,13 @@ impl CloudDiscoveryPort for MiniStackDiscoveryAdapter {
                 return Err(PortError::cancelled());
             }
             self.validate_endpoint()?;
-            validate_url_with_dns_async(&self.policy, &self.endpoint).await?;
+            let (_endpoint, pinned_client) = validate_and_build_pinned_client(
+                &self.policy,
+                &self.endpoint,
+                Duration::from_secs(5),
+                Duration::from_secs(20),
+            )
+            .await?;
 
             let region = if request.region.trim().is_empty() {
                 "us-east-1".to_string()
@@ -293,7 +283,7 @@ impl CloudDiscoveryPort for MiniStackDiscoveryAdapter {
                 if !action.matches_requested(&request.requested_services) {
                     continue;
                 }
-                match self.query_action_json(action, cancel).await {
+                match self.query_action_json(action, &pinned_client, cancel).await {
                     Ok(val) => {
                         extract_ministack_action(
                             action,

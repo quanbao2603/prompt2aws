@@ -49,11 +49,26 @@ pub struct ByokProviderReadiness {
     pub mock: bool,
 }
 
+/// Active credential source per BYOK provider (`"memory"` | `"keyring"` | `"env"` | `"none"` | `"local"`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ByokProviderSources {
+    pub openai: String,
+    pub gemini: String,
+    pub bedrock: String,
+    pub openai_compatible: String,
+    pub anthropic_compatible: String,
+    pub ollama: String,
+    pub mock: String,
+}
+
 /// Combined BYOK session readiness response (zero secrets).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ByokStatus {
     pub providers: ByokProviderReadiness,
     pub openai_compatible_base_url: Option<String>,
+    pub storage_mode: String,
+    pub session_storage_mode: String,
+    pub sources: ByokProviderSources,
 }
 
 /// Request DTO for probing either a legacy BYOK provider or an inline/saved model profile.

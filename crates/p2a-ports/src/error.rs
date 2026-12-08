@@ -16,8 +16,10 @@ pub mod port_error_codes {
     pub const MIGRATION_REQUIRED: &str = "PORT_MIGRATION_REQUIRED";
     pub const NOT_SUPPORTED: &str = "PORT_NOT_SUPPORTED";
     pub const CONFLICT: &str = "PORT_CONFLICT";
+    pub const LOCK_BUSY: &str = "PORT_LOCK_BUSY";
     pub const NOT_FOUND: &str = "PORT_NOT_FOUND";
     pub const INVALID_INPUT: &str = "PORT_INVALID_INPUT";
+    pub const CSPRNG_UNAVAILABLE: &str = "PORT_CSPRNG_UNAVAILABLE";
     pub const INTERNAL: &str = "PORT_INTERNAL";
 }
 
@@ -139,6 +141,15 @@ impl PortError {
         Self::new(
             port_error_codes::INVALID_INPUT,
             PortErrorCategory::InvalidInput,
+            message,
+            false,
+        )
+    }
+
+    pub fn csprng_unavailable(message: impl Into<String>) -> Self {
+        Self::new(
+            port_error_codes::CSPRNG_UNAVAILABLE,
+            PortErrorCategory::Internal,
             message,
             false,
         )

@@ -183,10 +183,39 @@ impl SecretStore for LayeredSecretStore {
     }
 
     fn delete_secret(&self, key: &SecretKey) -> Result<(), PortError> {
-        if let Some(primary) = self.stores.first() {
-            primary.delete_secret(key)
-        } else {
-            Err(PortError::not_configured("no secret store configured"))
+        if self.stores.is_empty() {
+            return Err(PortError::not_configured("no secret store configured"));
         }
+        let mut deleted_or_absent = false;
+        let mut first_failure: Option<PortError> = None;
+        let mut first_unsupported: Option<PortError> = None;
+        for store in &self.stores {
+            match store.delete_secret(key) {
+                Ok(()) => {
+                    deleted_or_absent = true;
+                }
+                Err(err) if err.category == PortErrorCategory::NotFound => {
+                    deleted_or_absent = true;
+                }
+                Err(err) if err.category == PortErrorCategory::NotSupported => {
+                    if first_unsupported.is_none() {
+                        first_unsupported = Some(err);
+                    }
+                }
+                Err(err) => {
+                    if first_failure.is_none() {
+                        first_failure = Some(err);
+                    }
+                }
+            }
+        }
+        if let Some(err) = first_failure {
+            return Err(err);
+        }
+        if deleted_or_absent {
+            return Ok(());
+        }
+        Err(first_unsupported
+            .unwrap_or_else(|| PortError::not_configured("no writable secret store configured")))
     }
 }

@@ -127,3 +127,26 @@ fn write_iac_files_atomic_rolls_back_on_validation_failure() -> TestResult {
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }
+
+#[test]
+fn write_iac_files_atomic_rejects_duplicate_paths_without_modifying_disk() -> TestResult {
+    let root = make_temp_dir("dup_paths");
+    let store = WorkspaceProjectStore::new(&root)?;
+    store.write_bounded_iac_file("main.tf", "initial = true\n")?;
+
+    let err = store
+        .write_iac_files_atomic(&[
+            ("main.tf".to_string(), "one = true\n".to_string()),
+            ("./main.tf".to_string(), "two = true\n".to_string()),
+        ])
+        .err()
+        .ok_or("expected duplicate target path rejection")?;
+    assert_eq!(err.category, PortErrorCategory::InvalidInput);
+    assert_eq!(
+        store.read_bounded_iac_file("main.tf", MAX_IAC_FILE_BYTES)?,
+        "initial = true\n"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}

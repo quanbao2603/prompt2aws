@@ -1,7 +1,10 @@
 //! Per-kind human decision execution for `mcp_restore_request`, `mcp_delete_request`,
 //! and `drift_sync_proposal` (`ADR-013`).
 
-use p2a_ports::{ApprovalAction, PortError, ProposalRecord, RunCasSpec, WorkspaceIacFilePort};
+use p2a_ports::{
+    ApprovalAction, PortError, ProposalRecord, RunCasSpec, WorkspaceIacFilePort,
+    WorkspaceLeaseGuard,
+};
 use p2a_schema::fingerprint_topology;
 
 use crate::drift_sync::{DriftSyncApplyRequest, DriftSyncDirection, DRIFT_SYNC_PROPOSAL_RUN_KIND};
@@ -24,6 +27,7 @@ impl RuntimeRunService {
         meta: &DecisionMeta<'_>,
         expected_doc_rev: Option<u64>,
         decision: McpProposalDecision,
+        lease: Option<&WorkspaceLeaseGuard>,
     ) -> Result<McpProposalDecisionOutcome, ApplicationError> {
         let version_id = run
             .artifact
@@ -75,7 +79,7 @@ impl RuntimeRunService {
                     }),
                     meta.now_epoch_secs,
                 );
-                let restored = ws.restore_version_with_v6_cas(
+                let restored = ws.restore_version_with_v6_cas_inner(
                     meta.document_id,
                     version_id,
                     live_doc.document_revision,
@@ -92,6 +96,7 @@ impl RuntimeRunService {
                         terminal_receipt: Some(&receipt),
                     }),
                     Some(meta.proposal_id),
+                    lease,
                 )?;
                 let restored_fp = fingerprint_topology(&restored.document)?;
                 let full_fp = p2a_schema::fingerprint_full(&restored.document)?;
@@ -121,6 +126,7 @@ impl RuntimeRunService {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn decide_delete_kind(
         &self,
         ws: &WorkspaceDocumentService<'_>,
@@ -128,6 +134,7 @@ impl RuntimeRunService {
         meta: &DecisionMeta<'_>,
         expected_doc_rev: Option<u64>,
         decision: McpProposalDecision,
+        lease: Option<&WorkspaceLeaseGuard>,
     ) -> Result<McpProposalDecisionOutcome, ApplicationError> {
         let (live_doc, live_fp) =
             load_and_check_edit_gate(ws, meta.document_id, run, expected_doc_rev)?;
@@ -177,7 +184,7 @@ impl RuntimeRunService {
                     }),
                     meta.now_epoch_secs,
                 );
-                let deleted_summary = ws.delete_document_with_receipt_atomic(
+                let deleted_summary = ws.delete_document_with_receipt_atomic_inner(
                     live_doc.document_revision,
                     meta.document_id,
                     meta.reviewer_actor,
@@ -193,6 +200,7 @@ impl RuntimeRunService {
                     },
                     &receipt,
                     meta.now_epoch_secs,
+                    lease,
                 )?;
                 Ok(McpProposalDecisionOutcome::Applied(Box::new(
                     McpProposalAppliedOutcome {
@@ -212,6 +220,7 @@ impl RuntimeRunService {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn decide_drift_kind(
         &self,
         ws: &WorkspaceDocumentService<'_>,
@@ -220,6 +229,7 @@ impl RuntimeRunService {
         expected_doc_rev: Option<u64>,
         decision: McpProposalDecision,
         workspace_iac: Option<&dyn WorkspaceIacFilePort>,
+        lease: Option<&WorkspaceLeaseGuard>,
     ) -> Result<McpProposalDecisionOutcome, ApplicationError> {
         let (live_doc, live_fp) =
             load_and_check_edit_gate(ws, meta.document_id, run, expected_doc_rev)?;
@@ -274,7 +284,7 @@ impl RuntimeRunService {
                     live_fp: &live_fp,
                     now_epoch_secs: meta.now_epoch_secs,
                 })?;
-                let outcome = self.apply_drift_sync(
+                let outcome = self.apply_drift_sync_with_lease(
                     iac,
                     &DriftSyncApplyRequest {
                         document_id: meta.document_id.to_string(),
@@ -292,6 +302,7 @@ impl RuntimeRunService {
                             .map(str::to_string),
                         now_epoch_secs: meta.now_epoch_secs,
                     },
+                    lease,
                 )?;
                 if let (Some(doc), Some(summary), Some(version)) =
                     (outcome.committed_document, outcome.summary, outcome.version)

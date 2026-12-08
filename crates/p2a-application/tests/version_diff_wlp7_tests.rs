@@ -4,19 +4,43 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use p2a_application::{
-    ApplicationError, CatalogService, DefaultApprovalPolicy, WorkspaceDocumentService,
+    replace_document_proposal_id, ApplicationError, CatalogService, DefaultApprovalPolicy,
+    WorkspaceDocumentService,
 };
 use p2a_ports::{
-    ApprovalActor, AuditEventRecord, AuditLogPort, DocumentRepository, DocumentSummary,
-    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, PortError,
-    VersionRepository,
+    ApprovalAction, ApprovalActor, AuditEventRecord, AuditLogPort, DocumentRepository,
+    DocumentSummary, DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary,
+    EntropySourcePort, PortError, VersionRepository,
 };
+
+struct DeterministicTestEntropy(std::sync::atomic::AtomicU8);
+
+impl DeterministicTestEntropy {
+    fn new() -> Self {
+        Self(std::sync::atomic::AtomicU8::new(1))
+    }
+}
+
+impl EntropySourcePort for DeterministicTestEntropy {
+    fn fill_bytes(&self, dest: &mut [u8]) -> Result<(), PortError> {
+        let v = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        dest.fill(v);
+        Ok(())
+    }
+
+    fn random_nonce_128(&self) -> Result<[u8; 16], PortError> {
+        let mut buf = [0u8; 16];
+        self.fill_bytes(&mut buf)?;
+        Ok(buf)
+    }
+}
 use p2a_schema::layout::{
     ContainerLayoutOverride, EdgeLayoutOverride, NodeLayoutOverride, Point2D,
 };
 use p2a_schema::{
     canonicalize_document, fingerprint_full, fingerprint_topology, parse_yaml, ArchitectureDocument,
 };
+use p2a_security_core::ApprovalTokenGuard;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -285,13 +309,16 @@ pages:
 fn diff_version_verifies_restore_direction_layout_only_and_cross_doc_guard() -> TestResult {
     let repo = InMemoryRepo::new(Some("ver_unsupported"));
     let policy = DefaultApprovalPolicy;
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy);
+    let entropy = DeterministicTestEntropy::new();
+    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &entropy);
     let catalog = Arc::new(CatalogService::from_embedded()?);
+    let snap = catalog.snapshot();
+    let guard = ApprovalTokenGuard::from_key_bytes([0x33u8; 32]);
     let actor = ApprovalActor::WebUser;
 
     // Revision 0: has n_only_in_v0, e_keep, and page_old_only.
     let doc_v0 = build_doc_yaml("doc_a", 0)?;
-    let (_sum0, ver0) = ws.save_document(None, &doc_v0, &actor, "v0", 100)?;
+    let (_sum0, ver0) = ws.save_document(None, &doc_v0, &snap, &actor, "v0", None, &guard, 100)?;
 
     // Revision 1: layout-only changes (pin node, resize container, edge waypoint) -> NO semantic diff!
     let mut doc_v1 = doc_v0.clone();
@@ -321,7 +348,16 @@ fn diff_version_verifies_restore_direction_layout_only_and_cross_doc_guard() -> 
             ..Default::default()
         },
     );
-    let (_sum1, ver1) = ws.save_document(Some(0), &doc_v1, &actor, "v1 layout only", 110)?;
+    let (_sum1, ver1) = ws.save_document(
+        Some(0),
+        &doc_v1,
+        &snap,
+        &actor,
+        "v1 layout only",
+        None,
+        &guard,
+        110,
+    )?;
 
     // Diff ver0 against live (which is currently doc_v1, layout-only difference):
     let layout_diff = ws.diff_version_against_live("doc_a", &ver0.version_id, &catalog)?;
@@ -365,7 +401,29 @@ fn diff_version_verifies_restore_direction_layout_only_and_cross_doc_guard() -> 
     live_only_page.name = "Live Only".to_string();
     doc_v2.pages.retain(|p| p.id != "page_old_only");
     doc_v2.pages.push(live_only_page);
-    ws.save_document(Some(1), &doc_v2, &actor, "v2 semantic edits", 120)?;
+    let v1_fp = fingerprint_topology(&doc_v1)?;
+    let replace_tok = WorkspaceDocumentService::issue_signed_action_token(
+        &replace_document_proposal_id("doc_a", 1),
+        ApprovalAction::ImportOverwrite,
+        actor.clone(),
+        "doc_a",
+        1,
+        &v1_fp,
+        115,
+        300,
+        "nonce_vdiff_2".to_string(),
+        &guard,
+    )?;
+    ws.save_document(
+        Some(1),
+        &doc_v2,
+        &snap,
+        &actor,
+        "v2 semantic edits",
+        Some(&replace_tok),
+        &guard,
+        120,
+    )?;
 
     // Diff ver0 against live (doc_v2) in RESTORE direction:
     let sem_diff = ws.diff_version_against_live("doc_a", &ver0.version_id, &catalog)?;
@@ -385,7 +443,8 @@ fn diff_version_verifies_restore_direction_layout_only_and_cross_doc_guard() -> 
 
     // Cross-document version_id must return NotFound (VERSION_NOT_FOUND).
     let doc_b = build_doc_yaml("doc_b", 0)?;
-    let (_sumb, verb) = ws.save_document(None, &doc_b, &actor, "doc b", 130)?;
+    let (_sumb, verb) =
+        ws.save_document(None, &doc_b, &snap, &actor, "doc b", None, &guard, 130)?;
     let cross_err = ws
         .diff_version_against_live("doc_a", &verb.version_id, &catalog)
         .err()
@@ -414,8 +473,15 @@ fn diff_version_verifies_restore_direction_layout_only_and_cross_doc_guard() -> 
     // Validation-blocked snapshot degrades gracefully with empty page_layouts and layout_unavailable_reason.
     let mut invalid_doc = build_doc_yaml("doc_invalid", 0)?;
     invalid_doc.pages[0].topology.containers[0].kind = p2a_schema::ContainerKind::PrivateSubnet;
-    let (_sum_inv, ver_inv) = ws.save_document(None, &invalid_doc, &actor, "invalid", 140)?;
-    let inv_diff = ws.diff_version_against_live("doc_invalid", &ver_inv.version_id, &catalog)?;
+    let ver_inv_record = DocumentVersionRecord {
+        version_id: Some("ver_invalid_seed".to_string()),
+        parent_version_id: None,
+        actor: actor.audit_label(),
+        summary: "invalid".to_string(),
+        created_at_epoch_secs: 140,
+    };
+    repo.commit_document_change_atomic(&invalid_doc, None, Some(&ver_inv_record), None, None)?;
+    let inv_diff = ws.diff_version_against_live("doc_invalid", "ver_invalid_seed", &catalog)?;
     assert!(inv_diff.page_layouts.is_empty());
     assert!(inv_diff
         .layout_unavailable_reason

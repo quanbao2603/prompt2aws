@@ -105,7 +105,7 @@ export class TauriTransport implements TransportPort {
     const routes: Record<string, () => Promise<T>> = {
       "GET /api/v1/health": () => inv("cmd_health"),
       "GET /api/v1/documents": () => inv("cmd_list_documents"),
-      "POST /api/v1/documents": () => inv("cmd_save_document", { expectedRevision: body.expected_document_revision ?? null, document: body.document, summary: (body.summary as string | undefined) ?? "Saved from desktop canvas" }),
+      "POST /api/v1/documents": () => inv("cmd_save_document", { expectedRevision: body.expected_document_revision ?? null, document: body.document, summary: (body.summary as string | undefined) ?? "Saved from desktop canvas", approveDestructive: Boolean(body.approve_destructive), approvalToken: body.approval_token ?? null }),
       "POST /api/v1/documents/from-sample": () => inv("cmd_create_from_sample", { sampleId: body.sample_id, documentId: body.document_id ?? null, title: body.title ?? null }),
       "POST /api/v1/documents/import-yaml": () => inv("cmd_import_yaml", { content: body.content, format: body.format ?? "yaml", save: body.save ?? true, documentIdOverride: body.document_id_override ?? null }),
       "POST /api/v1/documents/generate": () => inv("cmd_ai_propose", buildAiProposeArgs((body.document_id as string) ?? null, true, body)),
@@ -114,14 +114,19 @@ export class TauriTransport implements TransportPort {
       "GET /api/v1/catalog/search": () => inv("cmd_search_catalog", { query: sp.get("q") ?? "", limit: Number(sp.get("limit") ?? 30) }),
       "GET /api/v1/catalog/metadata": () => inv("cmd_get_catalog_metadata"),
       "POST /api/v1/catalog/sync": async () => { const res = await inv<T>("cmd_sync_catalog"); this.invalidateIcons(); return res; },
+      "GET /api/v1/session/byok": () => inv("cmd_get_byok_status"),
+      "POST /api/v1/session/byok": () => inv("cmd_set_byok_session", { provider: body.provider, apiKey: body.api_key ?? null, baseUrl: typeof body.base_url === "string" ? body.base_url : null, clearBaseUrl: body.base_url === null }),
+      "POST /api/v1/session/byok/test": () => unsupported("Session BYOK connectivity probing"),
       "GET /api/v1/session/models": () => inv("cmd_list_session_models"),
-      "POST /api/v1/session/models": () => inv("cmd_save_session_model", { request: { id: body.id ?? null, provider_preset: body.provider_preset, protocol: body.protocol, model_id: body.model_id, api_key: body.api_key ?? null, base_url: body.base_url ?? null } }),
+      "POST /api/v1/session/models": () => inv("cmd_save_session_model", { request: { id: body.id ?? null, provider_preset: body.provider_preset, protocol: body.protocol, model_id: body.model_id, api_key: body.api_key ?? null, clear_api_key: body.clear_api_key ?? null, base_url: body.base_url ?? null } }),
       "POST /api/v1/session/models/test": () => unsupported("Session model connectivity probing"),
       "POST /api/v1/discovery/preview": () => unsupported("Cloud discovery preview"),
       "GET /api/v1/mcp-proposals": () => inv("cmd_list_workspace_mcp_proposals", { documentId: sp.get("document_id") ?? null })
     };
     const exact = routes[`${method} ${pathname}`];
     if (exact) return exact();
+    const byokDel = method === "DELETE" ? pathname.match(/^\/api\/v1\/session\/byok\/([^/]+)$/) : null;
+    if (byokDel) return inv("cmd_delete_byok_session", { provider: decodeURIComponent(byokDel[1]) });
     const modelDel = method === "DELETE" ? pathname.match(/^\/api\/v1\/session\/models\/([^/]+)$/) : null;
     if (modelDel) return inv("cmd_delete_session_model", { id: decodeURIComponent(modelDel[1]) });
     const wsPreview = method === "GET" ? pathname.match(/^\/api\/v1\/mcp-proposals\/([^/]+)\/preview$/) : null;

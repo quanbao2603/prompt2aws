@@ -4,12 +4,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use p2a_persistence::{
-    persistence_error_codes, DocumentVersionRecord, SqliteRepository, WorkspaceProjectStore,
-    WorkspaceWriteLock, CURRENT_DB_MIGRATION_VERSION,
+    persistence_error_codes, DocumentVersionRecord, FileWorkspaceLeaseManager,
+    InMemoryWorkspaceLeaseManager, SqliteRepository, WorkspaceProjectStore, WorkspaceWriteLock,
+    CURRENT_DB_MIGRATION_VERSION,
 };
 use p2a_ports::{
-    AuditEventRecord, AuditLogPort, ChatHistoryRepository, ChatMessageRecord, DocumentRepository,
-    PortErrorCategory, RuntimeRunRecord, RuntimeRunRepository, VersionRepository,
+    port_error_codes, AuditEventRecord, AuditLogPort, ChatHistoryRepository, ChatMessageRecord,
+    DocumentRepository, PortErrorCategory, RuntimeRunRecord, RuntimeRunRepository,
+    VersionRepository, WorkspaceLeasePort,
 };
 use p2a_schema::layout::NodeLayoutOverride;
 use p2a_schema::{fingerprint_full, fingerprint_topology, parse_yaml};
@@ -1195,4 +1197,147 @@ fn sqlite_list_run_sync_summaries_omits_artifact_json_and_clamps_limit() {
     assert_eq!(all.len(), 4);
     assert_eq!(all[0].run_id, "mcp_sum_4");
     assert_eq!(all[3].run_id, "mcp_sum_1");
+}
+
+#[test]
+fn sqlite_prepare_document_enforces_limits_on_write_while_preserving_historical_reads() {
+    let repo = SqliteRepository::open_in_memory()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let base = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    // 1. >32 pages fails with SizeLimit (never SERIALIZATION_FAILED / Internal) and writes nothing.
+    let mut too_many_pages = base.clone();
+    too_many_pages.meta.id = "pers_too_many_pages".to_string();
+    for i in 2..=33usize {
+        let mut p = too_many_pages.pages[0].clone();
+        p.id = format!("page_{i}");
+        p.name = format!("Page {i}");
+        too_many_pages.pages.push(p);
+    }
+    let err_pages = repo
+        .save_document(None, &too_many_pages, 1_700_000_000)
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(err_pages.category, PortErrorCategory::SizeLimit);
+    assert_eq!(
+        repo.get_document("pers_too_many_pages").ok().flatten(),
+        None
+    );
+
+    // 2. >16 KiB edge description fails atomic commit with SizeLimit and writes zero versions/audits.
+    let mut huge_edge = base.clone();
+    huge_edge.meta.id = "pers_huge_edge".to_string();
+    huge_edge.pages[0].topology.edges[0].description = Some("z".repeat(16 * 1024 + 1));
+    let ver = DocumentVersionRecord {
+        version_id: Some("ver_should_not_exist".to_string()),
+        parent_version_id: None,
+        actor: "web-user".to_string(),
+        summary: "huge edge".to_string(),
+        created_at_epoch_secs: 1_700_000_001,
+    };
+    let err_edge = repo
+        .commit_document_change_atomic(&huge_edge, None, Some(&ver), None, None)
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(err_edge.category, PortErrorCategory::SizeLimit);
+    assert!(repo
+        .list_versions("pers_huge_edge")
+        .ok()
+        .unwrap_or_default()
+        .is_empty());
+
+    // 3. Historical rows remain readable even if they predate write limits (non-blocking get_document).
+    let mut legacy = base;
+    legacy.meta.id = "pers_legacy_read".to_string();
+    assert!(repo.save_document(None, &legacy, 1_700_000_002).is_ok());
+    assert!(repo
+        .get_document("pers_legacy_read")
+        .ok()
+        .flatten()
+        .is_some());
+}
+
+#[test]
+fn file_and_in_memory_workspace_lease_managers_enforce_non_blocking_lock_busy_conflict() {
+    let dir = std::env::temp_dir().join(format!("p2a_r17a5_lease_mgr_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let lock_path = dir.join(".prompt2aws").join(".workspace_write.lock");
+
+    let file_mgr = FileWorkspaceLeaseManager::new(lock_path.clone());
+    let g1 = file_mgr
+        .try_acquire_write_lease("web-user", 1_000, 60)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(g1.info().owner, "web-user");
+    assert!(lock_path.exists());
+
+    // Intra-process contender MUST immediately fail with Conflict + LOCK_BUSY + retryable=true.
+    let err_intra = file_mgr
+        .try_acquire_write_lease("mcp-agent", 1_010, 60)
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(err_intra.category, PortErrorCategory::Conflict);
+    assert_eq!(err_intra.code, port_error_codes::LOCK_BUSY);
+    assert!(err_intra.retryable);
+
+    // Cross-process manager pointing at the same lock file MUST also fail with Conflict + LOCK_BUSY.
+    let other_proc_mgr = FileWorkspaceLeaseManager::new(lock_path.clone());
+    let err_cross = other_proc_mgr
+        .try_acquire_write_lease("cli-user", 1_010, 60)
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(err_cross.category, PortErrorCategory::Conflict);
+    assert_eq!(err_cross.code, port_error_codes::LOCK_BUSY);
+
+    // Dropping g1 releases both intra-process slot and lock file.
+    drop(g1);
+    assert!(!lock_path.exists());
+    let g2 = file_mgr
+        .try_acquire_write_lease("cli-user", 1_020, 30)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    // Expired TTL (1020 + 30 = 1050) can be reclaimed at t=1060; dropping g2 does NOT remove g3's lock.
+    let g3 = other_proc_mgr
+        .try_acquire_write_lease("desktop-user", 1_060, 60)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    drop(g2);
+    assert!(lock_path.exists());
+    drop(g3);
+    assert!(!lock_path.exists());
+
+    // InMemoryWorkspaceLeaseManager enforces identical Conflict + LOCK_BUSY + TTL semantics.
+    let mem_mgr = InMemoryWorkspaceLeaseManager::new();
+    let m1 = mem_mgr
+        .try_acquire_write_lease("web-user", 2_000, 30)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let m_busy = mem_mgr
+        .try_acquire_write_lease("cli-user", 2_010, 30)
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(m_busy.category, PortErrorCategory::Conflict);
+    assert_eq!(m_busy.code, port_error_codes::LOCK_BUSY);
+    assert!(m_busy.retryable);
+
+    let m_reclaim = mem_mgr
+        .try_acquire_write_lease("cli-user", 2_050, 30)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    drop(m1);
+    let m_still_busy = mem_mgr
+        .try_acquire_write_lease("web-user", 2_060, 30)
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(m_still_busy.category, PortErrorCategory::Conflict);
+    drop(m_reclaim);
+    assert!(mem_mgr
+        .try_acquire_write_lease("web-user", 2_070, 30)
+        .is_ok());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

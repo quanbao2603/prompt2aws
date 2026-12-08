@@ -23,6 +23,23 @@ fn setup_server(
     Ok((build_router(state), token, dir))
 }
 
+type ServerHarness = (
+    axum::Router,
+    std::sync::Arc<p2a_application::AppServices>,
+    String,
+    std::path::PathBuf,
+);
+
+fn setup_server_with_services(tag: &str) -> Result<ServerHarness, Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("p2a_wlp4_srv_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let container = AppContainer::in_memory_with_workspace(&dir)?;
+    let services = container.services();
+    let token = generate_session_token()?;
+    let state = ServerState::new(std::sync::Arc::clone(&services), token.clone(), None);
+    Ok((build_router(state), services, token, dir))
+}
+
 async fn post_json(
     app: &axum::Router,
     token: &str,
@@ -208,10 +225,12 @@ async fn server_export_bundle_svg_and_png_zip_and_bounds() -> Result<(), Box<dyn
     assert_eq!(bad_st, StatusCode::BAD_REQUEST);
     assert_eq!(bad_val["code"], "INVALID_FORMAT");
 
-    // 0 pages -> 400 EXPORT_INVALID_INPUT.
+    // 0 pages -> 400 EXPORT_INVALID_INPUT (seeded directly in repo since save_document blocks 0-page invalid docs with 422).
+    let (app_empty, services_empty, token_empty, dir_empty) =
+        setup_server_with_services("export_bundle_empty")?;
     let (st_empty, empty_created) = post_json(
-        &app,
-        &token,
+        &app_empty,
+        &token_empty,
         "/api/v1/documents/from-sample",
         json!({ "sample_id": "blank", "document_id": "wlp4_empty_pages", "title": "Empty" }),
     )
@@ -222,23 +241,27 @@ async fn server_export_bundle_svg_and_png_zip_and_bounds() -> Result<(), Box<dyn
     let rev = empty_doc.document_revision;
     empty_doc.document_revision = rev + 1;
     empty_doc.pages.clear();
-    let (st_saved, _) = post_json(
-        &app,
-        &token,
+    let (st_rejected, _) = post_json(
+        &app_empty,
+        &token_empty,
         "/api/v1/documents",
         json!({ "expected_document_revision": rev, "summary": "clear pages", "document": empty_doc }),
     )
     .await?;
-    assert_eq!(st_saved, StatusCode::OK);
+    assert_eq!(st_rejected, StatusCode::UNPROCESSABLE_ENTITY);
+    services_empty
+        .docs
+        .save_document(Some(rev), &empty_doc, 1_700_000_000)?;
     let (lim_st, lim_val) = post_json(
-        &app,
-        &token,
+        &app_empty,
+        &token_empty,
         "/api/v1/documents/wlp4_empty_pages/export-bundle",
         json!({ "format": "svg_zip" }),
     )
     .await?;
     assert_eq!(lim_st, StatusCode::BAD_REQUEST);
     assert_eq!(lim_val["code"], "EXPORT_INVALID_INPUT");
+    let _ = std::fs::remove_dir_all(&dir_empty);
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
@@ -362,7 +385,12 @@ async fn server_export_bundle_sanitizes_traversal_names_clamps_scale_and_enforce
         &app,
         &token,
         "/api/v1/documents",
-        json!({ "expected_document_revision": rev, "summary": "traversal page names", "document": doc }),
+        json!({
+            "expected_document_revision": rev,
+            "summary": "traversal page names",
+            "document": doc,
+            "approve_destructive": true
+        }),
     )
     .await?;
     assert_eq!(st_save, StatusCode::OK);
@@ -539,8 +567,10 @@ async fn server_export_bundle_sanitizes_traversal_names_clamps_scale_and_enforce
         cloud_discovery_factory: std::sync::Arc::clone(&base_services.cloud_discovery_factory),
         aws_profiles: std::sync::Arc::clone(&base_services.aws_profiles),
         workspace_iac: std::sync::Arc::clone(&base_services.workspace_iac),
+        workspace_lease: std::sync::Arc::clone(&base_services.workspace_lease),
         cloud_pricing: base_services.cloud_pricing.clone(),
         secret_store: std::sync::Arc::clone(&base_services.secret_store),
+        entropy: std::sync::Arc::clone(&base_services.entropy),
     });
     let state_33 = ServerState::new(services_33, token.clone(), None);
     let app_33 = build_router(state_33);

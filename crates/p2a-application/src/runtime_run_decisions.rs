@@ -48,6 +48,8 @@ impl RuntimeRunService {
         workspace_iac: Option<&dyn WorkspaceIacFilePort>,
     ) -> Result<McpProposalDecisionOutcome, ApplicationError> {
         ensure_human_reviewer(&req.reviewer_actor)?;
+        let lease =
+            self.acquire_write_lease(&req.reviewer_actor.audit_label(), req.now_epoch_secs)?;
         let run = load_proposal_for_decision(
             self.runs.as_ref(),
             &req.proposal_id,
@@ -113,6 +115,7 @@ impl RuntimeRunService {
                 &meta,
                 req.expected_document_revision,
                 req.decision,
+                lease.as_ref(),
             ),
             MCP_DELETE_REQUEST_RUN_KIND => self.decide_delete_kind(
                 &ws,
@@ -120,6 +123,7 @@ impl RuntimeRunService {
                 &meta,
                 req.expected_document_revision,
                 req.decision,
+                lease.as_ref(),
             ),
             DRIFT_SYNC_PROPOSAL_RUN_KIND => self.decide_drift_kind(
                 &ws,
@@ -128,6 +132,7 @@ impl RuntimeRunService {
                 req.expected_document_revision,
                 req.decision,
                 workspace_iac,
+                lease.as_ref(),
             ),
             other => Err(ApplicationError::InvalidInput {
                 code: "UNSUPPORTED_PROPOSAL_KIND",
@@ -155,12 +160,7 @@ impl RuntimeRunService {
             );
         }
         let audit_event = AuditEventRecord {
-            event_id: next_audit_event_id(
-                Some(&run.target_document_id),
-                &reviewer_label,
-                "reject_proposal",
-                now_epoch_secs,
-            ),
+            event_id: next_audit_event_id("reject_proposal", self.entropy.as_ref())?,
             document_id: Some(run.target_document_id.clone()),
             actor: reviewer_label,
             action: "reject_proposal".to_string(),
@@ -390,12 +390,7 @@ impl RuntimeRunService {
         }
         let reviewer_label = meta.reviewer_actor.audit_label();
         let audit_event = AuditEventRecord {
-            event_id: next_audit_event_id(
-                Some(meta.document_id),
-                &reviewer_label,
-                "mark_proposal_approved",
-                meta.now_epoch_secs,
-            ),
+            event_id: next_audit_event_id("mark_proposal_approved", self.entropy.as_ref())?,
             document_id: Some(meta.document_id.to_string()),
             actor: reviewer_label,
             action: "mark_proposal_approved".to_string(),

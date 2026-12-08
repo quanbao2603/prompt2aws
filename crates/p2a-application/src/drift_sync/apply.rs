@@ -1,29 +1,43 @@
-//! Approval-gated drift sync execution with source digest recheck, immutable direction/target
-//! binding, and durable multi-file Terraform bundle staging (`ADR-013`, `SPEC.md §3.6`).
-
-use std::sync::Arc;
+//! Approval-gated drift sync execution with source digest recheck and immutable direction/target
+//! binding (`ADR-013`, `ADR-017`).
 
 use p2a_ports::{
-    ApprovalAction, ApprovalActor, AuditEventRecord, DriftSyncIntentRecord, NeverCancelled,
-    PortError, ProposalRecord, ProposalTerminalReceipt, ProposedAction, RunCasSpec,
+    ApprovalAction, ApprovalActor, NeverCancelled, ProposalRecord, ProposalTerminalReceipt,
+    ProposedAction, RunCasSpec, WorkspaceLeaseGuard, DEFAULT_WORKSPACE_LEASE_TTL_SECS,
     MAX_IAC_FILE_BYTES,
 };
 use p2a_schema::patch::{apply_topology_patch, PatchApplyOutcome, TopologyPatch};
 use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument};
 use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 
+use super::apply_diagram::apply_diagram_to_iac;
 use super::{
     sha256_prefixed, DriftSyncApplyOutcome, DriftSyncApplyRequest, DriftSyncDeps,
     DriftSyncDirection, DRIFT_SYNC_PROPOSAL_RUN_KIND,
 };
-use crate::iac_service::IacService;
 use crate::render_export_service::{LayoutService, RenderArchitectureRequest};
-use crate::workspace_service::{next_audit_event_id, AtomicCommitSpec, WorkspaceDocumentService};
+use crate::workspace_service::{AtomicCommitSpec, WorkspaceDocumentService};
 use crate::ApplicationError;
 
 pub(crate) fn apply_drift_sync(
     deps: &DriftSyncDeps<'_>,
     req: &DriftSyncApplyRequest,
+) -> Result<DriftSyncApplyOutcome, ApplicationError> {
+    let lease = match deps.workspace_lease {
+        Some(lease_port) => Some(lease_port.try_acquire_write_lease(
+            &req.actor.audit_label(),
+            req.now_epoch_secs,
+            DEFAULT_WORKSPACE_LEASE_TTL_SECS,
+        )?),
+        None => None,
+    };
+    apply_drift_sync_with_lease(deps, req, lease.as_ref())
+}
+
+pub(crate) fn apply_drift_sync_with_lease(
+    deps: &DriftSyncDeps<'_>,
+    req: &DriftSyncApplyRequest,
+    lease: Option<&WorkspaceLeaseGuard>,
 ) -> Result<DriftSyncApplyOutcome, ApplicationError> {
     if matches!(
         req.actor,
@@ -69,7 +83,13 @@ pub(crate) fn apply_drift_sync(
     verify_immutable_drift_binding(&run, req)?;
     verify_live_source_digest(deps, &run)?;
 
-    let ws = WorkspaceDocumentService::new(deps.docs, deps.versions, deps.audit, deps.policy);
+    let ws = WorkspaceDocumentService::new(
+        deps.docs,
+        deps.versions,
+        deps.audit,
+        deps.policy,
+        deps.entropy,
+    );
     let live_doc =
         ws.open_document(&req.document_id)?
             .ok_or_else(|| ApplicationError::NotFound {
@@ -128,7 +148,7 @@ pub(crate) fn apply_drift_sync(
     match req.direction {
         DriftSyncDirection::IacToDiagram => apply_iac_to_diagram(deps, &ws, &run, &live_doc, req),
         DriftSyncDirection::DiagramToIac => {
-            apply_diagram_to_iac(deps, &run, &live_doc, &live_fp, req)
+            apply_diagram_to_iac(deps, &run, &live_doc, &live_fp, req, lease)
         }
     }
 }
@@ -319,206 +339,4 @@ fn apply_iac_to_diagram(
         version: Some(version),
         written_rel_paths: Vec::new(),
     })
-}
-
-fn apply_diagram_to_iac(
-    deps: &DriftSyncDeps<'_>,
-    run: &ProposalRecord,
-    live_doc: &ArchitectureDocument,
-    live_fp: &str,
-    req: &DriftSyncApplyRequest,
-) -> Result<DriftSyncApplyOutcome, ApplicationError> {
-    let source_kind = run
-        .artifact
-        .get("source_kind")
-        .and_then(|v| v.as_str())
-        .unwrap_or("terraform");
-    if !matches!(
-        source_kind.trim().to_ascii_lowercase().as_str(),
-        "terraform" | "terraform_hcl" | "terraform_source" | "hcl"
-    ) {
-        return Err(ApplicationError::Port(PortError::not_supported(format!(
-            "UNSUPPORTED: diagram_to_iac sync apply currently supports only Terraform HCL targets (got '{source_kind}')"
-        ))));
-    }
-
-    let target_rel_path = req
-        .target_rel_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| run.artifact.get("target_rel_path").and_then(|v| v.as_str()))
-        .or_else(|| run.artifact.get("source_rel_path").and_then(|v| v.as_str()))
-        .unwrap_or("main.tf")
-        .to_string();
-
-    let iac_svc = IacService::new(Arc::clone(deps.catalog), None);
-    let bundle = iac_svc.generate_terraform_bundle(live_doc, None, Default::default())?;
-    let hcl_report = iac_svc.validate_hcl_offline(&bundle.files);
-    if !hcl_report.valid {
-        return Err(ApplicationError::InvalidInput {
-            code: "IAC_BUNDLE_INVALID",
-            message: format!(
-                "generated Terraform bundle failed offline HCL validation with {} diagnostic(s)",
-                hcl_report.diagnostics.len()
-            ),
-        });
-    }
-
-    let prefix = resolve_target_dir_prefix(&target_rel_path);
-    let custom_main_target = target_rel_path
-        .rsplit('/')
-        .next()
-        .is_some_and(|leaf| leaf.ends_with(".tf") && leaf != "main.tf");
-    let mut staged_files: Vec<(String, String)> = Vec::with_capacity(bundle.files.len());
-    let mut manifest_files = Vec::with_capacity(bundle.files.len());
-    for (fname, content) in bundle.files {
-        let rel = if fname == "main.tf" && custom_main_target {
-            target_rel_path.clone()
-        } else if prefix.is_empty() {
-            fname
-        } else {
-            format!("{prefix}/{fname}")
-        };
-        let digest = sha256_prefixed(content.as_bytes());
-        manifest_files.push(serde_json::json!({
-            "rel_path": rel,
-            "sha256": digest,
-            "bytes": content.len(),
-        }));
-        staged_files.push((rel, content));
-    }
-    let written_rel_paths: Vec<String> = staged_files.iter().map(|(p, _)| p.clone()).collect();
-
-    let Some(drift_intents) = deps.drift_intents else {
-        return Err(ApplicationError::Port(PortError::not_configured(
-            "DriftIntentRepository is required for durable diagram_to_iac sync",
-        )));
-    };
-
-    let intent_id = format!("dint_{}_{}", req.proposal_id, req.now_epoch_secs);
-    let intent = DriftSyncIntentRecord {
-        intent_id: intent_id.clone(),
-        proposal_id: req.proposal_id.clone(),
-        document_id: req.document_id.clone(),
-        direction: "diagram_to_iac".to_string(),
-        target_rel_path: target_rel_path.clone(),
-        expected_state_revision: run.state_revision,
-        bundle_manifest_json: serde_json::json!({ "files": manifest_files }),
-        intent_state: "pending_fs".to_string(),
-        created_at_epoch_secs: req.now_epoch_secs,
-        updated_at_epoch_secs: req.now_epoch_secs,
-    };
-    drift_intents.save_drift_intent(&intent)?;
-
-    if let Err(err) = deps.workspace_iac.write_iac_files_atomic(&staged_files) {
-        let _ = drift_intents.update_drift_intent_state(
-            &intent_id,
-            "pending_fs",
-            "rolled_back",
-            req.now_epoch_secs,
-        );
-        return Err(ApplicationError::Port(err));
-    }
-
-    drift_intents.update_drift_intent_state(
-        &intent_id,
-        "pending_fs",
-        "fs_promoted",
-        req.now_epoch_secs,
-    )?;
-
-    let actor_label = req.actor.audit_label();
-    let proposer = run
-        .artifact
-        .get("proposer_actor")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown")
-        .to_string();
-    let receipt = ProposalTerminalReceipt {
-        run_id: req.proposal_id.clone(),
-        target_document_id: req.document_id.clone(),
-        kind: DRIFT_SYNC_PROPOSAL_RUN_KIND.to_string(),
-        terminal_status: "applied".to_string(),
-        state_revision: run.state_revision.saturating_add(1),
-        proposer_actor: proposer,
-        reviewer_actor: Some(actor_label.clone()),
-        executor_actor: Some(actor_label.clone()),
-        summary_redacted: format!(
-            "Drift sync (Diagram -> IaC): wrote {} file(s)",
-            written_rel_paths.len()
-        ),
-        result_metadata_json: serde_json::json!({
-            "document_id": req.document_id,
-            "document_revision": live_doc.document_revision,
-            "topology_fingerprint": live_fp,
-            "direction": "diagram_to_iac",
-            "written_rel_paths": written_rel_paths,
-        }),
-        created_at_epoch_secs: run.created_at_epoch_secs,
-        decided_at_epoch_secs: req.now_epoch_secs,
-        retain_until_epoch_secs: req.now_epoch_secs.saturating_add(7 * 86_400),
-    };
-    let audit_event = AuditEventRecord {
-        event_id: next_audit_event_id(
-            Some(&req.document_id),
-            &actor_label,
-            "drift_sync_apply",
-            req.now_epoch_secs,
-        ),
-        document_id: Some(req.document_id.clone()),
-        actor: actor_label,
-        action: "drift_sync_apply".to_string(),
-        status: "succeeded".to_string(),
-        details_redacted: serde_json::json!({
-            "proposal_id": req.proposal_id,
-            "direction": "diagram_to_iac",
-            "request_id": req.request_id,
-            "written_rel_paths": written_rel_paths,
-        }),
-        created_at_epoch_secs: req.now_epoch_secs,
-    };
-
-    drift_intents.complete_drift_intent_with_run_cas(
-        &intent_id,
-        "fs_promoted",
-        RunCasSpec {
-            run_id: &req.proposal_id,
-            expected_status: &run.status,
-            expected_state_revision: run.state_revision,
-            new_status: "applied",
-            now_epoch_secs: req.now_epoch_secs,
-            terminal_receipt: Some(&receipt),
-        },
-        &audit_event,
-    )?;
-
-    Ok(DriftSyncApplyOutcome {
-        proposal_id: req.proposal_id.clone(),
-        direction: DriftSyncDirection::DiagramToIac,
-        document_id: req.document_id.clone(),
-        document_revision: live_doc.document_revision,
-        topology_fingerprint: live_fp.to_string(),
-        approval_token_id: req.approval_token.token_id.clone(),
-        committed_document: None,
-        summary: None,
-        version: None,
-        written_rel_paths,
-    })
-}
-
-fn resolve_target_dir_prefix(target_rel_path: &str) -> String {
-    let normalized = target_rel_path.trim().replace('\\', "/");
-    let trimmed = normalized.trim_matches('/');
-    if trimmed.is_empty() || trimmed == "." {
-        return String::new();
-    }
-    if trimmed.to_ascii_lowercase().ends_with(".tf") {
-        match trimmed.rsplit_once('/') {
-            Some((parent, _)) => parent.to_string(),
-            None => String::new(),
-        }
-    } else {
-        trimmed.to_string()
-    }
 }

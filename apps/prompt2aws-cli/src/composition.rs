@@ -15,7 +15,7 @@ use p2a_catalog::{
 };
 use p2a_infrastructure::{
     default_icon_cache_dir, write_staged_catalog, AppContainer, AppContainerConfig, P2aConfig,
-    ReadExistingContainer, ReadExistingDbState, WorkspaceProjectStore, WorkspaceWriteLock,
+    ReadExistingContainer, ReadExistingDbState, WorkspaceProjectStore,
 };
 use p2a_schema::catalog::CatalogCounts;
 
@@ -106,10 +106,6 @@ impl CliRuntimeOptions {
     }
 }
 
-/// Opaque RAII write lease guard keeping `WorkspaceWriteLock` inside `composition.rs`.
-#[derive(Debug)]
-pub struct CliWriteLock(#[allow(dead_code)] WorkspaceWriteLock);
-
 struct ResolvedCliPaths {
     cwd: PathBuf,
     workspace_dir: PathBuf,
@@ -194,14 +190,15 @@ impl From<&ReadExistingDbState> for CliDbState {
 
 #[derive(Debug)]
 enum RuntimeBacking {
-    Writable(AppContainer),
+    Writable(#[allow(dead_code)] AppContainer),
     ReadExisting(#[allow(dead_code)] ReadExistingContainer),
 }
 
-/// Constructed CLI runtime exposing `Arc<AppServices>`, atomic writers, and write lease locking.
+/// Constructed CLI runtime exposing `Arc<AppServices>` and atomic output writers.
 #[derive(Debug)]
 pub struct CliRuntime {
     pub services: Arc<AppServices>,
+    #[allow(dead_code)]
     backing: RuntimeBacking,
     catalog_origin: String,
     #[allow(dead_code)]
@@ -211,6 +208,7 @@ pub struct CliRuntime {
     #[allow(dead_code)]
     db_path: PathBuf,
     quiet: bool,
+    #[allow(dead_code)]
     mode: CliRuntimeMode,
 }
 
@@ -236,35 +234,6 @@ impl CliRuntime {
     #[allow(dead_code)]
     pub fn db_path(&self) -> &Path {
         &self.db_path
-    }
-
-    pub fn acquire_write_lock(
-        &self,
-        owner: &str,
-        now_epoch_secs: u64,
-        lease_ttl_secs: u64,
-    ) -> Result<CliWriteLock, CliFailure> {
-        let RuntimeBacking::Writable(container) = &self.backing else {
-            return Err(CliFailure::runtime(
-                "write lock requested outside WorkspaceWrite runtime mode",
-            ));
-        };
-        if self.mode != CliRuntimeMode::WorkspaceWrite {
-            return Err(CliFailure::runtime(
-                "write lock requested outside WorkspaceWrite runtime mode",
-            ));
-        }
-        let lock = container
-            .acquire_write_lock(owner, now_epoch_secs, lease_ttl_secs)
-            .map_err(|err| {
-                let text = err.to_string();
-                if text.contains("PERSISTENCE_LOCK_BUSY") || text.contains("PERSISTENCE_CONFLICT") {
-                    CliFailure::conflict(format!("workspace write lock busy: {text}"))
-                } else {
-                    CliFailure::runtime(format!("failed acquiring workspace lock: {text}"))
-                }
-            })?;
-        Ok(CliWriteLock(lock))
     }
 
     pub fn prepare_output_file(

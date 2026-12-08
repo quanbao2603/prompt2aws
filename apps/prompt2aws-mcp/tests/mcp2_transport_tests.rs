@@ -239,8 +239,10 @@ fn build_barrier_services(
         cloud_discovery_factory: factory,
         aws_profiles: Arc::clone(&base.aws_profiles),
         workspace_iac: Arc::clone(&base.workspace_iac),
+        workspace_lease: Arc::clone(&base.workspace_lease),
         cloud_pricing: base.cloud_pricing.clone(),
         secret_store: Arc::clone(&base.secret_store),
+        entropy: Arc::clone(&base.entropy),
     });
     let ws = container.workspace_fs.clone();
     let writer: ExportWriteFn =

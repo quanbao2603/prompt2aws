@@ -563,12 +563,20 @@ fn approval_token_guard_rejects_mismatch_on_every_bound_field() {
 
 #[test]
 fn approval_token_guard_csprng_non_pid_workspace_key_and_expired_nonce_eviction() {
-    let g1 = ApprovalTokenGuard::new_random()
+    use p2a_security::{new_random_approval_guard, OsEntropySource};
+    let g1 = new_random_approval_guard()
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let g2 = ApprovalTokenGuard::new_random()
+    let g2 = new_random_approval_guard()
         .ok()
         .unwrap_or_else(|| unreachable!());
+    let n1 = p2a_ports::EntropySourcePort::random_nonce_128(&OsEntropySource)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let n2 = p2a_ports::EntropySourcePort::random_nonce_128(&OsEntropySource)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_ne!(n1, n2);
     let pid_forger = ApprovalTokenGuard::new(SecretString::new(format!(
         "p2a-session-signing-key-{}",
         std::process::id()
@@ -723,4 +731,73 @@ fn approval_token_guard_csprng_non_pid_workspace_key_and_expired_nonce_eviction(
     let _ = std::fs::write(&bad_path, b"too-short");
     assert!(load_or_create_workspace_approval_guard(&bad_path).is_err());
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn layered_secret_store_deletes_across_all_writable_layers_and_surfaces_primary_errors() {
+    use p2a_ports::{PortError, PortErrorCategory};
+    use p2a_security::{EnvSecretStore, LayeredSecretStore};
+    use std::sync::Arc;
+
+    let primary = Arc::new(InMemorySecretStore::new());
+    let secondary = Arc::new(InMemorySecretStore::new());
+    let key = SecretKey::openai_api_key();
+
+    assert!(primary
+        .set_secret(&key, &SecretString::new("sk-primary-123"))
+        .is_ok());
+    assert!(secondary
+        .set_secret(&key, &SecretString::new("sk-secondary-456"))
+        .is_ok());
+
+    let layered = LayeredSecretStore::new(vec![
+        Box::new(Arc::clone(&primary)),
+        Box::new(Arc::clone(&secondary)),
+        Box::new(EnvSecretStore::new(false)),
+    ]);
+
+    assert!(layered.delete_secret(&key).is_ok());
+    assert_eq!(primary.get_secret(&key).ok().flatten(), None);
+    assert_eq!(secondary.get_secret(&key).ok().flatten(), None);
+
+    // Primary error (not NotFound) must be returned while still deleting remaining writable layers.
+    struct FailingDeleteStore(PortErrorCategory);
+    impl SecretStore for FailingDeleteStore {
+        fn get_secret(&self, _key: &SecretKey) -> Result<Option<SecretString>, PortError> {
+            Ok(None)
+        }
+        fn set_secret(&self, _key: &SecretKey, _v: &SecretString) -> Result<(), PortError> {
+            Ok(())
+        }
+        fn delete_secret(&self, _key: &SecretKey) -> Result<(), PortError> {
+            Err(PortError::new(
+                "KEYRING_LOCKED",
+                self.0,
+                "simulated keyring delete failure",
+                false,
+            ))
+        }
+    }
+
+    assert!(secondary
+        .set_secret(&key, &SecretString::new("sk-stale-secondary"))
+        .is_ok());
+    let failing_layered = LayeredSecretStore::new(vec![
+        Box::new(FailingDeleteStore(PortErrorCategory::Internal)),
+        Box::new(Arc::clone(&secondary)),
+    ]);
+    let del_err = failing_layered.delete_secret(&key);
+    assert!(del_err.is_err());
+    assert_eq!(
+        del_err.err().map(|e| e.category),
+        Some(PortErrorCategory::Internal)
+    );
+    assert_eq!(secondary.get_secret(&key).ok().flatten(), None);
+
+    // Read-only layer only -> returns NotSupported.
+    let readonly_only = LayeredSecretStore::new(vec![Box::new(EnvSecretStore::new(false))]);
+    assert_eq!(
+        readonly_only.delete_secret(&key).err().map(|e| e.category),
+        Some(PortErrorCategory::NotSupported)
+    );
 }

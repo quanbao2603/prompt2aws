@@ -576,4 +576,88 @@ describe("TauriTransport & lazy LocalCanvasApiClient desktop IPC", () => {
       versionId: "ver_2"
     });
   });
+
+  it("forwards clear_api_key and maps GET/POST/DELETE /session/byok on TauriTransport (R17-A2)", async () => {
+    const invokeMock = vi.fn(async (cmd: string) => {
+      switch (cmd) {
+        case "cmd_save_session_model":
+          return okEnvelope({
+            api_version: "v1",
+            model: {
+              id: "m_1",
+              provider_preset: "OpenAI",
+              protocol: "openai",
+              model_id: "gpt-4o",
+              has_api_key: false,
+              storage_mode: "keyring"
+            },
+            models: []
+          });
+        case "cmd_get_byok_status":
+        case "cmd_set_byok_session":
+        case "cmd_delete_byok_session":
+          return okEnvelope({
+            api_version: "v1",
+            providers: {
+              openai: cmd === "cmd_set_byok_session",
+              gemini: false,
+              bedrock: false,
+              openai_compatible: false,
+              anthropic_compatible: false,
+              ollama: true,
+              mock: true
+            },
+            openai_compatible_base_url: null,
+            storage_mode: "memory",
+            session_storage_mode: "memory"
+          });
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke: invokeMock };
+
+    const client = new LocalCanvasApiClient();
+    const clearedModel = await client.saveSessionModel({
+      id: "m_1",
+      provider_preset: "OpenAI",
+      protocol: "openai",
+      model_id: "gpt-4o",
+      clear_api_key: true
+    });
+    expect(clearedModel.model.storage_mode).toBe("keyring");
+    expect(invokeMock).toHaveBeenCalledWith("cmd_save_session_model", {
+      request: expect.objectContaining({
+        id: "m_1",
+        clear_api_key: true
+      })
+    });
+
+    await client.getSessionByokStatus();
+    expect(invokeMock).toHaveBeenCalledWith("cmd_get_byok_status", {});
+
+    await client.setSessionByok("openai", "sk-desk-ram");
+    expect(invokeMock).toHaveBeenCalledWith("cmd_set_byok_session", {
+      provider: "openai",
+      apiKey: "sk-desk-ram",
+      baseUrl: null,
+      clearBaseUrl: false
+    });
+
+    await client.deleteSessionByok("openai");
+    expect(invokeMock).toHaveBeenCalledWith("cmd_delete_byok_session", {
+      provider: "openai"
+    });
+
+    const transport = new TauriTransport();
+    await expect(
+      transport.requestJson("/api/v1/session/byok/test", {
+        method: "POST",
+        body: JSON.stringify({ provider: "openai" })
+      })
+    ).rejects.toMatchObject({
+      status: 501,
+      code: "DESKTOP_IPC_UNSUPPORTED"
+    });
+  });
 });

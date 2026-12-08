@@ -21,12 +21,13 @@ use commands::{
 };
 use commands_extra::{
     cmd_ai_commit, cmd_ai_propose, cmd_clear_chat_messages, cmd_compare_drift,
-    cmd_decide_mcp_proposal, cmd_decide_workspace_mcp_proposal, cmd_delete_session_model,
-    cmd_estimate_pricing, cmd_generate_terraform, cmd_get_version_diff, cmd_import_iac_preview,
-    cmd_list_chat_messages, cmd_list_mcp_proposals, cmd_list_session_models,
-    cmd_list_workspace_mcp_proposals, cmd_preview_autofix, cmd_preview_mcp_proposal,
-    cmd_preview_workspace_mcp_proposal, cmd_review_document, cmd_save_session_model, cmd_simulate,
-    cmd_validate_iac, cmd_workbench_snapshot,
+    cmd_decide_mcp_proposal, cmd_decide_workspace_mcp_proposal, cmd_delete_byok_session,
+    cmd_delete_session_model, cmd_estimate_pricing, cmd_generate_terraform, cmd_get_byok_status,
+    cmd_get_version_diff, cmd_import_iac_preview, cmd_list_chat_messages, cmd_list_mcp_proposals,
+    cmd_list_session_models, cmd_list_workspace_mcp_proposals, cmd_preview_autofix,
+    cmd_preview_mcp_proposal, cmd_preview_workspace_mcp_proposal, cmd_review_document,
+    cmd_save_session_model, cmd_set_byok_session, cmd_simulate, cmd_validate_iac,
+    cmd_workbench_snapshot,
 };
 
 fn main() {
@@ -87,6 +88,9 @@ fn main() {
             cmd_list_session_models,
             cmd_save_session_model,
             cmd_delete_session_model,
+            cmd_get_byok_status,
+            cmd_set_byok_session,
+            cmd_delete_byok_session,
             cmd_ai_propose,
             cmd_ai_commit,
             cmd_list_mcp_proposals,

@@ -3,7 +3,8 @@
 mod dns;
 mod rules;
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
 
 use p2a_security_core::SecurityError;
 
@@ -11,6 +12,10 @@ use p2a_security_core::SecurityError;
 pub const DEFAULT_OLLAMA_PORT: u16 = 11434;
 /// Default local MiniStack / LocalStack loopback TCP port.
 pub const DEFAULT_MINISTACK_PORT: u16 = 4566;
+/// Default bounded DNS resolution timeout (`5s`, `F-R17-04`).
+pub const DEFAULT_DNS_TIMEOUT_SECS: u64 = 5;
+/// Default bounded DNS resolution timeout as a [`Duration`].
+pub const DEFAULT_DNS_TIMEOUT: Duration = Duration::from_secs(DEFAULT_DNS_TIMEOUT_SECS);
 
 /// Validated outbound endpoint approved by `OutboundNetPolicy`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +25,16 @@ pub struct ValidatedEndpoint {
     pub port: u16,
     pub is_local_loopback: bool,
     pub resolved_addrs: Vec<IpAddr>,
+}
+
+impl ValidatedEndpoint {
+    /// Returns [`SocketAddr`] targets bound strictly to the validated `resolved_addrs` and `port`.
+    pub fn socket_addrs(&self) -> Vec<SocketAddr> {
+        self.resolved_addrs
+            .iter()
+            .map(|ip| SocketAddr::new(*ip, self.port))
+            .collect()
+    }
 }
 
 /// Alias for `ValidatedEndpoint` returned by DNS-aware SSRF validation (`P0-5`).
@@ -36,6 +51,7 @@ pub struct OutboundNetPolicy {
     pub(super) allow_local_loopback_http: bool,
     pub(super) allowed_loopback_ports: Vec<u16>,
     pub(super) allow_any_public_https_host: bool,
+    pub(super) dns_timeout: Duration,
 }
 
 impl OutboundNetPolicy {
@@ -49,6 +65,7 @@ impl OutboundNetPolicy {
             allow_local_loopback_http: false,
             allowed_loopback_ports: Vec::new(),
             allow_any_public_https_host: false,
+            dns_timeout: DEFAULT_DNS_TIMEOUT,
         }
     }
 
@@ -59,6 +76,7 @@ impl OutboundNetPolicy {
             allow_local_loopback_http: true,
             allowed_loopback_ports: vec![DEFAULT_OLLAMA_PORT],
             allow_any_public_https_host: false,
+            dns_timeout: DEFAULT_DNS_TIMEOUT,
         }
     }
 
@@ -74,6 +92,7 @@ impl OutboundNetPolicy {
             allow_local_loopback_http: true,
             allowed_loopback_ports: vec![DEFAULT_MINISTACK_PORT],
             allow_any_public_https_host: false,
+            dns_timeout: DEFAULT_DNS_TIMEOUT,
         }
     }
 
@@ -90,6 +109,25 @@ impl OutboundNetPolicy {
             allow_local_loopback_http: false,
             allowed_loopback_ports: Vec::new(),
             allow_any_public_https_host: false,
+            dns_timeout: DEFAULT_DNS_TIMEOUT,
+        }
+    }
+
+    /// Strict official AWS Architecture Icons sync policy: HTTPS only on allowlisted
+    /// AWS and GitHub icon distribution hosts, zero loopback/private IPs (`F-R17-04`).
+    pub fn for_aws_icon_sync() -> Self {
+        Self {
+            allowed_https_hosts: vec![
+                "aws.amazon.com".to_string(),
+                "github.com".to_string(),
+                "objects.githubusercontent.com".to_string(),
+                "raw.githubusercontent.com".to_string(),
+                "*.awsstatic.com".to_string(),
+            ],
+            allow_local_loopback_http: false,
+            allowed_loopback_ports: Vec::new(),
+            allow_any_public_https_host: false,
+            dns_timeout: DEFAULT_DNS_TIMEOUT,
         }
     }
 
@@ -111,6 +149,7 @@ impl OutboundNetPolicy {
             allow_local_loopback_http: false,
             allowed_loopback_ports: Vec::new(),
             allow_any_public_https_host: true,
+            dns_timeout: DEFAULT_DNS_TIMEOUT,
         }
     }
 
@@ -121,6 +160,7 @@ impl OutboundNetPolicy {
             allow_local_loopback_http: true,
             allowed_loopback_ports: vec![port],
             allow_any_public_https_host: false,
+            dns_timeout: DEFAULT_DNS_TIMEOUT,
         }
     }
 
@@ -138,6 +178,7 @@ impl OutboundNetPolicy {
             allow_local_loopback_http,
             allowed_loopback_ports: Vec::new(),
             allow_any_public_https_host: false,
+            dns_timeout: DEFAULT_DNS_TIMEOUT,
         }
     }
 
@@ -146,6 +187,17 @@ impl OutboundNetPolicy {
         self.allow_local_loopback_http = !ports.is_empty();
         self.allowed_loopback_ports = ports;
         self
+    }
+
+    /// Overrides the bounded DNS resolution timeout (`default = 5s`, `F-R17-04`).
+    pub fn with_dns_timeout(mut self, timeout: Duration) -> Self {
+        self.dns_timeout = timeout;
+        self
+    }
+
+    /// Returns the configured bounded DNS resolution timeout.
+    pub fn dns_timeout(&self) -> Duration {
+        self.dns_timeout
     }
 
     /// Returns whether `port` is explicitly allowlisted for local loopback access.

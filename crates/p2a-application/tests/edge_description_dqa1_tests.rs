@@ -18,9 +18,31 @@ use p2a_catalog::CatalogRegistry;
 use p2a_drift::SourceOfTruthPolicy;
 use p2a_ports::{
     ApprovalActor, AuditEventRecord, AuditLogPort, DocumentRepository, DocumentSummary,
-    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, NeverCancelled,
-    PortError, VersionRepository,
+    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, EntropySourcePort,
+    NeverCancelled, PortError, VersionRepository,
 };
+
+struct DeterministicTestEntropy(std::sync::atomic::AtomicU8);
+
+impl DeterministicTestEntropy {
+    fn new() -> Self {
+        Self(std::sync::atomic::AtomicU8::new(1))
+    }
+}
+
+impl EntropySourcePort for DeterministicTestEntropy {
+    fn fill_bytes(&self, dest: &mut [u8]) -> Result<(), PortError> {
+        let v = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        dest.fill(v);
+        Ok(())
+    }
+
+    fn random_nonce_128(&self) -> Result<[u8; 16], PortError> {
+        let mut buf = [0u8; 16];
+        self.fill_bytes(&mut buf)?;
+        Ok(buf)
+    }
+}
 use p2a_schema::layout::{EdgeLayoutOverride, NodeLayoutOverride, Point2D};
 use p2a_schema::patch::{EdgeChanges, PatchActor, PatchSource, TopologyOperation, TopologyPatch};
 use p2a_schema::{
@@ -303,14 +325,16 @@ fn version_diff_patch_restore_duplicate_and_redaction_preserve_edge_description_
 ) -> TestResult {
     let repo = InMemoryRepo::new();
     let policy = DefaultApprovalPolicy;
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy);
+    let entropy = DeterministicTestEntropy::new();
+    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &entropy);
     let catalog = Arc::new(CatalogService::from_embedded()?);
     let registry = CatalogRegistry::from_embedded()?;
-    let guard = ApprovalTokenGuard::new_random()?;
+    let guard = ApprovalTokenGuard::from_key_bytes([0x12u8; 32]);
     let actor = ApprovalActor::CanvasUser;
 
     let doc_v0 = seed_doc()?;
-    let (_sum0, ver0) = ws.save_document(None, &doc_v0, &actor, "v0", 1_000)?;
+    let (_sum0, ver0) =
+        ws.save_document(None, &doc_v0, &registry, &actor, "v0", None, &guard, 1_000)?;
     let fp0 = fingerprint_topology(&doc_v0)?;
 
     // 1. UpdateEdge setting description preserves layout_overrides (edge waypoints + node pin)

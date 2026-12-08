@@ -68,7 +68,6 @@ pub(super) fn run_approve(
     confirm_proposal_prompt(&summary, verb, args.yes)?;
 
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-    let _lock = runtime.acquire_write_lock("cli-user", now, 60)?;
     let nonce = generate_csprng_nonce()?;
     let decision = if args.mark_only {
         McpProposalDecision::MarkApproved { nonce }
@@ -157,7 +156,6 @@ pub(super) fn run_reject(
     confirm_proposal_prompt(&summary, "Reject", args.yes)?;
 
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-    let _lock = runtime.acquire_write_lock("cli-user", now, 60)?;
     let outcome = runtime
         .services
         .decide_proposal_cas(DecideProposalCasRequest {

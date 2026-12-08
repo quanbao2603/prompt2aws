@@ -55,6 +55,7 @@ fn setup_custom_session(label: &str, config: McpSessionConfig) -> (McpSession, s
         .ok()
         .unwrap_or_else(|| unreachable!());
     let services = container.services();
+    let snap = services.catalog.snapshot();
     for suffix in ["alpha", "beta", "gamma"] {
         let mut doc = parse_yaml(GOLDEN_AWS)
             .ok()
@@ -64,8 +65,11 @@ fn setup_custom_session(label: &str, config: McpSessionConfig) -> (McpSession, s
         let _ = services.workspace().save_document(
             None,
             &doc,
+            &snap,
             &ApprovalActor::CliUser,
             &format!("seed {suffix}"),
+            None,
+            services.approval_verifier.as_ref(),
             1_700_000_000,
         );
     }

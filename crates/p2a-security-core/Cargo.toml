@@ -12,7 +12,6 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-getrandom.workspace = true
 hex.workspace = true
 p2a-ports.workspace = true
 serde.workspace = true

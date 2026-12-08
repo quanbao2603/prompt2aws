@@ -205,6 +205,7 @@ impl<'a> CloudDiscoveryService<'a> {
             });
         }
 
+        let _lease = ws.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         let live_existing = ws.open_document(doc_id)?;
         let (effective_expected_rev, binding_fp) = resolve_discovery_edit_gate(
             doc_id,
@@ -246,11 +247,13 @@ impl<'a> CloudDiscoveryService<'a> {
             preview.provenance.target_kind.as_str(),
             preview.provenance.scan_id
         );
-        let (summary, version) = ws.save_document(
+        let (summary, version) = ws.commit_validated_document_internal(
             effective_expected_rev,
             &to_save,
             actor,
             &summary_text,
+            "save_document",
+            None,
             now_epoch_secs,
         )?;
         Ok((to_save, summary, version))

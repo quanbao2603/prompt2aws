@@ -22,7 +22,10 @@ pub use icon_sync::{
     IconSyncSummary, GENERATED_CATALOG_FILENAME,
 };
 pub use logging::log_redacted_stderr;
-pub use p2a_persistence::{WorkspaceProjectStore, WorkspaceWriteLock, WriteLockLease};
+pub use p2a_persistence::{
+    FileWorkspaceLeaseManager, InMemoryWorkspaceLeaseManager, WorkspaceProjectStore,
+    WorkspaceWriteLock, WriteLockLease,
+};
 pub use port_adapters::{
     DefaultAiProviderFactory, DefaultAiProviderProbe, DefaultCloudDiscoveryFactory,
     FsIconAssetResolver, InMemoryModelProfileStore, OfficialCatalogSyncAdapter,

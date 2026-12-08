@@ -436,38 +436,54 @@ pub trait ChatHistoryRepository: Send + Sync {
     fn clear_messages(&self, document_id: &str) -> Result<usize, PortError>;
 }
 
-/// Hard limit for bounded workspace IaC reads/writes (`WL-5` / 5C).
-pub const MAX_IAC_FILE_BYTES: usize = 512 * 1024;
-/// Maximum workspace IaC file entries returned in a single listing (`WL-5` / 5C).
-pub const MAX_IAC_LIST_FILES: usize = 200;
-/// Maximum relative directory depth scanned in workspace IaC listing (`WL-5` / 5C).
-pub const MAX_IAC_DIR_DEPTH: usize = 6;
+pub use crate::persistence_iac::{
+    WorkspaceIacFileEntry, WorkspaceIacFilePort, MAX_IAC_DIR_DEPTH, MAX_IAC_FILE_BYTES,
+    MAX_IAC_LIST_FILES,
+};
 
-/// Metadata entry for an allowlisted workspace IaC file (100% pure `&str`/`String`, zero OS dependencies).
+/// Default single-writer workspace lease TTL in seconds (`ADR-017`).
+pub const DEFAULT_WORKSPACE_LEASE_TTL_SECS: u64 = 60;
+
+/// Metadata describing an active single-writer workspace lease (`ADR-017`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceIacFileEntry {
-    pub rel_path: String,
-    pub size_bytes: u64,
-    pub extension: String,
+pub struct WorkspaceLeaseInfo {
+    pub owner: String,
+    pub owner_token: String,
+    pub acquired_at_epoch_secs: u64,
+    pub expires_at_epoch_secs: u64,
 }
 
-/// Workspace-bounded IaC file access port (`AGENTS.md` §15.5, pure core trait).
-pub trait WorkspaceIacFilePort: Send + Sync {
-    fn list_iac_files(
-        &self,
-        max_files: usize,
-        max_depth: usize,
-    ) -> Result<Vec<WorkspaceIacFileEntry>, PortError>;
+/// Object-safe RAII inner handle released when [`WorkspaceLeaseGuard`] drops.
+pub trait WorkspaceLeaseHandle: Send + Sync + std::fmt::Debug {
+    fn info(&self) -> &WorkspaceLeaseInfo;
+}
 
-    fn read_bounded_iac_file(&self, rel_path: &str, max_bytes: usize) -> Result<String, PortError>;
+/// RAII single-writer workspace lease guard (`ADR-017`).
+#[derive(Debug)]
+pub struct WorkspaceLeaseGuard {
+    handle: Box<dyn WorkspaceLeaseHandle>,
+}
 
-    fn write_bounded_iac_file(&self, rel_path: &str, content: &str) -> Result<(), PortError>;
-
-    /// Atomically writes one or more workspace IaC files with backup & full rollback on error.
-    fn write_iac_files_atomic(&self, files: &[(String, String)]) -> Result<(), PortError> {
-        for (rel_path, content) in files {
-            self.write_bounded_iac_file(rel_path, content)?;
-        }
-        Ok(())
+impl WorkspaceLeaseGuard {
+    pub fn new(handle: Box<dyn WorkspaceLeaseHandle>) -> Self {
+        Self { handle }
     }
+
+    pub fn info(&self) -> &WorkspaceLeaseInfo {
+        self.handle.info()
+    }
+}
+
+/// Single-owner workspace write lease port shared across CLI, Web Server, MCP, and Desktop (`ADR-017`).
+pub trait WorkspaceLeasePort: Send + Sync {
+    /// Attempts a non-blocking acquisition of the exclusive workspace write lease.
+    ///
+    /// Implementations MUST NOT block waiting for an active writer; contention MUST fail
+    /// immediately with `PortErrorCategory::Conflict` (`PORT_LOCK_BUSY`).
+    fn try_acquire_write_lease(
+        &self,
+        owner: &str,
+        now_epoch_secs: u64,
+        lease_ttl_secs: u64,
+    ) -> Result<WorkspaceLeaseGuard, PortError>;
 }

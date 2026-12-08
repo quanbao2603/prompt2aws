@@ -16,7 +16,13 @@ pub(crate) fn compare_workspace_path_directional(
     dir_req: &DriftCompareDirectionalRequest,
 ) -> Result<DriftComparePathOutcome, ApplicationError> {
     let req = &dir_req.base;
-    let ws = WorkspaceDocumentService::new(deps.docs, deps.versions, deps.audit, deps.policy);
+    let ws = WorkspaceDocumentService::new(
+        deps.docs,
+        deps.versions,
+        deps.audit,
+        deps.policy,
+        deps.entropy,
+    );
     let doc = ws
         .open_document(&req.document_id)?
         .ok_or_else(|| ApplicationError::NotFound {

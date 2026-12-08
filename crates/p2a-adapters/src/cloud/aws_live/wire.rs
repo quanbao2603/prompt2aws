@@ -9,13 +9,13 @@ use p2a_ports::{port_error_codes, CancellationCheck, PortError, PortErrorCategor
 use reqwest::Method;
 use serde_json::{json, Value};
 
-use crate::ai::http_transport::{read_bounded_response_bytes, validate_url_with_dns_async};
+use crate::ai::http_transport::{read_bounded_response_bytes, validate_and_build_pinned_client};
 use crate::cloud::sigv4::{sign_aws_request, AwsCredentials, SigV4Request};
 
 use super::actions::{DiscoveryAction, WireProtocol};
 use super::client::{
     build_sorted_query, classify_aws_http_status, redact_reqwest_error, AwsLiveConfig,
-    MAX_THROTTLE_ATTEMPTS,
+    MAX_THROTTLE_ATTEMPTS, PER_REQUEST_TIMEOUT,
 };
 use super::discovery::handle_action_error;
 use super::discovery_extract::ExtractionAccumulator;
@@ -58,7 +58,14 @@ async fn execute_signed_bytes(
     call: &SignedCall<'_>,
     cancel: &dyn CancellationCheck,
 ) -> Result<Vec<u8>, PortError> {
-    validate_url_with_dns_async(&ctx.config.net_policy, &call.url).await?;
+    let _ = ctx.client;
+    let (_endpoint, pinned_client) = validate_and_build_pinned_client(
+        &ctx.config.net_policy,
+        &call.url,
+        Duration::from_secs(5),
+        PER_REQUEST_TIMEOUT,
+    )
+    .await?;
     let context = format!("AWS {}:{}", call.service, call.action);
     let mut last_err = PortError::new(
         port_error_codes::NETWORK_ERROR,
@@ -83,8 +90,7 @@ async fn execute_signed_bytes(
                 payload: &call.payload,
             },
         );
-        let mut rb = ctx
-            .client
+        let mut rb = pinned_client
             .request(call.method.clone(), &call.url)
             .body(call.payload.clone());
         for &(k, v) in call.extra_headers {

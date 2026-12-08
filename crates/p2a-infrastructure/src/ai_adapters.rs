@@ -18,6 +18,7 @@ use crate::wiring::build_ai_provider_extended_with_policy;
 pub struct InMemoryModelProfileStore {
     profiles: RwLock<Vec<SessionModelProfile>>,
     secrets: Arc<InMemorySecretStore>,
+    volatile_session_secrets: Arc<InMemorySecretStore>,
     openai_compatible_base_url: RwLock<Option<String>>,
 }
 
@@ -32,6 +33,7 @@ impl InMemoryModelProfileStore {
         Self {
             profiles: RwLock::new(Vec::new()),
             secrets: Arc::new(InMemorySecretStore::new()),
+            volatile_session_secrets: Arc::new(InMemorySecretStore::new()),
             openai_compatible_base_url: RwLock::new(None),
         }
     }
@@ -43,6 +45,7 @@ impl InMemoryModelProfileStore {
             .ok()
             .flatten()
             .is_some();
+        profile.storage_mode = p2a_ports::ModelStorageMode::Memory;
         profile
     }
 }
@@ -129,6 +132,10 @@ impl ModelProfileStore for InMemoryModelProfileStore {
         Ok(Some((refreshed, secret)))
     }
 
+    fn persistent_storage_mode(&self) -> p2a_ports::ModelStorageMode {
+        p2a_ports::ModelStorageMode::Memory
+    }
+
     fn get_session_provider_secret(
         &self,
         provider: &str,
@@ -136,7 +143,7 @@ impl ModelProfileStore for InMemoryModelProfileStore {
         let Some(key) = protocol_secret_key(provider) else {
             return Ok(None);
         };
-        self.secrets.get_secret(&key)
+        self.volatile_session_secrets.get_secret(&key)
     }
 
     fn set_session_provider_secret(
@@ -150,9 +157,13 @@ impl ModelProfileStore for InMemoryModelProfileStore {
             )));
         };
         match api_key {
-            Some(secret) => self.secrets.set_secret(&key, secret),
-            None => self.secrets.delete_secret(&key),
+            Some(secret) => self.volatile_session_secrets.set_secret(&key, secret),
+            None => self.volatile_session_secrets.delete_secret(&key),
         }
+    }
+
+    fn delete_session_provider_secret(&self, provider: &str) -> Result<(), PortError> {
+        self.set_session_provider_secret(provider, None)
     }
 
     fn get_openai_compatible_base_url(&self) -> Result<Option<String>, PortError> {

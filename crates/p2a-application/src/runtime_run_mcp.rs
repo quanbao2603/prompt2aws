@@ -24,6 +24,8 @@ impl RuntimeRunService {
         &self,
         req: CreateTypedMcpProposalRequest,
     ) -> Result<ProposalRecord, ApplicationError> {
+        let _lease =
+            self.acquire_write_lease(&req.proposer_actor.audit_label(), req.created_at_epoch_secs)?;
         if req.is_pre_document_draft && !req.subtype.is_pre_doc_creation_allowed() {
             return Err(ApplicationError::InvalidInput {
                 code: "PRE_DOC_DRAFT_FORBIDDEN",
@@ -81,6 +83,8 @@ impl RuntimeRunService {
         &self,
         req: CreateRestoreRequestProposal,
     ) -> Result<ProposalRecord, ApplicationError> {
+        let _lease =
+            self.acquire_write_lease(&req.proposer_actor.audit_label(), req.created_at_epoch_secs)?;
         let Some(live_doc) = self.docs.get_document(&req.document_id)? else {
             return Err(ApplicationError::NotFound {
                 code: "DOC_NOT_FOUND",
@@ -152,6 +156,8 @@ impl RuntimeRunService {
         &self,
         req: CreateDeleteRequestProposal,
     ) -> Result<ProposalRecord, ApplicationError> {
+        let _lease =
+            self.acquire_write_lease(&req.proposer_actor.audit_label(), req.created_at_epoch_secs)?;
         let Some(live_doc) = self.docs.get_document(&req.document_id)? else {
             return Err(ApplicationError::NotFound {
                 code: "DOC_NOT_FOUND",
@@ -214,6 +220,7 @@ impl RuntimeRunService {
         &self,
         req: CommitHumanApprovedProposalRequest,
     ) -> Result<McpProposalCommittedOutcome, ApplicationError> {
+        let _lease = self.acquire_write_lease(&req.actor.audit_label(), req.now_epoch_secs)?;
         let run = load_proposal_for_decision(
             self.runs.as_ref(),
             &req.proposal_id,

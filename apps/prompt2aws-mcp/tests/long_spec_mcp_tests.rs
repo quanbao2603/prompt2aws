@@ -30,11 +30,15 @@ fn setup_mcp() -> (
     let doc = parse_yaml(GOLDEN_AWS)
         .ok()
         .unwrap_or_else(|| unreachable!());
+    let snap = services.catalog.snapshot();
     let _ = services.workspace().save_document(
         None,
         &doc,
+        &snap,
         &ApprovalActor::CliUser,
         "seed",
+        None,
+        services.approval_verifier.as_ref(),
         1_700_000_000,
     );
     let ws = container.workspace_fs.clone();

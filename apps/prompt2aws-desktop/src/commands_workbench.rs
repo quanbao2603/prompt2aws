@@ -27,6 +27,8 @@ pub struct DesktopSaveSessionModelRequest {
     #[serde(default)]
     pub api_key: Option<String>,
     #[serde(default)]
+    pub clear_api_key: Option<bool>,
+    #[serde(default)]
     pub base_url: Option<String>,
 }
 
@@ -38,6 +40,7 @@ struct DesktopSessionModelDto {
     pub model_id: String,
     pub base_url: Option<String>,
     pub has_api_key: bool,
+    pub storage_mode: String,
 }
 
 impl From<SessionModelProfile> for DesktopSessionModelDto {
@@ -49,6 +52,7 @@ impl From<SessionModelProfile> for DesktopSessionModelDto {
             model_id: p.model_id,
             base_url: p.base_url,
             has_api_key: p.has_api_key,
+            storage_mode: p.storage_mode.as_str().to_string(),
         }
     }
 }
@@ -363,7 +367,7 @@ impl DesktopIpcBridge {
                     protocol: req.protocol,
                     model_id: req.model_id,
                     api_key: req.api_key,
-                    clear_api_key: false,
+                    clear_api_key: req.clear_api_key.unwrap_or(false),
                     base_url: req.base_url,
                 },
                 unix_now_millis(),
@@ -383,6 +387,56 @@ impl DesktopIpcBridge {
             let models: Vec<DesktopSessionModelDto> =
                 remaining.into_iter().map(Into::into).collect();
             Ok(json!({ "api_version": API_CONTRACT_VERSION, "deleted_id": id, "models": models }))
+        })())
+    }
+
+    pub fn cmd_get_byok_status(&self) -> DesktopIpcResponse {
+        let status = self.services.models.byok_status();
+        DesktopIpcResponse::ok(json!({
+            "api_version": API_CONTRACT_VERSION,
+            "providers": status.providers,
+            "openai_compatible_base_url": status.openai_compatible_base_url,
+            "storage_mode": status.storage_mode,
+            "session_storage_mode": status.session_storage_mode,
+            "sources": status.sources
+        }))
+    }
+
+    pub fn cmd_set_byok_session(
+        &self,
+        provider: &str,
+        api_key: Option<&str>,
+        base_url: Option<Option<&str>>,
+    ) -> DesktopIpcResponse {
+        DesktopIpcResponse::from_res((|| {
+            let status = self
+                .services
+                .models
+                .upsert_byok_key(provider, api_key, base_url)?;
+            Ok(json!({
+                "api_version": API_CONTRACT_VERSION,
+                "providers": status.providers,
+                "openai_compatible_base_url": status.openai_compatible_base_url,
+                "storage_mode": status.storage_mode,
+                "session_storage_mode": status.session_storage_mode,
+                "sources": status.sources
+            }))
+        })())
+    }
+
+    pub fn cmd_delete_byok_session(&self, provider: &str) -> DesktopIpcResponse {
+        let deleted_provider = provider.trim().to_ascii_lowercase();
+        DesktopIpcResponse::from_res((|| {
+            let status = self.services.models.delete_byok_key(provider)?;
+            Ok(json!({
+                "api_version": API_CONTRACT_VERSION,
+                "deleted_provider": deleted_provider,
+                "providers": status.providers,
+                "openai_compatible_base_url": status.openai_compatible_base_url,
+                "storage_mode": status.storage_mode,
+                "session_storage_mode": status.session_storage_mode,
+                "sources": status.sources
+            }))
         })())
     }
 }

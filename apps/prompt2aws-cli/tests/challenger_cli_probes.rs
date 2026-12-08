@@ -437,9 +437,19 @@ fn challenger_long_spec_preview_starter_rev0_conflict_on_existing_doc() {
     existing.pages[0].topology.edges.clear();
     let existing = canonicalize_document(&existing);
 
+    let snap = services.catalog.snapshot();
     services
         .workspace()
-        .save_document(None, &existing, &ApprovalActor::CliUser, "seed rev0", now)
+        .save_document(
+            None,
+            &existing,
+            &snap,
+            &ApprovalActor::CliUser,
+            "seed rev0",
+            None,
+            services.approval_verifier.as_ref(),
+            now,
+        )
         .ok()
         .unwrap_or_else(|| unreachable!());
 
@@ -556,9 +566,19 @@ fn challenger_mcp_protocol_batch_budget_leaks_and_zero_mutation_probes() {
     let doc = parse_yaml(GOLDEN_AWS)
         .ok()
         .unwrap_or_else(|| unreachable!());
+    let snap = services.catalog.snapshot();
     services
         .workspace()
-        .save_document(None, &doc, &ApprovalActor::CliUser, "seed", now)
+        .save_document(
+            None,
+            &doc,
+            &snap,
+            &ApprovalActor::CliUser,
+            "seed",
+            None,
+            services.approval_verifier.as_ref(),
+            now,
+        )
         .ok()
         .unwrap_or_else(|| unreachable!());
 
@@ -832,9 +852,19 @@ fn challenger_mcp_get_proposal_exposes_paginated_section_for_mcp_proposal() {
     let doc = parse_yaml(GOLDEN_AWS)
         .ok()
         .unwrap_or_else(|| unreachable!());
+    let snap = services.catalog.snapshot();
     services
         .workspace()
-        .save_document(None, &doc, &ApprovalActor::CliUser, "seed", now)
+        .save_document(
+            None,
+            &doc,
+            &snap,
+            &ApprovalActor::CliUser,
+            "seed",
+            None,
+            services.approval_verifier.as_ref(),
+            now,
+        )
         .ok()
         .unwrap_or_else(|| unreachable!());
     drop(services);
@@ -919,9 +949,19 @@ fn challenger_mcp_workspace_flag_derives_db_path_when_db_omitted() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     doc.meta.id = "ws_derived_unique_doc".to_string();
+    let snap = services.catalog.snapshot();
     services
         .workspace()
-        .save_document(None, &doc, &ApprovalActor::CliUser, "seed", now)
+        .save_document(
+            None,
+            &doc,
+            &snap,
+            &ApprovalActor::CliUser,
+            "seed",
+            None,
+            services.approval_verifier.as_ref(),
+            now,
+        )
         .ok()
         .unwrap_or_else(|| unreachable!());
     drop(services);

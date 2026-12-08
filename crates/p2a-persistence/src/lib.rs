@@ -9,6 +9,8 @@ pub mod sqlite;
 pub use sqlite as sqlite_repo;
 
 pub use error::{persistence_error_codes, PersistenceError};
-pub use lock::{WorkspaceWriteLock, WriteLockLease};
+pub use lock::{
+    FileWorkspaceLeaseManager, InMemoryWorkspaceLeaseManager, WorkspaceWriteLock, WriteLockLease,
+};
 pub use project_fs::WorkspaceProjectStore;
 pub use sqlite::{DocumentVersionRecord, SqliteRepository, CURRENT_DB_MIGRATION_VERSION};

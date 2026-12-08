@@ -80,7 +80,12 @@ export async function execApproveDiscoveredDoc(
   refreshAll: (preferredDocId?: string) => Promise<void>, onSwitchTab: (tab: WorkbenchTab) => void, showInfo: (msg: string) => void
 ) {
   const existing = documents.find((d) => d.id === doc.meta.id);
-  const saved = await api.saveDocument(doc, existing ? existing.document_revision : null, "Approved AWS discovery preview");
+  const docToSave: ArchitectureDocument = existing
+    ? { ...doc, document_revision: existing.document_revision + 1 }
+    : doc;
+  const saved = existing
+    ? await api.saveDocument(docToSave, existing.document_revision, "Approved AWS discovery preview", { approveDestructive: true })
+    : await api.saveDocument(docToSave, null, "Approved AWS discovery preview");
   await refreshAll(saved.document.id);
   onSwitchTab("canvas");
   showInfo(`Saved discovered architecture "${saved.document.title}" (rev ${saved.document.document_revision}).`);

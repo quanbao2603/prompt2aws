@@ -10,13 +10,36 @@ use p2a_application::{
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
     ApprovalActor, AuditEventRecord, AuditLogPort, DocumentRepository, DocumentSummary,
-    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, NeverCancelled,
-    PortError, VersionRepository,
+    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, EntropySourcePort,
+    NeverCancelled, PortError, VersionRepository,
 };
+
+struct DeterministicTestEntropy(std::sync::atomic::AtomicU8);
+
+impl DeterministicTestEntropy {
+    fn new() -> Self {
+        Self(std::sync::atomic::AtomicU8::new(1))
+    }
+}
+
+impl EntropySourcePort for DeterministicTestEntropy {
+    fn fill_bytes(&self, dest: &mut [u8]) -> Result<(), PortError> {
+        let v = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        dest.fill(v);
+        Ok(())
+    }
+
+    fn random_nonce_128(&self) -> Result<[u8; 16], PortError> {
+        let mut buf = [0u8; 16];
+        self.fill_bytes(&mut buf)?;
+        Ok(buf)
+    }
+}
 use p2a_schema::layout::Point2D;
 use p2a_schema::{
     canonicalize_document, fingerprint_full, fingerprint_topology, parse_yaml, ArchitectureDocument,
 };
+use p2a_security_core::ApprovalTokenGuard;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -336,10 +359,20 @@ fn move_node_parent_commits_atomically_preserves_pins_and_rolls_back_on_scope_er
     let repo = InMemoryWorkspaceRepo::new();
     let catalog = CatalogRegistry::from_embedded()?;
     let policy = DefaultApprovalPolicy;
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy);
+    let entropy = DeterministicTestEntropy::new();
+    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &entropy);
     let doc = parse_yaml(MULTI_TIER_DOC)?;
-    let (saved, _) =
-        ws.save_document(None, &doc, &ApprovalActor::WebUser, "seed", 1_700_000_000)?;
+    let guard = ApprovalTokenGuard::from_key_bytes([0x44u8; 32]);
+    let (saved, _) = ws.save_document(
+        None,
+        &doc,
+        &catalog,
+        &ApprovalActor::WebUser,
+        "seed",
+        None,
+        &guard,
+        1_700_000_000,
+    )?;
 
     // 1. Valid reparent: ec2_app sub_priv_1 -> sub_priv_2 with pin_position; unrelated s3_logs pin preserved.
     let res = ws.move_node_parent_atomic(

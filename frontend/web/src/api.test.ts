@@ -740,4 +740,40 @@ describe("prompt2aws-web thin client & security invariants", () => {
       })
     });
   });
+
+  it("supports getSessionByokStatus, setSessionByok, and deleteSessionByok on HTTP transport (R17-A2)", async () => {
+    const requestJson = vi.fn().mockResolvedValue({
+      api_version: "v1",
+      providers: {
+        openai: false,
+        gemini: false,
+        bedrock: false,
+        openai_compatible: false,
+        anthropic_compatible: false,
+        ollama: true,
+        mock: true
+      },
+      openai_compatible_base_url: null,
+      storage_mode: "memory",
+      session_storage_mode: "memory"
+    });
+    const aiApi = createAiApi({ requestJson, fetchIconDataUrl: vi.fn().mockResolvedValue(null) });
+
+    await aiApi.getSessionByokStatus();
+    await aiApi.setSessionByok("openai", "sk-session-test");
+    await aiApi.deleteSessionByok("openai");
+
+    expect(requestJson).toHaveBeenNthCalledWith(1, "/api/v1/session/byok");
+    expect(requestJson).toHaveBeenNthCalledWith(
+      2,
+      "/api/v1/session/byok",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ provider: "openai", api_key: "sk-session-test" })
+      })
+    );
+    expect(requestJson).toHaveBeenNthCalledWith(3, "/api/v1/session/byok/openai", {
+      method: "DELETE"
+    });
+  });
 });

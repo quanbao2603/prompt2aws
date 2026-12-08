@@ -14,6 +14,9 @@ pub mod persistence_error_codes {
     pub const LOCK_BUSY: &str = "PERSISTENCE_LOCK_BUSY";
     pub const IO_FAILED: &str = "PERSISTENCE_IO_FAILED";
     pub const SERIALIZATION_FAILED: &str = "PERSISTENCE_SERIALIZATION_FAILED";
+    pub const INVALID_INPUT: &str = "PERSISTENCE_INVALID_INPUT";
+    pub const SIZE_LIMIT: &str = "PERSISTENCE_SIZE_LIMIT";
+    pub const CSPRNG_UNAVAILABLE: &str = "PERSISTENCE_CSPRNG_UNAVAILABLE";
 }
 
 #[derive(Debug, Error)]
@@ -31,6 +34,14 @@ impl PersistenceError {
             code,
             message: message.into(),
         }
+    }
+
+    pub fn invalid_input(message: impl Into<String>) -> Self {
+        Self::coded(persistence_error_codes::INVALID_INPUT, message)
+    }
+
+    pub fn size_limit(message: impl Into<String>) -> Self {
+        Self::coded(persistence_error_codes::SIZE_LIMIT, message)
     }
 
     pub fn code(&self) -> &'static str {
@@ -69,12 +80,22 @@ impl From<PersistenceError> for PortError {
                 PortError::migration_required(err.to_string())
             }
             persistence_error_codes::PATH_TRAVERSAL => PortError::policy_denied(err.to_string()),
+            persistence_error_codes::INVALID_INPUT => PortError::invalid_input(err.to_string()),
+            persistence_error_codes::SIZE_LIMIT => PortError::new(
+                port_error_codes::SIZE_LIMIT,
+                PortErrorCategory::SizeLimit,
+                err.to_string(),
+                false,
+            ),
             persistence_error_codes::LOCK_BUSY => PortError::new(
-                port_error_codes::INTERNAL,
-                PortErrorCategory::Internal,
+                port_error_codes::LOCK_BUSY,
+                PortErrorCategory::Conflict,
                 err.to_string(),
                 true,
             ),
+            persistence_error_codes::CSPRNG_UNAVAILABLE => {
+                PortError::csprng_unavailable(err.to_string())
+            }
             _ => PortError::new(
                 port_error_codes::INTERNAL,
                 PortErrorCategory::Internal,

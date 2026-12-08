@@ -18,7 +18,7 @@ use p2a_ports::{
 use p2a_security::OutboundNetPolicy;
 
 use crate::ai::http_transport::{
-    build_http_client, read_bounded_response_bytes, validate_url_with_dns_async, AiHttpConfig,
+    build_http_client, read_bounded_response_bytes, validate_and_build_pinned_client, AiHttpConfig,
 };
 use crate::ai::retry_policy::{
     build_retry_attempt_event, classify_http_status, classify_transport_error, compute_retry_delay,
@@ -123,7 +123,14 @@ impl BedrockAdapter {
         let base = self.base_endpoint();
         let (url, host_header, canonical_uri) =
             resolve_bedrock_target_url(&self.policy, &base, &model)?;
-        validate_url_with_dns_async(&self.policy, &url).await?;
+        let (_endpoint, pinned_client) = validate_and_build_pinned_client(
+            &self.policy,
+            &url,
+            self.http_cfg.connect_timeout,
+            self.http_cfg.total_timeout,
+        )
+        .await?;
+        let _ = &self.client;
         let creds = resolve_bedrock_credentials(&self.secret_store).await?;
         let body_val = build_bedrock_converse_request_body(&request)?;
         let body_bytes = serde_json::to_vec(&body_val).map_err(|err| {
@@ -156,6 +163,7 @@ impl BedrockAdapter {
             let attempt_timeout = remaining.min(self.http_cfg.total_timeout);
             let res = self
                 .send_once(
+                    &pinned_client,
                     &creds,
                     &url,
                     &host_header,
@@ -215,6 +223,7 @@ impl BedrockAdapter {
     #[allow(clippy::too_many_arguments)]
     async fn send_once(
         &self,
+        client: &reqwest::Client,
         creds: &AwsCredentials,
         url: &str,
         host_header: &str,
@@ -223,7 +232,6 @@ impl BedrockAdapter {
         attempt_timeout: Duration,
         cancel: &dyn CancellationCheck,
     ) -> Result<(u16, String, Option<Duration>), (PortError, Option<Duration>)> {
-        let client = self.client.as_ref().map_err(|err| (err.clone(), None))?;
         let signed = sign_bedrock_post(creds, &self.region, host_header, canonical_uri, body_bytes);
         let mut rb = client
             .post(url)

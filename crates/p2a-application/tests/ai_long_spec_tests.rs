@@ -21,10 +21,32 @@ use p2a_ports::{
     AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
     ApprovalActor, AtomicCancelFlag, AuditEventRecord, AuditLogPort, BoxFuture, CancellationCheck,
     DocumentRepository, DocumentSummary, DocumentVersionRecord, DocumentVersionSnapshot,
-    DocumentVersionSummary, NetworkState, NeverCancelled, PortError, PortErrorCategory,
-    ProposalRecord, RunCasSpec, RunStateCasUpdate, RuntimeRunRecord, RuntimeRunRepository,
-    RuntimeRunSyncSummary, TokenUsage, VersionRepository,
+    DocumentVersionSummary, EntropySourcePort, NetworkState, NeverCancelled, PortError,
+    PortErrorCategory, ProposalRecord, RunCasSpec, RunStateCasUpdate, RuntimeRunRecord,
+    RuntimeRunRepository, RuntimeRunSyncSummary, TokenUsage, VersionRepository,
 };
+
+struct DeterministicTestEntropy(std::sync::atomic::AtomicU8);
+
+impl DeterministicTestEntropy {
+    fn new() -> Self {
+        Self(std::sync::atomic::AtomicU8::new(1))
+    }
+}
+
+impl EntropySourcePort for DeterministicTestEntropy {
+    fn fill_bytes(&self, dest: &mut [u8]) -> Result<(), PortError> {
+        let v = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        dest.fill(v);
+        Ok(())
+    }
+
+    fn random_nonce_128(&self) -> Result<[u8; 16], PortError> {
+        let mut buf = [0u8; 16];
+        self.fill_bytes(&mut buf)?;
+        Ok(buf)
+    }
+}
 use p2a_schema::{
     canonicalize_document, fingerprint_full, fingerprint_topology, ArchitectureDocument,
 };
@@ -472,7 +494,8 @@ fn multi_page_preview_persists_runtime_run_and_commits_atomically() -> TestResul
     let registry = Arc::new(CatalogRegistry::from_embedded()?);
     let catalog_svc = Arc::new(CatalogService::with_registry(Arc::clone(&registry)));
     let policy = Arc::new(DefaultApprovalPolicy);
-    let verifier = Arc::new(ApprovalTokenGuard::new_random()?);
+    let verifier = Arc::new(ApprovalTokenGuard::from_key_bytes([0x11u8; 32]));
+    let entropy: Arc<dyn EntropySourcePort> = Arc::new(DeterministicTestEntropy::new());
     let store = InMemoryStore::new();
     let runtime_runs = RuntimeRunService::new(
         store.clone(),
@@ -482,6 +505,7 @@ fn multi_page_preview_persists_runtime_run_and_commits_atomically() -> TestResul
         policy.clone(),
         verifier.clone(),
         catalog_svc,
+        Arc::clone(&entropy),
     );
     let ai_svc = AiArchitectureService::new(&registry, policy.as_ref());
     let provider = ThreePageMockProvider::new(None);
@@ -554,6 +578,7 @@ fn multi_page_preview_persists_runtime_run_and_commits_atomically() -> TestResul
         store.as_ref(),
         store.as_ref(),
         policy.as_ref(),
+        entropy.as_ref(),
     );
     let reloaded = ws.open_document("b72-multi-doc")?.ok_or("missing doc")?;
     assert_eq!(reloaded.pages.len(), 3);
@@ -910,7 +935,8 @@ fn mcp_long_spec_and_restore_mark_approved_preserve_proposer_actor_binding() -> 
     let policy = Arc::new(DefaultApprovalPolicy);
     let ai_svc = AiArchitectureService::new(&registry, policy.as_ref());
     let store = V6Wrap::new();
-    let verifier = Arc::new(ApprovalTokenGuard::new_random()?);
+    let verifier = Arc::new(ApprovalTokenGuard::from_key_bytes([0x22u8; 32]));
+    let entropy: Arc<dyn EntropySourcePort> = Arc::new(DeterministicTestEntropy::new());
     let runtime_runs = RuntimeRunService::new(
         store.clone(),
         store.clone(),
@@ -919,6 +945,7 @@ fn mcp_long_spec_and_restore_mark_approved_preserve_proposer_actor_binding() -> 
         policy.clone(),
         verifier.clone(),
         catalog,
+        entropy,
     );
 
     let now = 1_700_000_000u64;

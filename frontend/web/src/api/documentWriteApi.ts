@@ -31,8 +31,14 @@ export function createDocumentWriteApi(transport: TransportPort): DocumentWriteA
     postJson<T>(transport, docUrl(docId, sub), body);
 
   return {
-    saveDocument: (document, expectedDocumentRevision, summary) =>
-      postJson<{ document: DocumentMutationResult["summary"]; version: VersionSummary }>(transport, "/api/v1/documents", { expected_document_revision: expectedDocumentRevision, document, summary }),
+    saveDocument: (document, expectedDocumentRevision, summary, options) =>
+      postJson<{ document: DocumentMutationResult["summary"]; version: VersionSummary }>(transport, "/api/v1/documents", {
+        expected_document_revision: expectedDocumentRevision,
+        document,
+        summary,
+        ...(options?.approveDestructive ? { approve_destructive: true } : {}),
+        ...(options?.approvalToken ? { approval_token: options.approvalToken } : {})
+      }),
     createFromSample: (sampleId, o) =>
       postJson<DocumentMutationResult>(transport, "/api/v1/documents/from-sample", { sample_id: sampleId, document_id: o?.documentId, title: o?.title }),
     saveCopy: (docId, title) => { const t = title?.trim(); return postDoc<DocumentMutationResult>(docId, "/save-copy", t ? { title: t } : undefined); },

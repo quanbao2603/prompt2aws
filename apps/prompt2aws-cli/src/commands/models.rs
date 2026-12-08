@@ -173,7 +173,6 @@ pub fn run_models(
             let now = unix_now_secs();
             let runtime =
                 composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-            let _lock = runtime.acquire_write_lock("cli-user", now, 60)?;
             let (saved, _) = runtime
                 .services
                 .models
@@ -291,10 +290,9 @@ pub fn run_models(
                     args.profile_id
                 ),
             )?;
-            let now = unix_now_secs();
+            let _now = unix_now_secs();
             let runtime =
                 composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-            let _lock = runtime.acquire_write_lock("cli-user", now, 60)?;
             let remaining = runtime
                 .services
                 .models

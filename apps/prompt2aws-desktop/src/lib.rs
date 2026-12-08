@@ -180,7 +180,8 @@ pub struct DesktopIpcBridge {
 
 impl DesktopIpcBridge {
     pub fn new(services: Arc<AppServices>, workspace_dir: PathBuf) -> Self {
-        let approval_guard = ApprovalTokenGuard::new_random().map_err(|err| err.to_string());
+        let approval_guard = ApprovalTokenGuard::from_entropy(services.entropy.as_ref())
+            .map_err(|err| err.to_string());
         Self {
             services,
             workspace_dir,

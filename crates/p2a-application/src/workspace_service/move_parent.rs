@@ -62,6 +62,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         now_epoch_secs: u64,
         cancel: &dyn CancellationCheck,
     ) -> Result<MoveNodeParentResult, ApplicationError> {
+        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         let (current, page_idx, page_id) = self.load_for_cas(
             document_id,
             req.expected_document_revision,

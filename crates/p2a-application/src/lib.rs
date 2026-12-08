@@ -64,9 +64,9 @@ pub use governance_service::{
 };
 pub use iac_service::{IacService, IacTargetFormat, SandboxHclValidationResult};
 pub use model_profile_service::{
-    byok_provider_secret_key, is_supported_model_protocol, ByokProviderReadiness, ByokStatus,
-    ModelProfileService, ProbeModelRequest, ResolveAiProviderRequest, ResolvedAiProvider,
-    SaveModelProfileRequest,
+    byok_provider_secret_key, is_supported_model_protocol, ByokProviderReadiness,
+    ByokProviderSources, ByokStatus, ModelProfileService, ProbeModelRequest,
+    ResolveAiProviderRequest, ResolvedAiProvider, SaveModelProfileRequest,
 };
 pub use p2a_ai::{
     ArchitectureBlueprint, HygieneChange, HygieneDiagnostic, HygieneRule, LongSpecMode,
@@ -106,8 +106,9 @@ pub use sample_service::{
 pub use simulation_service::{SimulationOutcome, SimulationProvenance, SimulationService};
 pub use validation_service::ValidationService;
 pub use workspace_service::{
-    next_audit_event_id, AddElementRequest, AddElementResult, AddElementType,
+    replace_document_proposal_id, AddElementRequest, AddElementResult, AddElementType,
     ApplyLayoutCommandResult, ApplyTopologyCommandResult, AutoLayoutRequest, AutoLayoutResult,
-    MoveNodeParentRequest, MoveNodeParentResult, PageVersionDiff, QuickConnectFrom,
-    RestoreVersionResult, VersionDiffBundle, VersionDiffSummary, WorkspaceDocumentService,
+    DestructiveDiffSummary, MoveNodeParentRequest, MoveNodeParentResult, PageVersionDiff,
+    QuickConnectFrom, ReplaceDocumentPreview, RestoreVersionResult, VersionDiffBundle,
+    VersionDiffSummary, WorkspaceDocumentService,
 };

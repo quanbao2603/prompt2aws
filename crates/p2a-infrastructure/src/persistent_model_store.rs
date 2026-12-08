@@ -11,13 +11,16 @@ use p2a_ports::{
     ModelStorageMode, PortError, PortErrorCategory, SecretKey, SecretStore, SecretString,
     SessionModelProfile,
 };
+use p2a_security::InMemorySecretStore;
 
 use crate::ai_adapters::protocol_secret_key;
 
-/// Persistent `ModelProfileStore` composing SQLite metadata with OS Keyring / RAM `SecretStore`.
+/// Persistent `ModelProfileStore` composing SQLite metadata with OS Keyring / RAM `SecretStore`,
+/// while isolating volatile session BYOK provider keys strictly in RAM (`InMemorySecretStore`).
 pub struct PersistentModelProfileStore {
     repo: Arc<dyn ModelProfileMetadataRepository>,
     secrets: Arc<dyn SecretStore>,
+    volatile_session_secrets: Arc<InMemorySecretStore>,
     storage_mode: ModelStorageMode,
     openai_compatible_base_url: RwLock<Option<String>>,
 }
@@ -39,9 +42,22 @@ impl PersistentModelProfileStore {
         Self {
             repo,
             secrets,
+            volatile_session_secrets: Arc::new(InMemorySecretStore::new()),
             storage_mode,
             openai_compatible_base_url: RwLock::new(None),
         }
+    }
+
+    pub fn with_volatile_session_secrets(
+        mut self,
+        volatile_session_secrets: Arc<InMemorySecretStore>,
+    ) -> Self {
+        self.volatile_session_secrets = volatile_session_secrets;
+        self
+    }
+
+    pub fn volatile_session_secrets(&self) -> Arc<InMemorySecretStore> {
+        Arc::clone(&self.volatile_session_secrets)
     }
 
     pub fn storage_mode(&self) -> ModelStorageMode {
@@ -102,6 +118,21 @@ impl ModelProfileStore for PersistentModelProfileStore {
                 Err(err) if err.category == PortErrorCategory::NotFound => Ok(()),
                 other => other,
             }
+            .and_then(|()| {
+                if self.secrets.get_secret(&secret_key)?.is_some() {
+                    Err(PortError::new(
+                        p2a_ports::port_error_codes::INTERNAL,
+                        PortErrorCategory::Internal,
+                        format!(
+                            "failed clearing API key for profile '{}' from persistent secret store",
+                            profile.id
+                        ),
+                        false,
+                    ))
+                } else {
+                    Ok(())
+                }
+            })
         } else if let Some(secret) = api_key {
             self.secrets.set_secret(&secret_key, secret)
         } else {
@@ -175,6 +206,10 @@ impl ModelProfileStore for PersistentModelProfileStore {
         )))
     }
 
+    fn persistent_storage_mode(&self) -> ModelStorageMode {
+        self.storage_mode
+    }
+
     fn get_session_provider_secret(
         &self,
         provider: &str,
@@ -182,7 +217,7 @@ impl ModelProfileStore for PersistentModelProfileStore {
         let Some(key) = protocol_secret_key(provider) else {
             return Ok(None);
         };
-        self.secrets.get_secret(&key)
+        self.volatile_session_secrets.get_secret(&key)
     }
 
     fn set_session_provider_secret(
@@ -196,9 +231,13 @@ impl ModelProfileStore for PersistentModelProfileStore {
             )));
         };
         match api_key {
-            Some(secret) => self.secrets.set_secret(&key, secret),
-            None => self.secrets.delete_secret(&key),
+            Some(secret) => self.volatile_session_secrets.set_secret(&key, secret),
+            None => self.volatile_session_secrets.delete_secret(&key),
         }
+    }
+
+    fn delete_session_provider_secret(&self, provider: &str) -> Result<(), PortError> {
+        self.set_session_provider_secret(provider, None)
     }
 
     fn get_openai_compatible_base_url(&self) -> Result<Option<String>, PortError> {

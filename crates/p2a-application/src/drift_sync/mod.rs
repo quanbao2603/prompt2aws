@@ -6,15 +6,18 @@
 //! `ApprovalTokenVerifierPort`, and `DocumentRepository`.
 
 mod apply;
+mod apply_diagram;
 mod compare;
+mod manifest;
 mod recovery;
 
 use std::sync::Arc;
 
 use p2a_ports::{
     ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, AuditLogPort, DocumentRepository,
-    DocumentSummary, DocumentVersionSummary, DriftIntentRepository, PolicyPort,
-    RuntimeRunRepository, VersionRepository, WorkspaceIacFilePort,
+    DocumentSummary, DocumentVersionSummary, DriftIntentRepository, EntropySourcePort, PolicyPort,
+    RuntimeRunRepository, VersionRepository, WorkspaceIacFilePort, WorkspaceLeaseGuard,
+    WorkspaceLeasePort,
 };
 use p2a_schema::ArchitectureDocument;
 use serde::{Deserialize, Serialize};
@@ -116,6 +119,8 @@ pub struct DriftRecoveryItem {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DriftRecoveryOutcome {
     pub completed: Vec<DriftRecoveryItem>,
+    #[serde(default)]
+    pub rolled_back: Vec<DriftRecoveryItem>,
     pub recovery_required: Vec<DriftRecoveryItem>,
 }
 
@@ -129,6 +134,8 @@ pub(crate) struct DriftSyncDeps<'a> {
     pub catalog: &'a Arc<CatalogService>,
     pub workspace_iac: &'a dyn WorkspaceIacFilePort,
     pub drift_intents: Option<&'a dyn DriftIntentRepository>,
+    pub entropy: &'a dyn EntropySourcePort,
+    pub workspace_lease: Option<&'a dyn WorkspaceLeasePort>,
 }
 
 impl RuntimeRunService {
@@ -143,6 +150,8 @@ impl RuntimeRunService {
             catalog: &self.catalog,
             workspace_iac: iac,
             drift_intents: self.drift_intents.as_deref(),
+            entropy: self.entropy.as_ref(),
+            workspace_lease: self.workspace_lease.as_deref(),
         }
     }
 
@@ -151,8 +160,8 @@ impl RuntimeRunService {
         iac: &dyn WorkspaceIacFilePort,
         req: &DriftComparePathRequest,
     ) -> Result<DriftComparePathOutcome, ApplicationError> {
-        compare::compare_workspace_path_directional(
-            &self.drift_deps(iac),
+        self.compare_drift_directional_from_workspace_path(
+            iac,
             &DriftCompareDirectionalRequest {
                 base: req.clone(),
                 direction: None,
@@ -166,6 +175,8 @@ impl RuntimeRunService {
         iac: &dyn WorkspaceIacFilePort,
         req: &DriftCompareDirectionalRequest,
     ) -> Result<DriftComparePathOutcome, ApplicationError> {
+        let _lease =
+            self.acquire_write_lease(&req.base.actor.audit_label(), req.base.now_epoch_secs)?;
         compare::compare_workspace_path_directional(&self.drift_deps(iac), req)
     }
 
@@ -175,6 +186,15 @@ impl RuntimeRunService {
         req: &DriftSyncApplyRequest,
     ) -> Result<DriftSyncApplyOutcome, ApplicationError> {
         apply::apply_drift_sync(&self.drift_deps(iac), req)
+    }
+
+    pub(crate) fn apply_drift_sync_with_lease(
+        &self,
+        iac: &dyn WorkspaceIacFilePort,
+        req: &DriftSyncApplyRequest,
+        lease: Option<&WorkspaceLeaseGuard>,
+    ) -> Result<DriftSyncApplyOutcome, ApplicationError> {
+        apply::apply_drift_sync_with_lease(&self.drift_deps(iac), req, lease)
     }
 
     pub fn recover_drift_sync_intents(

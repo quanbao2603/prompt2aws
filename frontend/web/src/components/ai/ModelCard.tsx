@@ -170,7 +170,7 @@ export const SessionModelCard: React.FC<SessionModelCardProps> = ({
           type="button"
           data-testid={`delete-model-${profile.id}`}
           aria-label={`Delete ${profile.model_id}`}
-          title="Remove model & wipe RAM key"
+          title={profile.storage_mode === "keyring" ? "Remove model & wipe OS Keyring key" : "Remove model & wipe RAM key"}
           disabled={isDeleting || busy}
           onClick={onDelete}
           className="p2a-btn-danger p2a-ib p2a-tr p-1 hover:opacity-85"

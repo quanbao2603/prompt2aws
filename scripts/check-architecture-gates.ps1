@@ -217,9 +217,23 @@ try {
         "p2a-well-architected"
     )
     $forbiddenInPure = @(
-        "tokio", "axum", "rusqlite", "reqwest", "ureq", "keyring",
+        "getrandom", "zip", "rand", "rand_core", "rand_chacha", "rand_pcg",
+        "libc", "nix", "windows-sys", "windows-link",
+        "tokio", "axum", "rusqlite", "libsqlite3-sys", "reqwest", "ureq",
+        "keyring", "hyper", "socket2", "mio",
         "p2a-security", "p2a-adapters", "p2a-persistence", "p2a-infrastructure"
     )
+    $pureResolvedAllowlist = @(
+        "adler2", "base64", "block-buffer", "cfg-if", "cpufeatures",
+        "crc32fast", "crypto-common", "digest", "dyn-clone", "equivalent",
+        "flate2", "generic-array", "hashbrown", "hex", "indexmap",
+        "itoa", "memchr", "miniz_oxide", "proc-macro2", "quote",
+        "ryu", "schemars", "schemars_derive", "serde", "serde_core",
+        "serde_derive", "serde_derive_internals", "serde_json", "serde_yaml_ng", "sha2",
+        "simd-adler32", "syn", "thiserror", "thiserror-impl", "typenum",
+        "unicode-ident", "unsafe-libyaml", "version_check", "zeroize", "zeroize_derive",
+        "zmij"
+    ) + $pureCrates
 
     foreach ($crateName in $pureCrates) {
         $pkg = $pkgMap[$crateName]
@@ -228,8 +242,78 @@ try {
         }
         foreach ($dep in $pkg.dependencies) {
             if ($dep.kind -eq "dev") { continue }
+            if ($dep.optional -and ($crateName -in @("p2a-export", "p2a-catalog"))) { continue }
             if (($forbiddenInPure -contains $dep.name) -or ($dep.name -like "aws-sdk-*")) {
                 throw "Gate 1 FAILED (HEXAGONAL): Pure core crate '$crateName' depends on forbidden dependency '$($dep.name)'"
+            }
+        }
+
+        # Inspect individual pure-crate manifest & resolved transitive dependency/feature graph (ADR-016).
+        $crateManifest = Join-Path (Join-Path "crates" $crateName) "Cargo.toml"
+        $crateMetaArgs = @("metadata", "--format-version", "1", "--manifest-path", $crateManifest)
+        if ($crateName -eq "p2a-export") {
+            $crateMetaArgs += "--no-default-features"
+        }
+        $crateMetaRaw = & cargo @crateMetaArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "Gate 1 FAILED: cargo metadata for '$crateManifest' exited with code $LASTEXITCODE"
+        }
+        $crateMeta = ($crateMetaRaw -join "`n") | ConvertFrom-Json
+        $cratePkg = $crateMeta.packages | Where-Object { $_.name -eq $crateName } | Select-Object -First 1
+        if (-not $cratePkg) {
+            throw "Gate 1 FAILED: Package '$crateName' not found in '$crateManifest'"
+        }
+        if ($crateName -eq "p2a-catalog") {
+            $catDefaultFeats = @($cratePkg.features.default)
+            if ($catDefaultFeats -contains "archive") {
+                throw "Gate 1 FAILED (PURE CATALOG): p2a-catalog default features must not enable 'archive'"
+            }
+        }
+        if ($crateName -eq "p2a-export") {
+            $expDefaultFeats = @($cratePkg.features.default)
+            if ($expDefaultFeats -contains "png") {
+                throw "Gate 1 FAILED (PURE EXPORT): p2a-export default features must not enable 'png'"
+            }
+        }
+
+        # Resolve per-crate transitive graph without sibling-crate feature unification.
+        $treeArgs = @("tree", "-p", $crateName, "-e", "normal,build", "--prefix", "none", "--format", "{p} [{f}]")
+        if ($crateName -eq "p2a-export") {
+            $treeArgs += "--no-default-features"
+        }
+        $treeLines = & cargo @treeArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "Gate 1 FAILED: cargo tree for '$crateName' exited with code $LASTEXITCODE"
+        }
+        foreach ($line in $treeLines) {
+            $trimmed = $line.Trim()
+            if ([string]::IsNullOrEmpty($trimmed)) { continue }
+            $depName = ($trimmed -split '\s+')[0]
+            if ([string]::IsNullOrEmpty($depName)) { continue }
+            if (($forbiddenInPure -contains $depName) -or ($depName -like "aws-sdk-*")) {
+                throw "Gate 1 FAILED (RESOLVED PURE GRAPH): Pure core crate '$crateName' transitively resolves forbidden crate '$depName' ($trimmed)"
+            }
+            if ($pureResolvedAllowlist -notcontains $depName) {
+                throw "Gate 1 FAILED (PURE ALLOWLIST): Pure core crate '$crateName' resolved unallowlisted transitive crate '$depName' ($trimmed). Update ADR & allowlist if genuinely pure."
+            }
+            if ($depName -eq "p2a-catalog" -and $trimmed -match '\[[^\]]*\barchive\b[^\]]*\]') {
+                throw "Gate 1 FAILED (PURE FEATURE): Pure core crate '$crateName' activated p2a-catalog/archive feature ($trimmed)"
+            }
+            if ($depName -eq "p2a-export" -and $trimmed -match '\[[^\]]*\bpng\b[^\]]*\]') {
+                throw "Gate 1 FAILED (PURE FEATURE): Pure core crate '$crateName' activated p2a-export/png feature ($trimmed)"
+            }
+        }
+    }
+
+    # Verify p2a-security-core has zero OS entropy / predictable fallback symbols (ADR-016).
+    $secCoreSrcFiles = @($allRustSrcFiles | Where-Object {
+        (Get-RelPath $repoRoot $_.FullName).StartsWith("crates/p2a-security-core/src/")
+    })
+    foreach ($f in $secCoreSrcFiles) {
+        $entry = $rustCache[$f.FullName]
+        foreach ($pl in $entry.ProdLines) {
+            if ($pl.Text -match '\bFALLBACK_SEQ\b|\brandom_nonce_128\b|\bfn\s+new_random\b|\bgetrandom\b') {
+                throw "Gate 1 FAILED (ENTROPY BOUNDARY): $($entry.RelPath):$($pl.LineNumber): forbidden CSPRNG/fallback symbol in p2a-security-core: $($pl.Text.Trim())"
             }
         }
     }

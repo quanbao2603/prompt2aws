@@ -53,6 +53,26 @@ export interface ByokTestResult {
   latency_ms: number;
 }
 
+export interface ByokProviderReadiness {
+  openai: boolean;
+  gemini: boolean;
+  bedrock: boolean;
+  openai_compatible: boolean;
+  anthropic_compatible: boolean;
+  ollama: boolean;
+  mock: boolean;
+}
+
+export interface SessionByokStatus {
+  api_version?: string;
+  providers: ByokProviderReadiness;
+  openai_compatible_base_url?: string | null;
+  storage_mode: "memory" | "keyring" | "env" | "mixed" | string;
+  session_storage_mode?: "memory" | string;
+  sources?: Record<string, string>;
+  deleted_provider?: string;
+}
+
 export interface AiImageAttachment {
   mime_type: "image/png" | "image/jpeg" | "image/webp";
   base64_data: string;

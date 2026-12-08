@@ -10,7 +10,7 @@ pub mod redactor;
 pub mod secret;
 
 pub use approval_token::{
-    constant_time_eq, hmac_sha256, random_nonce_128, ApprovalTokenGuard, APPROVAL_SIGNING_KEY_BYTES,
+    constant_time_eq, hmac_sha256, ApprovalTokenGuard, APPROVAL_SIGNING_KEY_BYTES,
 };
 pub use redactor::{sanitize_untrusted_context, RedactionReport, Redactor};
 pub use secret::{security_error_codes, SecretKey, SecretStore, SecretString, SecurityError};

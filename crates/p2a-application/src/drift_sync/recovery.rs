@@ -1,14 +1,15 @@
-//! Crash-safe reconciliation of incomplete `drift_sync_intents` (`ADR-013`, `SPEC.md §3.6`).
+//! Crash-safe 3-way reconciliation of incomplete `drift_sync_intents` (`ADR-013`, `ADR-017`).
 
 use p2a_ports::{
-    AuditEventRecord, DriftSyncIntentRecord, PortError, ProposalTerminalReceipt, RunCasSpec,
-    MAX_IAC_FILE_BYTES,
+    AuditEventRecord, DriftIntentRepository, DriftSyncIntentRecord, PortError,
+    ProposalTerminalReceipt, RunCasSpec, DEFAULT_WORKSPACE_LEASE_TTL_SECS,
 };
 
-use super::{
-    sha256_prefixed, DriftRecoveryItem, DriftRecoveryOutcome, DriftSyncDeps,
-    DRIFT_SYNC_PROPOSAL_RUN_KIND,
+use super::manifest::{
+    record_drift_audit_warning, verify_disk_matches_files, verify_disk_matches_prior,
+    DriftAuditWarning,
 };
+use super::{DriftRecoveryItem, DriftRecoveryOutcome, DriftSyncDeps, DRIFT_SYNC_PROPOSAL_RUN_KIND};
 use crate::workspace_service::next_audit_event_id;
 use crate::ApplicationError;
 
@@ -17,6 +18,14 @@ pub(crate) fn recover_pending_drift_intents(
     now_epoch_secs: u64,
     limit: usize,
 ) -> Result<DriftRecoveryOutcome, ApplicationError> {
+    let _lease = match deps.workspace_lease {
+        Some(lease_port) => Some(lease_port.try_acquire_write_lease(
+            "system-drift-recovery",
+            now_epoch_secs,
+            DEFAULT_WORKSPACE_LEASE_TTL_SECS,
+        )?),
+        None => None,
+    };
     let Some(drift_intents) = deps.drift_intents else {
         return Err(ApplicationError::Port(PortError::not_configured(
             "DriftIntentRepository is required for drift intent recovery",
@@ -37,13 +46,11 @@ pub(crate) fn recover_pending_drift_intents(
             continue;
         }
         match reconcile_single_intent(deps, drift_intents, &intent, now_epoch_secs) {
-            Ok(Some(item)) => {
-                if item.status == "completed" {
-                    out.completed.push(item);
-                } else {
-                    out.recovery_required.push(item);
-                }
-            }
+            Ok(Some(item)) => match item.status.as_str() {
+                "completed" => out.completed.push(item),
+                "rolled_back" => out.rolled_back.push(item),
+                _ => out.recovery_required.push(item),
+            },
             Ok(None) => {}
             Err(err) => {
                 let _ = drift_intents.update_drift_intent_state(
@@ -52,12 +59,26 @@ pub(crate) fn recover_pending_drift_intents(
                     "recovery_required",
                     now_epoch_secs,
                 );
+                let msg = format!("DRIFT_RECOVERY_REQUIRED: {err}");
+                record_drift_audit_warning(
+                    deps,
+                    DriftAuditWarning {
+                        intent_id: &intent.intent_id,
+                        proposal_id: &intent.proposal_id,
+                        document_id: &intent.document_id,
+                        actor_label: "system",
+                        action: "drift_sync_recovery_required",
+                        status: "warning",
+                        reason: &msg,
+                        now_epoch_secs,
+                    },
+                );
                 out.recovery_required.push(DriftRecoveryItem {
                     intent_id: intent.intent_id,
                     proposal_id: intent.proposal_id,
                     document_id: intent.document_id,
                     status: "recovery_required".to_string(),
-                    message: format!("DRIFT_RECOVERY_REQUIRED: {err}"),
+                    message: msg,
                 });
             }
         }
@@ -65,9 +86,45 @@ pub(crate) fn recover_pending_drift_intents(
     Ok(out)
 }
 
+fn mark_recovery_required(
+    deps: &DriftSyncDeps<'_>,
+    drift_intents: &dyn DriftIntentRepository,
+    intent: &DriftSyncIntentRecord,
+    current_state: &str,
+    now_epoch_secs: u64,
+    message: &str,
+) -> Result<DriftRecoveryItem, ApplicationError> {
+    drift_intents.update_drift_intent_state(
+        &intent.intent_id,
+        current_state,
+        "recovery_required",
+        now_epoch_secs,
+    )?;
+    record_drift_audit_warning(
+        deps,
+        DriftAuditWarning {
+            intent_id: &intent.intent_id,
+            proposal_id: &intent.proposal_id,
+            document_id: &intent.document_id,
+            actor_label: "system",
+            action: "drift_sync_recovery_required",
+            status: "warning",
+            reason: message,
+            now_epoch_secs,
+        },
+    );
+    Ok(DriftRecoveryItem {
+        intent_id: intent.intent_id.clone(),
+        proposal_id: intent.proposal_id.clone(),
+        document_id: intent.document_id.clone(),
+        status: "recovery_required".to_string(),
+        message: message.to_string(),
+    })
+}
+
 fn reconcile_single_intent(
     deps: &DriftSyncDeps<'_>,
-    drift_intents: &dyn p2a_ports::DriftIntentRepository,
+    drift_intents: &dyn DriftIntentRepository,
     intent: &DriftSyncIntentRecord,
     now_epoch_secs: u64,
 ) -> Result<Option<DriftRecoveryItem>, ApplicationError> {
@@ -76,113 +133,169 @@ fn reconcile_single_intent(
         .get("files")
         .and_then(|v| v.as_array())
     else {
-        drift_intents.update_drift_intent_state(
-            &intent.intent_id,
+        return Ok(Some(mark_recovery_required(
+            deps,
+            drift_intents,
+            intent,
             &intent.intent_state,
-            "recovery_required",
             now_epoch_secs,
-        )?;
-        return Ok(Some(DriftRecoveryItem {
-            intent_id: intent.intent_id.clone(),
-            proposal_id: intent.proposal_id.clone(),
-            document_id: intent.document_id.clone(),
-            status: "recovery_required".to_string(),
-            message: "DRIFT_RECOVERY_REQUIRED: missing bundle manifest".to_string(),
-        }));
+            "DRIFT_RECOVERY_REQUIRED: missing bundle manifest",
+        )?));
     };
 
-    let mut all_match = !entries.is_empty();
-    let mut paths = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let Some(rel_path) = entry.get("rel_path").and_then(|v| v.as_str()) else {
-            all_match = false;
-            break;
-        };
-        let Some(expected_sha) = entry.get("sha256").and_then(|v| v.as_str()) else {
-            all_match = false;
-            break;
-        };
-        paths.push(rel_path.to_string());
-        match deps
-            .workspace_iac
-            .read_bounded_iac_file(rel_path, MAX_IAC_FILE_BYTES)
-        {
-            Ok(live) if sha256_prefixed(live.as_bytes()) == expected_sha => {}
-            _ => {
-                all_match = false;
-                break;
-            }
+    let (disk_matches_files, paths) = verify_disk_matches_files(deps.workspace_iac, entries);
+
+    if intent.intent_state == "pending_fs" {
+        if disk_matches_files {
+            // Promotion already succeeded prior to crash; advance pending_fs -> fs_promoted and complete CAS.
+            drift_intents.update_drift_intent_state(
+                &intent.intent_id,
+                "pending_fs",
+                "fs_promoted",
+                now_epoch_secs,
+            )?;
+            return complete_promoted_intent(
+                deps,
+                drift_intents,
+                intent,
+                "fs_promoted",
+                &paths,
+                now_epoch_secs,
+            )
+            .map(Some);
         }
-    }
 
-    if !all_match {
-        drift_intents.update_drift_intent_state(
-            &intent.intent_id,
-            &intent.intent_state,
-            "recovery_required",
+        let prior_matches = intent
+            .bundle_manifest_json
+            .get("prior_manifest")
+            .and_then(|v| v.as_array())
+            .is_some_and(|prior| verify_disk_matches_prior(deps.workspace_iac, prior));
+        if prior_matches {
+            // Crash occurred cleanly before FS promotion; transition to rolled_back without touching disk.
+            drift_intents.update_drift_intent_state(
+                &intent.intent_id,
+                "pending_fs",
+                "rolled_back",
+                now_epoch_secs,
+            )?;
+            let audit_event = AuditEventRecord {
+                event_id: next_audit_event_id("drift_sync_recover", deps.entropy)?,
+                document_id: Some(intent.document_id.clone()),
+                actor: "system".to_string(),
+                action: "drift_sync_recover".to_string(),
+                status: "rolled_back".to_string(),
+                details_redacted: serde_json::json!({
+                    "intent_id": intent.intent_id,
+                    "proposal_id": intent.proposal_id,
+                    "reason": "pending_fs crash before FS promotion; disk matches prior_manifest",
+                }),
+                created_at_epoch_secs: now_epoch_secs,
+            };
+            let _ = deps.audit.record_event(&audit_event);
+            return Ok(Some(DriftRecoveryItem {
+                intent_id: intent.intent_id.clone(),
+                proposal_id: intent.proposal_id.clone(),
+                document_id: intent.document_id.clone(),
+                status: "rolled_back".to_string(),
+                message: "pending_fs crashed before FS promotion; marked rolled_back without modifying disk".to_string(),
+            }));
+        }
+
+        return Ok(Some(mark_recovery_required(
+            deps,
+            drift_intents,
+            intent,
+            "pending_fs",
             now_epoch_secs,
-        )?;
-        return Ok(Some(DriftRecoveryItem {
-            intent_id: intent.intent_id.clone(),
-            proposal_id: intent.proposal_id.clone(),
-            document_id: intent.document_id.clone(),
-            status: "recovery_required".to_string(),
-            message: "DRIFT_RECOVERY_REQUIRED: workspace files do not match promoted manifest"
-                .to_string(),
-        }));
+            "DRIFT_RECOVERY_REQUIRED: pending_fs workspace files match neither target nor prior_manifest",
+        )?));
     }
 
+    if intent.intent_state != "fs_promoted" {
+        return Ok(Some(mark_recovery_required(
+            deps,
+            drift_intents,
+            intent,
+            &intent.intent_state,
+            now_epoch_secs,
+            &format!(
+                "DRIFT_RECOVERY_REQUIRED: unsupported intent_state '{}'",
+                intent.intent_state
+            ),
+        )?));
+    }
+
+    if !disk_matches_files {
+        return Ok(Some(mark_recovery_required(
+            deps,
+            drift_intents,
+            intent,
+            "fs_promoted",
+            now_epoch_secs,
+            "DRIFT_RECOVERY_REQUIRED: workspace files do not match promoted manifest",
+        )?));
+    }
+
+    complete_promoted_intent(
+        deps,
+        drift_intents,
+        intent,
+        "fs_promoted",
+        &paths,
+        now_epoch_secs,
+    )
+    .map(Some)
+}
+
+fn complete_promoted_intent(
+    deps: &DriftSyncDeps<'_>,
+    drift_intents: &dyn DriftIntentRepository,
+    intent: &DriftSyncIntentRecord,
+    current_intent_state: &str,
+    paths: &[String],
+    now_epoch_secs: u64,
+) -> Result<DriftRecoveryItem, ApplicationError> {
     let Some(run) = deps.runs.get_proposal(&intent.proposal_id)? else {
-        drift_intents.update_drift_intent_state(
-            &intent.intent_id,
-            &intent.intent_state,
-            "recovery_required",
+        return mark_recovery_required(
+            deps,
+            drift_intents,
+            intent,
+            current_intent_state,
             now_epoch_secs,
-        )?;
-        return Ok(Some(DriftRecoveryItem {
-            intent_id: intent.intent_id.clone(),
-            proposal_id: intent.proposal_id.clone(),
-            document_id: intent.document_id.clone(),
-            status: "recovery_required".to_string(),
-            message: "DRIFT_RECOVERY_REQUIRED: persisted proposal missing".to_string(),
-        }));
+            "DRIFT_RECOVERY_REQUIRED: persisted proposal missing",
+        );
     };
 
     if run.status == "applied" {
         drift_intents.update_drift_intent_state(
             &intent.intent_id,
-            &intent.intent_state,
+            current_intent_state,
             "completed",
             now_epoch_secs,
         )?;
-        return Ok(Some(DriftRecoveryItem {
+        return Ok(DriftRecoveryItem {
             intent_id: intent.intent_id.clone(),
             proposal_id: intent.proposal_id.clone(),
             document_id: intent.document_id.clone(),
             status: "completed".to_string(),
             message: "reconciled already-applied drift proposal".to_string(),
-        }));
+        });
     }
 
     if run.state_revision != intent.expected_state_revision
         || (run.status != "pending_approval" && run.status != "approved_by_human")
     {
-        drift_intents.update_drift_intent_state(
-            &intent.intent_id,
-            &intent.intent_state,
-            "recovery_required",
+        return mark_recovery_required(
+            deps,
+            drift_intents,
+            intent,
+            current_intent_state,
             now_epoch_secs,
-        )?;
-        return Ok(Some(DriftRecoveryItem {
-            intent_id: intent.intent_id.clone(),
-            proposal_id: intent.proposal_id.clone(),
-            document_id: intent.document_id.clone(),
-            status: "recovery_required".to_string(),
-            message: format!(
+            &format!(
                 "DRIFT_RECOVERY_REQUIRED: proposal state changed (status='{}', state_revision={})",
                 run.status, run.state_revision
             ),
-        }));
+        );
     }
 
     let proposer = run
@@ -215,12 +328,7 @@ fn reconcile_single_intent(
         retain_until_epoch_secs: now_epoch_secs.saturating_add(7 * 86_400),
     };
     let audit_event = AuditEventRecord {
-        event_id: next_audit_event_id(
-            Some(&intent.document_id),
-            "system",
-            "drift_sync_recover",
-            now_epoch_secs,
-        ),
+        event_id: next_audit_event_id("drift_sync_recover", deps.entropy)?,
         document_id: Some(intent.document_id.clone()),
         actor: "system".to_string(),
         action: "drift_sync_recover".to_string(),
@@ -234,7 +342,7 @@ fn reconcile_single_intent(
     };
     drift_intents.complete_drift_intent_with_run_cas(
         &intent.intent_id,
-        &intent.intent_state,
+        current_intent_state,
         RunCasSpec {
             run_id: &intent.proposal_id,
             expected_status: &run.status,
@@ -245,11 +353,11 @@ fn reconcile_single_intent(
         },
         &audit_event,
     )?;
-    Ok(Some(DriftRecoveryItem {
+    Ok(DriftRecoveryItem {
         intent_id: intent.intent_id.clone(),
         proposal_id: intent.proposal_id.clone(),
         document_id: intent.document_id.clone(),
         status: "completed".to_string(),
         message: "completed DB CAS and audit for promoted drift bundle".to_string(),
-    }))
+    })
 }

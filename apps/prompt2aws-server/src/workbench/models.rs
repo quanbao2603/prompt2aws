@@ -24,7 +24,10 @@ pub async fn get_byok_status_handler(
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
         "providers": status.providers,
-        "openai_compatible_base_url": status.openai_compatible_base_url
+        "openai_compatible_base_url": status.openai_compatible_base_url,
+        "storage_mode": status.storage_mode,
+        "session_storage_mode": status.session_storage_mode,
+        "sources": status.sources
     })))
 }
 
@@ -47,7 +50,33 @@ pub async fn set_byok_session_handler(
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
         "providers": status.providers,
-        "openai_compatible_base_url": status.openai_compatible_base_url
+        "openai_compatible_base_url": status.openai_compatible_base_url,
+        "storage_mode": status.storage_mode,
+        "session_storage_mode": status.session_storage_mode,
+        "sources": status.sources
+    })))
+}
+
+/// `DELETE /api/v1/session/byok/{provider}` — Clears a volatile RAM-only BYOK key (and
+/// `openai_compatible` base URL) immediately without touching OS Keyring.
+pub async fn delete_byok_session_handler(
+    State(state): State<Arc<ServerState>>,
+    AxumPath(provider): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let services = Arc::clone(&state.services);
+    let deleted_provider = provider.trim().to_ascii_lowercase();
+    let status = tokio::task::spawn_blocking(move || services.models.delete_byok_key(&provider))
+        .await
+        .map_err(server_join_error)?
+        .map_err(ApiError::from_app)?;
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "deleted_provider": deleted_provider,
+        "providers": status.providers,
+        "openai_compatible_base_url": status.openai_compatible_base_url,
+        "storage_mode": status.storage_mode,
+        "session_storage_mode": status.session_storage_mode,
+        "sources": status.sources
     })))
 }
 

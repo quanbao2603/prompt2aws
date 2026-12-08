@@ -158,17 +158,33 @@ fn mcp3_exact_32_tools_pages_diff_duplicate_proposals_and_delete_receipt() {
     let mut doc = parse_yaml(GOLDEN_AWS)
         .ok()
         .unwrap_or_else(|| unreachable!());
+    let snap = services.catalog.snapshot();
     let (_sum0, ver0) = services
         .workspace()
-        .save_document(None, &doc, &ApprovalActor::CliUser, "v0", now)
+        .save_document(
+            None,
+            &doc,
+            &snap,
+            &ApprovalActor::CliUser,
+            "v0",
+            None,
+            services.approval_verifier.as_ref(),
+            now,
+        )
         .ok()
         .unwrap_or_else(|| unreachable!());
     doc.document_revision = 1;
     doc.meta.title = "Updated Title v1".to_string();
-    let _ =
-        services
-            .workspace()
-            .save_document(Some(0), &doc, &ApprovalActor::CliUser, "v1", now + 1);
+    let _ = services.workspace().save_document(
+        Some(0),
+        &doc,
+        &snap,
+        &ApprovalActor::CliUser,
+        "v1",
+        None,
+        services.approval_verifier.as_ref(),
+        now + 1,
+    );
 
     // 1. p2a_list_pages
     let (_, pages_res) = call_raw(
@@ -364,9 +380,19 @@ fn mcp3_huge_2000_node_5000_edge_single_page_paginates_under_256k_with_zero_layo
         edge.to = format!("n_{:04}", (e + 1) % 2_000);
         page.topology.edges.push(edge);
     }
+    let snap = services.catalog.snapshot();
     services
         .workspace()
-        .save_document(None, &doc, &ApprovalActor::CliUser, "huge", now)
+        .save_document(
+            None,
+            &doc,
+            &snap,
+            &ApprovalActor::CliUser,
+            "huge",
+            None,
+            services.approval_verifier.as_ref(),
+            now,
+        )
         .ok()
         .unwrap_or_else(|| unreachable!());
 
@@ -439,9 +465,19 @@ fn mcp3_export_multiformat_and_unsupported_option_guards() {
     let doc = parse_yaml(GOLDEN_AWS)
         .ok()
         .unwrap_or_else(|| unreachable!());
+    let snap = services.catalog.snapshot();
     services
         .workspace()
-        .save_document(None, &doc, &ApprovalActor::CliUser, "seed", now)
+        .save_document(
+            None,
+            &doc,
+            &snap,
+            &ApprovalActor::CliUser,
+            "seed",
+            None,
+            services.approval_verifier.as_ref(),
+            now,
+        )
         .ok()
         .unwrap_or_else(|| unreachable!());
 

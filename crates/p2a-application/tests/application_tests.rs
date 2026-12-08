@@ -267,8 +267,7 @@ fn ai_architecture_service_enforces_preview_edit_gate_and_approval_token() -> Te
     assert!(preview.requires_approval);
     assert!(preview.layout_preview.is_some());
 
-    let verifier =
-        p2a_security_core::ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
+    let verifier = p2a_security_core::ApprovalTokenGuard::from_key_bytes([0x33u8; 32]);
 
     // 2. Commit without ApprovalToken MUST fail.
     let no_tok = svc.commit_proposal(

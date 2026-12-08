@@ -245,7 +245,6 @@ fn run_create(
 ) -> Result<(), CliFailure> {
     let now = unix_now_secs();
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-    let _lock = runtime.acquire_write_lock("cli-user", now, 60)?;
     let out = runtime
         .services
         .create_from_sample_create_only(
@@ -317,7 +316,6 @@ fn run_duplicate(
 ) -> Result<(), CliFailure> {
     let now = unix_now_secs();
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-    let _lock = runtime.acquire_write_lock("cli-user", now, 60)?;
     let out = runtime
         .services
         .samples
@@ -372,7 +370,6 @@ fn run_delete(
 
     let now = unix_now_secs();
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-    let _lock = runtime.acquire_write_lock("cli-user", now, 60)?;
     let nonce = generate_nonce()?;
     let ws = runtime.services.workspace();
     let challenge = ws
@@ -482,7 +479,6 @@ fn run_push(
 
     let now = unix_now_secs();
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-    let _lock = runtime.acquire_write_lock("cli-user", now, 60)?;
     let sum_text = summary.unwrap_or_default();
     let (doc_summary, version, validation) = runtime
         .services

@@ -290,9 +290,6 @@ pub(super) fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Resu
         ensure_not_cancelled_before_commit(flag, ctx.hit_deadline)?;
     }
 
-    let _write_lock = ctx
-        .runtime
-        .acquire_write_lock("cli-user", ctx.now_epoch_secs, 60)?;
     let base_doc = resolve_edit_gate_base_doc(services, ctx)?;
     let token = services
         .issue_signed_ai_token(ctx.preview, ApprovalActor::CliUser)

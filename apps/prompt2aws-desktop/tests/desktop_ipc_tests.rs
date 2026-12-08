@@ -447,6 +447,7 @@ fn desktop_ipc_governance_autofix_iac_drift_pricing_and_models() {
         protocol: "openai".to_string(),
         model_id: "gpt-4o-mini".to_string(),
         api_key: Some("sk-proj-testsecret1234567890".to_string()),
+        clear_api_key: None,
         base_url: None,
     });
     assert!(saved_model.ok);
@@ -711,6 +712,206 @@ fn desktop_v6_workspace_inbox_cas_and_repeated_review_runs(
         ok_dec.data.as_ref().and_then(|d| d["deleted"].as_bool()),
         Some(true)
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn desktop_cmd_save_document_enforces_limits_validation_cas_and_destructive_approval(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_test_dir("save_r17_a1");
+    let container = AppContainer::in_memory_with_workspace(&dir)?;
+    let bridge = DesktopIpcBridge::from_container(&container);
+    let mut base = parse_yaml(GOLDEN_AWS)?;
+    base.meta.id = "desk_r17_save".to_string();
+
+    // 1. >32 pages rejected
+    let mut too_many = base.clone();
+    for i in 2..=33usize {
+        let mut p = too_many.pages[0].clone();
+        p.id = format!("page_{i}");
+        p.name = format!("Page {i}");
+        too_many.pages.push(p);
+    }
+    let lim_resp = bridge.cmd_save_document(None, &too_many, "too many pages");
+    assert!(!lim_resp.ok);
+
+    // 2. Invalid AWS scope rejected with APP_VALIDATION_BLOCKED
+    let mut invalid = base.clone();
+    invalid.pages[0].topology.containers[0].kind = p2a_schema::ContainerKind::PrivateSubnet;
+    let val_resp = bridge.cmd_save_document(None, &invalid, "invalid scope");
+    assert!(!val_resp.ok);
+    assert_eq!(
+        val_resp.error_code.as_deref(),
+        Some("APP_VALIDATION_BLOCKED")
+    );
+
+    // 3. Seed valid rev 0, then destructive save without approval -> APP_APPROVAL_REQUIRED
+    let seed_resp = bridge.cmd_save_document(None, &base, "seed");
+    assert!(seed_resp.ok, "seed failed: {:?}", seed_resp.error_message);
+    let mut destructive = base.clone();
+    destructive.document_revision = 1;
+    let drop_id = destructive.pages[0].topology.nodes[0].id.clone();
+    destructive.pages[0]
+        .topology
+        .nodes
+        .retain(|n| n.id != drop_id);
+    destructive.pages[0]
+        .topology
+        .edges
+        .retain(|e| e.from != drop_id && e.to != drop_id);
+
+    let unapproved = bridge.cmd_save_document(Some(0), &destructive, "unapproved destructive");
+    assert!(!unapproved.ok);
+    assert_eq!(
+        unapproved.error_code.as_deref(),
+        Some("APP_APPROVAL_REQUIRED")
+    );
+
+    // 4. Preview + commit_replace_document with minted token succeeds, and approve_destructive succeeds
+    let preview_resp = bridge.cmd_preview_replace_document(Some(0), &destructive, true);
+    assert!(
+        preview_resp.ok,
+        "preview_replace failed: {:?}",
+        preview_resp.error_message
+    );
+    let preview_tok: prompt2aws_desktop::ApprovalToken = serde_json::from_value(
+        preview_resp
+            .data
+            .as_ref()
+            .map(|d| d["preview"]["approval_token"].clone())
+            .unwrap_or_default(),
+    )?;
+    let committed = bridge.cmd_commit_replace_document(
+        "desk_r17_save",
+        Some(0),
+        &destructive,
+        "approved via token",
+        false,
+        Some(&preview_tok),
+    );
+    assert!(
+        committed.ok,
+        "commit_replace failed: {:?}",
+        committed.error_message
+    );
+    assert_eq!(
+        committed
+            .data
+            .as_ref()
+            .and_then(|d| d["document"]["document_revision"].as_u64()),
+        Some(1)
+    );
+
+    let mut destructive2 = destructive.clone();
+    destructive2.document_revision = 2;
+    let drop2 = destructive2.pages[0].topology.nodes[0].id.clone();
+    destructive2.pages[0]
+        .topology
+        .nodes
+        .retain(|n| n.id != drop2);
+    destructive2.pages[0]
+        .topology
+        .edges
+        .retain(|e| e.from != drop2 && e.to != drop2);
+    let approved =
+        bridge.cmd_save_document_with_approval(Some(1), &destructive2, "approved", true, None);
+    assert!(
+        approved.ok,
+        "approved save failed: {:?}",
+        approved.error_message
+    );
+    assert_eq!(
+        approved
+            .data
+            .as_ref()
+            .and_then(|d| d["document"]["document_revision"].as_u64()),
+        Some(2)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn desktop_session_models_clear_api_key_storage_mode_and_byok_session_parity(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_test_dir("models_byok_r17_a2");
+    let container = AppContainer::in_memory_with_workspace(&dir)?;
+    let bridge = DesktopIpcBridge::from_container(&container);
+
+    // 1. Save model profile -> reports storage_mode == "memory" & has_api_key == true
+    let saved = bridge.cmd_save_session_model(DesktopSaveSessionModelRequest {
+        id: Some("desk_prof_1".to_string()),
+        provider_preset: "OpenAI".to_string(),
+        protocol: "openai".to_string(),
+        model_id: "gpt-4o-mini".to_string(),
+        api_key: Some("sk-desktop-secret-123".to_string()),
+        clear_api_key: None,
+        base_url: None,
+    });
+    assert!(saved.ok, "save failed: {:?}", saved.error_message);
+    let saved_data = saved.data.as_ref().ok_or("missing data")?;
+    assert_eq!(saved_data["model"]["has_api_key"], true);
+    assert_eq!(saved_data["model"]["storage_mode"], "memory");
+
+    // 2. clear_api_key: Some(true) wipes key while preserving profile metadata
+    let cleared = bridge.cmd_save_session_model(DesktopSaveSessionModelRequest {
+        id: Some("desk_prof_1".to_string()),
+        provider_preset: "OpenAI".to_string(),
+        protocol: "openai".to_string(),
+        model_id: "gpt-4o-mini".to_string(),
+        api_key: None,
+        clear_api_key: Some(true),
+        base_url: None,
+    });
+    assert!(cleared.ok, "clear failed: {:?}", cleared.error_message);
+    let clr_data = cleared.data.as_ref().ok_or("missing data")?;
+    assert_eq!(clr_data["model"]["has_api_key"], false);
+    assert_eq!(clr_data["model"]["storage_mode"], "memory");
+
+    // 3. Delete profile removes it from list
+    let deleted = bridge.cmd_delete_session_model("desk_prof_1");
+    assert!(deleted.ok);
+    assert_eq!(
+        deleted
+            .data
+            .as_ref()
+            .and_then(|d| d["models"].as_array())
+            .map(Vec::len),
+        Some(0)
+    );
+
+    // 4. Desktop session BYOK set / status / delete operate strictly in RAM
+    let set_byok = bridge.cmd_set_byok_session(
+        "openai_compatible",
+        Some("sk-desk-byok-ram"),
+        Some(Some("https://openrouter.ai/api/v1")),
+    );
+    assert!(set_byok.ok, "set_byok failed: {:?}", set_byok.error_message);
+    let set_byok_data = set_byok.data.as_ref().ok_or("missing byok data")?;
+    assert_eq!(set_byok_data["providers"]["openai_compatible"], true);
+    assert_eq!(set_byok_data["storage_mode"], "memory");
+    assert_eq!(set_byok_data["sources"]["openai_compatible"], "memory");
+
+    let get_byok = bridge.cmd_get_byok_status();
+    assert!(get_byok.ok);
+    assert_eq!(
+        get_byok
+            .data
+            .as_ref()
+            .and_then(|d| d["providers"]["openai_compatible"].as_bool()),
+        Some(true)
+    );
+
+    let del_byok = bridge.cmd_delete_byok_session("openai_compatible");
+    assert!(del_byok.ok);
+    let del_byok_data = del_byok.data.as_ref().ok_or("missing del data")?;
+    assert_eq!(del_byok_data["deleted_provider"], "openai_compatible");
+    assert_eq!(del_byok_data["providers"]["openai_compatible"], false);
+    assert_eq!(del_byok_data["sources"]["openai_compatible"], "none");
+    assert!(del_byok_data["openai_compatible_base_url"].is_null());
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

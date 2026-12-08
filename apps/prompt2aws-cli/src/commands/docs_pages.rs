@@ -134,7 +134,6 @@ pub fn run_pages(cmd: PagesCommands, global: &GlobalCliArgs) -> Result<(), CliFa
             let now = unix_now_secs();
             let runtime =
                 composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-            let _lock = runtime.acquire_write_lock("cli-user", now, 60)?;
             let res = runtime
                 .services
                 .workspace()
@@ -159,7 +158,6 @@ pub fn run_pages(cmd: PagesCommands, global: &GlobalCliArgs) -> Result<(), CliFa
             let now = unix_now_secs();
             let runtime =
                 composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-            let _lock = runtime.acquire_write_lock("cli-user", now, 60)?;
             let res = runtime
                 .services
                 .workspace()
@@ -220,7 +218,6 @@ pub fn run_pages(cmd: PagesCommands, global: &GlobalCliArgs) -> Result<(), CliFa
             let now = unix_now_secs();
             let runtime =
                 composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-            let _lock = runtime.acquire_write_lock("cli-user", now, 60)?;
             let token = if element_count > 0 {
                 let fp = fingerprint_topology(&current)
                     .map_err(|err| CliFailure::runtime(err.to_string()))?;

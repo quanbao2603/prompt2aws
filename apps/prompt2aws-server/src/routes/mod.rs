@@ -11,6 +11,7 @@ pub mod bootstrap;
 pub mod canvas_commands;
 pub mod catalog;
 pub mod documents;
+pub mod documents_replace;
 pub mod drift_sync;
 pub mod export;
 pub mod export_bundle;
@@ -48,9 +49,9 @@ use crate::workbench::{
         preview_mcp_proposal_handler, preview_workspace_mcp_proposal_handler,
     },
     models::{
-        delete_session_model_handler, get_byok_status_handler, list_session_models_handler,
-        save_session_model_handler, set_byok_session_handler, test_byok_session_handler,
-        test_session_model_handler,
+        delete_byok_session_handler, delete_session_model_handler, get_byok_status_handler,
+        list_session_models_handler, save_session_model_handler, set_byok_session_handler,
+        test_byok_session_handler, test_session_model_handler,
     },
     samples::{create_from_sample_handler, reset_sample_handler, save_copy_handler},
     simulation::workbench_simulate_handler,
@@ -122,6 +123,14 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
         .route(
             "/documents",
             get(documents::list_documents_handler).post(documents::save_document_handler),
+        )
+        .route(
+            "/documents/replace-preview",
+            post(documents_replace::replace_preview_handler),
+        )
+        .route(
+            "/documents/{id}/replace-commit",
+            post(documents_replace::replace_commit_handler),
         )
         .route(
             "/documents/generate",
@@ -249,6 +258,10 @@ fn build_api_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
         .route(
             "/session/byok",
             get(get_byok_status_handler).post(set_byok_session_handler),
+        )
+        .route(
+            "/session/byok/{provider}",
+            delete(delete_byok_session_handler),
         )
         .route("/session/byok/test", post(test_byok_session_handler))
         .route(

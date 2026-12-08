@@ -98,3 +98,36 @@ pub trait SecretStore: Send + Sync {
     fn set_secret(&self, key: &SecretKey, value: &SecretString) -> Result<(), PortError>;
     fn delete_secret(&self, key: &SecretKey) -> Result<(), PortError>;
 }
+
+impl<T: SecretStore + ?Sized> SecretStore for std::sync::Arc<T> {
+    fn get_secret(&self, key: &SecretKey) -> Result<Option<SecretString>, PortError> {
+        (**self).get_secret(key)
+    }
+
+    fn set_secret(&self, key: &SecretKey, value: &SecretString) -> Result<(), PortError> {
+        (**self).set_secret(key, value)
+    }
+
+    fn delete_secret(&self, key: &SecretKey) -> Result<(), PortError> {
+        (**self).delete_secret(key)
+    }
+}
+
+/// Pure outbound port for cryptographically strong random bytes (`ADR-016`).
+///
+/// Outer adapters (e.g. `OsEntropySource` in `p2a-security`) delegate to the OS CSPRNG
+/// and MUST return a typed `PortError` (`CSPRNG_UNAVAILABLE`) on failure — zero fallback.
+pub trait EntropySourcePort: Send + Sync {
+    fn fill_bytes(&self, dest: &mut [u8]) -> Result<(), PortError>;
+    fn random_nonce_128(&self) -> Result<[u8; 16], PortError>;
+}
+
+impl<T: EntropySourcePort + ?Sized> EntropySourcePort for std::sync::Arc<T> {
+    fn fill_bytes(&self, dest: &mut [u8]) -> Result<(), PortError> {
+        (**self).fill_bytes(dest)
+    }
+
+    fn random_nonce_128(&self) -> Result<[u8; 16], PortError> {
+        (**self).random_nonce_128()
+    }
+}

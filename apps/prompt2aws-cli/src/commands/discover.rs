@@ -185,7 +185,6 @@ pub fn run_discover(
         ensure_not_cancelled_before_commit(&cancel, hit_deadline.load(Ordering::SeqCst))?;
         let now = unix_now_secs();
         let write_rt = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-        let _lock = write_rt.acquire_write_lock("cli-user", now, 60)?;
         let mut to_save = preview.proposed_document.clone();
         to_save.meta.id = save_id.to_string();
         let outcome = write_rt

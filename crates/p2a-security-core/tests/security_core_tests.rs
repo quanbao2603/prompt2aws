@@ -1,6 +1,9 @@
 //! Pure unit tests for `p2a-security-core` (zero OS/filesystem/network dependencies).
 
-use p2a_ports::{ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort};
+use p2a_ports::{
+    ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, EntropySourcePort,
+    PortError,
+};
 use p2a_security_core::{
     constant_time_eq, hmac_sha256, sanitize_untrusted_context, security_error_codes,
     ApprovalTokenGuard, Redactor, SecretString, SecurityError,
@@ -284,4 +287,51 @@ fn approval_token_guard_returns_typed_security_errors_with_codes() {
         replay_err.err().map(|e| (e.code(), e.is_retryable())),
         Some((security_error_codes::APPROVAL_TOKEN_REPLAY, false))
     );
+}
+
+#[test]
+fn approval_token_guard_from_entropy_hard_fails_when_entropy_unavailable() {
+    struct FailingEntropy;
+    impl EntropySourcePort for FailingEntropy {
+        fn fill_bytes(&self, _dest: &mut [u8]) -> Result<(), PortError> {
+            Err(PortError::csprng_unavailable("simulated CSPRNG failure"))
+        }
+
+        fn random_nonce_128(&self) -> Result<[u8; 16], PortError> {
+            Err(PortError::csprng_unavailable("simulated CSPRNG failure"))
+        }
+    }
+
+    let err = ApprovalTokenGuard::from_entropy(&FailingEntropy)
+        .err()
+        .map(|e| (e.code(), e.is_retryable()));
+    assert_eq!(err, Some((security_error_codes::CSPRNG_UNAVAILABLE, false)));
+
+    let deterministic = ApprovalTokenGuard::from_key_bytes([0x42u8; 32]);
+    let actor = ApprovalActor::CliUser;
+    let mut tok = ApprovalToken {
+        token_id: "tok_det".to_string(),
+        proposal_id: "prop_det".to_string(),
+        action: ApprovalAction::CommitAiProposal.as_str().to_string(),
+        actor: actor.clone(),
+        document_id: "doc_det".to_string(),
+        expected_revision: 1,
+        topology_fingerprint: "sha256:det".to_string(),
+        expires_at_epoch_secs: 2_000,
+        nonce: "nonce_det".to_string(),
+        signature: None,
+    };
+    deterministic.sign(&mut tok);
+    assert!(deterministic
+        .verify_and_consume(
+            &tok,
+            "prop_det",
+            ApprovalAction::CommitAiProposal.as_str(),
+            &actor,
+            "doc_det",
+            1,
+            "sha256:det",
+            1_000,
+        )
+        .is_ok());
 }

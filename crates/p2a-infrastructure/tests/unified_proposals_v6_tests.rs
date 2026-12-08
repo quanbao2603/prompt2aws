@@ -14,16 +14,17 @@ use p2a_application::{
     SampleDocumentService,
 };
 use p2a_catalog::CatalogRegistry;
-use p2a_persistence::{SqliteRepository, WorkspaceProjectStore};
+use p2a_persistence::{InMemoryWorkspaceLeaseManager, SqliteRepository, WorkspaceProjectStore};
 use p2a_ports::{
     ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, AuditLogPort,
     CancellationCheck, CloudPricingPort, CloudTargetKind, DocumentRepository,
-    DriftIntentRepository, NeverCancelled, PolicyPort, PriceQuote, PriceQuoteRequest,
-    ProposalQueryFilter, RuntimeRunRepository, VersionRepository, WorkspaceIacFilePort,
+    DriftIntentRepository, EntropySourcePort, NeverCancelled, PolicyPort, PriceQuote,
+    PriceQuoteRequest, ProposalQueryFilter, RuntimeRunRepository, VersionRepository,
+    WorkspaceIacFilePort, WorkspaceLeasePort,
 };
 use p2a_schema::layout::ThemePreset;
 use p2a_schema::{canonicalize_document, fingerprint_topology, parse_yaml, ArchitectureDocument};
-use p2a_security::ApprovalTokenGuard;
+use p2a_security::{new_random_approval_guard, OsEntropySource};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -50,7 +51,8 @@ fn build_test_app_services(
     let repo = Arc::new(SqliteRepository::open_in_memory()?);
     let ws_fs = WorkspaceProjectStore::new(ws_dir)?;
     let catalog = Arc::new(p2a_application::CatalogService::from_embedded()?);
-    let verifier: Arc<dyn ApprovalTokenVerifierPort> = Arc::new(ApprovalTokenGuard::new_random()?);
+    let verifier: Arc<dyn ApprovalTokenVerifierPort> = Arc::new(new_random_approval_guard()?);
+    let entropy: Arc<dyn EntropySourcePort> = Arc::new(OsEntropySource);
     let policy: Arc<dyn PolicyPort> = Arc::new(p2a_application::DefaultApprovalPolicy);
     let docs: Arc<dyn DocumentRepository> = Arc::clone(&repo) as Arc<dyn DocumentRepository>;
     let versions: Arc<dyn VersionRepository> = Arc::clone(&repo) as Arc<dyn VersionRepository>;
@@ -58,6 +60,8 @@ fn build_test_app_services(
     let runs: Arc<dyn RuntimeRunRepository> = Arc::clone(&repo) as Arc<dyn RuntimeRunRepository>;
     let drift_intents: Arc<dyn DriftIntentRepository> =
         Arc::clone(&repo) as Arc<dyn DriftIntentRepository>;
+    let workspace_lease: Arc<dyn WorkspaceLeasePort> =
+        Arc::new(InMemoryWorkspaceLeaseManager::new());
     let runtime_runs = Arc::new(
         p2a_application::RuntimeRunService::new(
             runs,
@@ -67,15 +71,20 @@ fn build_test_app_services(
             Arc::clone(&policy),
             Arc::clone(&verifier),
             Arc::clone(&catalog),
+            Arc::clone(&entropy),
         )
-        .with_drift_intents(drift_intents),
+        .with_drift_intents(drift_intents)
+        .with_workspace_lease(Arc::clone(&workspace_lease)),
     );
-    let models = Arc::new(p2a_application::ModelProfileService::new(
-        Arc::new(NoopModelStore),
-        Arc::new(NoopAiFactory),
-        Arc::new(NoopAiProbe),
-        Arc::new(NoopSecrets),
-    ));
+    let models = Arc::new(
+        p2a_application::ModelProfileService::new(
+            Arc::new(NoopModelStore),
+            Arc::new(NoopAiFactory),
+            Arc::new(NoopAiProbe),
+            Arc::new(NoopSecrets),
+        )
+        .with_workspace_lease(Arc::clone(&workspace_lease)),
+    );
     let services = Arc::new(AppServices {
         catalog: Arc::clone(&catalog),
         validator: Arc::new(p2a_application::ValidationService::new(Arc::clone(
@@ -99,8 +108,10 @@ fn build_test_app_services(
         cloud_discovery_factory: Arc::new(NoopDiscoveryFactory),
         aws_profiles: Arc::new(NoopAwsProfiles),
         workspace_iac: Arc::new(ws_fs) as Arc<dyn WorkspaceIacFilePort>,
+        workspace_lease,
         cloud_pricing: Some(Arc::new(StubOnlinePricing)),
         secret_store: Arc::new(NoopSecrets),
+        entropy,
     });
     Ok((services, repo))
 }
@@ -675,10 +686,11 @@ impl p2a_ports::ModelProfileStore for NoopModelStore {
     fn list_profiles(&self) -> Result<Vec<p2a_ports::SessionModelProfile>, p2a_ports::PortError> {
         Ok(Vec::new())
     }
-    fn save_profile(
+    fn save_profile_with_clear(
         &self,
         _p: p2a_ports::SessionModelProfile,
         _k: Option<&p2a_ports::SecretString>,
+        _clear_api_key: bool,
     ) -> Result<p2a_ports::SessionModelProfile, p2a_ports::PortError> {
         Err(p2a_ports::PortError::not_supported("noop"))
     }

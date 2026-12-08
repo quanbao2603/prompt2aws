@@ -21,9 +21,32 @@ use p2a_ports::{
     AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
     ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalTokenVerifierPort, AuditEventRecord,
     AuditLogPort, BoxFuture, CancellationCheck, DocumentRepository, DocumentSummary,
-    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, NetworkState,
-    NeverCancelled, PolicyPort, PortError, ProposedAction, TokenUsage, VersionRepository,
+    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, EntropySourcePort,
+    NetworkState, NeverCancelled, PolicyPort, PortError, ProposedAction, TokenUsage,
+    VersionRepository,
 };
+
+struct DeterministicTestEntropy(std::sync::atomic::AtomicU8);
+
+impl DeterministicTestEntropy {
+    fn new() -> Self {
+        Self(std::sync::atomic::AtomicU8::new(1))
+    }
+}
+
+impl EntropySourcePort for DeterministicTestEntropy {
+    fn fill_bytes(&self, dest: &mut [u8]) -> Result<(), PortError> {
+        let v = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        dest.fill(v);
+        Ok(())
+    }
+
+    fn random_nonce_128(&self) -> Result<[u8; 16], PortError> {
+        let mut buf = [0u8; 16];
+        self.fill_bytes(&mut buf)?;
+        Ok(buf)
+    }
+}
 use p2a_schema::{
     canonicalize_document, fingerprint_full, fingerprint_topology, parse_yaml, AiSelection,
     ArchitectureDocument, PatchActor, PatchSource, TopologyOperation, TopologyPatch,
@@ -477,8 +500,8 @@ fn commit_proposal_rejects_unsigned_forged_and_replayed_tokens_cryptographically
         preview.traces
     );
 
-    let real_guard = ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
-    let attacker_guard = ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
+    let real_guard = ApprovalTokenGuard::from_key_bytes([0x11u8; 32]);
+    let attacker_guard = ApprovalTokenGuard::from_key_bytes([0x22u8; 32]);
 
     // 1. Unsigned token MUST be rejected.
     let unsigned_tok =
@@ -565,21 +588,48 @@ fn restore_version_enforces_crypto_token_and_reports_actual_target_version_revis
 {
     let repo = InMemoryWorkspaceRepo::new();
     let policy = RecordingPolicy::new();
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy);
-    let real_guard = ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
-    let attacker_guard = ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
+    let entropy = DeterministicTestEntropy::new();
+    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &entropy);
+    let real_guard = ApprovalTokenGuard::from_key_bytes([0x33u8; 32]);
+    let attacker_guard = ApprovalTokenGuard::from_key_bytes([0x44u8; 32]);
 
     // Save rev 0 -> ver_1, rev 1 -> ver_2, rev 2 -> ver_3.
+    let catalog = CatalogRegistry::from_embedded()?;
     let mut doc = sample_aws_doc()?;
-    let (_s0, ver0) = ws.save_document(None, &doc, &ApprovalActor::WebUser, "init rev 0", 1_000)?;
+    let (_s0, ver0) = ws.save_document(
+        None,
+        &doc,
+        &catalog,
+        &ApprovalActor::WebUser,
+        "init rev 0",
+        None,
+        &real_guard,
+        1_000,
+    )?;
     doc.document_revision = 1;
     doc.meta.title = "Rev 1 Title".to_string();
-    let (_s1, _ver1) =
-        ws.save_document(Some(0), &doc, &ApprovalActor::WebUser, "edit rev 1", 1_100)?;
+    let (_s1, _ver1) = ws.save_document(
+        Some(0),
+        &doc,
+        &catalog,
+        &ApprovalActor::WebUser,
+        "edit rev 1",
+        None,
+        &real_guard,
+        1_100,
+    )?;
     doc.document_revision = 2;
     doc.meta.title = "Rev 2 Title".to_string();
-    let (s2, _ver2) =
-        ws.save_document(Some(1), &doc, &ApprovalActor::WebUser, "edit rev 2", 1_200)?;
+    let (s2, _ver2) = ws.save_document(
+        Some(1),
+        &doc,
+        &catalog,
+        &ApprovalActor::WebUser,
+        "edit rev 2",
+        None,
+        &real_guard,
+        1_200,
+    )?;
 
     // Forged token signed by attacker MUST fail restore.
     let forged_tok = WorkspaceDocumentService::issue_signed_action_token(
@@ -676,12 +726,22 @@ fn apply_topology_command_guards_destructive_deletes_with_crypto_approval() -> T
     let registry = CatalogRegistry::from_embedded()?;
     let repo = InMemoryWorkspaceRepo::new();
     let policy = DefaultApprovalPolicy;
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy);
-    let real_guard = ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
-    let attacker_guard = ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
+    let entropy = DeterministicTestEntropy::new();
+    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &entropy);
+    let real_guard = ApprovalTokenGuard::from_key_bytes([0x55u8; 32]);
+    let attacker_guard = ApprovalTokenGuard::from_key_bytes([0x66u8; 32]);
 
     let doc = sample_aws_doc()?;
-    let (s0, _) = ws.save_document(None, &doc, &ApprovalActor::CanvasUser, "init", 2_000)?;
+    let (s0, _) = ws.save_document(
+        None,
+        &doc,
+        &registry,
+        &ApprovalActor::CanvasUser,
+        "init",
+        None,
+        &real_guard,
+        2_000,
+    )?;
 
     // 1. Non-destructive delete of empty container & disconnected node succeeds WITHOUT token.
     let safe_patch = TopologyPatch {
@@ -904,17 +964,37 @@ fn delete_document_approved_enforces_cas_policy_hmac_replay_and_cross_doc_reject
 {
     let repo = InMemoryWorkspaceRepo::new();
     let policy = RecordingPolicy::new();
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy);
-    let real_guard = ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
-    let attacker_guard = ApprovalTokenGuard::new_random().map_err(std::io::Error::other)?;
+    let entropy = DeterministicTestEntropy::new();
+    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &entropy);
+    let real_guard = ApprovalTokenGuard::from_key_bytes([0x77u8; 32]);
+    let attacker_guard = ApprovalTokenGuard::from_key_bytes([0x88u8; 32]);
 
+    let catalog = CatalogRegistry::from_embedded()?;
     let mut doc_a = sample_aws_doc()?;
     doc_a.meta.id = "doc_del_a".to_string();
-    ws.save_document(None, &doc_a, &ApprovalActor::WebUser, "init a", 3_000)?;
+    ws.save_document(
+        None,
+        &doc_a,
+        &catalog,
+        &ApprovalActor::WebUser,
+        "init a",
+        None,
+        &real_guard,
+        3_000,
+    )?;
 
     let mut doc_b = sample_aws_doc()?;
     doc_b.meta.id = "doc_del_b".to_string();
-    ws.save_document(None, &doc_b, &ApprovalActor::WebUser, "init b", 3_000)?;
+    ws.save_document(
+        None,
+        &doc_b,
+        &catalog,
+        &ApprovalActor::WebUser,
+        "init b",
+        None,
+        &real_guard,
+        3_000,
+    )?;
 
     // Missing token MUST be rejected.
     let missing = ws.delete_document_approved(
@@ -1014,7 +1094,16 @@ fn delete_document_approved_enforces_cas_policy_hmac_replay_and_cross_doc_reject
             && e.document_id.as_deref() == Some("doc_del_a")));
 
     // Re-saving doc_del_a and replaying the exact same token MUST be rejected!
-    ws.save_document(None, &doc_a, &ApprovalActor::WebUser, "recreate", 3_040)?;
+    ws.save_document(
+        None,
+        &doc_a,
+        &catalog,
+        &ApprovalActor::WebUser,
+        "recreate",
+        None,
+        &real_guard,
+        3_040,
+    )?;
     let replay = ws.delete_document_approved(
         0,
         "doc_del_a",

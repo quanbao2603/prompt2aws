@@ -145,7 +145,6 @@ pub fn run_restore(
 
     let now = unix_now_secs();
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-    let _lock = runtime.acquire_write_lock("cli-user", now, 60)?;
     let fp = fingerprint_topology(&live).map_err(|err| CliFailure::runtime(err.to_string()))?;
     let nonce = generate_nonce()?;
     let token = WorkspaceDocumentService::issue_signed_action_token(

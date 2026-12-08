@@ -7,18 +7,23 @@ mod atomic_canvas;
 mod auto_layout;
 mod commands;
 mod container_builder;
+mod destructive_diff;
 mod document_lifecycle;
 mod element_builder;
 mod history;
 mod import_replace;
 mod move_parent;
 mod pages;
+mod save_replace;
 mod version_diff;
 mod version_diff_types;
 
 pub use atomic_canvas::{
     AddElementRequest, AddElementResult, AddElementType, AutoLayoutRequest, AutoLayoutResult,
     QuickConnectFrom,
+};
+pub use destructive_diff::{
+    replace_document_proposal_id, DestructiveDiffSummary, ReplaceDocumentPreview,
 };
 pub use document_lifecycle::{
     delete_document_fingerprint, delete_document_proposal_id, DeleteDocumentApprovalChallenge,
@@ -29,13 +34,14 @@ pub use version_diff::{PageVersionDiff, VersionDiffBundle, VersionDiffSummary};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    ApprovalActor, AuditEventRecord, AuditLogPort, DocumentRepository, DocumentSummary,
-    DocumentVersionRecord, DocumentVersionSummary, PolicyPort, RunCasSpec, VersionRepository,
+    ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, AuditEventRecord, AuditLogPort,
+    DocumentRepository, DocumentSummary, DocumentVersionRecord, DocumentVersionSummary,
+    EntropySourcePort, PolicyPort, RunCasSpec, VersionRepository, WorkspaceLeaseGuard,
+    WorkspaceLeasePort, DEFAULT_WORKSPACE_LEASE_TTL_SECS,
 };
-use p2a_schema::{
-    canonicalize_document, fingerprint_full, fingerprint_topology, ArchitectureDocument,
-};
+use p2a_schema::{canonicalize_document, fingerprint_full, ArchitectureDocument};
 use sha2::{Digest, Sha256};
 
 use crate::ApplicationError;
@@ -43,40 +49,23 @@ use crate::ApplicationError;
 static AUDIT_EVENT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Generates a cross-process unique audit `event_id` by combining a monotonic per-process sequence
-/// number with 128-bit CSPRNG entropy so concurrent processes emitting identical events within the
-/// same second never collide on `audit_events.event_id`.
-pub fn next_audit_event_id(
-    document_id: Option<&str>,
-    actor: &str,
+/// number with 128-bit CSPRNG entropy from [`EntropySourcePort`] (`ADR-016`).
+///
+/// Hard-fails if the entropy port fails — zero predictable fallback.
+pub(crate) fn next_audit_event_id(
     action: &str,
-    now_epoch_secs: u64,
-) -> String {
+    entropy: &dyn EntropySourcePort,
+) -> Result<String, ApplicationError> {
     let seq = AUDIT_EVENT_SEQ.fetch_add(1, Ordering::Relaxed);
-    format_audit_event_id(document_id, actor, action, now_epoch_secs, seq)
-}
-
-fn format_audit_event_id(
-    document_id: Option<&str>,
-    actor: &str,
-    action: &str,
-    now_epoch_secs: u64,
-    seq: u64,
-) -> String {
-    let nonce = p2a_security_core::random_nonce_128();
+    let nonce = entropy.random_nonce_128()?;
     let mut h = Sha256::new();
-    h.update(document_id.unwrap_or("-").as_bytes());
-    h.update(b"|");
-    h.update(actor.as_bytes());
-    h.update(b"|");
     h.update(action.as_bytes());
-    h.update(b"|");
-    h.update(now_epoch_secs.to_le_bytes());
     h.update(b"|");
     h.update(seq.to_le_bytes());
     h.update(b"|");
     h.update(nonce);
     let short: String = hex::encode(h.finalize()).chars().take(16).collect();
-    format!("evt_{now_epoch_secs}_{seq}_{short}")
+    Ok(format!("evt_{seq}_{short}"))
 }
 
 fn compute_version_id(doc_id: &str, rev: u64, full_fp: &str, created_at: u64) -> String {
@@ -137,6 +126,8 @@ pub struct WorkspaceDocumentService<'a> {
     pub(super) versions: &'a dyn VersionRepository,
     pub(super) audit: &'a dyn AuditLogPort,
     pub(super) policy: &'a dyn PolicyPort,
+    pub(super) entropy: &'a dyn EntropySourcePort,
+    pub(super) workspace_lease: Option<&'a dyn WorkspaceLeasePort>,
 }
 
 impl std::fmt::Debug for WorkspaceDocumentService<'_> {
@@ -151,12 +142,34 @@ impl<'a> WorkspaceDocumentService<'a> {
         versions: &'a dyn VersionRepository,
         audit: &'a dyn AuditLogPort,
         policy: &'a dyn PolicyPort,
+        entropy: &'a dyn EntropySourcePort,
     ) -> Self {
         Self {
             docs,
             versions,
             audit,
             policy,
+            entropy,
+            workspace_lease: None,
+        }
+    }
+
+    pub fn with_workspace_lease(mut self, lease: &'a dyn WorkspaceLeasePort) -> Self {
+        self.workspace_lease = Some(lease);
+        self
+    }
+
+    pub(crate) fn acquire_write_lease(
+        &self,
+        owner: &str,
+        now_epoch_secs: u64,
+    ) -> Result<Option<WorkspaceLeaseGuard>, ApplicationError> {
+        match self.workspace_lease {
+            Some(lease) => lease
+                .try_acquire_write_lease(owner, now_epoch_secs, DEFAULT_WORKSPACE_LEASE_TTL_SECS)
+                .map(Some)
+                .map_err(ApplicationError::Port),
+            None => Ok(None),
         }
     }
 
@@ -171,34 +184,31 @@ impl<'a> WorkspaceDocumentService<'a> {
         self.docs.get_document(id).map_err(ApplicationError::Port)
     }
 
-    /// Saves a document using optimistic concurrency (`expected_revision`) and atomically records
-    /// an immutable version snapshot + redacted audit entry in ONE transaction (`P0-3`, `P1-5`).
+    /// Saves a whole document using optimistic concurrency (`expected_revision`), `DocumentLimits`,
+    /// full 4-layer `ArchitectureValidator`, and semantic destructive `PolicyPort` + one-time HMAC
+    /// `ApprovalTokenVerifierPort` enforcement (`F-R17-01`).
+    #[allow(clippy::too_many_arguments)]
     pub fn save_document(
         &self,
         expected_revision: Option<u64>,
         doc: &ArchitectureDocument,
+        catalog: &CatalogRegistry,
         actor: &ApprovalActor,
         summary: &str,
+        approval_token: Option<&ApprovalToken>,
+        verifier: &dyn ApprovalTokenVerifierPort,
         now_epoch_secs: u64,
     ) -> Result<(DocumentSummary, DocumentVersionSummary), ApplicationError> {
-        let canonical = canonicalize_document(doc);
-        let parent_ver = self.latest_version_id(&canonical.meta.id);
-        let topo_fp = fingerprint_topology(&canonical)?;
-        self.commit_document_atomic_with_audit(AtomicCommitSpec {
+        self.save_document_validated(
             expected_revision,
-            document: &canonical,
+            doc,
+            catalog,
             actor,
             summary,
-            parent_version_id: parent_ver,
-            audit_action: "save_document",
-            audit_details: serde_json::json!({
-                "document_revision": canonical.document_revision,
-                "topology_fingerprint": topo_fp,
-                "summary": summary
-            }),
-            run_cas: None,
+            approval_token,
+            verifier,
             now_epoch_secs,
-        })
+        )
     }
 
     /// Legacy un-gated delete helper retained strictly for internal/test usage.
@@ -211,6 +221,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         actor: &ApprovalActor,
         now_epoch_secs: u64,
     ) -> Result<(), ApplicationError> {
+        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         self.docs
             .delete_document(expected_revision, document_id)
             .map_err(ApplicationError::Port)?;
@@ -289,12 +300,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             created_at_epoch_secs: spec.now_epoch_secs,
         };
         let audit_event = AuditEventRecord {
-            event_id: next_audit_event_id(
-                Some(&canonical.meta.id),
-                &actor_label,
-                spec.audit_action,
-                spec.now_epoch_secs,
-            ),
+            event_id: next_audit_event_id(spec.audit_action, self.entropy)?,
             document_id: Some(canonical.meta.id.clone()),
             actor: actor_label.clone(),
             action: spec.audit_action.to_string(),
@@ -364,12 +370,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             created_at_epoch_secs: spec.now_epoch_secs,
         };
         let audit_event = AuditEventRecord {
-            event_id: next_audit_event_id(
-                Some(&canonical.meta.id),
-                &actor_label,
-                spec.audit_action,
-                spec.now_epoch_secs,
-            ),
+            event_id: next_audit_event_id(spec.audit_action, self.entropy)?,
             document_id: Some(canonical.meta.id.clone()),
             actor: actor_label.clone(),
             action: spec.audit_action.to_string(),
@@ -412,7 +413,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         now_epoch_secs: u64,
     ) -> Result<(), ApplicationError> {
         let actor_label = actor.audit_label();
-        let id = next_audit_event_id(document_id, &actor_label, action, now_epoch_secs);
+        let id = next_audit_event_id(action, self.entropy)?;
         self.audit
             .record_event(&AuditEventRecord {
                 event_id: id,
@@ -430,12 +431,49 @@ impl<'a> WorkspaceDocumentService<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use p2a_ports::{port_error_codes, PortError};
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    struct SeqEntropy(AtomicU8);
+    impl EntropySourcePort for SeqEntropy {
+        fn fill_bytes(&self, dest: &mut [u8]) -> Result<(), PortError> {
+            let v = self.0.fetch_add(1, Ordering::Relaxed);
+            dest.fill(v);
+            Ok(())
+        }
+
+        fn random_nonce_128(&self) -> Result<[u8; 16], PortError> {
+            let mut buf = [0u8; 16];
+            self.fill_bytes(&mut buf)?;
+            Ok(buf)
+        }
+    }
+
+    struct FailingEntropySource;
+    impl EntropySourcePort for FailingEntropySource {
+        fn fill_bytes(&self, _dest: &mut [u8]) -> Result<(), PortError> {
+            Err(PortError::csprng_unavailable("simulated CSPRNG failure"))
+        }
+
+        fn random_nonce_128(&self) -> Result<[u8; 16], PortError> {
+            Err(PortError::csprng_unavailable("simulated CSPRNG failure"))
+        }
+    }
 
     #[test]
-    fn next_audit_event_id_is_unique_across_processes_with_identical_inputs() {
-        let a = format_audit_event_id(Some("doc"), "cli", "save", 1_700_000_000, 1);
-        let b = format_audit_event_id(Some("doc"), "cli", "save", 1_700_000_000, 1);
+    fn next_audit_event_id_is_unique_and_hard_fails_when_entropy_unavailable() {
+        let entropy = SeqEntropy(AtomicU8::new(1));
+        let a = next_audit_event_id("save", &entropy).ok();
+        let b = next_audit_event_id("save", &entropy).ok();
+        assert!(a.is_some());
+        assert!(b.is_some());
         assert_ne!(a, b);
-        assert!(a.starts_with("evt_1700000000_1_"));
+        assert!(a.as_deref().is_some_and(|s| s.starts_with("evt_")));
+
+        let err = next_audit_event_id("save", &FailingEntropySource);
+        assert!(matches!(
+            err,
+            Err(ApplicationError::Port(ref pe)) if pe.code() == port_error_codes::CSPRNG_UNAVAILABLE
+        ));
     }
 }

@@ -5,8 +5,9 @@
 use std::sync::Arc;
 
 use p2a_ports::{
-    ApprovalTokenVerifierPort, AuditLogPort, DocumentRepository, DriftIntentRepository, PolicyPort,
-    RuntimeRunRecord, RuntimeRunRepository, RuntimeRunSyncSummary, VersionRepository,
+    ApprovalTokenVerifierPort, AuditLogPort, DocumentRepository, DriftIntentRepository,
+    EntropySourcePort, PolicyPort, RuntimeRunRecord, RuntimeRunRepository, RuntimeRunSyncSummary,
+    VersionRepository, WorkspaceLeaseGuard, WorkspaceLeasePort, DEFAULT_WORKSPACE_LEASE_TTL_SECS,
 };
 
 use crate::catalog_service::CatalogService;
@@ -34,7 +35,9 @@ pub struct RuntimeRunService {
     pub(crate) policy: Arc<dyn PolicyPort>,
     pub(crate) verifier: Arc<dyn ApprovalTokenVerifierPort>,
     pub(crate) catalog: Arc<CatalogService>,
+    pub(crate) entropy: Arc<dyn EntropySourcePort>,
     pub(crate) drift_intents: Option<Arc<dyn DriftIntentRepository>>,
+    pub(crate) workspace_lease: Option<Arc<dyn WorkspaceLeasePort>>,
 }
 
 impl std::fmt::Debug for RuntimeRunService {
@@ -44,6 +47,7 @@ impl std::fmt::Debug for RuntimeRunService {
 }
 
 impl RuntimeRunService {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         runs: Arc<dyn RuntimeRunRepository>,
         docs: Arc<dyn DocumentRepository>,
@@ -52,6 +56,7 @@ impl RuntimeRunService {
         policy: Arc<dyn PolicyPort>,
         verifier: Arc<dyn ApprovalTokenVerifierPort>,
         catalog: Arc<CatalogService>,
+        entropy: Arc<dyn EntropySourcePort>,
     ) -> Self {
         Self {
             runs,
@@ -61,13 +66,34 @@ impl RuntimeRunService {
             policy,
             verifier,
             catalog,
+            entropy,
             drift_intents: None,
+            workspace_lease: None,
         }
     }
 
     pub fn with_drift_intents(mut self, drift_intents: Arc<dyn DriftIntentRepository>) -> Self {
         self.drift_intents = Some(drift_intents);
         self
+    }
+
+    pub fn with_workspace_lease(mut self, lease: Arc<dyn WorkspaceLeasePort>) -> Self {
+        self.workspace_lease = Some(lease);
+        self
+    }
+
+    pub(crate) fn acquire_write_lease(
+        &self,
+        owner: &str,
+        now_epoch_secs: u64,
+    ) -> Result<Option<WorkspaceLeaseGuard>, ApplicationError> {
+        match self.workspace_lease.as_deref() {
+            Some(lease) => lease
+                .try_acquire_write_lease(owner, now_epoch_secs, DEFAULT_WORKSPACE_LEASE_TTL_SECS)
+                .map(Some)
+                .map_err(ApplicationError::Port),
+            None => Ok(None),
+        }
     }
 
     pub fn list_runs(
@@ -86,10 +112,12 @@ impl RuntimeRunService {
     }
 
     pub fn save_run(&self, run: &RuntimeRunRecord) -> Result<(), ApplicationError> {
+        let _lease = self.acquire_write_lease("runtime_run", run.created_at_epoch_secs)?;
         self.runs.save_run(run).map_err(ApplicationError::Port)
     }
 
     pub fn purge_expired_runs(&self, now_epoch_secs: u64) -> Result<usize, ApplicationError> {
+        let _lease = self.acquire_write_lease("runtime_run_purge", now_epoch_secs)?;
         self.runs
             .purge_expired_runs(now_epoch_secs)
             .map_err(ApplicationError::Port)
@@ -143,7 +171,13 @@ impl RuntimeRunService {
     }
 
     pub(crate) fn workspace(&self) -> WorkspaceDocumentService<'_> {
-        let (d, v, a, p) = (&self.docs, &self.versions, &self.audit, &self.policy);
-        WorkspaceDocumentService::new(d.as_ref(), v.as_ref(), a.as_ref(), p.as_ref())
+        let (d, v, a, p, e) = (
+            &self.docs,
+            &self.versions,
+            &self.audit,
+            &self.policy,
+            &self.entropy,
+        );
+        WorkspaceDocumentService::new(d.as_ref(), v.as_ref(), a.as_ref(), p.as_ref(), e.as_ref())
     }
 }

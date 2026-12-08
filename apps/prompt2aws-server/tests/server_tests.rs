@@ -1008,16 +1008,20 @@ async fn server_hardening_concurrent_web_and_external_writer_cas_and_error_envel
         .unwrap_or_else(|| unreachable!());
     external_doc.meta.title = "Updated by MCP Writer".to_string();
     external_doc.document_revision = 1;
+    let mcp_snap = container_mcp.services.catalog.snapshot();
     let (ext_saved, _) = container_mcp
         .services
         .workspace()
         .save_document(
             Some(0),
             &external_doc,
+            &mcp_snap,
             &ApprovalActor::McpAgent {
                 client: "external-test".to_string(),
             },
             "External MCP write",
+            None,
+            container_mcp.services.approval_verifier.as_ref(),
             1_700_000_010,
         )
         .ok()
@@ -3402,6 +3406,7 @@ pages:
       edges: []
 "#;
     let doc = parse_yaml(doc_yaml).ok().unwrap_or_else(|| unreachable!());
+    // Saving a doc with an unknown catalog entry through POST /api/v1/documents is blocked with 422 before catalog swap.
     let save_resp = app
         .clone()
         .oneshot(
@@ -3425,7 +3430,13 @@ pages:
         .await
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(save_resp.status(), StatusCode::OK);
+    assert_eq!(save_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    // Seed directly into DocumentRepository to verify pre-swap /layout and /export blocking vs post-swap pass.
+    assert!(container
+        .services()
+        .docs
+        .save_document(None, &doc, 1_700_000_000)
+        .is_ok());
 
     // Also seed a baseline valid doc (`aws-lambda`) to verify pre-swap vs post-swap export & AI provenance.
     let base_yaml = r#"schema_version: 1
@@ -6126,14 +6137,18 @@ async fn wl4_ai_ask_is_read_only_enforces_limits_redaction_and_streams_retrying_
         .ok()
         .unwrap_or_else(|| unreachable!());
     doc.meta.id = "wl4_ask_doc".to_string();
+    let snap = container.services().catalog.snapshot();
     let (saved_summary, _) = container
         .services()
         .workspace()
         .save_document(
             None,
             &doc,
+            &snap,
             &ApprovalActor::WebUser,
             "wl4 seed",
+            None,
+            container.services().approval_verifier.as_ref(),
             1_700_000_000,
         )
         .ok()
@@ -6439,14 +6454,18 @@ pages:
     )
     .ok()
     .unwrap_or_else(|| unreachable!());
+    let snap = container.services().catalog.snapshot();
     let (saved, _) = container
         .services()
         .workspace()
         .save_document(
             None,
             &doc,
+            &snap,
             &ApprovalActor::WebUser,
             "wl5 seed",
+            None,
+            container.services().approval_verifier.as_ref(),
             1_700_000_000,
         )
         .ok()
@@ -7232,4 +7251,155 @@ async fn server_serves_favicon_with_svg_headers_and_enforces_loopback_host() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(foreign_resp.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn server_byok_delete_endpoint_and_storage_mode_truthfulness() {
+    let dir = std::env::temp_dir().join(format!("p2a_srv_byok_del_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let container = AppContainer::in_memory_with_workspace(&dir)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let services = container.services();
+    let token = fresh_token();
+    let state = ServerState::new(Arc::clone(&services), token.clone(), None);
+    let app = build_router(state);
+
+    // 1. Set session BYOK for openai_compatible -> storage_mode == "memory", sources.openai_compatible == "memory"
+    let set_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/byok")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({
+                        "provider": "openai_compatible",
+                        "api_key": "sk-session-byok-secret-abc",
+                        "base_url": "https://openrouter.ai/api/v1"
+                    })
+                    .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(set_resp.status(), StatusCode::OK);
+    let set_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(set_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(set_json["providers"]["openai_compatible"], true);
+    assert_eq!(set_json["storage_mode"], "memory");
+    assert_eq!(set_json["session_storage_mode"], "memory");
+    assert_eq!(set_json["sources"]["openai_compatible"], "memory");
+
+    // 2. DELETE /api/v1/session/byok/openai_compatible wipes RAM secret & base_url immediately.
+    let del_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/session/byok/openai_compatible")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(del_resp.status(), StatusCode::OK);
+    let del_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(del_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(del_json["deleted_provider"], "openai_compatible");
+    assert_eq!(del_json["providers"]["openai_compatible"], false);
+    assert!(del_json["openai_compatible_base_url"].is_null());
+    assert_eq!(del_json["sources"]["openai_compatible"], "none");
+
+    // 3. POST /api/v1/session/byok with empty string api_key clears volatile RAM secret too.
+    let _ = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/byok")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "provider": "openai", "api_key": "sk-tmp-openai" })
+                        .to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let empty_clear = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session/byok")
+                .header("host", "127.0.0.1:47831")
+                .header("content-type", "application/json")
+                .header("x-p2a-token", &token)
+                .body(Body::from(
+                    serde_json::json!({ "provider": "openai", "api_key": "" }).to_string(),
+                ))
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(empty_clear.status(), StatusCode::OK);
+    let empty_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(empty_clear.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(empty_json["providers"]["openai"], false);
+    assert_eq!(empty_json["sources"]["openai"], "none");
+
+    // 4. Unsupported provider on DELETE /api/v1/session/byok/{provider} returns 400 BYOK_INVALID_PROVIDER.
+    let bad_del = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/session/byok/unknown_provider")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-token", &token)
+                .body(Body::empty())
+                .ok()
+                .unwrap_or_else(|| unreachable!()),
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(bad_del.status(), StatusCode::BAD_REQUEST);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

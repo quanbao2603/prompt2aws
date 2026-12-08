@@ -20,11 +20,15 @@ use p2a_ports::cloud::AwsProfileDiscoveryPort;
 use p2a_ports::{
     AiProviderFactoryPort, AiProviderProbePort, ApprovalTokenVerifierPort, AuditLogPort,
     CatalogSyncPort, ChatHistoryRepository, CloudDiscoveryFactoryPort, CloudPricingPort,
-    DocumentRepository, DriftIntentRepository, IacCliValidatorPort, IconAssetResolverPort,
-    ModelProfileMetadataRepository, ModelProfileStore, ModelStorageMode, PolicyPort,
-    RuntimeRunRepository, SecretStore, VersionRepository, WorkspaceIacFilePort,
+    DocumentRepository, DriftIntentRepository, EntropySourcePort, IacCliValidatorPort,
+    IconAssetResolverPort, ModelProfileMetadataRepository, ModelProfileStore, ModelStorageMode,
+    PolicyPort, RuntimeRunRepository, SecretStore, VersionRepository, WorkspaceIacFilePort,
+    WorkspaceLeasePort,
 };
-use p2a_security::{ApprovalTokenGuard, EnvSecretStore, InMemorySecretStore, LayeredSecretStore};
+use p2a_security::{
+    new_random_approval_guard, ApprovalTokenGuard, EnvSecretStore, InMemorySecretStore,
+    KeyringSecretStore, LayeredSecretStore, OsEntropySource,
+};
 
 use crate::cloud_adapters::OsAwsProfileDiscovery;
 use crate::config::P2aConfig;
@@ -35,6 +39,7 @@ use crate::port_adapters::{
 };
 use crate::read_existing_repo::{
     MissingWorkspaceIacGuard, ReadExistingFallbackRepo, ReadOnlyCatalogSyncGuard,
+    ReadOnlyWorkspaceLeaseManager,
 };
 use crate::wiring::{build_default_secret_store, build_iac_cli_validator, InfraError};
 
@@ -114,26 +119,40 @@ impl AppContainer {
             icon_resolver,
         ));
 
-        let (secret_store, model_storage_mode): (Arc<dyn SecretStore>, ModelStorageMode) =
-            if container_cfg.disable_os_keyring {
-                (
-                    Arc::new(LayeredSecretStore::new(vec![
-                        Box::new(InMemorySecretStore::new()),
-                        Box::new(EnvSecretStore::default()),
-                    ])),
-                    ModelStorageMode::Memory,
-                )
-            } else {
-                (build_default_secret_store(), ModelStorageMode::Keyring)
-            };
+        let env_secret_store: Arc<dyn SecretStore> = Arc::new(EnvSecretStore::default());
+        let (persistent_primary_secrets, secret_store, model_storage_mode): (
+            Arc<dyn SecretStore>,
+            Arc<dyn SecretStore>,
+            ModelStorageMode,
+        ) = if container_cfg.disable_os_keyring {
+            let mem: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+            (
+                Arc::clone(&mem),
+                Arc::new(LayeredSecretStore::new(vec![
+                    Box::new(mem),
+                    Box::new(EnvSecretStore::default()),
+                ])),
+                ModelStorageMode::Memory,
+            )
+        } else {
+            (
+                Arc::new(KeyringSecretStore::new()),
+                build_default_secret_store(),
+                ModelStorageMode::Keyring,
+            )
+        };
+        let volatile_session_secrets = Arc::new(InMemorySecretStore::new());
 
-        let token_guard: Arc<ApprovalTokenGuard> = Arc::new(ApprovalTokenGuard::new_random()?);
+        let token_guard: Arc<ApprovalTokenGuard> = Arc::new(new_random_approval_guard()?);
         let policy_override = Arc::new(RwLock::new(container_cfg.outbound_net_policy_override));
-        let model_store: Arc<dyn ModelProfileStore> = Arc::new(PersistentModelProfileStore::new(
-            model_meta_repo,
-            Arc::clone(&secret_store),
-            model_storage_mode,
-        ));
+        let model_store: Arc<dyn ModelProfileStore> = Arc::new(
+            PersistentModelProfileStore::new(
+                model_meta_repo,
+                Arc::clone(&secret_store),
+                model_storage_mode,
+            )
+            .with_volatile_session_secrets(volatile_session_secrets),
+        );
         let ai_factory: Arc<dyn AiProviderFactoryPort> = Arc::new(DefaultAiProviderFactory::new(
             Arc::clone(&secret_store),
             Arc::clone(&policy_override),
@@ -142,12 +161,12 @@ impl AppContainer {
             Arc::clone(&secret_store),
             Arc::clone(&policy_override),
         ));
-        let model_service = Arc::new(ModelProfileService::new(
-            model_store,
-            ai_factory,
-            ai_probe,
-            Arc::clone(&secret_store),
-        ));
+        let workspace_lease: Arc<dyn WorkspaceLeasePort> = Arc::new(ReadOnlyWorkspaceLeaseManager);
+        let model_service = Arc::new(
+            ModelProfileService::new(model_store, ai_factory, ai_probe, Arc::clone(&secret_store))
+                .with_byok_source_stores(persistent_primary_secrets, env_secret_store)
+                .with_workspace_lease(Arc::clone(&workspace_lease)),
+        );
 
         let iac_cli_validator: Option<Arc<dyn IacCliValidatorPort>> =
             match container_cfg.iac_cli_binary.as_deref() {
@@ -165,6 +184,7 @@ impl AppContainer {
         ));
         let simulation = Arc::new(SimulationService::new(Arc::clone(&catalog_service)));
         let samples = Arc::new(SampleDocumentService::new(Arc::clone(&catalog_service)));
+        let entropy: Arc<dyn EntropySourcePort> = Arc::new(OsEntropySource);
         let runtime_runs = Arc::new(
             RuntimeRunService::new(
                 runs,
@@ -174,8 +194,10 @@ impl AppContainer {
                 Arc::clone(&policy),
                 Arc::clone(&approval_verifier),
                 Arc::clone(&catalog_service),
+                Arc::clone(&entropy),
             )
-            .with_drift_intents(drift_intents),
+            .with_drift_intents(drift_intents)
+            .with_workspace_lease(Arc::clone(&workspace_lease)),
         );
 
         let cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort> =
@@ -217,8 +239,10 @@ impl AppContainer {
             cloud_discovery_factory,
             aws_profiles,
             workspace_iac,
+            workspace_lease,
             cloud_pricing,
             secret_store,
+            entropy,
         });
 
         Ok(ReadExistingContainer {

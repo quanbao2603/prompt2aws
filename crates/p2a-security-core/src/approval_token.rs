@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use p2a_ports::{
-    ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, PortError,
-    SecretString,
+    ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, EntropySourcePort,
+    PortError, SecretString,
 };
 use sha2::{Digest, Sha256};
 
@@ -92,18 +92,23 @@ impl ApprovalTokenGuard {
         }
     }
 
-    /// Generates a cryptographically strong 32-byte random HMAC signing key using the OS CSPRNG.
+    /// Creates a guard deterministically from an explicit 32-byte key (`ADR-016`).
+    pub fn from_key_bytes(key_bytes: [u8; APPROVAL_SIGNING_KEY_BYTES]) -> Self {
+        Self::new(SecretString::new(hex::encode(key_bytes)))
+    }
+
+    /// Creates a guard by drawing 32 bytes from an injected `EntropySourcePort` (`ADR-016`).
     ///
-    /// Hard-fails if the OS CSPRNG is unavailable — never falls back to predictable values like PID (`P0-1`).
-    pub fn new_random() -> Result<Self, SecurityError> {
+    /// Hard-fails with `CSPRNG_UNAVAILABLE` if the entropy port fails — zero predictable fallback.
+    pub fn from_entropy(entropy: &dyn EntropySourcePort) -> Result<Self, SecurityError> {
         let mut key_bytes = [0u8; APPROVAL_SIGNING_KEY_BYTES];
-        getrandom::fill(&mut key_bytes).map_err(|err| {
+        entropy.fill_bytes(&mut key_bytes).map_err(|err| {
             SecurityError::new(
                 security_error_codes::CSPRNG_UNAVAILABLE,
-                format!("OS CSPRNG failed while generating approval signing key: {err}"),
+                format!("entropy source failed while generating approval signing key: {err}"),
             )
         })?;
-        Ok(Self::new(SecretString::new(hex::encode(key_bytes))))
+        Ok(Self::from_key_bytes(key_bytes))
     }
 
     /// Returns the number of currently tracked unexpired nonces in the replay store.
@@ -219,19 +224,4 @@ impl ApprovalTokenVerifierPort for ApprovalTokenGuard {
         )
         .map_err(|err| PortError::policy_denied(err.to_string()))
     }
-}
-
-/// Generates 128 bits of per-call CSPRNG entropy via `getrandom` (with a monotonic
-/// counter fallback if the RNG fails) for cross-process ID uniqueness.
-pub fn random_nonce_128() -> [u8; 16] {
-    let mut buf = [0u8; 16];
-    if getrandom::fill(&mut buf).is_ok() {
-        return buf;
-    }
-    static FALLBACK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let seq = FALLBACK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let addr = (&raw const buf) as usize as u64;
-    buf[..8].copy_from_slice(&seq.to_le_bytes());
-    buf[8..].copy_from_slice(&addr.to_le_bytes());
-    buf
 }

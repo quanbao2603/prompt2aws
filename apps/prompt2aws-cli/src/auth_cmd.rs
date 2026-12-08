@@ -182,7 +182,7 @@ pub fn run_auth_with_io<R: BufRead, W1: Write, W2: Write>(
     store: &dyn SecretStore,
     mut input: R,
     out: &mut W1,
-    _err: &mut W2,
+    err: &mut W2,
 ) -> Result<(), String> {
     match cmd {
         AuthCommands::Set { provider } => {
@@ -242,9 +242,24 @@ pub fn run_auth_with_io<R: BufRead, W1: Write, W2: Write>(
             Ok(())
         }
         AuthCommands::Delete { provider } => {
+            let key = provider.secret_key();
             store
-                .delete_secret(&provider.secret_key())
+                .delete_secret(&key)
                 .map_err(|e| format!("failed deleting {} credential: {e}", provider.as_str()))?;
+            if let Ok(Some(_)) = store.get_secret(&key) {
+                if has_active_env_override(&key) {
+                    let _ = writeln!(
+                        err,
+                        "Removed {} API key from writable store (environment variable override is still set).",
+                        provider.as_str()
+                    );
+                } else {
+                    return Err(format!(
+                        "verification failed: {} API key is still present after delete",
+                        provider.as_str()
+                    ));
+                }
+            }
             let _ = writeln!(out, "Removed {} API key.", provider.as_str());
             Ok(())
         }
@@ -252,6 +267,27 @@ pub fn run_auth_with_io<R: BufRead, W1: Write, W2: Write>(
             Err("auth test requires application runtime probe service".to_string())
         }
     }
+}
+
+fn has_active_env_override(key: &SecretKey) -> bool {
+    let upper_account: String = key
+        .account
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    [format!("P2A_{upper_account}"), upper_account]
+        .into_iter()
+        .any(|var| {
+            std::env::var(&var)
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty())
+        })
 }
 
 #[cfg(test)]
@@ -356,5 +392,72 @@ mod tests {
         let compat_json = String::from_utf8_lossy(&out);
         assert!(compat_json.contains("\"openai_compatible\": \"configured\""));
         assert!(compat_json.contains("\"anthropic_compatible\": \"configured\""));
+    }
+
+    #[test]
+    fn auth_delete_clears_all_writable_layers_and_verifies_removal() {
+        use p2a_ports::PortError;
+        use p2a_security::{EnvSecretStore, LayeredSecretStore};
+        use std::sync::Arc;
+
+        let primary = Arc::new(InMemorySecretStore::new());
+        let secondary = Arc::new(InMemorySecretStore::new());
+        let key = AuthProviderArg::Openai.secret_key();
+        assert!(primary
+            .set_secret(&key, &SecretString::new("sk-primary-secret"))
+            .is_ok());
+        assert!(secondary
+            .set_secret(&key, &SecretString::new("sk-secondary-secret"))
+            .is_ok());
+
+        let layered = LayeredSecretStore::new(vec![
+            Box::new(Arc::clone(&primary)),
+            Box::new(Arc::clone(&secondary)),
+            Box::new(EnvSecretStore::new(false)),
+        ]);
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let res = run_auth_with_io(
+            AuthCommands::Delete {
+                provider: AuthProviderArg::Openai,
+            },
+            &layered,
+            io::empty(),
+            &mut out,
+            &mut err,
+        );
+        assert!(res.is_ok(), "delete failed: {:?}", res.err());
+        assert_eq!(primary.get_secret(&key).ok().flatten(), None);
+        assert_eq!(secondary.get_secret(&key).ok().flatten(), None);
+        assert_eq!(layered.get_secret(&key).ok().flatten(), None);
+
+        // Broken store that silently ignores delete must fail post-delete verification.
+        struct StickySecretStore;
+        impl SecretStore for StickySecretStore {
+            fn get_secret(&self, _key: &SecretKey) -> Result<Option<SecretString>, PortError> {
+                Ok(Some(SecretString::new("sk-still-stuck")))
+            }
+            fn set_secret(&self, _key: &SecretKey, _v: &SecretString) -> Result<(), PortError> {
+                Ok(())
+            }
+            fn delete_secret(&self, _key: &SecretKey) -> Result<(), PortError> {
+                Ok(())
+            }
+        }
+        let sticky_res = run_auth_with_io(
+            AuthCommands::Delete {
+                provider: AuthProviderArg::Gemini,
+            },
+            &StickySecretStore,
+            io::empty(),
+            &mut out,
+            &mut err,
+        );
+        assert!(sticky_res.is_err());
+        assert!(sticky_res
+            .err()
+            .unwrap_or_default()
+            .contains("verification failed"));
     }
 }

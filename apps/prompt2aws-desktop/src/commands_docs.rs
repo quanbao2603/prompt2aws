@@ -45,16 +45,124 @@ impl DesktopIpcBridge {
         doc: &ArchitectureDocument,
         summary: &str,
     ) -> DesktopIpcResponse {
+        self.cmd_save_document_with_approval(expected_revision, doc, summary, false, None)
+    }
+
+    pub fn cmd_save_document_with_approval(
+        &self,
+        expected_revision: Option<u64>,
+        doc: &ArchitectureDocument,
+        summary: &str,
+        approve_destructive: bool,
+        approval_token: Option<&ApprovalToken>,
+    ) -> DesktopIpcResponse {
         DesktopIpcResponse::from_res((|| {
-            let (sum, ver) = self.ws().save_document(
-                expected_revision,
-                doc,
-                &ApprovalActor::WebUser,
-                summary,
-                unix_now(),
-            )?;
+            let now = unix_now();
+            let ws = self.ws();
+            let snap = self.services.catalog.snapshot();
+            let resolved_token = if let Some(tok) = approval_token {
+                Some(tok.clone())
+            } else if approve_destructive && expected_revision.is_some() {
+                let nonce = next_random_nonce()?;
+                let preview = ws.preview_replace_document(
+                    expected_revision,
+                    doc,
+                    &snap,
+                    &ApprovalActor::WebUser,
+                    Some(nonce),
+                    self.services.approval_verifier.as_ref(),
+                    now,
+                )?;
+                if let Some(reason) = preview.approval_denied_reason {
+                    return Err(DesktopIpcResponse::err("APP_APPROVAL_REJECTED", reason));
+                }
+                preview.approval_token
+            } else {
+                None
+            };
+            let (sum, ver) = ws
+                .save_document(
+                    expected_revision,
+                    doc,
+                    &snap,
+                    &ApprovalActor::WebUser,
+                    summary,
+                    resolved_token.as_ref(),
+                    self.services.approval_verifier.as_ref(),
+                    now,
+                )
+                .map_err(|err| match &err {
+                    p2a_application::ApplicationError::ApprovalRejected { reason }
+                        if !reason.to_ascii_lowercase().contains("signature")
+                            && !reason.to_ascii_lowercase().contains("mismatch")
+                            && !reason.to_ascii_lowercase().contains("expired")
+                            && !reason.to_ascii_lowercase().contains("nonce")
+                            && !reason.to_ascii_lowercase().contains("denied")
+                            && !reason.to_ascii_lowercase().contains("replay")
+                            && !reason
+                                .to_ascii_lowercase()
+                                .contains("invalid approval token") =>
+                    {
+                        DesktopIpcResponse::err("APP_APPROVAL_REQUIRED", err.to_string())
+                    }
+                    _ => DesktopIpcResponse::from_app(err),
+                })?;
             Ok(json!({ "api_version": API_CONTRACT_VERSION, "document": sum, "version": ver }))
         })())
+    }
+
+    pub fn cmd_preview_replace_document(
+        &self,
+        expected_revision: Option<u64>,
+        doc: &ArchitectureDocument,
+        issue_approval_token: bool,
+    ) -> DesktopIpcResponse {
+        DesktopIpcResponse::from_res((|| {
+            let now = unix_now();
+            let nonce = if issue_approval_token {
+                Some(next_random_nonce()?)
+            } else {
+                None
+            };
+            let snap = self.services.catalog.snapshot();
+            let preview = self.ws().preview_replace_document(
+                expected_revision,
+                doc,
+                &snap,
+                &ApprovalActor::WebUser,
+                nonce,
+                self.services.approval_verifier.as_ref(),
+                now,
+            )?;
+            Ok(json!({ "api_version": API_CONTRACT_VERSION, "preview": preview }))
+        })())
+    }
+
+    pub fn cmd_commit_replace_document(
+        &self,
+        document_id: &str,
+        expected_revision: Option<u64>,
+        doc: &ArchitectureDocument,
+        summary: &str,
+        approve_destructive: bool,
+        approval_token: Option<&ApprovalToken>,
+    ) -> DesktopIpcResponse {
+        if doc.meta.id != document_id {
+            return DesktopIpcResponse::err(
+                "INVALID_INPUT",
+                format!(
+                    "document_id '{document_id}' does not match payload document.meta.id '{}'",
+                    doc.meta.id
+                ),
+            );
+        }
+        self.cmd_save_document_with_approval(
+            expected_revision,
+            doc,
+            summary,
+            approve_destructive,
+            approval_token,
+        )
     }
 
     pub fn cmd_create_from_sample(

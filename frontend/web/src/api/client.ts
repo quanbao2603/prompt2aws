@@ -107,6 +107,7 @@ const createLazyAiApi = (t: TransportPort): AiApiPort =>
   lazyPort(() => import("./aiApi").then((m) => m.createAiApi(t)), [
     "proposeAiEdit", "generateAiArchitecture", "askAiQuestion", "commitAiProposal",
     "listSessionModels", "saveSessionModel", "deleteSessionModel", "testSessionModel",
+    "getSessionByokStatus", "setSessionByok", "deleteSessionByok",
     "listChatMessages", "clearChatMessages"
   ]);
 

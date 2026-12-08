@@ -27,6 +27,11 @@ impl RuntimeRunService {
         preview: &AiProposalPreview,
         proposer_actor: Option<&ApprovalActor>,
     ) -> Result<(), ApplicationError> {
+        let lease_owner = proposer_actor
+            .map(ApprovalActor::audit_label)
+            .unwrap_or_else(|| "long_spec_preview".to_string());
+        let _lease =
+            self.acquire_write_lease(&lease_owner, preview.provenance.created_at_epoch_secs)?;
         let mut artifact = serde_json::json!({ "preview": preview });
         if let (Some(actor), Some(obj)) = (proposer_actor, artifact.as_object_mut()) {
             obj.insert(
@@ -183,6 +188,7 @@ impl RuntimeRunService {
         proposal_id: &str,
         req: &CommitProposalRequest,
     ) -> Result<(CommitProposalResult, DocumentVersionSummary), ApplicationError> {
+        let lease = self.acquire_write_lease(&req.actor.audit_label(), req.now_epoch_secs)?;
         let (preview, is_draft) =
             self.load_long_spec_preview_with_meta(proposal_id, document_id, req.now_epoch_secs)?;
         if is_draft && self.docs.get_document(document_id)?.is_some() {
@@ -196,7 +202,7 @@ impl RuntimeRunService {
         let snap = self.catalog.snapshot();
         let ai_svc = AiArchitectureService::new(&snap, self.policy.as_ref());
         let ws = self.workspace();
-        ws.commit_approved_proposal_with_run_cas(
+        ws.commit_approved_proposal_with_run_cas_inner(
             &ai_svc,
             document_id,
             &preview,
@@ -212,6 +218,7 @@ impl RuntimeRunService {
                 "committed",
                 req.now_epoch_secs,
             )),
+            lease.as_ref(),
         )
     }
 }

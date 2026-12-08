@@ -103,8 +103,10 @@ fn setup_server(
             cloud_discovery_factory: Arc::clone(&base.cloud_discovery_factory),
             aws_profiles: Arc::clone(&base.aws_profiles),
             workspace_iac: Arc::clone(&base.workspace_iac),
+            workspace_lease: Arc::clone(&base.workspace_lease),
             cloud_pricing: base.cloud_pricing.clone(),
             secret_store: Arc::clone(&base.secret_store),
+            entropy: Arc::clone(&base.entropy),
         });
     }
     let token = generate_session_token()?;

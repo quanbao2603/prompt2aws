@@ -1,6 +1,8 @@
 //! DNS resolution and resolved IPv4/IPv6 SSRF classification (`P0-5`).
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 use p2a_security_core::{security_error_codes, SecurityError};
 
@@ -95,6 +97,7 @@ impl OutboundNetPolicy {
         }
 
         let is_ula = (seg[0] & 0xfe00) == 0xfc00; // fc00::/7
+        let is_nat64_local = seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001; // 64:ff9b:1::/48
         let is_link_local = (seg[0] & 0xffc0) == 0xfe80; // fe80::/10
         let is_site_local = (seg[0] & 0xffc0) == 0xfec0; // fec0::/10 (deprecated)
         let is_documentation = seg[0] == 0x2001 && seg[1] == 0x0db8; // 2001:db8::/32
@@ -104,6 +107,7 @@ impl OutboundNetPolicy {
         if v6.is_unspecified()
             || v6.is_multicast()
             || is_ula
+            || is_nat64_local
             || is_link_local
             || is_site_local
             || is_documentation
@@ -118,14 +122,37 @@ impl OutboundNetPolicy {
         Ok(())
     }
 
-    /// Validates URL syntax/policy AND resolves DNS via `std::net::ToSocketAddrs`, checking EVERY
-    /// resolved `IpAddr` against [`Self::validate_resolved_ip`] to block DNS-rebinding SSRF (`P0-5`).
+    /// Validates URL syntax/policy AND resolves DNS with this policy's bounded timeout
+    /// (`default = 5s`), checking EVERY resolved `IpAddr` against [`Self::validate_resolved_ip`]
+    /// and returning pinned `resolved_addrs` (`P0-5`, `F-R17-04`).
     pub fn validate_url_with_dns(
         &self,
         raw_url: &str,
     ) -> Result<ValidatedOutboundUrl, NetPolicyError> {
-        use std::net::ToSocketAddrs;
+        self.validate_url_with_dns_timeout(raw_url, self.dns_timeout)
+    }
 
+    /// Validates URL syntax/policy AND resolves DNS within an explicit bounded `timeout`,
+    /// failing closed with [`security_error_codes::SSRF_BLOCKED`] on DNS stall (`F-R17-04`).
+    pub fn validate_url_with_dns_timeout(
+        &self,
+        raw_url: &str,
+        timeout: Duration,
+    ) -> Result<ValidatedOutboundUrl, NetPolicyError> {
+        self.validate_url_with_dns_resolver(raw_url, timeout, system_dns_lookup)
+    }
+
+    /// Validates URL syntax/policy AND resolves DNS using a caller-supplied lookup function
+    /// under a bounded `timeout`, verifying EVERY returned address (`F-R17-04`).
+    pub fn validate_url_with_dns_resolver<F>(
+        &self,
+        raw_url: &str,
+        timeout: Duration,
+        resolver: F,
+    ) -> Result<ValidatedOutboundUrl, NetPolicyError>
+    where
+        F: FnOnce(&str, u16) -> std::io::Result<Vec<SocketAddr>> + Send + 'static,
+    {
         let mut endpoint = self.validate_url(raw_url)?;
 
         if let Ok(ip) = endpoint.host.parse::<IpAddr>() {
@@ -134,20 +161,11 @@ impl OutboundNetPolicy {
             return Ok(endpoint);
         }
 
-        let resolved_iter = (endpoint.host.as_str(), endpoint.port)
-            .to_socket_addrs()
-            .map_err(|err| {
-                SecurityError::new(
-                    security_error_codes::SSRF_BLOCKED,
-                    format!(
-                        "DNS resolution failed for outbound host '{}': {err}",
-                        endpoint.host
-                    ),
-                )
-            })?;
+        let resolved_addrs =
+            resolve_host_with_timeout(&endpoint.host, endpoint.port, timeout, resolver)?;
 
         let mut addrs: Vec<IpAddr> = Vec::new();
-        for sock_addr in resolved_iter {
+        for sock_addr in resolved_addrs {
             let ip = sock_addr.ip();
             if !endpoint.is_local_loopback && is_loopback_ip(ip) {
                 return Err(SecurityError::new(
@@ -176,6 +194,54 @@ impl OutboundNetPolicy {
 
         endpoint.resolved_addrs = addrs;
         Ok(endpoint)
+    }
+}
+
+fn system_dns_lookup(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    (host, port).to_socket_addrs().map(Iterator::collect)
+}
+
+fn resolve_host_with_timeout<F>(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    resolver: F,
+) -> Result<Vec<SocketAddr>, NetPolicyError>
+where
+    F: FnOnce(&str, u16) -> std::io::Result<Vec<SocketAddr>> + Send + 'static,
+{
+    let (tx, rx) = mpsc::sync_channel(1);
+    let host_owned = host.to_string();
+    std::thread::Builder::new()
+        .name("p2a-dns-lookup".to_string())
+        .spawn(move || {
+            let res = resolver(&host_owned, port);
+            let _ = tx.send(res);
+        })
+        .map_err(|err| {
+            SecurityError::new(
+                security_error_codes::SSRF_BLOCKED,
+                format!("failed to spawn DNS verification worker for '{host}': {err}"),
+            )
+        })?;
+
+    match rx.recv_timeout(timeout) {
+        Ok(Ok(addrs)) => Ok(addrs),
+        Ok(Err(err)) => Err(SecurityError::new(
+            security_error_codes::SSRF_BLOCKED,
+            format!("DNS resolution failed for outbound host '{host}': {err}"),
+        )),
+        Err(RecvTimeoutError::Timeout) => Err(SecurityError::new(
+            security_error_codes::SSRF_BLOCKED,
+            format!(
+                "DNS resolution timed out after {}ms for outbound host '{host}' (TIMEOUT)",
+                timeout.as_millis()
+            ),
+        )),
+        Err(RecvTimeoutError::Disconnected) => Err(SecurityError::new(
+            security_error_codes::SSRF_BLOCKED,
+            format!("DNS resolution worker terminated unexpectedly for outbound host '{host}'"),
+        )),
     }
 }
 
