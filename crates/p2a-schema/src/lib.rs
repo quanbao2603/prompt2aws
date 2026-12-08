@@ -1,7 +1,6 @@
 //! Canonical semantic architecture schema (`p2a-schema` v1, revision 1.2).
 //!
-//! Domain-core crate with zero UI, network, database, or cloud SDK dependencies,
-//! suitable for native binaries and WebAssembly targets alike.
+//! Pure Hexagonal domain-core crate with zero UI, OS, network, database, or cloud SDK dependencies.
 
 pub mod canonical;
 pub mod catalog;

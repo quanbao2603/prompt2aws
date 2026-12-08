@@ -1,6 +1,6 @@
 //! Pure AWS Discovery mapper, non-destructive merge, and read-only Cloud Logs use cases.
 //!
-//! Zero AWS SDK / HTTP / OS deps (`wasm32-unknown-unknown` clean!).
+//! Pure core: zero AWS SDK, HTTP, OS, or runtime dependencies.
 
 mod mapper;
 mod merge;

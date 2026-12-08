@@ -13,8 +13,8 @@ Apps (CLI / Server / MCP / Desktop)  -->  p2a-application  -->  Pure Domain Core
 Infrastructure / Outbound Adapters   -->  p2a-ports        -->  Pure Domain Core
 ```
 
-- **Pure Domain Crates (must stay `wasm32-unknown-unknown` clean):**
-  `p2a-schema`, `p2a-catalog`, `p2a-validator`, `p2a-layout`, `p2a-export` (`--no-default-features`), `p2a-iac`, `p2a-simulation`, `p2a-ports`, `p2a-security` (`--no-default-features`), `p2a-ai`, `p2a-application`, `p2a-wasm`.
+- **13 Pure Core Crates (zero OS / network / Tokio / SQLite / keyring dependencies):**
+  `p2a-schema`, `p2a-catalog`, `p2a-validator`, `p2a-layout`, `p2a-export` (`--no-default-features`), `p2a-iac`, `p2a-well-architected`, `p2a-drift`, `p2a-simulation`, `p2a-ports`, `p2a-security-core`, `p2a-ai`, `p2a-application`.
 - **No runtime/SDK dependencies in domain core:** Never import `tokio`, `axum`, `rusqlite`, `reqwest`, `ureq`, or `aws-sdk-*` in pure crates.
 - **Single composition root:** Concrete adapters (`p2a-adapters`, `p2a-persistence`, `os-keyring`) are wired exclusively inside `p2a-infrastructure`. Inbound apps (`apps/*`) must not depend directly on `p2a-adapters`.
 - **No `unwrap()`, `expect()`, `panic!()`, or `unsafe` in production code:** Enforced workspace-wide via `Cargo.toml` lints and `scripts/check-architecture-gates.ps1`.
@@ -57,11 +57,11 @@ npm run build
 
 Before submitting a PR, verify all gates pass cleanly:
 
-- [ ] `scripts/check-architecture-gates.ps1` passes **6/6** gates.
+- [ ] `scripts/check-architecture-gates.ps1` passes **10/10** Architecture Gates (including pure-core isolation across all 13 pure core crates).
 - [ ] `cargo fmt --all -- --check` passes.
 - [ ] `cargo clippy --workspace --all-targets --all-features -- -D warnings` passes with 0 warnings.
 - [ ] `cargo test --workspace --all-features` passes with 0 failures.
-- [ ] Pure-core WASM compile check passes for all 12 pure crates (with `--no-default-features` on `p2a-export` and `p2a-security`).
+- [ ] Pure-core feature isolation check passes (`cargo check -p p2a-export --no-default-features`).
 - [ ] `cargo deny check` and `cargo audit` pass (0 unapproved licenses, 0 CVEs).
 - [ ] `cd frontend/web && npm run typecheck && npm test && npm run build` passes.
 - [ ] No secrets, `.env` files, local SQLite databases, or runtime caches are committed.

@@ -2,7 +2,7 @@
 //!
 //! Uses Windows Credential Manager (`windows-native`), macOS Keychain (`apple-native`),
 //! or Linux persistent kernel keyutils (`linux-native-sync-persistent`) under the `prompt2aws`
-//! service namespace. Never included in default features so `p2a-security` remains 100% WASM-clean.
+//! service namespace. Never included in default features so `p2a-security` defaults avoid OS keyring dependencies.
 
 use p2a_ports::{
     port_error_codes, PortError, PortErrorCategory, SecretKey, SecretStore, SecretString,

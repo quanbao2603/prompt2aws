@@ -80,7 +80,7 @@ impl AiProgressEvent {
     }
 }
 
-/// Pure synchronous progress sink trait (zero Tokio / OS / network dependency, WASM-clean).
+/// Pure synchronous progress sink trait (zero Tokio, OS, or network dependencies).
 pub trait AiProgressSink: Send + Sync {
     fn on_progress(&self, event: AiProgressEvent);
 }

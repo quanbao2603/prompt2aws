@@ -1,4 +1,4 @@
-//! Pure 5-kind proposal inbox & discriminated visual preview builders (`WLP-3`, `ADR-013`, WASM-clean).
+//! Pure core 5-kind proposal inbox & discriminated visual preview builders (`WLP-3`, `ADR-013`).
 
 use p2a_ai::NormalizationReport;
 use p2a_layout::{layout_document, ApproxTextMeasurer, LayoutOptions, LayoutResult};

@@ -2,7 +2,7 @@
 //!
 //! Combines per-page `<diagram>` blocks produced by [`export_drawio`] into a single
 //! `<mxfile host="app.diagrams.net">` XML document with document-wide provenance (`page_id = "*"`).
-//! Pure & 100% `wasm32-unknown-unknown` clean (zero filesystem, ZIP, or OS dependencies).
+//! Pure core (zero filesystem, ZIP, or OS dependencies).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

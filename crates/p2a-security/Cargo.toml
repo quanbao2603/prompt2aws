@@ -16,13 +16,11 @@ default = []
 os-keyring = ["dep:keyring"]
 
 [dependencies]
+getrandom.workspace = true
 hex.workspace = true
 keyring = { workspace = true, optional = true }
 p2a-ports.workspace = true
 p2a-security-core.workspace = true
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-getrandom.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -2,7 +2,7 @@
 
 **Local-first, AWS-first semantic architecture workbench written in Rust.**
 
-`prompt2aws` separates **semantic architecture topology** (which AI and humans edit) from **deterministic geometry & manual layout overrides** (computed strictly by Rust). One pure-Rust Hexagonal core powers **Local Web Canvas (React Flow + Tailwind)**, **CLI**, **MCP Server**, **Desktop (Tauri v2)**, and a zero-backend **WebAssembly Playground**.
+`prompt2aws` separates **semantic architecture topology** (which AI and humans edit) from **deterministic geometry & manual layout overrides** (computed strictly by Rust). One pure-Rust Hexagonal core powers **Local Web Canvas (React Flow + Tailwind)**, **CLI**, **MCP Server**, and **Desktop (Tauri v2)**.
 
 ![AWS Workload Architecture rendered by prompt2aws](docs/assets/aws-workload-demo.svg)
 
@@ -12,7 +12,7 @@
 
 - **Topology ≠ Layout:** AI only emits semantic `TopologyPatch` diffs (never coordinates, waypoints, or raw Draw.io XML). Drag-and-drop emits geometry-only `LayoutPatch` commands while keeping `topology_fingerprint` invariant.
 - **Deterministic Rust Layout (`LAYOUT_ENGINE_VERSION = 2`) & Export:** Pure integer compound auto-layout and 4-direction/LCA smart orthogonal edge routing (`p2a-layout`) with bounded grapheme-safe edge label chips (`EdgeRoute.label_lines` / `label_rect`) matching Canvas and SVG geometry, exporting **SVG** (zero `<foreignObject>`, XML-escaped `<title>`/`<desc>`), **PNG** (`1x–4x`), **Draw.io (`mxfile` / `drawio-multipage`)**, **Mermaid**, and **Terraform / CloudFormation / CDK** previews.
-- **Backward-Compatible Additive `Edge.description` (Q2):** Preserves `schema_version = 1`, `spec_revision = "1.2"`, `patch_version = 1`, and SQLite migration `v6`. Optional `Edge.description` (bounded to `16 KiB`/edge, `256 KiB`/AI page, `1 MiB`/document) supports omitted / set / `null`-clear without discarding `layout_overrides`. Capability is advertised additively via `/api/v1/health`, MCP `initialize` (`capabilities.experimental.edge_description`), and `p2a-wasm` (`wasm_capabilities`).
+- **Backward-Compatible Additive `Edge.description` (Q2):** Preserves `schema_version = 1`, `spec_revision = "1.2"`, `patch_version = 1`, and SQLite migration `v6`. Optional `Edge.description` (bounded to `16 KiB`/edge, `256 KiB`/AI page, `1 MiB`/document) supports omitted / set / `null`-clear without discarding `layout_overrides`. Capability is advertised additively via `/api/v1/health` and MCP `initialize` (`capabilities.experimental.edge_description`).
 - **Format Fidelity Honesty:** SVG and Draw.io (`<object p2a_description>`) preserve `Edge.description`; **Mermaid** and **PNG** are `Lossy` projections and emit `EXPORT_FIDELITY_EDGE_DESCRIPTION_OMITTED` warnings whenever edges carry descriptions.
 - **Local-First & Offline-Capable:** Validation, compound layout, export, Well-Architected 6-pillar review, HCL static security checks, drift comparison, offline AWS cost estimation, bounded discrete-event simulation, and SQLite WAL version history work 100% offline with zero cloud accounts or Docker required.
 - **Safety & Approval Gates:** AI proposals, version restores, destructive deletes, discovery imports, drift sync merges, Auto-Fix previews, and IaC writes always preview first and require explicit approval — `prompt2aws` never auto-commits AI output and never executes `terraform apply`.
@@ -27,7 +27,7 @@
 - **Semantic AI (`p2a-ai-prompt/6`) & Conservative Hygiene (`p2a-hygiene/1`):** Prompt contract `p2a-ai-prompt/6` separates concise display labels from rich `Edge.description` details and enforces evidence-backed Serverless Region boundaries without fabricating VPC/NAT resources. Vision 2-Pass extraction and text generation run through bounded self-healing and conservative AI hygiene normalization, surfacing a redacted `NormalizationReport` before human approval.
 - **38 Versioned MCP Tools across 5 Toolsets (`prompt2aws-mcp`):** `stdio` JSON-RPC 2.0 server (`MCP 2025-03-26`, `x-p2a-schema-version = 1`, `x-p2a-result-version = 2`) exposing `core`, `lifecycle`, `ai`, `workbench`, and `eca` toolsets, **10 zero-mutation resource URI shapes**, **5 advisory prompts**, `capabilities.experimental.edge_description`, one-time HMAC approval tokens, and `mcp-agent:<client>` audit tagging.
 - **25 Visible CLI Subcommands (`prompt2aws`):** Thin Clap CLI (`26` `Commands` enum variants including hidden internal `vision-score`) covering offline validation, layout metrics, exports, BYOK auth, AI generate/edit/ask, workspace DB docs & proposals, Well-Architected SARIF/Auto-Fix, IaC checks, and drift sync.
-- **14 Pure WASM Crates & Zero-Backend Playground (`p2a-wasm`, `frontend/wasm-demo`):** `crates/p2a-wasm` exposes **14** `#[wasm_bindgen]` entrypoints (13 core functions — `wasm_validate_yaml`, `wasm_layout_yaml`, `wasm_export_yaml`, `wasm_generate_terraform`, `wasm_generate_iac`, `wasm_preview_finding_autofix`, `wasm_estimate_cost`, `wasm_simulate_yaml`, `wasm_review_yaml`, `wasm_validate_iac`, `wasm_validate_hcl`, `wasm_compare_iac`, `wasm_sample_yaml` — plus additive `wasm_capabilities`) driving the offline browser playground across **7** canonical AWS samples (including `serverless_incident_remediation`), Rust-backed `#page-select` multi-page switching, a keyboard/touch-accessible `Edge.description` Inspector, zero backend, and zero browser storage.
+- **13 Pure Hexagonal Core Crates & Desktop Host (`prompt2aws-desktop`):** All 13 domain/application core crates stay strictly free of OS, network, Tokio, SQLite, keyring, and concrete adapter dependencies — sharing one deterministic Rust core across Local Web Canvas, CLI, MCP Server, and the in-process Tauri v2 Desktop host.
 
 ---
 
@@ -39,13 +39,13 @@ flowchart TB
         CLI["prompt2aws CLI<br/>(25 visible subcommands)"]
         WEB["Local Web Canvas<br/>(Axum + React Flow + Tailwind)"]
         MCP["prompt2aws-mcp<br/>(stdio JSON-RPC · 38 Tools / 5 Toolsets)"]
-        WASM["p2a-wasm + wasm-demo<br/>(Zero-Backend Browser Core)"]
+        DESKTOP["prompt2aws-desktop<br/>(Tauri v2 In-Process IPC)"]
     end
 
     APP["p2a-application<br/>(Use Cases, CAS Concurrency, Policy & Approval Gates)"]
     PORTS["p2a-ports<br/>(Outbound Traits)"]
 
-    subgraph Core["Pure Rust Domain Core (14 Pure WASM Crates)"]
+    subgraph Core["Pure Rust Domain Core (13 Pure Core Crates)"]
         SCHEMA["p2a-schema"]
         CATALOG["p2a-catalog"]
         VALID["p2a-validator"]
@@ -66,15 +66,14 @@ flowchart TB
         SEC["p2a-security<br/>(OS Keyring + DNS-Aware SSRF Policy)"]
     end
 
-    CLI & WEB & MCP --> APP
-    WASM --> APP
+    CLI & WEB & MCP & DESKTOP --> APP
     APP --> Core
     APP --> PORTS
     INFRA --> ADAPT & SQLITE & SEC
     INFRA -.wires.-> PORTS
 ```
 
-**14 Pure WASM Crates (`wasm32-unknown-unknown` clean):** `p2a-schema`, `p2a-catalog`, `p2a-validator`, `p2a-layout`, `p2a-export` (`--no-default-features`), `p2a-iac`, `p2a-well-architected`, `p2a-drift`, `p2a-simulation`, `p2a-ports`, `p2a-security-core`, `p2a-ai`, `p2a-application`, `p2a-wasm`.
+**13 Pure Core Crates (zero OS / network / Tokio / SQLite / keyring dependencies):** `p2a-schema`, `p2a-catalog`, `p2a-validator`, `p2a-layout`, `p2a-export` (`--no-default-features`), `p2a-iac`, `p2a-well-architected`, `p2a-drift`, `p2a-simulation`, `p2a-ports`, `p2a-security-core`, `p2a-ai`, `p2a-application`.
 
 ---
 
@@ -83,7 +82,6 @@ flowchart TB
 ### Prerequisites
 - **Rust** 1.89+ (`cargo`, `rustc`)
 - **Node.js** 20+ (only needed when rebuilding `frontend/web` or running Playwright E2E)
-- **`wasm-pack`** (required when rebuilding `frontend/wasm-demo/pkg/` browser WASM + JS glue)
 
 ### 1. CLI — Validate, Review, Drift-Check, Render & Estimate
 
@@ -131,16 +129,7 @@ Open `http://127.0.0.1:47831` in your browser to:
 - Review and approve/reject pending workspace proposals across all 5 proposal kinds in the **MCP Approval Inbox**.
 - Switch between **Canvas**, **Findings** (Well-Architected), **Drift**, **Terraform**, **Pricing**, **Simulation** (with bottleneck highlighting), and **Discovery** views.
 
-### 3. Zero-Backend WASM Playground (`frontend/wasm-demo`)
-
-```bash
-# Requires wasm-pack installed on PATH
-wasm-pack build crates/p2a-wasm --target web --release --out-dir ../../frontend/wasm-demo/pkg
-```
-
-Serve `frontend/wasm-demo/` over any local static HTTP server (never `file://`) to run validation, `#page-select` multi-page layout/SVG/Draw.io/Mermaid export, safe `textContent` `Edge.description` inspection (`edge_inspector.js`), IaC/HCL checks, Well-Architected review, drift comparison, offline pricing, and discrete-event simulation across 7 canonical AWS samples 100% inside the browser (covered by `frontend/web/e2e/wasm_demo.spec.ts`).
-
-### 4. Configure BYOK AI Keys Safely (OS Keyring)
+### 3. Configure BYOK AI Keys Safely (OS Keyring)
 
 ```bash
 # Store an API key in Windows Credential Manager / macOS Keychain / Linux Keyutils (masked input)
@@ -156,7 +145,7 @@ cargo run -p prompt2aws-cli -- edit fixtures/schema/aws-workload-discovery.p2a.y
   --provider mock --dry-run
 ```
 
-### 5. MCP Server — Connect Claude Desktop, Cursor, Cline, or Antigravity
+### 4. MCP Server — Connect Claude Desktop, Cursor, Cline, or Antigravity
 
 ```bash
 cargo run -p prompt2aws-mcp
@@ -177,10 +166,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 
-# Pure-core WASM compile bar (14 pure crates incl. p2a-security-core)
-cargo check -p p2a-schema -p p2a-catalog -p p2a-validator -p p2a-layout -p p2a-application --target wasm32-unknown-unknown
-cargo check -p p2a-export --no-default-features --target wasm32-unknown-unknown
-cargo check -p p2a-iac -p p2a-well-architected -p p2a-drift -p p2a-simulation -p p2a-ports -p p2a-security-core -p p2a-ai -p p2a-wasm --target wasm32-unknown-unknown
+# Pure-core feature isolation check (p2a-export without PNG rasterization)
+cargo check -p p2a-export --no-default-features
 
 # License & vulnerability audit
 cargo deny check

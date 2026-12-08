@@ -2,7 +2,7 @@
 //!
 //! Centralizes the 6 built-in AWS templates, collision-safe blank/copy creation, example reset,
 //! validated `.p2a.yaml`/`.p2a.json` import, and Draw.io preview import so inbound apps never
-//! duplicate sample strings or validation logic. Pure & 100% `wasm32-unknown-unknown` clean.
+//! duplicate sample strings or validation logic. Pure core (zero OS, network, or runtime dependencies).
 
 use std::sync::Arc;
 
@@ -85,7 +85,7 @@ impl SampleDocumentService {
         infer_sample_key_from_doc(doc)
     }
 
-    /// Parses and canonicalizes a built-in sample template without touching persistence (WASM-safe).
+    /// Parses and canonicalizes a built-in sample template without touching persistence (pure core).
     pub fn parse_sample(
         sample_id: &str,
     ) -> Result<(SampleTemplateSpec, ArchitectureDocument), ApplicationError> {

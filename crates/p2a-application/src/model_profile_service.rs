@@ -1,7 +1,7 @@
 //! Session custom AI model profile & BYOK lifecycle use-case service (`P0-6`, `P1-3`).
 //!
 //! Encapsulates ALL BYOK / session custom model business rules strictly through `p2a-ports`
-//! traits — zero Tokio/HTTP/OS dependencies (`wasm32-unknown-unknown` clean).
+//! traits — zero Tokio, HTTP, or OS dependencies (pure core).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

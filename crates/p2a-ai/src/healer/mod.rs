@@ -191,17 +191,10 @@ impl MonotonicClock {
     }
 
     pub fn platform_start() -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let start = std::time::Instant::now();
-            Self(Arc::new(move || {
-                u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
-            }))
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            Self(Arc::new(|| 0))
-        }
+        let start = std::time::Instant::now();
+        Self(Arc::new(move || {
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+        }))
     }
 
     pub fn elapsed_ms(&self) -> u64 {

@@ -1563,7 +1563,7 @@ fn b7_4_adversarial_truncation_malformed_retry_cancel_failure_budget_and_parity(
     assert_eq!(cov.items[2].status, CoverageItemStatus::Missing);
     assert_eq!(cov.items[3].status, CoverageItemStatus::Unsupported);
 
-    // 8. Native / WASM pure-core determinism parity check (pure `p2a_ai` + `p2a_layout`).
+    // 8. Pure-core determinism parity check (pure `p2a_ai` + `p2a_layout`).
     let a1 = analyze_spec(&prd01)?;
     let a2 = analyze_spec(&prd01)?;
     assert_eq!(a1.source_sha256, a2.source_sha256);

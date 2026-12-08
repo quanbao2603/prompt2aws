@@ -71,18 +71,6 @@ try {
         -CommandDisplay "cargo test --workspace --all-features -j 1" `
         -Action { cargo test --workspace --all-features -j 1 }
 
-    $results += Invoke-Gate -Name "wasm-pure-core" -LogFile "wasm-check.log" `
-        -CommandDisplay "cargo check (14 pure crates) + cargo build -p p2a-wasm --target wasm32-unknown-unknown --release" `
-        -Action {
-            cargo check -j 1 -p p2a-schema -p p2a-catalog -p p2a-validator -p p2a-layout -p p2a-application --target wasm32-unknown-unknown
-            if ($LASTEXITCODE -ne 0) { return }
-            cargo check -j 1 -p p2a-export --no-default-features --target wasm32-unknown-unknown
-            if ($LASTEXITCODE -ne 0) { return }
-            cargo check -j 1 -p p2a-iac -p p2a-well-architected -p p2a-drift -p p2a-simulation -p p2a-ports -p p2a-security-core -p p2a-ai -p p2a-wasm --target wasm32-unknown-unknown
-            if ($LASTEXITCODE -ne 0) { return }
-            & (Join-Path $PSScriptRoot "build-wasm-demo.ps1")
-        }
-
     $results += Invoke-Gate -Name "cargo-audit" -LogFile "cargo-audit.log" `
         -CommandDisplay "cargo audit" `
         -Action { cargo audit }
@@ -130,7 +118,6 @@ try {
 
     $artifactHashes = @()
     $candidateFiles = @(
-        "target\wasm32-unknown-unknown\release\p2a_wasm.wasm",
         "frontend\web\dist\index.html"
     )
     $distAssets = Join-Path $repoRoot "frontend\web\dist\assets"
@@ -156,12 +143,8 @@ try {
     $rustcVer = (rustc --version 2>$null | Out-String).Trim()
     $cargoVer = (cargo --version 2>$null | Out-String).Trim()
     $nodeVer = (node --version 2>$null | Out-String).Trim()
-    $hasWasmPack = [bool](Get-Command wasm-pack -ErrorAction SilentlyContinue)
 
     $knownGaps = @()
-    if (-not $hasWasmPack) {
-        $knownGaps += "wasm-pack not installed locally; JS glue pkg/ generated on GitHub Actions (pages.yml / release.yml)."
-    }
     $knownGaps += "Tauri .exe/.msi installer build and signing/notarization execute on GitHub Actions windows-latest (unsigned preview release until code-signing certificate is configured)."
     $knownGaps += "Manual AWS Sandbox ReadOnly live discovery acceptance requires an external AWS account profile (automated loopback wire tests run offline in CI)."
     if (-not $IncludeE2E) {

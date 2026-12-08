@@ -1,6 +1,6 @@
 //! Canonical YAML/JSON and multi-page Draw.io document export orchestration (`WLP-4`).
 //!
-//! Pure & 100% `wasm32-unknown-unknown` clean.
+//! Pure core (zero OS, network, or runtime dependencies).
 
 use p2a_catalog::CatalogRegistry;
 use p2a_export::{

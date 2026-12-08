@@ -1,7 +1,7 @@
 //! Pure cryptographic approval-token signing, RFC-2104 HMAC-SHA256, expiry checks,
 //! and bounded one-time replay protection (`refactor.md` §3.3 & §4 R12).
 //!
-//! 100% pure & `wasm32-unknown-unknown` clean: ZERO `std::fs`, ZERO `std::env`, ZERO `std::net`.
+//! 100% pure core: ZERO `std::fs`, ZERO `std::env`, ZERO `std::net`.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -95,7 +95,6 @@ impl ApprovalTokenGuard {
     /// Generates a cryptographically strong 32-byte random HMAC signing key using the OS CSPRNG.
     ///
     /// Hard-fails if the OS CSPRNG is unavailable — never falls back to predictable values like PID (`P0-1`).
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn new_random() -> Result<Self, SecurityError> {
         let mut key_bytes = [0u8; APPROVAL_SIGNING_KEY_BYTES];
         getrandom::fill(&mut key_bytes).map_err(|err| {
@@ -105,15 +104,6 @@ impl ApprovalTokenGuard {
             )
         })?;
         Ok(Self::new(SecretString::new(hex::encode(key_bytes))))
-    }
-
-    /// On `wasm32-unknown-unknown`, OS CSPRNG is unavailable so callers must supply a key explicitly.
-    #[cfg(target_arch = "wasm32")]
-    pub fn new_random() -> Result<Self, SecurityError> {
-        Err(SecurityError::new(
-            security_error_codes::CSPRNG_UNAVAILABLE,
-            "OS CSPRNG is unavailable on wasm32-unknown-unknown target",
-        ))
     }
 
     /// Returns the number of currently tracked unexpired nonces in the replay store.
@@ -231,15 +221,12 @@ impl ApprovalTokenVerifierPort for ApprovalTokenGuard {
     }
 }
 
-/// Generates 128 bits of per-call CSPRNG entropy (OS `getrandom` on native targets; monotonic
-/// counter fallback on single-process `wasm32-unknown-unknown`) for cross-process ID uniqueness.
+/// Generates 128 bits of per-call CSPRNG entropy via `getrandom` (with a monotonic
+/// counter fallback if the RNG fails) for cross-process ID uniqueness.
 pub fn random_nonce_128() -> [u8; 16] {
     let mut buf = [0u8; 16];
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if getrandom::fill(&mut buf).is_ok() {
-            return buf;
-        }
+    if getrandom::fill(&mut buf).is_ok() {
+        return buf;
     }
     static FALLBACK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let seq = FALLBACK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

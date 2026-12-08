@@ -1,6 +1,6 @@
 //! Pure validation, layout, export, and Draw.io import use-case services.
 //!
-//! Zero filesystem, HTTP, CLI, or persistence dependencies (`wasm32-unknown-unknown` clean).
+//! Zero filesystem, HTTP, CLI, or persistence dependencies (pure core).
 
 use p2a_catalog::CatalogRegistry;
 #[cfg(not(feature = "png"))]

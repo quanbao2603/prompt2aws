@@ -1,7 +1,6 @@
 //! Pure AWS icon catalog parser, deterministic hash verifier, curated rules, and registry.
 //!
-//! Zero HTTP, filesystem, environment, or wall-clock dependencies — safe for both native
-//! binaries and WebAssembly targets.
+//! Zero HTTP, filesystem, environment, or wall-clock dependencies — pure Hexagonal core.
 
 pub mod acronym;
 pub mod archive;

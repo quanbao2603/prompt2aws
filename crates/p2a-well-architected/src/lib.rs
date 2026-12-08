@@ -1,7 +1,7 @@
 //! Pure AWS Well-Architected 6-pillar review engine and realtime security/cost guardrails.
 //!
 //! Architectural invariants:
-//! - 100% pure Rust & `wasm32-unknown-unknown` compatible (zero network, clock, filesystem, or Tokio).
+//! - 100% pure core Rust (zero OS, network, clock, filesystem, or Tokio dependencies).
 //! - Deterministic across repeated runs; missing security/cost metadata produces `Unknown`, never silent `Pass`.
 //! - Never mutates `ArchitectureDocument` or executes cloud/IaC actions.
 

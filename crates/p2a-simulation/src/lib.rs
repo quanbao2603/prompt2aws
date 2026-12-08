@@ -1,8 +1,8 @@
 //! Pure deterministic, bounded discrete-event simulation engine (`p2a-simulation`, `AGENTS.md` §12).
 //!
 //! Architectural invariants:
-//! - 100% offline & `wasm32-unknown-unknown` clean (no clocks, OS threads, or non-seeded RNG).
-//! - Deterministic across native and WASM for the same `(document, seed, config)`.
+//! - 100% offline pure core (no clocks, OS threads, network, or non-seeded RNG).
+//! - Deterministic across all platforms for the same `(document, seed, config)`.
 //! - Hard resource ceilings: `max_events <= 500_000`, `max_hop_depth = 32` (cycle-safe!),
 //!   `max_trace_samples = 100`, cooperative `CancellationCheck`.
 //! - Produces out-of-document `p2a_schema::profiles::SimulationRun` (never mutates `.p2a.yaml`).

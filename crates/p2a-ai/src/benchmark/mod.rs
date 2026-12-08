@@ -1,6 +1,6 @@
 //! Pure deterministic Vision reconstruction benchmark types, scorer v2, and suite reporting.
 //!
-//! Zero OS, filesystem, network, or async runtime dependencies (`wasm32` clean).
+//! Zero OS, filesystem, network, or async runtime dependencies (pure core).
 
 pub mod report;
 pub mod scorer;

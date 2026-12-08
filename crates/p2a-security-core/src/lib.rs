@@ -1,9 +1,9 @@
-//! Pure WASM-compatible security primitives for `prompt2aws`: deterministic ReDoS-free
+//! Pure core security primitives for `prompt2aws`: deterministic ReDoS-free
 //! redaction, untrusted-context prompt-injection sanitization, HMAC-SHA256 approval token
 //! signing/verification, and security error types (`AGENTS.md` §7.3, §15, §16.0).
 //!
 //! Architectural invariant: ZERO `std::fs`, ZERO `std::env`, ZERO `std::net`, ZERO `keyring`,
-//! and ZERO async runtime dependencies — 100% `wasm32-unknown-unknown` clean.
+//! and ZERO async runtime dependencies (pure Hexagonal core).
 
 pub mod approval_token;
 pub mod redactor;

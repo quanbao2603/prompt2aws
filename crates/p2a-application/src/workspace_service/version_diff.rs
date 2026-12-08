@@ -1,4 +1,4 @@
-//! Restore-direction version history diff and best-effort layout preview (`WLP-7`, WASM-clean).
+//! Restore-direction version history diff and best-effort layout preview (`WLP-7`, pure core).
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -1,6 +1,6 @@
 [package]
 name = "p2a-security-core"
-description = "Pure WASM-compatible security primitives: deterministic redaction, untrusted-context sanitization, HMAC-SHA256 approval tokens, and security errors for prompt2aws"
+description = "Pure core security primitives: deterministic redaction, untrusted-context sanitization, HMAC-SHA256 approval tokens, and security errors for prompt2aws"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,12 +12,10 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+getrandom.workspace = true
 hex.workspace = true
 p2a-ports.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-getrandom.workspace = true

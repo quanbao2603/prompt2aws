@@ -1,6 +1,6 @@
 //! Pure suite aggregation and Markdown report rendering (`crates/p2a-ai/src/benchmark/report.rs`).
 //!
-//! Zero OS, filesystem, network, or async runtime dependencies (`wasm32` clean).
+//! Zero OS, filesystem, network, or async runtime dependencies (pure core).
 
 use std::collections::BTreeMap;
 use std::fmt::Write;

@@ -2,7 +2,7 @@
 //!
 //! Minimal Hexagonal seam introduced in Phase 2A (D5 / H3): orchestrates
 //! `p2a-validator` followed by `p2a-layout` without any filesystem, HTTP, CLI,
-//! or persistence dependencies. Pure and WASM-compatible.
+//! or persistence dependencies. Pure Hexagonal core (zero OS, network, or runtime dependencies).
 
 pub mod ai_service;
 pub mod app_services;

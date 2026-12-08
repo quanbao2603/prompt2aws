@@ -185,7 +185,7 @@ pub struct ChatHistoryTurn {
     pub content: String,
 }
 
-/// Redacts secrets from chat message text using the pure WASM `Redactor`.
+/// Redacts secrets from chat message text using the pure core `Redactor`.
 pub fn redact_chat_text(input: &str) -> String {
     p2a_security_core::Redactor::new().redact_text(input).0
 }

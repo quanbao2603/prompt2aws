@@ -11,7 +11,7 @@ This document specifies release artifact verification, signing/notarization stat
 
 Every release publishes:
 
-1. `SHA256SUMS.txt` — deterministic SHA-256 checksums for all native archives, desktop installers, and `prompt2aws-wasm-demo.zip`.
+1. `SHA256SUMS.txt` — deterministic SHA-256 checksums for all native archives and desktop installers.
 2. `sbom.cdx.json` — CycloneDX JSON Software Bill of Materials generated from the locked `Cargo.lock` dependency graph.
 3. `release-manifest-v1.0.json` — contract version matrix (`schema_version`, `spec_revision`, `db_migration_version`, `api_contract_version`, `mcp_schema_version`), commit SHA, `signing_status`, and per-artifact byte size + hash.
 

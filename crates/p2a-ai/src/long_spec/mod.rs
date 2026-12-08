@@ -1,4 +1,4 @@
-//! Pure WASM 3-stage long-specification analyzer, decomposer, page synthesizer,
+//! Pure core 3-stage long-specification analyzer, decomposer, page synthesizer,
 //! and requirements coverage auditor (`B7-0` & `B7-1`).
 
 pub mod analyzer;
@@ -55,7 +55,7 @@ fn emit_stage(req: &LongSpecSynthesisRequest<'_>, stage: AiProgressStage, msg: i
     ));
 }
 
-/// Pure WASM 3-Stage Long-Spec Synthesis Pipeline (`AnalyzingSpec -> DecomposingBlueprint -> SynthesizingPage -> AuditingCoverage`).
+/// Pure core 3-Stage Long-Spec Synthesis Pipeline (`AnalyzingSpec -> DecomposingBlueprint -> SynthesizingPage -> AuditingCoverage`).
 pub async fn run_long_spec_synthesis(
     req: LongSpecSynthesisRequest<'_>,
 ) -> Result<LongSpecSynthesisResult, AiError> {

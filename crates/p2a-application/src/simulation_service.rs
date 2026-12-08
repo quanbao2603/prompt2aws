@@ -2,7 +2,7 @@
 //!
 //! Validates the document against the live `CatalogService` snapshot before invoking
 //! `p2a_simulation::simulate_architecture` with cooperative cancellation and full provenance.
-//! Pure & 100% `wasm32-unknown-unknown` clean.
+//! Pure core (zero OS, network, or runtime dependencies).
 
 use std::sync::Arc;
 

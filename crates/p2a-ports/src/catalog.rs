@@ -1,7 +1,7 @@
 //! Pure catalog sync and SVG icon asset resolver ports (`AGENTS.md` §4 & §14, `P1-3`).
 //!
 //! Zero filesystem/HTTP/catalog-crate dependencies — depends strictly on `p2a-schema` DTOs
-//! so `p2a-ports` stays 100% `wasm32-unknown-unknown` clean.
+//! so `p2a-ports` stays pure core with zero OS, network, or runtime dependencies.
 
 use std::collections::BTreeMap;
 

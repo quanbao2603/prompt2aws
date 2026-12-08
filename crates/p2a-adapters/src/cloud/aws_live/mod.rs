@@ -1,7 +1,7 @@
 //! Read-only AWS Live Discovery, CloudWatch Logs, and Online Pricing adapters (`T4.1` & `T4.2`).
 //!
-//! Gated strictly behind `#[cfg(feature = "aws-live")]` (`default = []`) so pure crates
-//! and WASM builds never pull cloud HTTP/SDK code.
+//! Gated strictly behind `#[cfg(feature = "aws-live")]` (`default = []`) so pure core crates
+//! and default local builds never pull cloud HTTP/SDK code.
 //!
 //! Safety & resilience invariants (`AGENTS.md` §8, §12, §15, `P1-6`, `P1-7`, `P2-2`):
 //! - Strictly Read-Only API calls (`Describe*`, `List*`, `FilterLogEvents`, `GetProducts`).

@@ -2,7 +2,7 @@
 //!
 //! Owns a single shared `Arc<RwLock<Arc<CatalogRegistry>>>` across the entire application so
 //! `sync_official_icons` atomically swaps the live registry for EVERY service and route —
-//! eliminating the stale catalog bug (`P1-5`). Zero OS/HTTP/Tokio dependencies (`wasm32` clean).
+//! eliminating the stale catalog bug (`P1-5`). Zero OS, HTTP, or Tokio runtime dependencies (pure core).
 
 use std::sync::{Arc, RwLock};
 
@@ -47,7 +47,7 @@ impl CatalogSyncSummary {
     }
 }
 
-/// Pure metadata-only fallback resolver used when running without local SVG files (e.g., WASM).
+/// Pure metadata-only fallback resolver used when running without local SVG files.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MetadataOnlyIconResolver;
 
@@ -120,7 +120,7 @@ impl CatalogService {
         }
     }
 
-    /// Pure WASM-safe constructor backed by the embedded AWS metadata snapshot.
+    /// Pure core constructor backed by the embedded AWS metadata snapshot.
     pub fn from_embedded() -> Result<Self, ApplicationError> {
         let embedded = CatalogRegistry::from_embedded()?;
         Ok(Self::new(

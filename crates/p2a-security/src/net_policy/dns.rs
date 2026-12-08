@@ -120,7 +120,6 @@ impl OutboundNetPolicy {
 
     /// Validates URL syntax/policy AND resolves DNS via `std::net::ToSocketAddrs`, checking EVERY
     /// resolved `IpAddr` against [`Self::validate_resolved_ip`] to block DNS-rebinding SSRF (`P0-5`).
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn validate_url_with_dns(
         &self,
         raw_url: &str,

@@ -1,7 +1,7 @@
 //! Pure deterministic Terraform HCL baseline generator (`p2a-iac`, `AGENTS.md` §4 & §8).
 //!
 //! Architectural invariants:
-//! - 100% offline & `wasm32-unknown-unknown` clean (never shells out to `terraform`,
+//! - 100% offline pure core (zero OS, network, or runtime dependencies; never shells out to `terraform`,
 //!   never executes `terraform apply` or `terraform destroy`).
 //! - Blocks generation on blocking `p2a-validator` errors or plaintext secrets in variables/custom_args.
 //! - Emits deterministic `providers.tf`, `variables.tf`, `main.tf`, `outputs.tf` with provenance

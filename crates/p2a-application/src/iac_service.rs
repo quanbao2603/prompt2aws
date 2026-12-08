@@ -2,7 +2,7 @@
 //!
 //! Enforces mandatory validation before Terraform generation and runs offline static HCL
 //! security pre-flight (`p2a_iac::validate_hcl_files`) BEFORE invoking any optional external
-//! `IacCliValidatorPort`. Pure & 100% `wasm32-unknown-unknown` clean.
+//! `IacCliValidatorPort`. Pure core (zero OS, network, or runtime dependencies).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

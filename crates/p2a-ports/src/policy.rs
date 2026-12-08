@@ -262,7 +262,7 @@ impl ApprovalToken {
 ///
 /// Implemented by `p2a-security-core::ApprovalTokenGuard` so `p2a-application` enforces
 /// HMAC authenticity, semantic binding, expiry, and replay protection without depending
-/// on OS or runtime primitives (100% WASM-clean).
+/// on OS, network, or runtime primitives (pure core).
 pub trait ApprovalTokenVerifierPort: Send + Sync {
     /// Signs `token` in-place with the active workspace/session cryptographic signing key.
     fn sign_token(&self, token: &mut ApprovalToken) -> Result<(), PortError>;

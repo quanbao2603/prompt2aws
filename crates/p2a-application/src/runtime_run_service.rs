@@ -1,6 +1,6 @@
 //! Runtime run & human-in-the-loop 5-kind proposal approval lifecycle service (`ADR-013`).
 //!
-//! Pure & 100% `wasm32-unknown-unknown` clean.
+//! Pure core (zero OS, network, or runtime dependencies).
 
 use std::sync::Arc;
 

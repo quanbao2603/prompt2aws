@@ -1,6 +1,6 @@
 //! Application use cases `GenerateTopology`, `PatchTopology`, and `CommitAiProposal`.
 //!
-//! Pure & WASM-compatible: orchestrates `p2a-ai`, `p2a-ports`, `p2a-validator`,
+//! Pure core: orchestrates `p2a-ai`, `p2a-ports`, `p2a-validator`,
 //! and `p2a-layout` without touching Tokio, HTTP, or the filesystem.
 
 mod ask;

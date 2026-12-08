@@ -1,6 +1,6 @@
 //! Deterministic Vision reconstruction Scorer v2 (`crates/p2a-ai/src/benchmark/scorer.rs`).
 //!
-//! Zero OS, filesystem, network, or async runtime dependencies (`wasm32` clean).
+//! Zero OS, filesystem, network, or async runtime dependencies (pure core).
 
 use std::collections::{BTreeMap, BTreeSet};
 

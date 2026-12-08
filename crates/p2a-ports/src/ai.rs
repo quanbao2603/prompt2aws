@@ -1,4 +1,4 @@
-//! Pure `AiProviderPort` contract (zero HTTP/Tokio dependency, WASM-compatible).
+//! Pure `AiProviderPort` contract (zero HTTP, OS, or Tokio runtime dependencies).
 
 use std::future::Future;
 use std::pin::Pin;

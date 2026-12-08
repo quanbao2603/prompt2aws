@@ -1,4 +1,4 @@
-name: Release prompt2aws (Multi-Platform + Tauri Desktop + WASM + SBOM)
+name: Release prompt2aws (Multi-Platform + Tauri Desktop + SBOM)
 
 on:
   push:
@@ -23,7 +23,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
@@ -31,14 +30,11 @@ jobs:
       - name: Architecture Gates 2.0 (10/10)
         shell: pwsh
         run: ./scripts/check-architecture-gates.ps1
-      - name: Format, Clippy, Tests & 14-Crate WASM Check
+      - name: Format, Clippy & Workspace Tests
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --all-features -- -D warnings
           cargo test --workspace --all-features
-          cargo check -p p2a-schema -p p2a-catalog -p p2a-validator -p p2a-layout -p p2a-application --target wasm32-unknown-unknown
-          cargo check -p p2a-export --no-default-features --target wasm32-unknown-unknown
-          cargo check -p p2a-iac -p p2a-well-architected -p p2a-drift -p p2a-simulation -p p2a-ports -p p2a-security-core -p p2a-ai -p p2a-wasm --target wasm32-unknown-unknown
       - name: Security & License Audit
         run: |
           cargo deny check
@@ -203,50 +199,9 @@ jobs:
           path: |
             apps/prompt2aws-desktop/src-tauri/target/release/bundle/**/*
 
-  build-wasm-demo:
-    name: Build Zero-Backend WASM Demo
-    needs: verify-gates
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - name: Install wasm-pack
-        uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-pack
-      - name: Build p2a-wasm with wasm-pack + wasm-opt
-        run: |
-          sudo apt-get update && sudo apt-get install -y binaryen zip
-          wasm-pack build crates/p2a-wasm --target web --release --out-dir ../../frontend/wasm-demo/pkg
-          wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue --enable-mutable-globals \
-            -o frontend/wasm-demo/pkg/p2a_wasm_bg.wasm \
-            frontend/wasm-demo/pkg/p2a_wasm_bg.wasm
-          rm -f frontend/wasm-demo/pkg/.gitignore
-          touch frontend/wasm-demo/.nojekyll
-          test -s frontend/wasm-demo/pkg/p2a_wasm_bg.wasm
-          test -s frontend/wasm-demo/pkg/p2a_wasm.js
-          mkdir -p dist-release
-          (cd frontend/wasm-demo && zip -r ../../dist-release/prompt2aws-wasm-demo.zip .)
-      - name: Static HTTP smoke check on built WASM demo
-        run: |
-          python3 -m http.server 47910 --bind 127.0.0.1 --directory frontend/wasm-demo &
-          SRV_PID=$!
-          sleep 1
-          curl -fsS http://127.0.0.1:47910/index.html | grep -q "p2a-wasm"
-          curl -fsS http://127.0.0.1:47910/pkg/p2a_wasm.js | head -c 128 >/dev/null
-          curl -fsSI http://127.0.0.1:47910/pkg/p2a_wasm_bg.wasm | grep -q "200"
-          kill $SRV_PID || true
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wasm-demo
-          path: dist-release/prompt2aws-wasm-demo.zip
-
   publish-release:
     name: Generate SHA256SUMS, CycloneDX SBOM & Release Manifest
-    needs: [build-native, build-desktop-tauri, build-wasm-demo]
+    needs: [build-native, build-desktop-tauri]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -268,8 +223,7 @@ jobs:
           $requiredPatterns = @(
             "prompt2aws-x86_64-pc-windows-msvc.zip",
             "prompt2aws-x86_64-unknown-linux-gnu.tar.gz",
-            "prompt2aws-aarch64-apple-darwin.tar.gz",
-            "prompt2aws-wasm-demo.zip"
+            "prompt2aws-aarch64-apple-darwin.tar.gz"
           )
           foreach ($pat in $requiredPatterns) {
             $hit = Get-ChildItem -Path release-artifacts -File -Recurse -Filter $pat | Select-Object -First 1

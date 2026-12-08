@@ -1,4 +1,4 @@
-//! End-to-end pure WASM-safe tests for `Wave B7-2` Multi-Page `AiArchitectureService`
+//! End-to-end pure core tests for `Wave B7-2` Multi-Page `AiArchitectureService`
 //! preview, `runtime_runs` persistence (`long_spec_preview`), bounded chat digest (`B7-C07`),
 //! and atomic multi-page commit (`p2a-application`).
 

@@ -3,7 +3,7 @@
 # are listed here (see docs/DEPENDENCY_RISK_REGISTER.md). All real CVEs still fail CI immediately.
 [advisories]
 ignore = [
-    "RUSTSEC-2026-0206", # rustybuzz 0.20.1 via resvg/usvg (opt-in PNG rasterization only; excluded from WASM)
-    "RUSTSEC-2026-0192", # ttf-parser 0.25.1 via fontdb/usvg (opt-in PNG rasterization only; excluded from WASM)
+    "RUSTSEC-2026-0206", # rustybuzz 0.20.1 via resvg/usvg (opt-in PNG rasterization only; excluded from default-features-off pure core builds)
+    "RUSTSEC-2026-0192", # ttf-parser 0.25.1 via fontdb/usvg (opt-in PNG rasterization only; excluded from default-features-off pure core builds)
     "RUSTSEC-2024-0449", # unsafe-libyaml 0.2.11 via serde_yaml_ng (bounded by MAX_YAML_BYTES + fuzz tests)
 ]

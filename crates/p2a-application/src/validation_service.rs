@@ -1,7 +1,7 @@
 //! Standalone `ValidateArchitecture` application use-case service (`P0-6`, `P1-3`).
 //!
 //! Reads the live `CatalogRegistry` snapshot from `CatalogService` so every validation call
-//! reflects synced official AWS icons without bypassing `p2a-application`. Pure & WASM-clean.
+//! reflects synced official AWS icons without bypassing `p2a-application`. Pure core.
 
 use std::sync::Arc;
 

@@ -1,6 +1,6 @@
 //! Read-only `AskArchitectureQuestion` use case (`WL-4`).
 //!
-//! Pure & WASM-compatible: answers questions about the active topology in Markdown
+//! Pure core (zero OS, network, or runtime dependencies): answers questions about the active topology in Markdown
 //! without ever generating a `TopologyPatch` or mutating `ArchitectureDocument`.
 
 use p2a_ai::{

@@ -1224,18 +1224,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "p2a-wasm"
-version = "0.1.0"
-dependencies = [
- "p2a-application",
- "p2a-ports",
- "p2a-schema",
- "serde",
- "serde_json",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "p2a-well-architected"
 version = "0.1.0"
 dependencies = [

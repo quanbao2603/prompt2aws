@@ -9,7 +9,7 @@
 //!   never performs filesystem, network, clock, or OS access. All geometry is read
 //!   verbatim from `p2a_layout::LayoutResult`.
 //! - `IconAssetProvider` is a pure bytes-in/bytes-out trait, so the crate stays
-//!   `wasm32-unknown-unknown` clean with `--no-default-features`.
+//!   pure core with zero OS/network/runtime dependencies under `--no-default-features`.
 //! - The exported SVG never contains `<foreignObject>` (AGENTS.md §4 / §13.3).
 
 pub mod drawio_export;

@@ -1,4 +1,4 @@
-//! DTO types for restore-direction version history diff (`WLP-7`, WASM-clean).
+//! DTO types for restore-direction version history diff (`WLP-7`, pure core).
 
 use p2a_layout::LayoutResult;
 use p2a_schema::ArchitectureDocument;

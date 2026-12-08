@@ -1,7 +1,7 @@
 //! Pure SourceGraph normalization, multi-source drift diff, and approval-gated bi-directional sync (`p2a-drift`).
 //!
 //! Architectural invariants:
-//! - 100% pure Rust & `wasm32-unknown-unknown` compatible.
+//! - 100% pure core Rust (zero OS, network, filesystem, or runtime dependencies).
 //! - Default policy is `ManualApprovalMerge`; no source silently overwrites another.
 //! - Presentation-only edits (`LayoutPatch`) NEVER generate IaC diffs.
 //! - Resources missing from external scans are marked `stale_candidate`, NEVER auto-deleted.

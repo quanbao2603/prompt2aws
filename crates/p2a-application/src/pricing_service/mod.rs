@@ -1,6 +1,6 @@
 //! Offline AWS cost estimator with snapshot provenance and optional online cloud pricing (`phase-8` §2.2).
 //!
-//! Pure & WASM-compatible; runtime output only (never mutates `.p2a.yaml`).
+//! Pure core (zero OS, network, or runtime dependencies); runtime output only (never mutates `.p2a.yaml`).
 
 mod offline;
 mod online;

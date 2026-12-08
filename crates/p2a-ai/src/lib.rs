@@ -1,7 +1,7 @@
 //! Pure AI semantic engine for `prompt2aws` (`p2a-ai`).
 //!
 //! Architectural invariants (`AGENTS.md` §4 & §7):
-//! - Zero HTTP client, async runtime (`tokio`), filesystem, or OS dependencies (`wasm32` clean).
+//! - Zero HTTP client, async runtime (`tokio`), filesystem, or OS dependencies (pure core).
 //! - AI is a semantic assistant, never an authority: every provider output MUST pass
 //!   `p2a_schema::parse_ai_wire_response` (rejecting coordinates/waypoints/XML) and
 //!   `p2a_validator::ArchitectureValidator` before preview.

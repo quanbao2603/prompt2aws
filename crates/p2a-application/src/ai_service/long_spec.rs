@@ -1,6 +1,6 @@
 //! Long-spec multi-page preview synthesis & `runtime_runs` persistence helpers (`WL-B7-2`, `B7-C07`).
 //!
-//! Pure & WASM-compatible: validates every generated page with `ArchitectureValidator`,
+//! Pure core (zero OS, network, or runtime dependencies): validates every generated page with `ArchitectureValidator`,
 //! computes deterministic Rust `layout_page` on all `1..=N` pages, and supports durable
 //! `long_spec_preview` persistence with 15m TTL.
 

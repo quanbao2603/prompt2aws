@@ -21,7 +21,7 @@ use crate::validation_service::ValidationService;
 use crate::workspace_service::WorkspaceDocumentService;
 use crate::ApplicationError;
 
-/// Pure, zero-persistence, zero-network application facade for `p2a-wasm` and offline tests.
+/// Pure, zero-persistence, zero-network application facade for offline execution and pure tests.
 #[derive(Debug, Clone)]
 pub struct PureAppServices {
     pub catalog: Arc<CatalogService>,

@@ -1,7 +1,7 @@
 //! Workspace-bounded drift comparison, approval-gated multi-file sync apply, and durable
 //! recovery (`WL-5` / 5C / `ADR-013`).
 //!
-//! Pure & 100% `wasm32-unknown-unknown` clean: interacts strictly with
+//! Pure core (zero OS, network, or runtime dependencies): interacts strictly with
 //! `WorkspaceIacFilePort`, `RuntimeRunRepository`, `DriftIntentRepository`,
 //! `ApprovalTokenVerifierPort`, and `DocumentRepository`.
 

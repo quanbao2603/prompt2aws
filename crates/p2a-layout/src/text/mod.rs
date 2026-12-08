@@ -19,7 +19,7 @@ pub const EDGE_LABEL_CHIP_STROKE_CLEARANCE: i32 = 2;
 
 /// Deterministic single-line text width measurement trait.
 ///
-/// Implementations must be pure integer functions so native and WASM produce
+/// Implementations must be pure integer functions so every platform produces
 /// identical line breaks and bounding boxes.
 pub trait TextMeasurer {
     /// Returns the measured pixel width of `text` at `font_size` logical px.

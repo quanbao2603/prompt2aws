@@ -3,7 +3,7 @@
 //! Architecture invariants:
 //! - Depends ONLY on `p2a-schema` (zero UI, network, filesystem, catalog, AWS SDK, or clock deps).
 //! - All geometry is pure `i32` integer math; `f64` exists strictly inside `overrides.rs` (L4).
-//! - Deterministic across native and `wasm32-unknown-unknown` targets (no `HashMap` iteration).
+//! - Deterministic across all targets (no `HashMap` iteration).
 //! - Never mutates `ArchitectureDocument` or silently deletes/moves user-pinned `layout_overrides`.
 
 pub mod codes;

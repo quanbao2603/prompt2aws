@@ -37,7 +37,7 @@ impl PartialOrd for SimEvent {
     }
 }
 
-/// Deterministic `xorshift64` PRNG (platform- & WASM-independent).
+/// Deterministic `xorshift64` PRNG (platform-independent).
 struct XorShift64(u64);
 
 impl XorShift64 {

@@ -2,7 +2,7 @@
 //!
 //! Architectural invariants (AGENTS.md §3, §4, §16.0):
 //! - Zero runtime/OS/network dependencies (`tokio`, `reqwest`, `rusqlite`, `aws-sdk-*`
-//!   are strictly forbidden here) so `p2a-ports` compiles cleanly to `wasm32-unknown-unknown`.
+//!   are strictly forbidden here) so `p2a-ports` remains a pure Hexagonal core crate.
 //! - Small, single-purpose ISP port traits (`AiProviderPort`, `AiProviderProbePort`,
 //!   `AiProviderFactoryPort`, `ModelProfileStore`, `CatalogSyncPort`, `IconAssetResolverPort`,
 //!   `CloudDiscoveryPort`, `CloudDiscoveryFactoryPort`, `SecretStore`, `PolicyPort`,

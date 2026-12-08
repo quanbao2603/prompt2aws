@@ -1,7 +1,7 @@
 //! Pure, deterministic 1-click Auto-Fix proposal engine (`TopologyPatch` preview, never auto-committed).
 //!
 //! Architectural invariants:
-//! - 100% pure Rust & `wasm32-unknown-unknown` compatible (zero network, clock, filesystem, or Tokio).
+//! - 100% pure core Rust (zero OS, network, clock, filesystem, or Tokio dependencies).
 //! - Never mutates `ArchitectureDocument`; emits preview `TopologyPatch` with `requires_approval = true`.
 //! - Every `UpdateNode` operation clones and merges existing `node.metadata` so unrelated keys are preserved.
 

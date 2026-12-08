@@ -214,7 +214,7 @@ try {
         "p2a-schema", "p2a-catalog", "p2a-validator", "p2a-layout",
         "p2a-export", "p2a-ai", "p2a-ports", "p2a-application",
         "p2a-iac", "p2a-simulation", "p2a-security-core", "p2a-drift",
-        "p2a-well-architected", "p2a-wasm"
+        "p2a-well-architected"
     )
     $forbiddenInPure = @(
         "tokio", "axum", "rusqlite", "reqwest", "ureq", "keyring",
@@ -229,7 +229,7 @@ try {
         foreach ($dep in $pkg.dependencies) {
             if ($dep.kind -eq "dev") { continue }
             if (($forbiddenInPure -contains $dep.name) -or ($dep.name -like "aws-sdk-*")) {
-                throw "Gate 1 FAILED (HEXAGONAL): Pure/WASM crate '$crateName' depends on forbidden dependency '$($dep.name)'"
+                throw "Gate 1 FAILED (HEXAGONAL): Pure core crate '$crateName' depends on forbidden dependency '$($dep.name)'"
             }
         }
     }
@@ -269,9 +269,9 @@ try {
         throw "Gate 1 FAILED (COMPOSITION ROOT): p2a-infrastructure MUST depend on p2a-application"
     }
 
-    # Inbound apps + p2a-wasm + src-tauri MUST NOT depend on outer/domain-bypass crates
+    # Inbound apps + src-tauri MUST NOT depend on outer/domain-bypass crates
     $forbiddenInInbound = @("p2a-adapters", "p2a-persistence", "p2a-security", "ureq", "p2a-simulation", "p2a-iac")
-    $inboundApps = @("prompt2aws-server", "prompt2aws-cli", "prompt2aws-mcp", "prompt2aws-desktop", "p2a-wasm")
+    $inboundApps = @("prompt2aws-server", "prompt2aws-cli", "prompt2aws-mcp", "prompt2aws-desktop")
     foreach ($appName in $inboundApps) {
         $pkg = $pkgMap[$appName]
         if (-not $pkg) {
@@ -320,7 +320,7 @@ try {
             }
         }
     }
-    Write-Output "PASS [Gate 1/10]: 14 pure/WASM crates, p2a-layout isolation, p2a-adapters/infrastructure direction, 5 inbound crates + src-tauri lints verified."
+    Write-Output "PASS [Gate 1/10]: 13 pure core crates, p2a-layout isolation, p2a-adapters/infrastructure direction, 4 inbound crates + src-tauri lints verified."
 
     # =========================================================================
     # GATE 2/10 — Single Composition Root Guard (File-Level)
@@ -487,12 +487,6 @@ try {
             $g7Files.Add($fe.FullName)
         }
     }
-    $feWasmDir = Join-Path "frontend" "wasm-demo"
-    if (Test-Path $feWasmDir) {
-        foreach ($wd in (Get-ChildItem -Path $feWasmDir -File | Where-Object { $_.Extension -in @('.html', '.js', '.mjs', '.css', '.json', '.md') })) {
-            $g7Files.Add($wd.FullName)
-        }
-    }
     $g7Hits = Select-String -Path $g7Files.ToArray() -Pattern 'archflow|openarchflow' -CaseSensitive:$false
     if ($g7Hits) {
         $formatted = $g7Hits | ForEach-Object { "$(Get-RelPath $repoRoot $_.Path):$($_.LineNumber): $($_.Line.Trim())" }
@@ -508,13 +502,6 @@ try {
     if (Test-Path $feWebSrc) {
         foreach ($f in (Get-ChildItem -Path $feWebSrc -Recurse -File | Where-Object {
             ($_.Extension -eq ".ts" -or $_.Extension -eq ".tsx") -and $_.Name -notmatch '\.(test|spec)\.tsx?$'
-        })) {
-            $g8Files.Add($f)
-        }
-    }
-    if (Test-Path $feWasmDir) {
-        foreach ($f in (Get-ChildItem -Path $feWasmDir -File | Where-Object {
-            $_.Extension -in @('.js', '.mjs', '.html')
         })) {
             $g8Files.Add($f)
         }
@@ -555,13 +542,6 @@ try {
             $g9Files.Add($f)
         }
     }
-    if (Test-Path $feWasmDir) {
-        foreach ($f in (Get-ChildItem -Path $feWasmDir -File | Where-Object {
-            $_.Extension -eq ".js" -and $_.Name -notmatch '\.generated\.'
-        })) {
-            $g9Files.Add($f)
-        }
-    }
 
     $g9HardViolations = @()
     $g9SoftWarnings = @()
@@ -592,9 +572,9 @@ try {
     Write-Output "PASS [Gate 9/10]: All $($g9Files.Count) production files <= $hardLocLimit LOC (largest: $maxLocFile at $maxLoc LOC)."
 
     # =========================================================================
-    # GATE 10/10 — Bundle Budget & Pure WASM Config Guard
+    # GATE 10/10 — Bundle Budget & Vendor Allowlist Guard
     # =========================================================================
-    Write-Output "=== [Gate 10/10] Bundle Budget & Pure WASM Config Guard ==="
+    Write-Output "=== [Gate 10/10] Bundle Budget & Vendor Allowlist Guard ==="
     $budgetScript = Join-Path (Join-Path (Join-Path "frontend" "web") "scripts") "check-bundle-budget.mjs"
     if (-not (Test-Path $budgetScript)) {
         throw "Gate 10 FAILED: Missing bundle budget script '$budgetScript'"
@@ -602,15 +582,6 @@ try {
     $budgetSource = Get-Content -Path $budgetScript -Raw
     if ($budgetSource -notmatch 'VENDOR_CHUNK_PREFIXES\s*=\s*\[\s*"react-vendor-"\s*,\s*"react-flow-"\s*,\s*"icons-vendor-"\s*\]') {
         throw "Gate 10 FAILED: '$budgetScript' must enforce exact VENDOR_CHUNK_PREFIXES allowlist ['react-vendor-', 'react-flow-', 'icons-vendor-']"
-    }
-
-    $wasmCargo = Join-Path (Join-Path "crates" "p2a-wasm") "Cargo.toml"
-    if (-not (Test-Path $wasmCargo)) {
-        throw "Gate 10 FAILED: Missing '$wasmCargo'"
-    }
-    $wasmCargoRaw = Get-Content -Path $wasmCargo -Raw
-    if ($wasmCargoRaw -notmatch '(?m)^\s*wasm-opt\s*=\s*false\b') {
-        throw "Gate 10 FAILED: '$wasmCargo' must set 'wasm-opt = false' under [package.metadata.wasm-pack.profile.release]"
     }
 
     $distAssetsDir = Join-Path (Join-Path (Join-Path "frontend" "web") "dist") "assets"
@@ -623,10 +594,10 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "Gate 10 FAILED: Bundle budget check failed (exit code $LASTEXITCODE)"
         }
-        Write-Output "PASS [Gate 10/10]: Strict vendor-chunk allowlist, p2a-wasm wasm-opt=false, and live dist/ bundle budget verified."
+        Write-Output "PASS [Gate 10/10]: Strict vendor-chunk allowlist and live dist/ bundle budget verified."
     } else {
-        Write-Output "INFO [Gate 10/10]: frontend/web/dist/assets not built yet in this job; verified check-bundle-budget.mjs strict vendor allowlist & p2a-wasm wasm-opt=false."
-        Write-Output "PASS [Gate 10/10]: Bundle budget policy & pure WASM config verified."
+        Write-Output "INFO [Gate 10/10]: frontend/web/dist/assets not built yet in this job; verified check-bundle-budget.mjs strict vendor allowlist."
+        Write-Output "PASS [Gate 10/10]: Bundle budget policy & vendor allowlist verified."
     }
 
     Write-Output "ALL_ARCHITECTURE_GATES_PASSED (10/10)"

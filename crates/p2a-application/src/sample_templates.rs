@@ -1,7 +1,7 @@
-//! Canonical embedded AWS sample templates shared by Server, CLI, MCP, Desktop, and WASM (`P1-3`).
+//! Canonical embedded AWS sample templates shared by Server, CLI, MCP, and Desktop (`P1-3`).
 //!
 //! Matches 100% of the canonical sample IDs, aliases, and YAML payloads previously embedded
-//! inside `apps/prompt2aws-server/src/workbench_routes.rs`. Pure & WASM-clean.
+//! inside `apps/prompt2aws-server/src/workbench_routes.rs`. Pure core (zero OS, network, or runtime dependencies).
 
 pub const SAMPLE_AWS_WORKLOAD: &str =
     include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
