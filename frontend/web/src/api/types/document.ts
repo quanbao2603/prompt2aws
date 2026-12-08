@@ -53,7 +53,8 @@ export type SampleId =
   | "ha_three_tier"
   | "event_driven_eda"
   | "logical_architecture"
-  | "shorthand_single_page";
+  | "shorthand_single_page"
+  | "serverless_incident_remediation";
 export type ExportFormat =
   | "svg"
   | "png"

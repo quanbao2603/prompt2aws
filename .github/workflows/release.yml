@@ -82,7 +82,7 @@ jobs:
           cargo build --release --target ${{ matrix.target }} -p prompt2aws-cli --features aws-live
           cargo build --release --target ${{ matrix.target }} -p prompt2aws-server --features embed-web,aws-live
           cargo build --release --target ${{ matrix.target }} -p prompt2aws-mcp --features aws-live
-      - name: Post-build native binary smoke test (Core + ECA + MCP 26 tools)
+      - name: Post-build native binary smoke test (Core + ECA + MCP contract-verified tools)
         shell: pwsh
         run: |
           $binDir = "target/${{ matrix.target }}/release"
@@ -94,15 +94,25 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or ($revOut -notmatch '"ruleset_hash"')) {
             throw "CLI review smoke test failed: $revOut"
           }
+          $contract = (& ./scripts/generate-release-manifest.ps1 -CheckOnly -McpBinaryPath "$binDir/prompt2aws-mcp${{ matrix.ext }}" | Out-String) | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $contract.mcp_tools_count -le 0) {
+            throw "MCP binary contract verification failed"
+          }
           $mcpScript = @(
             '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"release-smoke"}}}',
-            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+            '{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}',
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"limit":200}}'
           ) -join "`n"
           $mcpOut = ($mcpScript | & "$binDir/prompt2aws-mcp${{ matrix.ext }}" --workspace .) | Out-String
           if ($LASTEXITCODE -ne 0 -or ($mcpOut -notmatch '"protocolVersion"') -or ($mcpOut -notmatch '"p2a_review_architecture"')) {
             throw "MCP stdio smoke test failed: $mcpOut"
           }
-          Write-Host "Native binary smoke tests PASSED for ${{ matrix.target }}"
+          $toolsLine = ($mcpOut -split "\r?\n" | Where-Object { $_ -match '"id"\s*:\s*2' } | Select-Object -First 1)
+          $toolsResp = $toolsLine | ConvertFrom-Json
+          if ($toolsResp.result.tools.Count -ne $contract.mcp_tools_count) {
+            throw "MCP tools/list count ($($toolsResp.result.tools.Count)) drifted from contract ($($contract.mcp_tools_count))"
+          }
+          Write-Host "Native binary smoke tests PASSED for ${{ matrix.target }} (MCP $($contract.mcp_tools_count) tools verified)"
       - name: Package Native Binaries
         shell: pwsh
         run: |
@@ -210,13 +220,81 @@ jobs:
         with:
           path: release-artifacts
           merge-multiple: true
-      - name: Generate & validate CycloneDX SBOM
+      - name: Generate & validate CycloneDX SBOM (Workspace + src-tauri)
         run: |
           cargo install cargo-cyclonedx --locked
-          cargo cyclonedx --format json --manifest-path apps/prompt2aws-cli/Cargo.toml --override-filename sbom
-          SBOM_FILE=$(find . -maxdepth 4 \( -name 'sbom.cdx.json' -o -name 'sbom.json' \) -print -quit)
-          test -n "$SBOM_FILE" && cp "$SBOM_FILE" release-artifacts/sbom.cdx.json
-          python3 -c "import json; d = json.load(open('release-artifacts/sbom.cdx.json')); assert d.get('bomFormat') == 'CycloneDX'; print('SBOM verified:', d.get('specVersion'), len(d.get('components', [])), 'components')"
+          cargo cyclonedx --format json --features aws-live --manifest-path apps/prompt2aws-cli/Cargo.toml --override-filename sbom-cli
+          cargo cyclonedx --format json --features embed-web,aws-live --manifest-path apps/prompt2aws-server/Cargo.toml --override-filename sbom-server
+          cargo cyclonedx --format json --features aws-live --manifest-path apps/prompt2aws-mcp/Cargo.toml --override-filename sbom-mcp
+          cargo cyclonedx --format json --manifest-path apps/prompt2aws-desktop/Cargo.toml --override-filename sbom-desktop
+          cargo cyclonedx --format json --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml --override-filename sbom-tauri
+          python3 - <<'PY'
+          import glob, json, shutil
+          from pathlib import Path
+
+          inputs = [
+              ("prompt2aws-cli", "apps/prompt2aws-cli/sbom-cli*.json"),
+              ("prompt2aws-server", "apps/prompt2aws-server/sbom-server*.json"),
+              ("prompt2aws-mcp", "apps/prompt2aws-mcp/sbom-mcp*.json"),
+              ("prompt2aws-desktop", "apps/prompt2aws-desktop/sbom-desktop*.json"),
+              ("prompt2aws-tauri-app", "apps/prompt2aws-desktop/src-tauri/sbom-tauri*.json"),
+          ]
+          merged_components = {}
+          merged_deps = {}
+          base_doc = None
+          found_pkgs = set()
+
+          for pkg_name, pattern in inputs:
+              matches = sorted(glob.glob(pattern))
+              assert matches, f"Missing CycloneDX SBOM for {pkg_name} ({pattern})"
+              doc = json.loads(Path(matches[0]).read_text(encoding="utf-8"))
+              assert doc.get("bomFormat") == "CycloneDX", f"Invalid bomFormat in {matches[0]}"
+              if pkg_name == "prompt2aws-tauri-app":
+                  shutil.copyfile(matches[0], "release-artifacts/sbom-tauri.cdx.json")
+              if base_doc is None:
+                  base_doc = {
+                      "bomFormat": doc.get("bomFormat", "CycloneDX"),
+                      "specVersion": doc.get("specVersion", "1.5"),
+                      "version": 1,
+                      "metadata": {
+                          "component": {
+                              "type": "application",
+                              "name": "prompt2aws",
+                              "version": doc.get("metadata", {}).get("component", {}).get("version", "0.1.0"),
+                          }
+                      },
+                      "components": [],
+                      "dependencies": [],
+                  }
+              meta_comp = doc.get("metadata", {}).get("component")
+              if meta_comp:
+                  key = meta_comp.get("bom-ref") or f"{meta_comp.get('name')}@{meta_comp.get('version')}"
+                  merged_components.setdefault(key, meta_comp)
+                  if meta_comp.get("name") == pkg_name:
+                      found_pkgs.add(pkg_name)
+              for comp in doc.get("components", []):
+                  key = comp.get("bom-ref") or f"{comp.get('name')}@{comp.get('version')}"
+                  merged_components.setdefault(key, comp)
+                  if comp.get("name") == pkg_name:
+                      found_pkgs.add(pkg_name)
+              for dep in doc.get("dependencies", []):
+                  ref = dep.get("ref")
+                  if not ref:
+                      continue
+                  existing = merged_deps.setdefault(ref, {"ref": ref, "dependsOn": []})
+                  for target in dep.get("dependsOn", []):
+                      if target not in existing["dependsOn"]:
+                          existing["dependsOn"].append(target)
+
+          assert base_doc is not None
+          expected = {name for name, _ in inputs}
+          missing = expected - found_pkgs
+          assert not missing, f"SBOM missing shipped binary/app packages: {sorted(missing)}"
+          base_doc["components"] = list(merged_components.values())
+          base_doc["dependencies"] = list(merged_deps.values())
+          Path("release-artifacts/sbom.cdx.json").write_text(json.dumps(base_doc, indent=2) + "\n", encoding="utf-8")
+          print(f"Verified unified CycloneDX SBOM ({base_doc['specVersion']}) with {len(base_doc['components'])} components covering {sorted(found_pkgs)}")
+          PY
       - name: Verify expected release artifacts exist and are non-empty
         shell: pwsh
         run: |
@@ -265,21 +343,25 @@ jobs:
           } finally {
             Pop-Location
           }
-          @{
-            release_version = "${{ github.ref_name }}"
-            commit = "${{ github.sha }}"
-            signing_status = $signingStatus
-            aws_live_status = "automated-wire-verified-manual-sandbox-pending"
-            dependency_risk_register = "docs/DEPENDENCY_RISK_REGISTER.md"
-            schema_version = 1
-            spec_revision = "1.2"
-            db_migration_version = 4
-            api_contract_version = "1"
-            mcp_schema_version = 1
-            mcp_tools_count = 26
-            eca_ruleset_version = "aws-wa-guardrails/1.0"
-            artifacts = $entries
-          } | ConvertTo-Json -Depth 5 | Set-Content -Path release-artifacts/release-manifest-v1.0.json
+          $tmpMcpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("p2a_rel_mcp_" + [Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Force -Path $tmpMcpDir | Out-Null
+          try {
+            $linuxTar = Get-ChildItem -Path release-artifacts -File -Recurse -Filter "prompt2aws-x86_64-unknown-linux-gnu.tar.gz" | Select-Object -First 1
+            if (-not $linuxTar) { throw "Missing Linux release archive for MCP runtime verification" }
+            tar -xzf $linuxTar.FullName -C $tmpMcpDir
+            if ($LASTEXITCODE -ne 0) { throw "Failed extracting Linux archive for MCP runtime verification" }
+            $mcpBin = Join-Path $tmpMcpDir "prompt2aws-x86_64-unknown-linux-gnu/prompt2aws-mcp"
+            ./scripts/generate-release-manifest.ps1 `
+              -ArtifactsDir "release-artifacts" `
+              -OutputPath "release-artifacts/release-manifest-v1.0.json" `
+              -McpBinaryPath $mcpBin `
+              -ReleaseVersion "${{ github.ref_name }}" `
+              -Commit "${{ github.sha }}" `
+              -SigningStatus $signingStatus
+            if ($LASTEXITCODE -ne 0) { throw "Contract-derived release manifest generation failed" }
+          } finally {
+            Remove-Item -LiteralPath $tmpMcpDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: final-release-bundle
@@ -299,4 +381,5 @@ jobs:
             release-artifacts/**/*.dmg
             release-artifacts/SHA256SUMS.txt
             release-artifacts/sbom.cdx.json
+            release-artifacts/sbom-tauri.cdx.json
             release-artifacts/release-manifest-v1.0.json

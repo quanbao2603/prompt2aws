@@ -1,6 +1,6 @@
 //! Canonical sample architecture catalog and YAML/JSON/Draw.io import orchestration (`P0-6`, `P1-3`).
 //!
-//! Centralizes the 6 built-in AWS templates, collision-safe blank/copy creation, example reset,
+//! Centralizes the 7 built-in AWS templates (`blank` + 6 named AWS architectures), collision-safe blank/copy creation, example reset,
 //! validated `.p2a.yaml`/`.p2a.json` import, and Draw.io preview import so inbound apps never
 //! duplicate sample strings or validation logic. Pure core (zero OS, network, or runtime dependencies).
 

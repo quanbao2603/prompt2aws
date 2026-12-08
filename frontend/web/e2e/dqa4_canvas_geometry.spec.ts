@@ -406,7 +406,7 @@ test.describe("DQA-4 Browser Geometry Parity, Edge Description & Accessibility",
     // Click pane to defocus textarea, then Ctrl+Z undoes clearing description while preserving pinned node!
     await page.locator(".react-flow__pane").click({ position: { x: 10, y: 10 }, force: true });
     await page.keyboard.press("Control+z");
-    await expect(page.getByTestId("status-banner")).toContainText(/Restored snapshot/i);
+    await expect(page.getByTestId("status-banner")).toContainText(/Undid to revision/i);
     await page.locator("[data-edge-label='e_long']").click();
     await expect(page.getByTestId("edge-description-input")).toHaveValue(
       "Updated Converse API IAM policy & retry budget"

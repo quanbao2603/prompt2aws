@@ -1003,3 +1003,23 @@ fn non_aws_external_tools_return_none_while_aws_ses_and_chatbot_resolve() -> Tes
 
     Ok(())
 }
+
+#[test]
+fn embedded_catalog_content_hash_matches_reproducible_sha256_digest() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
+    let catalog = registry.catalog();
+    let recomputed =
+        p2a_catalog::compute_catalog_content_hash(catalog, &std::collections::BTreeMap::new())?;
+    assert!(
+        catalog.content_hash.starts_with("sha256:"),
+        "embedded content_hash must start with 'sha256:', got '{}'",
+        catalog.content_hash
+    );
+    assert!(
+        !catalog.content_hash.contains("metadata-only"),
+        "embedded content_hash must not contain placeholder 'metadata-only', got '{}'",
+        catalog.content_hash
+    );
+    assert_eq!(catalog.content_hash, recomputed);
+    Ok(())
+}

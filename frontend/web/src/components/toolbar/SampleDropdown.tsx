@@ -31,6 +31,11 @@ const EXAMPLE_ITEMS: ReadonlyArray<{ id: Exclude<SampleId, "blank">; title: stri
     id: "shorthand_single_page",
     title: "Minimal Single-Page Starter",
     subtitle: "Compact starter for quick prototyping"
+  },
+  {
+    id: "serverless_incident_remediation",
+    title: "AWS Serverless Incident Remediation",
+    subtitle: "CloudWatch + EventBridge + Lambda + SSM + Bedrock"
   }
 ];
 

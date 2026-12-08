@@ -119,6 +119,14 @@ impl CatalogRegistry {
     /// Loads the embedded default snapshot (`MetadataOnly` capability — no bundled SVGs).
     pub fn from_embedded() -> Result<Self, CatalogError> {
         let catalog = Self::parse_generated_catalog_json(crate::EMBEDDED_CATALOG_JSON)?;
+        let computed = crate::compute_catalog_content_hash(&catalog, &BTreeMap::new())?;
+        if catalog.content_hash != computed {
+            return Err(CatalogError::HashMismatch {
+                code: catalog_error_codes::HASH_MISMATCH,
+                expected: catalog.content_hash,
+                computed,
+            });
+        }
         let rules = Self::parse_curated_rules_yaml(crate::EMBEDDED_CURATED_RULES_YAML)?;
         Self::from_parts(catalog, rules, CatalogAssetMode::MetadataOnly)
     }

@@ -8,7 +8,7 @@ use p2a_iac::{
     import_terraform_json, validate_hcl_files, HclSeverity,
 };
 use p2a_schema::parse_yaml;
-use p2a_validator::ValidatorOptions;
+use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 
 const GOLDEN_AWS: &str = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
 
@@ -190,4 +190,151 @@ Resources:
     let dumped = serde_json::to_string(&preview.document).unwrap_or_default();
     assert!(dumped.contains("OrderStack/ProdVpc/Resource"));
     assert!(dumped.contains("opaque_intrinsics"));
+}
+
+#[test]
+fn tf_and_cfn_import_mappings_resolve_in_embedded_catalog_and_pass_validator() {
+    let registry = CatalogRegistry::from_embedded()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let validator = ArchitectureValidator::new(&registry);
+
+    // 1. Exact WLP-4 web_stack.tf fixture (aws_vpc + aws_s3_bucket + aws_sqs_queue)
+    let mut web_stack = BTreeMap::new();
+    web_stack.insert(
+        "web_stack.tf".to_string(),
+        r#"
+provider "aws" {
+  region = "us-east-1"
+}
+
+resource "aws_vpc" "main" {
+  cidr_block = "10.0.0.0/16"
+}
+
+resource "aws_s3_bucket" "assets" {
+  bucket = "p2a-e2e-assets-bucket"
+}
+
+resource "aws_sqs_queue" "jobs" {
+  name = "p2a-e2e-jobs-queue"
+}
+"#
+        .to_string(),
+    );
+    let web_preview = import_terraform_hcl("web_stack", &web_stack);
+    assert_eq!(web_preview.mapped_count, 3);
+    assert!(web_preview.unknown_resources.is_empty());
+    let web_report = validator.validate(&web_preview.document, ValidatorOptions::default());
+    assert!(
+        !web_report.has_errors(),
+        "web_stack.tf failed validation: {:?}",
+        web_report.issues
+    );
+
+    // 2. All TF_NODE_MAPPINGS (excluding aws_bedrock_* which is intentionally absent from embedded sample)
+    let tf_types = [
+        "aws_instance",
+        "aws_lb",
+        "aws_alb",
+        "aws_lb_target_group",
+        "aws_db_instance",
+        "aws_dynamodb_table",
+        "aws_s3_bucket",
+        "aws_lambda_function",
+        "aws_ecs_cluster",
+        "aws_ecs_service",
+        "aws_sqs_queue",
+        "aws_sns_topic",
+        "aws_cloudfront_distribution",
+        "aws_iam_role",
+        "aws_iam_policy",
+        "aws_apigatewayv2_api",
+        "aws_elasticache_replication_group",
+        "aws_cloudwatch_log_group",
+        "aws_cloudwatch_metric_alarm",
+        "aws_cloudwatch_event_bus",
+        "aws_cloudwatch_event_rule",
+        "aws_ssm_parameter",
+    ];
+    let mut tf_hcl =
+        String::from("resource \"aws_vpc\" \"main\" { cidr_block = \"10.0.0.0/16\" }\n");
+    for (idx, ty) in tf_types.iter().enumerate() {
+        tf_hcl.push_str(&format!("resource \"{ty}\" \"r_{idx}\" {{}}\n"));
+    }
+    let mut all_tf = BTreeMap::new();
+    all_tf.insert("all.tf".to_string(), tf_hcl);
+    let tf_preview = import_terraform_hcl("all_tf", &all_tf);
+    assert_eq!(tf_preview.mapped_count, tf_types.len() + 1);
+    for node in &tf_preview.document.pages[0].topology.nodes {
+        let eid = node
+            .catalog_ref
+            .as_ref()
+            .map(|r| r.entry_id.as_str())
+            .unwrap_or_default();
+        assert!(
+            registry.get(eid).is_some(),
+            "TF mapped node '{}' entry_id '{}' missing from embedded catalog",
+            node.id,
+            eid
+        );
+    }
+    let tf_report = validator.validate(&tf_preview.document, ValidatorOptions::default());
+    assert!(
+        !tf_report.has_errors(),
+        "all TF mappings failed validation: {:?}",
+        tf_report.issues
+    );
+
+    // 3. All CFN_NODE_MAPPINGS
+    let cfn_types = [
+        "AWS::EC2::Instance",
+        "AWS::ElasticLoadBalancingV2::LoadBalancer",
+        "AWS::RDS::DBInstance",
+        "AWS::RDS::DBCluster",
+        "AWS::DynamoDB::Table",
+        "AWS::S3::Bucket",
+        "AWS::Lambda::Function",
+        "AWS::ECS::Cluster",
+        "AWS::ECS::Service",
+        "AWS::SQS::Queue",
+        "AWS::SNS::Topic",
+        "AWS::CloudFront::Distribution",
+        "AWS::ApiGatewayV2::Api",
+        "AWS::ApiGateway::RestApi",
+        "AWS::IAM::Role",
+        "AWS::IAM::Policy",
+        "AWS::Logs::LogGroup",
+        "AWS::CloudWatch::Alarm",
+        "AWS::Events::Rule",
+        "AWS::Events::EventBus",
+        "AWS::SSM::Parameter",
+    ];
+    let mut cfn_yaml = String::from("AWSTemplateFormatVersion: \"2010-09-09\"\nResources:\n");
+    for (idx, ty) in cfn_types.iter().enumerate() {
+        cfn_yaml.push_str(&format!("  Res{idx}:\n    Type: {ty}\n"));
+    }
+    let cfn_preview = import_cloudformation_template("all_cfn", &cfn_yaml)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(cfn_preview.mapped_count, cfn_types.len());
+    for node in &cfn_preview.document.pages[0].topology.nodes {
+        let eid = node
+            .catalog_ref
+            .as_ref()
+            .map(|r| r.entry_id.as_str())
+            .unwrap_or_default();
+        assert!(
+            registry.get(eid).is_some(),
+            "CFN mapped node '{}' entry_id '{}' missing from embedded catalog",
+            node.id,
+            eid
+        );
+    }
+    let cfn_report = validator.validate(&cfn_preview.document, ValidatorOptions::default());
+    assert!(
+        !cfn_report.has_errors(),
+        "all CFN mappings failed validation: {:?}",
+        cfn_report.issues
+    );
 }

@@ -13,9 +13,12 @@ workspace = true
 
 [features]
 default = []
-archive = ["dep:zip"]
+# `dep:flate2` ensures `flate2/rust_backend` from `[workspace.dependencies]` is enabled
+# when `p2a-catalog` is compiled standalone with `--features archive` / `--all-features`.
+archive = ["dep:zip", "dep:flate2"]
 
 [dependencies]
+flate2 = { workspace = true, optional = true }
 hex.workspace = true
 p2a-schema.workspace = true
 serde.workspace = true

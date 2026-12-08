@@ -32,22 +32,22 @@ const CFN_NODE_MAPPINGS: &[(&str, &str, &str, &str, NodeKind)] = &[
     (
         "AWS::RDS::DBInstance",
         "amazon-rds",
-        "service:database:amazon-rds",
-        "database",
+        "service:databases:amazon-rds",
+        "databases",
         NodeKind::Database,
     ),
     (
         "AWS::RDS::DBCluster",
         "amazon-rds",
-        "service:database:amazon-rds",
-        "database",
+        "service:databases:amazon-rds",
+        "databases",
         NodeKind::Database,
     ),
     (
         "AWS::DynamoDB::Table",
         "amazon-dynamodb",
-        "service:database:amazon-dynamodb",
-        "database",
+        "service:databases:amazon-dynamodb",
+        "databases",
         NodeKind::Database,
     ),
     (
@@ -81,15 +81,15 @@ const CFN_NODE_MAPPINGS: &[(&str, &str, &str, &str, NodeKind)] = &[
     (
         "AWS::SQS::Queue",
         "amazon-simple-queue-service",
-        "service:app-integration:amazon-simple-queue-service",
-        "app-integration",
+        "service:application-integration:amazon-simple-queue-service",
+        "application-integration",
         NodeKind::Queue,
     ),
     (
         "AWS::SNS::Topic",
         "amazon-simple-notification-service",
-        "service:app-integration:amazon-simple-notification-service",
-        "app-integration",
+        "service:application-integration:amazon-simple-notification-service",
+        "application-integration",
         NodeKind::Queue,
     ),
     (
@@ -116,15 +116,15 @@ const CFN_NODE_MAPPINGS: &[(&str, &str, &str, &str, NodeKind)] = &[
     (
         "AWS::IAM::Role",
         "aws-identity-and-access-management",
-        "service:security-identity-compliance:aws-identity-and-access-management",
-        "security-identity-compliance",
+        "service:security-identity:aws-identity-and-access-management",
+        "security-identity",
         NodeKind::Service,
     ),
     (
         "AWS::IAM::Policy",
         "aws-identity-and-access-management",
-        "service:security-identity-compliance:aws-identity-and-access-management",
-        "security-identity-compliance",
+        "service:security-identity:aws-identity-and-access-management",
+        "security-identity",
         NodeKind::Service,
     ),
     (

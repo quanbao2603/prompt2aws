@@ -43,15 +43,15 @@ const TF_NODE_MAPPINGS: &[(&str, &str, &str, &str, NodeKind)] = &[
     (
         "aws_db_instance",
         "amazon-rds",
-        "service:database:amazon-rds",
-        "database",
+        "service:databases:amazon-rds",
+        "databases",
         NodeKind::Database,
     ),
     (
         "aws_dynamodb_table",
         "amazon-dynamodb",
-        "service:database:amazon-dynamodb",
-        "database",
+        "service:databases:amazon-dynamodb",
+        "databases",
         NodeKind::Database,
     ),
     (
@@ -85,15 +85,15 @@ const TF_NODE_MAPPINGS: &[(&str, &str, &str, &str, NodeKind)] = &[
     (
         "aws_sqs_queue",
         "amazon-simple-queue-service",
-        "service:app-integration:amazon-simple-queue-service",
-        "app-integration",
+        "service:application-integration:amazon-simple-queue-service",
+        "application-integration",
         NodeKind::Queue,
     ),
     (
         "aws_sns_topic",
         "amazon-simple-notification-service",
-        "service:app-integration:amazon-simple-notification-service",
-        "app-integration",
+        "service:application-integration:amazon-simple-notification-service",
+        "application-integration",
         NodeKind::Queue,
     ),
     (
@@ -106,15 +106,15 @@ const TF_NODE_MAPPINGS: &[(&str, &str, &str, &str, NodeKind)] = &[
     (
         "aws_iam_role",
         "aws-identity-and-access-management",
-        "service:security-identity-compliance:aws-identity-and-access-management",
-        "security-identity-compliance",
+        "service:security-identity:aws-identity-and-access-management",
+        "security-identity",
         NodeKind::Service,
     ),
     (
         "aws_iam_policy",
         "aws-identity-and-access-management",
-        "service:security-identity-compliance:aws-identity-and-access-management",
-        "security-identity-compliance",
+        "service:security-identity:aws-identity-and-access-management",
+        "security-identity",
         NodeKind::Service,
     ),
     (
@@ -127,8 +127,8 @@ const TF_NODE_MAPPINGS: &[(&str, &str, &str, &str, NodeKind)] = &[
     (
         "aws_elasticache_replication_group",
         "amazon-elasticache",
-        "service:database:amazon-elasticache",
-        "database",
+        "service:databases:amazon-elasticache",
+        "databases",
         NodeKind::Database,
     ),
     (

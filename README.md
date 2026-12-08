@@ -12,11 +12,12 @@
 
 - **Topology ≠ Layout:** AI only emits semantic `TopologyPatch` diffs (never coordinates, waypoints, or raw Draw.io XML). Drag-and-drop emits geometry-only `LayoutPatch` commands while keeping `topology_fingerprint` invariant.
 - **Deterministic Rust Layout (`LAYOUT_ENGINE_VERSION = 2`) & Export:** Pure integer compound auto-layout and 4-direction/LCA smart orthogonal edge routing (`p2a-layout`) with bounded grapheme-safe edge label chips (`EdgeRoute.label_lines` / `label_rect`) matching Canvas and SVG geometry, exporting **SVG** (zero `<foreignObject>`, XML-escaped `<title>`/`<desc>`), **PNG** (`1x–4x`), **Draw.io (`mxfile` / `drawio-multipage`)**, **Mermaid**, and **Terraform / CloudFormation / CDK** previews.
-- **Backward-Compatible Additive `Edge.description` (Q2):** Preserves `schema_version = 1`, `spec_revision = "1.2"`, `patch_version = 1`, and SQLite migration `v6`. Optional `Edge.description` (bounded to `16 KiB`/edge, `256 KiB`/AI page, `1 MiB`/document) supports omitted / set / `null`-clear without discarding `layout_overrides`. Capability is advertised additively via `/api/v1/health` and MCP `initialize` (`capabilities.experimental.edge_description`).
+- **Backward-Compatible Additive `Edge.description` (Q2):** Preserves `schema_version = 1`, `spec_revision = "1.2"`, `patch_version = 1`, and SQLite migration `v7` (backward-compatible with existing `v6` workspaces; adds `document_history_cursor` for logical parent-chain Undo/Redo). Optional `Edge.description` (bounded to `16 KiB`/edge, `256 KiB`/AI page, `1 MiB`/document) supports omitted / set / `null`-clear without discarding `layout_overrides`. Capability is advertised additively via `/api/v1/health` and MCP `initialize` (`capabilities.experimental.edge_description`).
 - **Format Fidelity Honesty:** SVG and Draw.io (`<object p2a_description>`) preserve `Edge.description`; **Mermaid** and **PNG** are `Lossy` projections and emit `EXPORT_FIDELITY_EDGE_DESCRIPTION_OMITTED` warnings whenever edges carry descriptions.
 - **Local-First & Offline-Capable:** Validation, compound layout, export, Well-Architected 6-pillar review, HCL static security checks, drift comparison, offline AWS cost estimation, bounded discrete-event simulation, and SQLite WAL version history work 100% offline with zero cloud accounts or Docker required.
-- **Safety & Approval Gates:** AI proposals, version restores, destructive deletes, discovery imports, drift sync merges, Auto-Fix previews, and IaC writes always preview first and require explicit approval — `prompt2aws` never auto-commits AI output and never executes `terraform apply`.
-- **BYOK Security:** Credentials are stored in the OS Keyring (`prompt2aws auth set`), environment variables, or server RAM-only sessions — never in `localStorage`, `.p2a.yaml`, or logs.
+- **Safety, Validation & Approval Gates:** Whole-document saves, imports, and page mutations enforce `DocumentLimits`, `ArchitectureValidator`, CAS (`expected_document_revision`), and semantic destructive replacement approval (`422` / `428`). AI proposals, version restores, destructive deletes, discovery imports, drift sync merges, Auto-Fix previews, and IaC writes always preview first and require explicit approval — `prompt2aws` never auto-commits AI output and never executes `terraform apply`.
+- **BYOK Security & Connection-Bound SSRF Defense:** Persistent model profile credentials are stored in the OS Keyring (`prompt2aws auth set` or scoped `p2a.ai.model.<id>`) or environment variables, while Web/Desktop session BYOK keys live strictly in volatile RAM (`storage_mode` reported truthfully) — never in `localStorage`, `.p2a.yaml`, or logs. Outbound HTTP/AI/AWS/MiniStack/`icon_sync` paths pin validated DNS IPs directly at the socket resolver (eliminating DNS rebinding TOCTOU), `prompt2aws-server` rotates session tokens with a 5-minute grace window and wires `CancelOnDrop` into long operations (`catalog/sync`), and `frontend/web` enforces real TypeScript AST static lint (`npm run lint`).
+- **Pure-Core Entropy, Single-Owner Lease & Drift Atomicity (`ADR-016`, `ADR-017`):** `p2a-security-core` has zero `getrandom` or predictable OS fallbacks; CSPRNG entropy enters through `EntropySourcePort` (`OsEntropySource` hard-fails if CSPRNG is unavailable), and `p2a-catalog` gates `zip` behind an optional `archive` feature. All mutating entrypoints (CLI, Web, MCP, Desktop) contend on a single non-blocking `WorkspaceLeasePort` (`LOCK_BUSY` → HTTP `409 Conflict` / CLI exit `3`), and `drift_sync` executes `pending_fs → fs_promoted → completed/rolled_back/recovery_required` with 3-way `prior_manifest` + target `files` SHA-256 verification and zero silent port downgrades.
 
 ---
 
@@ -27,7 +28,7 @@
 - **Semantic AI (`p2a-ai-prompt/6`) & Conservative Hygiene (`p2a-hygiene/1`):** Prompt contract `p2a-ai-prompt/6` separates concise display labels from rich `Edge.description` details and enforces evidence-backed Serverless Region boundaries without fabricating VPC/NAT resources. Vision 2-Pass extraction and text generation run through bounded self-healing and conservative AI hygiene normalization, surfacing a redacted `NormalizationReport` before human approval.
 - **38 Versioned MCP Tools across 5 Toolsets (`prompt2aws-mcp`):** `stdio` JSON-RPC 2.0 server (`MCP 2025-03-26`, `x-p2a-schema-version = 1`, `x-p2a-result-version = 2`) exposing `core`, `lifecycle`, `ai`, `workbench`, and `eca` toolsets, **10 zero-mutation resource URI shapes**, **5 advisory prompts**, `capabilities.experimental.edge_description`, one-time HMAC approval tokens, and `mcp-agent:<client>` audit tagging.
 - **25 Visible CLI Subcommands (`prompt2aws`):** Thin Clap CLI (`26` `Commands` enum variants including hidden internal `vision-score`) covering offline validation, layout metrics, exports, BYOK auth, AI generate/edit/ask, workspace DB docs & proposals, Well-Architected SARIF/Auto-Fix, IaC checks, and drift sync.
-- **13 Pure Hexagonal Core Crates & Desktop Host (`prompt2aws-desktop`):** All 13 domain/application core crates stay strictly free of OS, network, Tokio, SQLite, keyring, and concrete adapter dependencies — sharing one deterministic Rust core across Local Web Canvas, CLI, MCP Server, and the in-process Tauri v2 Desktop host.
+- **13 Pure Hexagonal Core Crates & Desktop Parity (`prompt2aws-desktop`, `ADR-016`, `ADR-018`):** All 13 domain/application core crates stay strictly free of OS, network, Tokio, SQLite, keyring, archive (`p2a-catalog` default features `[]`), and concrete adapter dependencies — sharing one deterministic Rust core across Local Web Canvas, CLI, MCP Server, and the in-process Tauri v2 Desktop host (full IPC parity for multi-page CRUD, `moveNodeParentAtomic`, atomic single-revision `duplicate`, DB `v7` logical `undo/redo`, volatile RAM session BYOK vs persistent keyring profiles, bounded polling `subscribeEvents`, and explicit `501 DESKTOP_IPC_UNSUPPORTED` for unsupported desktop routes).
 
 ---
 
@@ -62,8 +63,8 @@ flowchart TB
     subgraph Infra["Infrastructure & Outbound Adapters"]
         INFRA["p2a-infrastructure<br/>(Composition Root)"]
         ADAPT["p2a-adapters<br/>(OpenAI/Anthropic/Gemini/Ollama/Bedrock/AWS Live/MiniStack)"]
-        SQLITE["p2a-persistence<br/>(SQLite WAL v6 + Version History)"]
-        SEC["p2a-security<br/>(OS Keyring + DNS-Aware SSRF Policy)"]
+        SQLITE["p2a-persistence<br/>(SQLite WAL v7 + History Cursor + Lease)"]
+        SEC["p2a-security<br/>(OS Keyring + OsEntropy + Pinned SSRF Policy)"]
     end
 
     CLI & WEB & MCP & DESKTOP --> APP
@@ -73,7 +74,7 @@ flowchart TB
     INFRA -.wires.-> PORTS
 ```
 
-**13 Pure Core Crates (zero OS / network / Tokio / SQLite / keyring dependencies):** `p2a-schema`, `p2a-catalog`, `p2a-validator`, `p2a-layout`, `p2a-export` (`--no-default-features`), `p2a-iac`, `p2a-well-architected`, `p2a-drift`, `p2a-simulation`, `p2a-ports`, `p2a-security-core`, `p2a-ai`, `p2a-application`.
+**13 Pure Core Crates (zero OS / network / Tokio / SQLite / keyring / `getrandom` dependencies):** `p2a-schema`, `p2a-catalog` (`default = []`; `zip` gated behind opt-in `archive` in outer crates), `p2a-validator`, `p2a-layout`, `p2a-export` (`--no-default-features`), `p2a-iac`, `p2a-well-architected`, `p2a-drift`, `p2a-simulation`, `p2a-ports`, `p2a-security-core`, `p2a-ai`, `p2a-application` (verified individually against a 54-package pure-core resolved allowlist).
 
 ---
 
@@ -124,7 +125,7 @@ cargo run -p prompt2aws-server --features embed-web
 ```
 
 Open `http://127.0.0.1:47831` in your browser to:
-- Load built-in AWS samples (including `Serverless Incident Remediation`), import `.p2a.yaml` / `.drawio`, extract diagrams with Vision 2-Pass, or generate architectures with AI.
+- Load all **7 built-in sample templates** (`blank` plus 6 AWS examples including `Serverless Incident Remediation` / `serverless_incident_remediation`), import `.p2a.yaml` / `.drawio`, extract diagrams with Vision 2-Pass, or generate architectures with AI.
 - Pan, zoom, drag-and-drop nodes/containers (persisting manual pins to SQLite without mutating topology), and inspect/edit `Edge.description` in the keyboard-accessible Properties Inspector.
 - Review and approve/reject pending workspace proposals across all 5 proposal kinds in the **MCP Approval Inbox**.
 - Switch between **Canvas**, **Findings** (Well-Architected), **Drift**, **Terraform**, **Pricing**, **Simulation** (with bottleneck highlighting), and **Discovery** views.
@@ -158,23 +159,32 @@ cargo run -p prompt2aws-mcp
 ## Quality Gates & Verification
 
 ```bash
-# Automated Hexagonal architecture & static security gates (10/10 Architecture Gates 2.0)
+# Automated Hexagonal, entropy, lease, parity & release-truth gates (11/11 Architecture Gates 3.0)
 pwsh ./scripts/check-architecture-gates.ps1
 
-# Rust format, strict clippy, full workspace tests
+# Rust format, strict clippy, full workspace tests (including offline denied-egress & fault-injection suites)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 
-# Pure-core feature isolation check (p2a-export without PNG rasterization)
+# Pure-core feature isolation checks (p2a-export without PNG, p2a-catalog without archive/zip)
 cargo check -p p2a-export --no-default-features
+cargo check -p p2a-catalog --no-default-features
+
+# Contract-derived release manifest check (DB v7, 38 MCP tools, reproducible catalog SHA-256)
+pwsh ./scripts/generate-release-manifest.ps1 -CheckOnly
 
 # License & vulnerability audit
 cargo deny check
 cargo audit
 
-# Frontend typecheck, Vitest suite, production build & bundle budget gate
-cd frontend/web && npm run typecheck && npm exec -- vitest run --maxWorkers=1 && npm run build && node scripts/check-bundle-budget.mjs
+# Frontend typecheck, AST lint, Vitest suite, production build & bundle budget gate (must run before src-tauri checks)
+cd frontend/web && npm run typecheck && npm run lint && npm exec -- vitest run --maxWorkers=1 && npm run build && node scripts/check-bundle-budget.mjs && cd ../..
+
+# Native Tauri Desktop boundary checks (after frontend/web/dist is built)
+cargo check --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml
+cargo clippy --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml
 ```
 
 ---
@@ -183,6 +193,8 @@ cd frontend/web && npm run typecheck && npm exec -- vitest run --maxWorkers=1 &&
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Development setup, crate boundaries, and PR checklist.
 - [SECURITY.md](SECURITY.md) — Security architecture, local-first trust boundaries, and vulnerability reporting.
+- [docs/RELEASE_SECURITY_AND_RECOVERY.md](docs/RELEASE_SECURITY_AND_RECOVERY.md) — Release manifest, CycloneDX SBOM (workspace + `src-tauri`), code signing status, and DB `v7` / drift recovery.
+- [docs/DEPENDENCY_RISK_REGISTER.md](docs/DEPENDENCY_RISK_REGISTER.md) — RustSec advisory tracking, 54-package pure-core resolved audit, and duplicate dependency disposition.
 - [CHANGELOG.md](CHANGELOG.md) — Release and milestone history.
 - [integrations/mcp/README.md](integrations/mcp/README.md) — MCP `2025-03-26` client templates, CLI flags, and protocol contract.
 

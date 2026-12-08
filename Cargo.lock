@@ -1042,6 +1042,7 @@ dependencies = [
 name = "p2a-catalog"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "hex",
  "p2a-schema",
  "serde",
