@@ -200,8 +200,9 @@ impl AppContainer {
             .with_workspace_lease(Arc::clone(&workspace_lease)),
         );
 
-        let cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort> =
-            Arc::new(DefaultCloudDiscoveryFactory::new());
+        let cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort> = Arc::new(
+            DefaultCloudDiscoveryFactory::with_policy_override(Arc::clone(&policy_override)),
+        );
         let aws_profiles: Arc<dyn AwsProfileDiscoveryPort> = Arc::new(OsAwsProfileDiscovery::new());
         let workspace_iac: Arc<dyn WorkspaceIacFilePort> = match &workspace_fs {
             Some(store) => Arc::new(store.clone()),
@@ -210,8 +211,16 @@ impl AppContainer {
         let cloud_pricing: Option<Arc<dyn CloudPricingPort>> = {
             #[cfg(feature = "aws-live")]
             {
+                let mut aws_cfg = p2a_adapters::AwsLiveConfig::new("us-east-1", None);
+                if let Some(policy) = policy_override
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone()
+                {
+                    aws_cfg = aws_cfg.with_net_policy(policy);
+                }
                 Some(Arc::new(p2a_adapters::AwsOnlinePricingAdapter::new(
-                    p2a_adapters::AwsLiveConfig::new("us-east-1", None),
+                    aws_cfg,
                 )))
             }
             #[cfg(not(feature = "aws-live"))]

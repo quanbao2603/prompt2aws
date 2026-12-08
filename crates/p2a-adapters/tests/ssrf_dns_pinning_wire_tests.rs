@@ -9,8 +9,9 @@ use p2a_adapters::ai::http_transport::{
     build_http_client, build_pinned_http_client_for_endpoint, post_json_bounded, AiHttpConfig,
     BoundedJsonPost, PinnedDnsResolver,
 };
+use p2a_adapters::ai::probe::probe_ai_provider_with_policy;
 use p2a_adapters::ai::OpenAiCompatibleAdapter;
-use p2a_adapters::MiniStackDiscoveryAdapter;
+use p2a_adapters::{GeminiAdapter, MiniStackDiscoveryAdapter, OpenAiAdapter};
 use p2a_ports::{
     AiCompletionRequest, AiProviderPort, CloudDiscoveryPort, DiscoveryRequest, NeverCancelled,
     PortErrorCategory, SecretKey, SecretStore, SecretString,
@@ -367,5 +368,104 @@ async fn aws_live_blocks_ssrf_ips_and_never_follows_redirects_to_loopback_trap()
     assert!(disc.resources.is_empty());
     assert!(!disc.partial_failures.is_empty());
     assert_eq!(trap_hits.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn deny_all_policy_fails_closed_for_openai_gemini_probe_and_aws_live_without_creds(
+) -> TestResult {
+    let deny_all = OutboundNetPolicy::with_allowed_https_hosts(Vec::new(), false);
+    let empty_store = Arc::new(InMemorySecretStore::new()) as Arc<dyn SecretStore>;
+    let cfg = AiHttpConfig {
+        max_retries: 0,
+        ..AiHttpConfig::default()
+    };
+    let req = AiCompletionRequest {
+        request_id: "deny-egress-check".to_string(),
+        model: None,
+        system_prompt: "sys".to_string(),
+        user_prompt: "usr".to_string(),
+        max_output_tokens: 16,
+        temperature_tenths: 0,
+        expect_json: false,
+        image_attachments: Vec::new(),
+    };
+
+    let oa_err = OpenAiAdapter::new(Arc::clone(&empty_store), None, cfg.clone())?
+        .with_policy(deny_all.clone())
+        .complete_structured(req.clone(), &NeverCancelled)
+        .await
+        .err()
+        .ok_or("expected PolicyDenied from OpenAiAdapter under deny-all policy")?;
+    assert_eq!(oa_err.category, PortErrorCategory::PolicyDenied);
+
+    let gem_err = GeminiAdapter::new(Arc::clone(&empty_store), None, cfg)?
+        .with_policy(deny_all.clone())
+        .complete_structured(req, &NeverCancelled)
+        .await
+        .err()
+        .ok_or("expected PolicyDenied from GeminiAdapter under deny-all policy")?;
+    assert_eq!(gem_err.category, PortErrorCategory::PolicyDenied);
+
+    for prov in ["openai", "gemini", "bedrock"] {
+        let probe = probe_ai_provider_with_policy(
+            prov,
+            None,
+            None,
+            None,
+            Some("us-east-1".to_string()),
+            Arc::clone(&empty_store),
+            Some(deny_all.clone()),
+        )
+        .await?;
+        assert!(!probe.ok, "{prov} probe should fail under deny-all policy");
+        assert_eq!(probe.status, "invalid_url");
+    }
+
+    #[cfg(feature = "aws-live")]
+    {
+        use p2a_adapters::{
+            AwsLiveConfig, AwsLiveDiscoveryAdapter, AwsLiveLogsAdapter, AwsOnlinePricingAdapter,
+        };
+        use p2a_ports::{CloudLogsPort, CloudPricingPort, LogQueryRequest, PriceQuoteRequest};
+
+        let aws_cfg = AwsLiveConfig::new("us-east-1", None).with_net_policy(deny_all);
+        let disc_err = AwsLiveDiscoveryAdapter::new(aws_cfg.clone())
+            .discover(DiscoveryRequest::default(), &NeverCancelled)
+            .await
+            .err()
+            .ok_or("expected PolicyDenied from AwsLiveDiscoveryAdapter under deny-all policy")?;
+        assert_eq!(disc_err.category, PortErrorCategory::PolicyDenied);
+
+        let logs_err = AwsLiveLogsAdapter::new(aws_cfg.clone())
+            .query_logs(
+                LogQueryRequest {
+                    region: "us-east-1".to_string(),
+                    log_group: "/aws/test".to_string(),
+                    filter_pattern: None,
+                    max_events: 5,
+                },
+                &NeverCancelled,
+            )
+            .await
+            .err()
+            .ok_or("expected PolicyDenied from AwsLiveLogsAdapter under deny-all policy")?;
+        assert_eq!(logs_err.category, PortErrorCategory::PolicyDenied);
+
+        let price_err = AwsOnlinePricingAdapter::new(aws_cfg)
+            .quote_service(
+                PriceQuoteRequest {
+                    region: "us-east-1".to_string(),
+                    service_code: "AmazonEC2".to_string(),
+                    instance_type_hint: None,
+                },
+                &NeverCancelled,
+            )
+            .await
+            .err()
+            .ok_or("expected PolicyDenied from AwsOnlinePricingAdapter under deny-all policy")?;
+        assert_eq!(price_err.category, PortErrorCategory::PolicyDenied);
+    }
+
     Ok(())
 }

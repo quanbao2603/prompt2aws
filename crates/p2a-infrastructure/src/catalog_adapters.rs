@@ -9,9 +9,10 @@ use p2a_ports::{
     port_error_codes, CancellationCheck, CatalogSyncPort, CatalogSyncResult, IconAssetResolverPort,
     PortError, PortErrorCategory,
 };
+use p2a_security::OutboundNetPolicy;
 
 use crate::icon_sync::{
-    default_icon_cache_dir, load_catalog_with_assets_from_dir, sync_official_aws_icons_cancellable,
+    default_icon_cache_dir, load_catalog_with_assets_from_dir, sync_official_aws_icons_with_policy,
     GENERATED_CATALOG_FILENAME,
 };
 use crate::wiring::InfraError;
@@ -126,6 +127,7 @@ impl IconAssetResolverPort for FsIconAssetResolver {
 pub struct OfficialCatalogSyncAdapter {
     explicit_dir: Option<PathBuf>,
     shared_icon_root: Arc<RwLock<Option<PathBuf>>>,
+    policy_override: Arc<RwLock<Option<OutboundNetPolicy>>>,
 }
 
 impl OfficialCatalogSyncAdapter {
@@ -136,7 +138,23 @@ impl OfficialCatalogSyncAdapter {
         Self {
             explicit_dir,
             shared_icon_root,
+            policy_override: Arc::new(RwLock::new(None)),
         }
+    }
+
+    pub fn with_policy_override(
+        mut self,
+        policy_override: Arc<RwLock<Option<OutboundNetPolicy>>>,
+    ) -> Self {
+        self.policy_override = policy_override;
+        self
+    }
+
+    fn active_policy_override(&self) -> Option<OutboundNetPolicy> {
+        self.policy_override
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     fn resolve_target_dir(&self) -> Result<PathBuf, PortError> {
@@ -166,16 +184,18 @@ impl CatalogSyncPort for OfficialCatalogSyncAdapter {
             return Err(PortError::cancelled());
         }
         let target_dir = self.resolve_target_dir()?;
-        let (registry, assets, summary) = sync_official_aws_icons_cancellable(&target_dir, cancel)
-            .map_err(|err| match err {
-                InfraError::Port(pe) => pe,
-                other => PortError::new(
-                    port_error_codes::NETWORK_ERROR,
-                    PortErrorCategory::Network,
-                    other.to_string(),
-                    true,
-                ),
-            })?;
+        let policy_override = self.active_policy_override();
+        let (registry, assets, summary) =
+            sync_official_aws_icons_with_policy(&target_dir, policy_override.as_ref(), cancel)
+                .map_err(|err| match err {
+                    InfraError::Port(pe) => pe,
+                    other => PortError::new(
+                        port_error_codes::NETWORK_ERROR,
+                        PortErrorCategory::Network,
+                        other.to_string(),
+                        true,
+                    ),
+                })?;
 
         {
             let mut guard = self

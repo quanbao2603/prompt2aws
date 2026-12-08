@@ -5,9 +5,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use p2a_application::{
-    parse_guardrail_policy, ApplicationError, IacTargetFormat, SaveModelProfileRequest,
+    parse_guardrail_policy, ApplicationError, DriftComparePathRequest, DriftSyncApplyRequest,
+    DriftSyncDirection, IacTargetFormat, SaveModelProfileRequest,
 };
-use p2a_ports::{NeverCancelled, PortErrorCategory, RuntimeRunRecord, SessionModelProfile};
+use p2a_ports::{
+    ApprovalActor, ApprovalToken, NeverCancelled, PortErrorCategory, RuntimeRunRecord,
+    SessionModelProfile,
+};
 use p2a_schema::fingerprint_topology;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -16,6 +20,19 @@ use crate::{
     next_random_nonce, unix_now, unix_now_millis, DesktopIpcBridge, DesktopIpcResponse,
     API_CONTRACT_VERSION,
 };
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopDriftSyncApplyRequest {
+    pub direction: DriftSyncDirection,
+    pub proposal_id: String,
+    pub expected_document_revision: u64,
+    pub base_topology_fingerprint: String,
+    pub approval_token: ApprovalToken,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub target_rel_path: Option<String>,
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DesktopSaveSessionModelRequest {
@@ -248,6 +265,79 @@ impl DesktopIpcBridge {
         })())
     }
 
+    pub fn cmd_list_workspace_iac_files(&self) -> DesktopIpcResponse {
+        DesktopIpcResponse::from_res((|| {
+            let files = self.services.list_workspace_iac_files()?;
+            Ok(json!({ "api_version": API_CONTRACT_VERSION, "files": files }))
+        })())
+    }
+
+    pub fn cmd_compare_drift_path(
+        &self,
+        document_id: &str,
+        rel_path: &str,
+        source_kind: Option<&str>,
+        policy: Option<&str>,
+    ) -> DesktopIpcResponse {
+        DesktopIpcResponse::from_res((|| {
+            let nonce = next_random_nonce()?;
+            let outcome =
+                self.services
+                    .compare_drift_from_workspace_path(&DriftComparePathRequest {
+                        document_id: document_id.to_string(),
+                        rel_path: rel_path.to_string(),
+                        source_kind: source_kind.map(str::to_string),
+                        policy: policy.map(str::to_string),
+                        actor: ApprovalActor::WebUser,
+                        nonce,
+                        now_epoch_secs: unix_now(),
+                    })?;
+            Ok(json!({
+                "api_version": API_CONTRACT_VERSION,
+                "proposal_id": outcome.proposal_id,
+                "document_id": outcome.document_id,
+                "document_revision": outcome.document_revision,
+                "base_topology_fingerprint": outcome.base_topology_fingerprint,
+                "source_rel_path": outcome.source_rel_path,
+                "source_kind": outcome.source_kind,
+                "source_fingerprint": outcome.source_fingerprint,
+                "requires_approval": outcome.requires_approval,
+                "approval_token": outcome.approval_token,
+                "comparison": outcome.comparison
+            }))
+        })())
+    }
+
+    pub fn cmd_apply_drift_sync(
+        &self,
+        document_id: &str,
+        req: DesktopDriftSyncApplyRequest,
+    ) -> DesktopIpcResponse {
+        DesktopIpcResponse::from_res((|| {
+            let now = unix_now();
+            let request_id = req
+                .request_id
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("desk-drift-{now}"));
+            let outcome = self
+                .services
+                .apply_drift_sync(&DriftSyncApplyRequest {
+                    document_id: document_id.to_string(),
+                    direction: req.direction,
+                    proposal_id: req.proposal_id,
+                    expected_document_revision: req.expected_document_revision,
+                    base_topology_fingerprint: req.base_topology_fingerprint,
+                    approval_token: req.approval_token,
+                    actor: ApprovalActor::WebUser,
+                    request_id,
+                    target_rel_path: req.target_rel_path,
+                    now_epoch_secs: now,
+                })
+                .map_err(DesktopIpcResponse::from_app_approval)?;
+            Ok(json!({ "api_version": API_CONTRACT_VERSION, "outcome": outcome }))
+        })())
+    }
+
     pub fn cmd_estimate_pricing(&self, document_id: &str) -> DesktopIpcResponse {
         DesktopIpcResponse::from_res((|| {
             let doc = self.open_doc(document_id)?;
@@ -389,14 +479,7 @@ impl DesktopIpcBridge {
 
     pub fn cmd_get_byok_status(&self) -> DesktopIpcResponse {
         let status = self.services.models.byok_status();
-        DesktopIpcResponse::ok(json!({
-            "api_version": API_CONTRACT_VERSION,
-            "providers": status.providers,
-            "openai_compatible_base_url": status.openai_compatible_base_url,
-            "storage_mode": status.storage_mode,
-            "session_storage_mode": status.session_storage_mode,
-            "sources": status.sources
-        }))
+        DesktopIpcResponse::ok(byok_status_json(&status, None))
     }
 
     pub fn cmd_set_byok_session(
@@ -410,14 +493,7 @@ impl DesktopIpcBridge {
                 .services
                 .models
                 .upsert_byok_key(provider, api_key, base_url)?;
-            Ok(json!({
-                "api_version": API_CONTRACT_VERSION,
-                "providers": status.providers,
-                "openai_compatible_base_url": status.openai_compatible_base_url,
-                "storage_mode": status.storage_mode,
-                "session_storage_mode": status.session_storage_mode,
-                "sources": status.sources
-            }))
+            Ok(byok_status_json(&status, None))
         })())
     }
 
@@ -425,17 +501,24 @@ impl DesktopIpcBridge {
         let deleted_provider = provider.trim().to_ascii_lowercase();
         DesktopIpcResponse::from_res((|| {
             let status = self.services.models.delete_byok_key(provider)?;
-            Ok(json!({
-                "api_version": API_CONTRACT_VERSION,
-                "deleted_provider": deleted_provider,
-                "providers": status.providers,
-                "openai_compatible_base_url": status.openai_compatible_base_url,
-                "storage_mode": status.storage_mode,
-                "session_storage_mode": status.session_storage_mode,
-                "sources": status.sources
-            }))
+            Ok(byok_status_json(&status, Some(&deleted_provider)))
         })())
     }
+}
+
+fn byok_status_json(status: &p2a_application::ByokStatus, deleted_provider: Option<&str>) -> Value {
+    let mut val = json!({
+        "api_version": API_CONTRACT_VERSION,
+        "providers": status.providers,
+        "openai_compatible_base_url": status.openai_compatible_base_url,
+        "storage_mode": status.storage_mode,
+        "session_storage_mode": status.session_storage_mode,
+        "sources": status.sources
+    });
+    if let Some(dp) = deleted_provider {
+        val["deleted_provider"] = json!(dp);
+    }
+    val
 }
 
 fn parse_iac_target_format(raw: Option<&str>) -> Result<IacTargetFormat, DesktopIpcResponse> {

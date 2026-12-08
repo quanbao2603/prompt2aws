@@ -3,7 +3,11 @@
  * Loaded lazily ONLY when `isTauriRuntime()` is true so Web builds keep `app-core` minimal.
  */
 
-import { buildAiProposeArgs, dispatchTauriDocumentRoute } from "./tauriRouteHandlers";
+import {
+  buildAiProposeArgs,
+  dispatchTauriDocumentRoute,
+  unsupportedDesktopRoute
+} from "./tauriRouteHandlers";
 import {
   ApiClientError,
   createIconCache,
@@ -43,10 +47,19 @@ function getTauriInvoke(): TauriInternals["invoke"] {
 function mapErrorCodeToStatus(code?: string | null): number {
   if (!code) return 400;
   if (code.endsWith("_NOT_FOUND") || code === "NOT_FOUND") return 404;
-  if (code.includes("CONFLICT") || code === "PROPOSAL_ALREADY_COMMITTED") return 409;
+  if (
+    code.includes("CONFLICT") ||
+    code === "PROPOSAL_ALREADY_COMMITTED" ||
+    code === "LOCK_BUSY" ||
+    code === "PERSISTENCE_LOCK_BUSY"
+  ) {
+    return 409;
+  }
   if (code === "APP_APPROVAL_REQUIRED") return 428;
   if (/^(?:SECURITY_|DESKTOP_PATH_TRAVERSAL$|POLICY_DENIED$)/.test(code)) return 403;
-  if (/^(?:VALIDATION_|SCHEMA_|IAC_|INVALID_IMAGE$)/.test(code)) return 422;
+  if (/^(?:APP_VALIDATION_BLOCKED$|APP_DOCUMENT_LIMIT_EXCEEDED$|VALIDATION_|SCHEMA_|IAC_|INVALID_IMAGE$)/.test(code)) {
+    return 422;
+  }
   return 400;
 }
 
@@ -81,9 +94,7 @@ function toSvgDataUrl(res: unknown): string | null {
   return s.includes("<svg") ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(s)}` : null;
 }
 
-function unsupported(feature: string): never {
-  throw new ApiClientError(501, "DESKTOP_IPC_UNSUPPORTED", `${feature} is unavailable in desktop IPC mode`);
-}
+const TAURI_EVENT_POLL_INTERVAL_MS = 4_000;
 
 export class TauriTransport implements TransportPort {
   private readonly icons = createIconCache(async (cleaned) =>
@@ -106,6 +117,7 @@ export class TauriTransport implements TransportPort {
       "GET /api/v1/health": () => inv("cmd_health"),
       "GET /api/v1/documents": () => inv("cmd_list_documents"),
       "POST /api/v1/documents": () => inv("cmd_save_document", { expectedRevision: body.expected_document_revision ?? null, document: body.document, summary: (body.summary as string | undefined) ?? "Saved from desktop canvas", approveDestructive: Boolean(body.approve_destructive), approvalToken: body.approval_token ?? null }),
+      "POST /api/v1/documents/replace-preview": () => inv("cmd_preview_replace_document", { expectedDocumentRevision: body.expected_document_revision ?? null, document: body.document, issueApprovalToken: Boolean(body.issue_approval_token) }),
       "POST /api/v1/documents/from-sample": () => inv("cmd_create_from_sample", { sampleId: body.sample_id, documentId: body.document_id ?? null, title: body.title ?? null }),
       "POST /api/v1/documents/import-yaml": () => inv("cmd_import_yaml", { content: body.content, format: body.format ?? "yaml", save: body.save ?? true, documentIdOverride: body.document_id_override ?? null }),
       "POST /api/v1/documents/generate": () => inv("cmd_ai_propose", buildAiProposeArgs((body.document_id as string) ?? null, true, body)),
@@ -116,11 +128,13 @@ export class TauriTransport implements TransportPort {
       "POST /api/v1/catalog/sync": async () => { const res = await inv<T>("cmd_sync_catalog"); this.invalidateIcons(); return res; },
       "GET /api/v1/session/byok": () => inv("cmd_get_byok_status"),
       "POST /api/v1/session/byok": () => inv("cmd_set_byok_session", { provider: body.provider, apiKey: body.api_key ?? null, baseUrl: typeof body.base_url === "string" ? body.base_url : null, clearBaseUrl: body.base_url === null }),
-      "POST /api/v1/session/byok/test": () => unsupported("Session BYOK connectivity probing"),
+      "POST /api/v1/session/byok/test": () => unsupportedDesktopRoute("Session BYOK connectivity probing"),
       "GET /api/v1/session/models": () => inv("cmd_list_session_models"),
       "POST /api/v1/session/models": () => inv("cmd_save_session_model", { request: { id: body.id ?? null, provider_preset: body.provider_preset, protocol: body.protocol, model_id: body.model_id, api_key: body.api_key ?? null, clear_api_key: body.clear_api_key ?? null, base_url: body.base_url ?? null } }),
-      "POST /api/v1/session/models/test": () => unsupported("Session model connectivity probing"),
-      "POST /api/v1/discovery/preview": () => unsupported("Cloud discovery preview"),
+      "POST /api/v1/session/models/test": () => unsupportedDesktopRoute("Session model connectivity probing"),
+      "GET /api/v1/discovery/targets": () => unsupportedDesktopRoute("Cloud discovery target listing"),
+      "POST /api/v1/discovery/preview": () => unsupportedDesktopRoute("Cloud discovery preview"),
+      "GET /api/v1/workspace/iac-files": () => inv("cmd_list_workspace_iac_files"),
       "GET /api/v1/mcp-proposals": () => inv("cmd_list_workspace_mcp_proposals", { documentId: sp.get("document_id") ?? null })
     };
     const exact = routes[`${method} ${pathname}`];
@@ -160,9 +174,9 @@ export class TauriTransport implements TransportPort {
     const method = (init?.method ?? "GET").toUpperCase();
     const { pathname } = new URL(path, "http://tauri.localhost");
     if (method === "POST" && /^\/api\/v1\/documents\/[^/]+\/export-bundle$/.test(pathname)) {
-      unsupported("ZIP bundle export");
+      unsupportedDesktopRoute("ZIP bundle export");
     }
-    unsupported(`Binary IPC route (${method} ${pathname})`);
+    unsupportedDesktopRoute(`Binary IPC route (${method} ${pathname})`);
   }
 
   fetchIconDataUrl(assetPath: string): Promise<string | null> {
@@ -174,9 +188,49 @@ export class TauriTransport implements TransportPort {
   }
 
   subscribeEvents(
-    _onEvent: (envelope: SseEnvelope) => void,
-    _options?: SseSubscriptionOptions
+    onEvent: (envelope: SseEnvelope) => void,
+    options?: SseSubscriptionOptions
   ): () => void {
-    return () => undefined;
+    let active = true;
+    let inFlight = false;
+    let lastProposalSig = "";
+    options?.onStatusChange?.(true);
+
+    const poll = async () => {
+      if (!active || inFlight) return;
+      inFlight = true;
+      try {
+        const res = await this.requestJson<{
+          proposals?: Array<{ proposal_id?: string; status?: string; state_revision?: number }>;
+        }>("/api/v1/mcp-proposals");
+        if (!active) return;
+        const list = Array.isArray(res?.proposals) ? res.proposals : [];
+        const sig = list
+          .map((p) => `${p.proposal_id ?? ""}:${p.status ?? ""}:${p.state_revision ?? 0}`)
+          .join("|");
+        if (sig !== lastProposalSig) {
+          lastProposalSig = sig;
+          onEvent({
+            schema_version: 1,
+            event: "mcp_proposals_changed",
+            data: { pending_count: list.length }
+          });
+        }
+      } catch {
+        // Bounded background poll: swallow transient IPC errors without crashing.
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const timer = setInterval(() => {
+      void poll();
+    }, TAURI_EVENT_POLL_INTERVAL_MS);
+
+    return () => {
+      active = false;
+      clearInterval(timer);
+      options?.onStatusChange?.(false);
+    };
   }
 }

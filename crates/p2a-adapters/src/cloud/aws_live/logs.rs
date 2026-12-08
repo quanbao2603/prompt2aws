@@ -46,14 +46,19 @@ impl CloudLogsPort for AwsLiveLogsAdapter {
             if cancel.is_cancelled() {
                 return Err(PortError::cancelled());
             }
-            let creds = self.config.resolve_creds_async().await?;
-            let client = unwrap_pooled_client(&self.client)?;
-            let limit = request.max_events.clamp(1, MAX_LOG_EVENTS);
+            self.config.validate_endpoint_override()?;
             let region = if request.region.trim().is_empty() {
                 self.config.region.clone()
             } else {
                 request.region.clone()
             };
+            let default_host = format!("logs.{region}.amazonaws.com");
+            let _ = self
+                .config
+                .resolve_target(&default_host, "/aws/logs", None)?;
+            let creds = self.config.resolve_creds_async().await?;
+            let client = unwrap_pooled_client(&self.client)?;
+            let limit = request.max_events.clamp(1, MAX_LOG_EVENTS);
 
             let payload = json!({
                 "logGroupName": request.log_group,

@@ -45,6 +45,12 @@ impl CloudPricingPort for AwsOnlinePricingAdapter {
             if cancel.is_cancelled() {
                 return Err(PortError::cancelled());
             }
+            self.config.validate_endpoint_override()?;
+            let _ = self.config.resolve_target(
+                "api.pricing.us-east-1.amazonaws.com",
+                "/aws/pricing",
+                None,
+            )?;
             let creds = self.config.resolve_creds_async().await?;
             let client = unwrap_pooled_client(&self.client)?;
             let payload = json!({

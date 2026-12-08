@@ -9,9 +9,11 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
 use crate::dto::ApiError;
-use crate::state::ServerState;
+use crate::state::{ServerState, SessionTokenCheck};
 
 pub const TOKEN_HEADER_NAME: &str = "x-p2a-token";
+pub const ROTATED_TOKEN_HEADER_NAME: &str = "x-p2a-session-rotated";
+pub const ROTATED_TOKEN_WIRE_NAME: &str = "X-P2A-Session-Rotated";
 
 /// Generates a 256-bit cryptographically random session token encoded as lowercase hex.
 ///
@@ -228,15 +230,33 @@ pub async fn security_guard(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    if !state.verify_session_token(provided, now) {
-        return ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "SECURITY_TOKEN_INVALID",
-            "Missing, expired, or invalid X-P2A-Token header",
-            false,
-        )
-        .into_response();
-    }
+    let rotated_token = match state.verify_session_token_with_kind(provided, now) {
+        SessionTokenCheck::Invalid => {
+            return ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "SECURITY_TOKEN_INVALID",
+                "Missing, expired, or invalid X-P2A-Token header",
+                false,
+            )
+            .into_response();
+        }
+        SessionTokenCheck::Active { near_expiry: false } => None,
+        SessionTokenCheck::Active { near_expiry: true } => {
+            match state.maybe_rotate_near_expiry(provided, now) {
+                Ok(tok) => tok,
+                Err(err) => {
+                    return ApiError::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "SECURITY_RNG_ERROR",
+                        err,
+                        false,
+                    )
+                    .into_response();
+                }
+            }
+        }
+        SessionTokenCheck::Grace { active_token } => Some(active_token),
+    };
 
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
@@ -246,5 +266,18 @@ pub async fn security_guard(
         HeaderValue::from_static("nosniff"),
     );
     headers.insert("cache-control", HeaderValue::from_static("no-store"));
+    if !headers.contains_key(header::ACCESS_CONTROL_EXPOSE_HEADERS) {
+        headers.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static(ROTATED_TOKEN_WIRE_NAME),
+        );
+    }
+    if let Some(ref rotated) = rotated_token {
+        if !headers.contains_key(ROTATED_TOKEN_HEADER_NAME) {
+            if let Ok(val) = HeaderValue::from_str(rotated) {
+                headers.insert(ROTATED_TOKEN_HEADER_NAME, val);
+            }
+        }
+    }
     response
 }

@@ -130,14 +130,18 @@ impl AppContainer {
             load_initial_catalog(config.catalog_dir.as_deref())?
         };
 
+        let policy_override = Arc::new(RwLock::new(container_cfg.outbound_net_policy_override));
         let shared_catalog_root = Arc::new(RwLock::new(initial_root));
         let icon_resolver: Arc<dyn IconAssetResolverPort> = Arc::new(
             FsIconAssetResolver::from_shared_root(Arc::clone(&shared_catalog_root)),
         );
-        let catalog_sync: Arc<dyn CatalogSyncPort> = Arc::new(OfficialCatalogSyncAdapter::new(
-            config.catalog_dir.clone(),
-            Arc::clone(&shared_catalog_root),
-        ));
+        let catalog_sync: Arc<dyn CatalogSyncPort> = Arc::new(
+            OfficialCatalogSyncAdapter::new(
+                config.catalog_dir.clone(),
+                Arc::clone(&shared_catalog_root),
+            )
+            .with_policy_override(Arc::clone(&policy_override)),
+        );
         let catalog_service = Arc::new(CatalogService::new(
             Arc::new(initial_catalog),
             Some(catalog_sync),
@@ -182,7 +186,6 @@ impl AppContainer {
             )?)
         };
 
-        let policy_override = Arc::new(RwLock::new(container_cfg.outbound_net_policy_override));
         let model_metadata_repo: Arc<dyn ModelProfileMetadataRepository> =
             Arc::clone(&repo) as Arc<dyn ModelProfileMetadataRepository>;
         let model_store: Arc<dyn ModelProfileStore> = Arc::new(
@@ -258,16 +261,25 @@ impl AppContainer {
             .with_workspace_lease(Arc::clone(&workspace_lease)),
         );
 
-        let cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort> =
-            Arc::new(DefaultCloudDiscoveryFactory::new());
+        let cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort> = Arc::new(
+            DefaultCloudDiscoveryFactory::with_policy_override(Arc::clone(&policy_override)),
+        );
         let aws_profiles: Arc<dyn AwsProfileDiscoveryPort> = Arc::new(OsAwsProfileDiscovery::new());
         let workspace_iac: Arc<dyn WorkspaceIacFilePort> = Arc::new(workspace_fs.clone());
 
         let cloud_pricing: Option<Arc<dyn CloudPricingPort>> = {
             #[cfg(feature = "aws-live")]
             {
+                let mut aws_cfg = p2a_adapters::AwsLiveConfig::new("us-east-1", None);
+                if let Some(policy) = policy_override
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone()
+                {
+                    aws_cfg = aws_cfg.with_net_policy(policy);
+                }
                 Some(Arc::new(p2a_adapters::AwsOnlinePricingAdapter::new(
-                    p2a_adapters::AwsLiveConfig::new("us-east-1", None),
+                    aws_cfg,
                 )))
             }
             #[cfg(not(feature = "aws-live"))]

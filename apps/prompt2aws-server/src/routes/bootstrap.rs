@@ -9,7 +9,10 @@ use axum::Json;
 use p2a_ports::NetworkState;
 
 use crate::dto::{ApiError, HealthCapabilitiesDto, HealthResponseDto, API_CONTRACT_VERSION};
-use crate::middleware::generate_random_nonce;
+use crate::middleware::{
+    generate_random_nonce, ROTATED_TOKEN_HEADER_NAME, ROTATED_TOKEN_WIRE_NAME,
+};
+use crate::routes::unix_now_secs;
 use crate::state::ServerState;
 
 mod embedded_web {
@@ -159,7 +162,18 @@ pub async fn index_bootstrap_handler(State(state): State<Arc<ServerState>>) -> R
         Ok(h) => h,
         Err(err) => return err.into_response(),
     };
-    let active_token = state.active_session_token();
+    let active_token = match state.ensure_bootstrap_session_token(unix_now_secs()) {
+        Ok(tok) => tok,
+        Err(err) => {
+            return ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "SECURITY_RNG_ERROR",
+                err,
+                false,
+            )
+            .into_response();
+        }
+    };
     let bootstrap_script = format!(
         "<script nonce=\"{nonce}\">window.__P2A_BOOTSTRAP__={{apiVersion:\"{API_CONTRACT_VERSION}\",token:\"{active_token}\"}};</script>",
     );
@@ -220,4 +234,38 @@ pub async fn health_handler(State(state): State<Arc<ServerState>>) -> Json<Healt
             max_edge_description_bytes: p2a_schema::MAX_EDGE_DESCRIPTION_BYTES,
         },
     })
+}
+
+/// `POST /api/v1/session/refresh` — Rotates the active session token via CSPRNG while
+/// keeping `previous_token` valid for `ROTATED_TOKEN_GRACE_SECS` (`F-R17-10`).
+pub async fn session_refresh_handler(State(state): State<Arc<ServerState>>) -> Response {
+    let (api_token, expires_at_unix) = match state.rotate_session_token_csprng(unix_now_secs()) {
+        Ok(pair) => pair,
+        Err(err) => {
+            return ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "SECURITY_RNG_ERROR",
+                err,
+                false,
+            )
+            .into_response();
+        }
+    };
+
+    let mut resp = Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "api_token": api_token,
+        "expires_at_unix": expires_at_unix
+    }))
+    .into_response();
+    let headers = resp.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        HeaderValue::from_static(ROTATED_TOKEN_WIRE_NAME),
+    );
+    if let Ok(val) = HeaderValue::from_str(&api_token) {
+        headers.insert(ROTATED_TOKEN_HEADER_NAME, val);
+    }
+    resp
 }

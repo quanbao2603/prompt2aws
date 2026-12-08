@@ -182,7 +182,9 @@ pub(super) fn handle_action_error(
 ) -> Result<(), PortError> {
     if matches!(
         err.category,
-        PortErrorCategory::Cancelled | PortErrorCategory::SizeLimit
+        PortErrorCategory::Cancelled
+            | PortErrorCategory::SizeLimit
+            | PortErrorCategory::PolicyDenied
     ) {
         return Err(err);
     }
@@ -312,13 +314,28 @@ impl CloudDiscoveryPort for AwsLiveDiscoveryAdapter {
             if cancel.is_cancelled() {
                 return Err(PortError::cancelled());
             }
-            let creds = self.config.resolve_creds_async().await?;
-            let client = unwrap_pooled_client(&self.client)?;
+            self.config.validate_endpoint_override()?;
             let region = if request.region.trim().is_empty() {
                 self.config.region.clone()
             } else {
                 request.region.clone()
             };
+            if self.config.endpoint_override.is_none() {
+                let first_action = DiscoveryAction::ALL.iter().find(|a| {
+                    request.requested_services.is_empty()
+                        || request
+                            .requested_services
+                            .iter()
+                            .any(|s| s.eq_ignore_ascii_case(a.service()))
+                });
+                let probe_host = first_action.map_or_else(
+                    || format!("ec2.{region}.amazonaws.com"),
+                    |a| a.default_host(&region),
+                );
+                let _ = self.config.resolve_target(&probe_host, "/aws/ec2", None)?;
+            }
+            let creds = self.config.resolve_creds_async().await?;
+            let client = unwrap_pooled_client(&self.client)?;
             let cap = request.max_resources.clamp(1, MAX_DISCOVERED_RESOURCES);
             let started = Instant::now();
 

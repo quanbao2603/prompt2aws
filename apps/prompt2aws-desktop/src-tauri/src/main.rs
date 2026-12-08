@@ -5,6 +5,7 @@
 
 mod commands;
 mod commands_extra;
+mod commands_pages;
 
 use std::sync::Arc;
 
@@ -22,14 +23,19 @@ use commands::{
     cmd_undo_document, DesktopAppState,
 };
 use commands_extra::{
-    cmd_ai_commit, cmd_ai_propose, cmd_clear_chat_messages, cmd_compare_drift,
-    cmd_decide_mcp_proposal, cmd_decide_workspace_mcp_proposal, cmd_delete_byok_session,
-    cmd_delete_session_model, cmd_estimate_pricing, cmd_generate_terraform, cmd_get_byok_status,
-    cmd_get_version_diff, cmd_import_iac_preview, cmd_list_chat_messages, cmd_list_mcp_proposals,
-    cmd_list_session_models, cmd_list_workspace_mcp_proposals, cmd_preview_autofix,
-    cmd_preview_mcp_proposal, cmd_preview_workspace_mcp_proposal, cmd_review_document,
-    cmd_save_session_model, cmd_set_byok_session, cmd_simulate, cmd_validate_iac,
-    cmd_workbench_snapshot,
+    cmd_ai_commit, cmd_ai_propose, cmd_apply_drift_sync, cmd_clear_chat_messages,
+    cmd_compare_drift, cmd_compare_drift_path, cmd_decide_mcp_proposal,
+    cmd_decide_workspace_mcp_proposal, cmd_delete_byok_session, cmd_delete_session_model,
+    cmd_estimate_pricing, cmd_generate_terraform, cmd_get_byok_status, cmd_get_version_diff,
+    cmd_import_iac_preview, cmd_list_chat_messages, cmd_list_mcp_proposals,
+    cmd_list_session_models, cmd_list_workspace_iac_files, cmd_list_workspace_mcp_proposals,
+    cmd_preview_autofix, cmd_preview_mcp_proposal, cmd_preview_workspace_mcp_proposal,
+    cmd_review_document, cmd_save_session_model, cmd_set_byok_session, cmd_simulate,
+    cmd_validate_iac, cmd_workbench_snapshot,
+};
+use commands_pages::{
+    cmd_add_page, cmd_commit_replace_document, cmd_delete_page, cmd_move_node_parent_atomic,
+    cmd_preview_replace_document, cmd_rename_page,
 };
 
 fn main() {
@@ -55,8 +61,13 @@ fn main() {
             cmd_list_documents,
             cmd_get_document,
             cmd_save_document,
+            cmd_preview_replace_document,
+            cmd_commit_replace_document,
             cmd_request_delete_approval,
             cmd_delete_document,
+            cmd_add_page,
+            cmd_rename_page,
+            cmd_delete_page,
             cmd_create_from_sample,
             cmd_reset_sample,
             cmd_save_copy,
@@ -66,6 +77,7 @@ fn main() {
             cmd_apply_layout_patch,
             cmd_apply_topology_patch,
             cmd_add_element_atomic,
+            cmd_move_node_parent_atomic,
             cmd_auto_layout_atomic,
             cmd_duplicate_elements_atomic,
             cmd_list_versions,
@@ -87,6 +99,9 @@ fn main() {
             cmd_preview_autofix,
             cmd_validate_iac,
             cmd_compare_drift,
+            cmd_list_workspace_iac_files,
+            cmd_compare_drift_path,
+            cmd_apply_drift_sync,
             cmd_import_iac_preview,
             cmd_list_chat_messages,
             cmd_clear_chat_messages,

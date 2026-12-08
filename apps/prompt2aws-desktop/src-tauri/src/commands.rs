@@ -178,8 +178,12 @@ pub(crate) async fn cmd_import_drawio(
 pub(crate) async fn cmd_layout_document(
     state: State<'_, DesktopAppState>,
     document_id: String,
+    page_id: Option<String>,
 ) -> Result<DesktopIpcResponse, ()> {
-    ipc(&state, move |b| b.cmd_layout_document(&document_id)).await
+    ipc(&state, move |b| {
+        b.cmd_layout_document(&document_id, page_id.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]

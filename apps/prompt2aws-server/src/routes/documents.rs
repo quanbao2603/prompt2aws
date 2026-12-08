@@ -7,7 +7,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use p2a_application::{ApplicationError, RenderArchitectureRequest};
-use p2a_ports::{ApprovalActor, NeverCancelled};
+use p2a_ports::ApprovalActor;
 use p2a_schema::{fingerprint_full, fingerprint_topology};
 
 use crate::dto::{
@@ -15,7 +15,7 @@ use crate::dto::{
     ApplyTopologyPatchRequestDto, DeleteApprovalRequestDto, DeleteApprovalResponseDto,
     DeleteDocumentQuery, SaveDocumentRequestDto, API_CONTRACT_VERSION,
 };
-use crate::routes::{doc_not_found_error, server_join_error, unix_now_secs};
+use crate::routes::{doc_not_found_error, server_join_error, unix_now_secs, CancelOnDrop};
 use crate::state::ServerState;
 
 pub async fn list_documents_handler(
@@ -180,6 +180,8 @@ pub async fn layout_document_handler(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let services = Arc::clone(&state.services);
+    let cancel_guard = CancelOnDrop::new();
+    let cancel = cancel_guard.arc();
     let rendered = tokio::task::spawn_blocking(move || {
         let Some(doc) = services.workspace().open_document(&id)? else {
             return Ok(None);
@@ -197,7 +199,7 @@ pub async fn layout_document_handler(
                 page_id,
                 ..Default::default()
             },
-            &NeverCancelled,
+            cancel.as_ref(),
         )?;
         Ok(Some((doc, res)))
     })
@@ -230,6 +232,8 @@ pub async fn apply_layout_patch_handler(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
     let state_blocking = Arc::clone(&state);
+    let cancel_guard = CancelOnDrop::new();
+    let cancel = cancel_guard.arc();
     let now = unix_now_secs();
     let (applied, layout) = tokio::task::spawn_blocking(move || {
         let res = services.workspace().apply_layout_command(
@@ -246,7 +250,7 @@ pub async fn apply_layout_patch_handler(
                 page_id: Some(req.patch.target_page_id.clone()),
                 ..Default::default()
             },
-            &NeverCancelled,
+            cancel.as_ref(),
         )?;
         Ok((res, rendered))
     })
@@ -282,6 +286,8 @@ pub async fn apply_topology_patch_handler(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
     let state_blocking = Arc::clone(&state);
+    let cancel_guard = CancelOnDrop::new();
+    let cancel = cancel_guard.arc();
     let now = unix_now_secs();
     let (applied, layout) = tokio::task::spawn_blocking(move || {
         let res = services
@@ -300,7 +306,7 @@ pub async fn apply_topology_patch_handler(
             .render_architecture(
                 &res.document,
                 &RenderArchitectureRequest::default(),
-                &NeverCancelled,
+                cancel.as_ref(),
             )
             .map_err(ApiError::from_app)?;
         Ok::<_, ApiError>((res, layout))

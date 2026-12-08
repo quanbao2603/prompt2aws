@@ -89,6 +89,11 @@ impl GeminiAdapter {
         self.policy = policy;
         self
     }
+
+    pub fn with_policy(mut self, policy: OutboundNetPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
 }
 
 /// Pure wire request builder (unit-testable offline).
@@ -220,6 +225,13 @@ impl AiProviderPort for GeminiAdapter {
         Box::pin(async move {
             let model =
                 validate_gemini_model_id(request.model.as_deref().unwrap_or(&self.default_model))?;
+            let url = format!(
+                "{}/{model}:generateContent",
+                self.base_url.trim_end_matches('/')
+            );
+            self.policy
+                .validate_url(&url)
+                .map_err(|err| PortError::policy_denied(err.to_string()))?;
 
             let api_key = get_secret_nonblocking(&self.secret_store, SecretKey::gemini_api_key())
                 .await?
@@ -228,11 +240,6 @@ impl AiProviderPort for GeminiAdapter {
                         "Gemini API key missing; configure P2A_GEMINI_API_KEY or OS keyring",
                     )
                 })?;
-
-            let url = format!(
-                "{}/{model}:generateContent",
-                self.base_url.trim_end_matches('/')
-            );
 
             let mut headers = HeaderMap::new();
             headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));

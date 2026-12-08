@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use prompt2aws_desktop::{
-    ApprovalToken, DesktopAiProposeRequest, DesktopIpcResponse, DesktopSaveSessionModelRequest,
+    ApprovalToken, DesktopAiProposeRequest, DesktopDriftSyncApplyRequest, DesktopIpcResponse,
+    DesktopSaveSessionModelRequest,
 };
 use tauri::State;
 
@@ -133,6 +134,41 @@ pub(crate) async fn cmd_compare_drift(
         )
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn cmd_list_workspace_iac_files(
+    state: State<'_, DesktopAppState>,
+) -> Result<DesktopIpcResponse, ()> {
+    ipc(&state, |b| b.cmd_list_workspace_iac_files()).await
+}
+
+#[tauri::command]
+pub(crate) async fn cmd_compare_drift_path(
+    state: State<'_, DesktopAppState>,
+    document_id: String,
+    rel_path: String,
+    source_kind: Option<String>,
+    policy: Option<String>,
+) -> Result<DesktopIpcResponse, ()> {
+    ipc(&state, move |b| {
+        b.cmd_compare_drift_path(
+            &document_id,
+            &rel_path,
+            source_kind.as_deref(),
+            policy.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn cmd_apply_drift_sync(
+    state: State<'_, DesktopAppState>,
+    document_id: String,
+    request: DesktopDriftSyncApplyRequest,
+) -> Result<DesktopIpcResponse, ()> {
+    ipc(&state, move |b| b.cmd_apply_drift_sync(&document_id, request)).await
 }
 
 #[tauri::command]

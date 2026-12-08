@@ -80,9 +80,14 @@ impl OpenAiWireClient {
         cancel: &dyn CancellationCheck,
         observer: Option<Arc<dyn AiRetryObserver>>,
     ) -> Result<AiCompletionResponse, PortError> {
-        let api_key = get_secret_nonblocking(&self.secret_store, self.secret_key.clone())
-            .await?
-            .ok_or_else(|| PortError::not_configured(self.missing_key_message))?;
+        let api_key = {
+            self.policy
+                .validate_url(&self.endpoint)
+                .map_err(|err| PortError::policy_denied(err.to_string()))?;
+            get_secret_nonblocking(&self.secret_store, self.secret_key.clone())
+                .await?
+                .ok_or_else(|| PortError::not_configured(self.missing_key_message))?
+        };
 
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -162,6 +167,11 @@ impl OpenAiAdapter {
         policy: OutboundNetPolicy,
     ) -> Self {
         self.wire.endpoint = endpoint.into();
+        self.wire.policy = policy;
+        self
+    }
+
+    pub fn with_policy(mut self, policy: OutboundNetPolicy) -> Self {
         self.wire.policy = policy;
         self
     }

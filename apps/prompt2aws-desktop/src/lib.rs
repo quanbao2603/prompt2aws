@@ -10,6 +10,7 @@ mod commands_ai_gov;
 mod commands_docs;
 mod commands_history;
 mod commands_mcp;
+mod commands_pages;
 mod commands_workbench;
 mod workspace_fs;
 
@@ -31,7 +32,7 @@ use p2a_security_core::ApprovalTokenGuard;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub use commands_workbench::DesktopSaveSessionModelRequest;
+pub use commands_workbench::{DesktopDriftSyncApplyRequest, DesktopSaveSessionModelRequest};
 pub use p2a_ports::ApprovalToken;
 
 pub const DESKTOP_IPC_VERSION: &str = "v1";
@@ -74,6 +75,28 @@ impl DesktopIpcResponse {
 
     pub(crate) fn from_app(err: ApplicationError) -> Self {
         Self::err(err.error_code(), err.to_string())
+    }
+
+    pub(crate) fn from_app_approval(err: ApplicationError) -> Self {
+        match &err {
+            ApplicationError::ApprovalRejected { reason } => {
+                let lower = reason.to_ascii_lowercase();
+                if !lower.contains("signature")
+                    && !lower.contains("mismatch")
+                    && !lower.contains("expired")
+                    && !lower.contains("nonce")
+                    && !lower.contains("denied")
+                    && !lower.contains("replay")
+                    && !lower.contains("already been consumed")
+                    && !lower.contains("invalid approval token")
+                {
+                    Self::err("APP_APPROVAL_REQUIRED", err.to_string())
+                } else {
+                    Self::from_app(err)
+                }
+            }
+            _ => Self::from_app(err),
+        }
     }
 
     pub(crate) fn from_res(res: Result<Value, Self>) -> Self {

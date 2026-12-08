@@ -33,7 +33,8 @@ export {
 
 export class HttpTransport implements TransportPort {
   readonly baseUrl: string;
-  private readonly sessionToken: string;
+  private sessionToken: string;
+  private refreshInFlight: Promise<string | null> | null = null;
   private readonly icons = createIconCache(async (cleaned) => {
     const res = await this.fetchWithTimeout(`/api/v1/catalog/icons/${cleaned.split("/").map(encodeURIComponent).join("/")}`, { includeJsonContentType: false, timeoutMs: CRUD_TIMEOUT_MS });
     if (!res.ok) return null;
@@ -69,7 +70,10 @@ export class HttpTransport implements TransportPort {
     extSig?.addEventListener("abort", onAbort, { once: true });
     try {
       const h = extra && !(extra instanceof Headers) && !Array.isArray(extra) ? (extra as Record<string, string>) : {};
-      return await fetch(`${this.baseUrl}${path}`, { ...rest, headers: { ...this.headers(includeJsonContentType), ...h }, signal: ctrl.signal });
+      const res = await fetch(`${this.baseUrl}${path}`, { ...rest, headers: { ...this.headers(includeJsonContentType), ...h }, signal: ctrl.signal });
+      const rotated = res.headers?.get?.("X-P2A-Session-Rotated")?.trim();
+      if (rotated) this.sessionToken = rotated;
+      return res;
     } catch (err) {
       if (timedOut) throw new ApiClientError(408, "REQUEST_TIMEOUT", `Request to ${path} timed out after ${Math.round(timeoutMs / 1000)}s`);
       if (cancelled || extSig?.aborted) throw cancelError();
@@ -90,8 +94,47 @@ export class HttpTransport implements TransportPort {
     return (await res.json()) as T;
   }
 
+  private async tryRefreshSession(signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) throw cancelError();
+    if (!this.refreshInFlight) {
+      this.refreshInFlight = (async () => {
+        try {
+          const res = await this.fetchWithTimeout("/api/v1/session/refresh", {
+            method: "POST",
+            timeoutMs: CRUD_TIMEOUT_MS
+          });
+          if (!res.ok) return null;
+          const body = (await res.json().catch(() => null)) as { api_token?: string } | null;
+          const next = body?.api_token?.trim() || res.headers?.get?.("X-P2A-Session-Rotated")?.trim() || "";
+          if (!next) return null;
+          this.sessionToken = next;
+          return next;
+        } catch {
+          return null;
+        } finally {
+          this.refreshInFlight = null;
+        }
+      })();
+    }
+    const nextToken = await this.refreshInFlight;
+    if (signal?.aborted) throw cancelError();
+    return Boolean(nextToken);
+  }
+
   private async send<T>(path: string, init: TransportRequestInit | undefined, parse: (r: Response) => Promise<T>): Promise<T> {
-    const res = await this.fetchWithTimeout(path, init);
+    let res = await this.fetchWithTimeout(path, init);
+    if (res.status === 401 && path !== "/api/v1/session/refresh") {
+      const err = (await res.json().catch(() => ({ code: "HTTP_401", message: res.statusText || "Unauthorized" }))) as { code?: string; message?: string };
+      if (err.code === "SECURITY_TOKEN_INVALID") {
+        const refreshed = await this.tryRefreshSession(init?.signal);
+        if (!refreshed) {
+          throw new ApiClientError(401, "SESSION_EXPIRED", "Local session expired. Reload the page to obtain a fresh session token.");
+        }
+        res = await this.fetchWithTimeout(path, init);
+      } else {
+        throw new ApiClientError(401, err.code ?? "HTTP_401", err.message ?? (res.statusText || "Unauthorized"));
+      }
+    }
     try {
       return await parse(res);
     } catch (err) {

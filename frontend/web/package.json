@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "lint": "tsc --noEmit"
+    "lint": "node ./scripts/lint.mjs"
   },
   "dependencies": {
     "@xyflow/react": "^13.0.3",

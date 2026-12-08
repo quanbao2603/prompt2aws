@@ -18,6 +18,7 @@ use p2a_catalog::{
     CatalogRegistry, SyncedCatalogOutput, EMBEDDED_CURATED_RULES_YAML, OFFICIAL_AWS_ICONS_PAGE_URL,
 };
 use p2a_ports::{CancellationCheck, NeverCancelled, PortError};
+use p2a_security::OutboundNetPolicy;
 use serde::{Deserialize, Serialize};
 
 use crate::wiring::InfraError;
@@ -295,14 +296,34 @@ pub fn sync_official_aws_icons_cancellable(
     target_dir: &Path,
     cancel: &dyn CancellationCheck,
 ) -> Result<(CatalogRegistry, SvgAssetMap, IconSyncSummary), InfraError> {
-    let html_bytes = net::fetch_https_bounded(OFFICIAL_AWS_ICONS_PAGE_URL, MAX_HTML_BYTES, cancel)?;
+    sync_official_aws_icons_with_policy(target_dir, None, cancel)
+}
+
+/// Cancellable variant of `sync_official_aws_icons` honoring an explicit `OutboundNetPolicy`
+/// override (`F-R17-04`, `R17-C3`).
+pub fn sync_official_aws_icons_with_policy(
+    target_dir: &Path,
+    policy_override: Option<&OutboundNetPolicy>,
+    cancel: &dyn CancellationCheck,
+) -> Result<(CatalogRegistry, SvgAssetMap, IconSyncSummary), InfraError> {
+    let html_bytes = net::fetch_https_bounded_with_policy(
+        OFFICIAL_AWS_ICONS_PAGE_URL,
+        MAX_HTML_BYTES,
+        policy_override,
+        cancel,
+    )?;
     let html = String::from_utf8_lossy(&html_bytes);
     let archive_url = discover_aws_icon_archive_url(&html).ok_or_else(|| {
         InfraError::Catalog(format!(
             "could not discover official Icon-package_*.zip link on '{OFFICIAL_AWS_ICONS_PAGE_URL}'"
         ))
     })?;
-    let zip_bytes = net::fetch_https_bounded(&archive_url, MAX_ARCHIVE_BYTES, cancel)?;
+    let zip_bytes = net::fetch_https_bounded_with_policy(
+        &archive_url,
+        MAX_ARCHIVE_BYTES,
+        policy_override,
+        cancel,
+    )?;
     if cancel.is_cancelled() {
         return Err(InfraError::Port(PortError::cancelled()));
     }

@@ -7,10 +7,10 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use p2a_application::ApplicationError;
-use p2a_ports::{NeverCancelled, PortErrorCategory};
+use p2a_ports::PortErrorCategory;
 
 use crate::dto::{ApiError, CatalogSearchQuery, API_CONTRACT_VERSION};
-use crate::routes::server_join_error;
+use crate::routes::{server_join_error, CancelOnDrop};
 use crate::state::ServerState;
 
 pub async fn catalog_search_handler(
@@ -50,8 +50,10 @@ pub async fn catalog_sync_handler(
     State(state): State<Arc<ServerState>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
+    let cancel_guard = CancelOnDrop::new();
+    let cancel = cancel_guard.arc();
     let summary =
-        tokio::task::spawn_blocking(move || services.catalog.sync_official_icons(&NeverCancelled))
+        tokio::task::spawn_blocking(move || services.catalog.sync_official_icons(cancel.as_ref()))
             .await
             .map_err(server_join_error)?
             .map_err(|err| match err {

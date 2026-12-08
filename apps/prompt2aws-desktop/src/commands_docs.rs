@@ -1,9 +1,9 @@
 //! Document CRUD, samples, YAML/Draw.io import, canvas mutations, and version history IPC.
 
 use p2a_application::{
-    AddElementRequest, AutoLayoutRequest, CreateFromSampleRequest, DrawioImportOptions,
-    DuplicateElementsRequest, ImportYamlOrJsonRequest, RenderArchitectureRequest,
-    SampleDocumentOutcome,
+    AddElementRequest, ApplicationError, AutoLayoutRequest, CreateFromSampleRequest,
+    DrawioImportOptions, DuplicateElementsRequest, ImportYamlOrJsonRequest,
+    RenderArchitectureRequest, SampleDocumentOutcome,
 };
 use p2a_ports::{ApprovalActor, ApprovalToken, NeverCancelled};
 use p2a_schema::{
@@ -64,69 +64,9 @@ impl DesktopIpcBridge {
                     approval_token,
                     now,
                 )
-                .map_err(|err| match &err {
-                    p2a_application::ApplicationError::ApprovalRejected { reason }
-                        if !reason.to_ascii_lowercase().contains("signature")
-                            && !reason.to_ascii_lowercase().contains("mismatch")
-                            && !reason.to_ascii_lowercase().contains("expired")
-                            && !reason.to_ascii_lowercase().contains("nonce")
-                            && !reason.to_ascii_lowercase().contains("denied")
-                            && !reason.to_ascii_lowercase().contains("replay")
-                            && !reason
-                                .to_ascii_lowercase()
-                                .contains("invalid approval token") =>
-                    {
-                        DesktopIpcResponse::err("APP_APPROVAL_REQUIRED", err.to_string())
-                    }
-                    _ => DesktopIpcResponse::from_app(err),
-                })?;
+                .map_err(DesktopIpcResponse::from_app_approval)?;
             Ok(json!({ "api_version": API_CONTRACT_VERSION, "document": sum, "version": ver }))
         })())
-    }
-
-    pub fn cmd_preview_replace_document(
-        &self,
-        expected_revision: Option<u64>,
-        doc: &ArchitectureDocument,
-        issue_approval_token: bool,
-    ) -> DesktopIpcResponse {
-        DesktopIpcResponse::from_res((|| {
-            let preview = self.services.preview_replace_document(
-                expected_revision,
-                doc,
-                &ApprovalActor::WebUser,
-                issue_approval_token,
-                unix_now(),
-            )?;
-            Ok(json!({ "api_version": API_CONTRACT_VERSION, "preview": preview }))
-        })())
-    }
-
-    pub fn cmd_commit_replace_document(
-        &self,
-        document_id: &str,
-        expected_revision: Option<u64>,
-        doc: &ArchitectureDocument,
-        summary: &str,
-        approve_destructive: bool,
-        approval_token: Option<&ApprovalToken>,
-    ) -> DesktopIpcResponse {
-        if doc.meta.id != document_id {
-            return DesktopIpcResponse::err(
-                "INVALID_INPUT",
-                format!(
-                    "document_id '{document_id}' does not match payload document.meta.id '{}'",
-                    doc.meta.id
-                ),
-            );
-        }
-        self.cmd_save_document_with_approval(
-            expected_revision,
-            doc,
-            summary,
-            approve_destructive,
-            approval_token,
-        )
     }
 
     pub fn cmd_create_from_sample(
@@ -284,12 +224,31 @@ impl DesktopIpcBridge {
         })())
     }
 
-    pub fn cmd_layout_document(&self, document_id: &str) -> DesktopIpcResponse {
+    pub fn cmd_layout_document(
+        &self,
+        document_id: &str,
+        page_id: Option<&str>,
+    ) -> DesktopIpcResponse {
         DesktopIpcResponse::from_res((|| {
+            let clean_page = page_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
             let doc = self.open_doc(document_id)?;
+            if let Some(ref pid) = clean_page {
+                if !doc.pages.iter().any(|p| p.id == *pid) {
+                    return Err(ApplicationError::PageNotFound {
+                        page_id: pid.clone(),
+                    }
+                    .into());
+                }
+            }
             let res = self.services.render_architecture(
                 &doc,
-                &RenderArchitectureRequest::default(),
+                &RenderArchitectureRequest {
+                    page_id: clean_page,
+                    ..Default::default()
+                },
                 &NeverCancelled,
             )?;
             Ok(json!({

@@ -2,7 +2,7 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use p2a_adapters::cloud::{
     aws_live_capabilities, list_aws_credential_profile_names_from_ini, ministack_capabilities,
@@ -12,16 +12,30 @@ use p2a_ports::{
     CloudDiscoveryFactoryPort, CloudDiscoveryPort, CloudDiscoveryTargetInfo,
     CloudDiscoveryTargetRequest, CloudTargetKind, PortError,
 };
+use p2a_security::OutboundNetPolicy;
 
 use crate::wiring::build_cloud_discovery_by_target_with_profile;
 
 /// Outbound `CloudDiscoveryFactoryPort` constructing AWS Live, MiniStack, and Mock discovery adapters.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct DefaultCloudDiscoveryFactory;
+#[derive(Debug, Default, Clone)]
+pub struct DefaultCloudDiscoveryFactory {
+    policy_override: Arc<RwLock<Option<OutboundNetPolicy>>>,
+}
 
 impl DefaultCloudDiscoveryFactory {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    pub fn with_policy_override(policy_override: Arc<RwLock<Option<OutboundNetPolicy>>>) -> Self {
+        Self { policy_override }
+    }
+
+    fn active_policy_override(&self) -> Option<OutboundNetPolicy> {
+        self.policy_override
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 }
 
@@ -35,6 +49,7 @@ impl CloudDiscoveryFactoryPort for DefaultCloudDiscoveryFactory {
             &req.region,
             req.profile.clone(),
             req.ministack_endpoint.as_deref(),
+            self.active_policy_override(),
         )?;
         Ok(Arc::from(boxed))
     }

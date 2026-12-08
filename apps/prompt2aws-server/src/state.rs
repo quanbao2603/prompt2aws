@@ -20,12 +20,22 @@ use crate::middleware::constant_time_eq;
 
 pub const MAX_CONCURRENT_SSE_STREAMS: usize = 16;
 pub const DEFAULT_SESSION_TOKEN_TTL_SECS: u64 = 12 * 3600;
+/// Window before token expiry during which an authenticated request triggers CSPRNG rotation (`F-R17-10`).
+pub const ROTATE_WINDOW_SECS: u64 = 1800;
 /// Grace window (5 minutes) during which a rotated `previous_token` remains accepted (`P0-4`).
 pub const ROTATED_TOKEN_GRACE_SECS: u64 = 300;
 const MAX_CACHED_PROPOSALS: usize = 64;
 const MAX_COMMITTED_PROPOSAL_IDS: usize = 256;
 const MAX_INTERNAL_DOC_REVISIONS: usize = 512;
 const INTERNAL_REVISION_SUPPRESS_TTL: Duration = Duration::from_secs(10);
+
+/// Result of verifying a client-supplied `X-P2A-Token` against `SessionTokenState`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionTokenCheck {
+    Invalid,
+    Active { near_expiry: bool },
+    Grace { active_token: String },
+}
 
 /// Process/session-scoped bearer token state supporting expiry and bounded 5-minute rotation (`P0-4`).
 #[derive(Debug, Clone)]
@@ -47,22 +57,39 @@ impl SessionTokenState {
         }
     }
 
-    pub fn verify(&self, provided: &str, now_epoch_secs: u64) -> bool {
+    pub fn check(&self, provided: &str, now_epoch_secs: u64) -> SessionTokenCheck {
         if provided.is_empty() || now_epoch_secs >= self.expires_at_epoch_secs {
-            return false;
+            return SessionTokenCheck::Invalid;
         }
         if constant_time_eq(provided.as_bytes(), self.active_token.as_bytes()) {
-            return true;
+            let near_expiry = now_epoch_secs
+                >= self
+                    .expires_at_epoch_secs
+                    .saturating_sub(ROTATE_WINDOW_SECS);
+            return SessionTokenCheck::Active { near_expiry };
         }
         match (
             self.previous_token.as_deref(),
             self.previous_token_expires_at_epoch_secs,
         ) {
             (Some(prev), Some(prev_exp)) if now_epoch_secs < prev_exp => {
-                constant_time_eq(provided.as_bytes(), prev.as_bytes())
+                if constant_time_eq(provided.as_bytes(), prev.as_bytes()) {
+                    SessionTokenCheck::Grace {
+                        active_token: self.active_token.clone(),
+                    }
+                } else {
+                    SessionTokenCheck::Invalid
+                }
             }
-            _ => false,
+            _ => SessionTokenCheck::Invalid,
         }
+    }
+
+    pub fn verify(&self, provided: &str, now_epoch_secs: u64) -> bool {
+        !matches!(
+            self.check(provided, now_epoch_secs),
+            SessionTokenCheck::Invalid
+        )
     }
 }
 
@@ -272,6 +299,116 @@ impl ServerState {
             .read()
             .map(|guard| guard.verify(provided, now_epoch_secs))
             .unwrap_or(false)
+    }
+
+    /// Classifies a supplied `X-P2A-Token` as `Invalid`, `Active { near_expiry }`, or `Grace`.
+    pub fn verify_session_token_with_kind(
+        &self,
+        provided: &str,
+        now_epoch_secs: u64,
+    ) -> SessionTokenCheck {
+        self.token_state
+            .read()
+            .map(|guard| guard.check(provided, now_epoch_secs))
+            .unwrap_or(SessionTokenCheck::Invalid)
+    }
+
+    /// Generates a fresh 256-bit CSPRNG token and rotates the active session token while keeping
+    /// the previous token valid for `ROTATED_TOKEN_GRACE_SECS = 300` (`F-R17-10`).
+    pub fn rotate_session_token_csprng(
+        &self,
+        now_epoch_secs: u64,
+    ) -> Result<(String, u64), String> {
+        let new_token = crate::middleware::generate_session_token()?;
+        let new_exp = now_epoch_secs.saturating_add(DEFAULT_SESSION_TOKEN_TTL_SECS);
+        let mut guard = self
+            .token_state
+            .write()
+            .map_err(|_| "session token state lock poisoned".to_string())?;
+        let grace_exp = now_epoch_secs
+            .saturating_add(ROTATED_TOKEN_GRACE_SECS)
+            .min(new_exp);
+        guard.previous_token = Some(guard.active_token.clone());
+        guard.previous_token_expires_at_epoch_secs = Some(grace_exp);
+        guard.active_token = new_token.clone();
+        guard.expires_at_epoch_secs = new_exp;
+        Ok((new_token, new_exp))
+    }
+
+    /// Rotates the active session token via CSPRNG if it is currently within `ROTATE_WINDOW_SECS`
+    /// of expiry, returning `Some(active_token)` whenever the caller should receive `X-P2A-Session-Rotated`.
+    pub fn maybe_rotate_near_expiry(
+        &self,
+        provided: &str,
+        now_epoch_secs: u64,
+    ) -> Result<Option<String>, String> {
+        let mut guard = self
+            .token_state
+            .write()
+            .map_err(|_| "session token state lock poisoned".to_string())?;
+        if now_epoch_secs >= guard.expires_at_epoch_secs {
+            return Ok(None);
+        }
+        if now_epoch_secs
+            >= guard
+                .expires_at_epoch_secs
+                .saturating_sub(ROTATE_WINDOW_SECS)
+        {
+            let new_token = crate::middleware::generate_session_token()?;
+            let new_exp = now_epoch_secs.saturating_add(DEFAULT_SESSION_TOKEN_TTL_SECS);
+            let grace_exp = now_epoch_secs
+                .saturating_add(ROTATED_TOKEN_GRACE_SECS)
+                .min(new_exp);
+            guard.previous_token = Some(guard.active_token.clone());
+            guard.previous_token_expires_at_epoch_secs = Some(grace_exp);
+            guard.active_token = new_token.clone();
+            guard.expires_at_epoch_secs = new_exp;
+            return Ok(Some(new_token));
+        }
+        if !constant_time_eq(provided.as_bytes(), guard.active_token.as_bytes()) {
+            return Ok(Some(guard.active_token.clone()));
+        }
+        Ok(None)
+    }
+
+    /// Returns the active session token for HTML bootstrap injection, rotating via CSPRNG if the
+    /// current token is already expired or within `ROTATE_WINDOW_SECS` of expiry (`F-R17-10`).
+    pub fn ensure_bootstrap_session_token(&self, now_epoch_secs: u64) -> Result<String, String> {
+        if let Ok(guard) = self.token_state.read() {
+            if now_epoch_secs
+                < guard
+                    .expires_at_epoch_secs
+                    .saturating_sub(ROTATE_WINDOW_SECS)
+            {
+                return Ok(guard.active_token.clone());
+            }
+        }
+        let mut guard = self
+            .token_state
+            .write()
+            .map_err(|_| "session token state lock poisoned".to_string())?;
+        if now_epoch_secs
+            < guard
+                .expires_at_epoch_secs
+                .saturating_sub(ROTATE_WINDOW_SECS)
+        {
+            return Ok(guard.active_token.clone());
+        }
+        let new_token = crate::middleware::generate_session_token()?;
+        let new_exp = now_epoch_secs.saturating_add(DEFAULT_SESSION_TOKEN_TTL_SECS);
+        if now_epoch_secs < guard.expires_at_epoch_secs {
+            let grace_exp = now_epoch_secs
+                .saturating_add(ROTATED_TOKEN_GRACE_SECS)
+                .min(new_exp);
+            guard.previous_token = Some(guard.active_token.clone());
+            guard.previous_token_expires_at_epoch_secs = Some(grace_exp);
+        } else {
+            guard.previous_token = None;
+            guard.previous_token_expires_at_epoch_secs = None;
+        }
+        guard.active_token = new_token.clone();
+        guard.expires_at_epoch_secs = new_exp;
+        Ok(new_token)
     }
 
     /// Expires the current session token (and any rotated grace token) immediately.

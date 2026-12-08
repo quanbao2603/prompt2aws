@@ -1,6 +1,9 @@
 //! Integration tests for `prompt2aws-desktop` in-process IPC bridge & workspace confinement.
 
-use p2a_application::{AddElementRequest, AddElementType, AutoLayoutRequest, ExportFormat};
+use p2a_application::{
+    AddElementRequest, AddElementType, AutoLayoutRequest, DriftSyncDirection, ExportFormat,
+    MoveNodeParentRequest,
+};
 use p2a_infrastructure::AppContainer;
 use p2a_schema::patch::CURRENT_PATCH_VERSION;
 use p2a_schema::{
@@ -8,7 +11,8 @@ use p2a_schema::{
     PatchActor, PatchSource, TopologyOperation, TopologyPatch,
 };
 use prompt2aws_desktop::{
-    DesktopAiProposeRequest, DesktopIpcBridge, DesktopSaveSessionModelRequest,
+    DesktopAiProposeRequest, DesktopDriftSyncApplyRequest, DesktopIpcBridge,
+    DesktopSaveSessionModelRequest,
 };
 
 const GOLDEN_AWS: &str = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
@@ -90,7 +94,7 @@ fn desktop_ipc_runs_offline_in_process_and_blocks_path_traversal() {
         .and_then(|d| d["versions"].as_array())
         .is_some_and(|v| v.len() >= 3));
 
-    assert!(bridge.cmd_layout_document(&doc.meta.id).ok);
+    assert!(bridge.cmd_layout_document(&doc.meta.id, None).ok);
     assert!(bridge.cmd_generate_terraform(&doc.meta.id).ok);
     let sim = bridge.cmd_simulate(&doc.meta.id, 42);
     assert!(sim.ok);
@@ -979,6 +983,258 @@ fn desktop_ipc_undo_redo_and_history_cursor_parity() -> Result<(), Box<dyn std::
     let r3 = bridge.cmd_redo_document("doc_desk_undo", 6, None);
     assert!(!r3.ok);
     assert_eq!(r3.error_code.as_deref(), Some("APP_CANNOT_REDO"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn desktop_ipc_page_crud_layout_page_id_and_move_node_parent_parity(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_test_dir("pages_move_r17_c1");
+    let container = AppContainer::in_memory_with_workspace(&dir)?;
+    let bridge = DesktopIpcBridge::from_container(&container);
+
+    let sample = bridge.cmd_create_from_sample("ha_three_tier", None, None);
+    assert!(sample.ok, "sample failed: {:?}", sample.error_message);
+    let doc: ArchitectureDocument = serde_json::from_value(
+        sample
+            .data
+            .as_ref()
+            .map(|d| d["document"].clone())
+            .unwrap_or_default(),
+    )?;
+    let doc_id = doc.meta.id.clone();
+    let mut rev = doc.document_revision;
+
+    // 1. Add page
+    let added_page = bridge.cmd_add_page(&doc_id, rev, "DR Failover", Some("TB"));
+    assert!(
+        added_page.ok,
+        "add_page failed: {:?}",
+        added_page.error_message
+    );
+    let add_data = added_page.data.as_ref().ok_or("missing add_page data")?;
+    let page2_id = add_data["page_id"]
+        .as_str()
+        .ok_or("missing page_id")?
+        .to_string();
+    rev = add_data["document_revision"].as_u64().unwrap_or(rev);
+    assert_eq!(
+        add_data["document"]["pages"].as_array().map(Vec::len),
+        Some(2)
+    );
+
+    // 2. Rename page
+    let renamed = bridge.cmd_rename_page(&doc_id, &page2_id, rev, "DR Region");
+    assert!(
+        renamed.ok,
+        "rename_page failed: {:?}",
+        renamed.error_message
+    );
+    let ren_data = renamed.data.as_ref().ok_or("missing rename data")?;
+    rev = ren_data["document_revision"].as_u64().unwrap_or(rev);
+    assert_eq!(ren_data["document"]["pages"][1]["name"], "DR Region");
+
+    // 3. Layout document scoped to page_id (and reject unknown page_id)
+    let scoped_layout = bridge.cmd_layout_document(&doc_id, Some(&page2_id));
+    assert!(
+        scoped_layout.ok,
+        "scoped layout failed: {:?}",
+        scoped_layout.error_message
+    );
+    let layouts = scoped_layout
+        .data
+        .as_ref()
+        .and_then(|d| d["layouts"].as_array())
+        .ok_or("missing layouts")?;
+    assert_eq!(layouts.len(), 1);
+    assert_eq!(layouts[0]["page_id"], page2_id);
+
+    let missing_page_layout = bridge.cmd_layout_document(&doc_id, Some("nonexistent_page"));
+    assert!(!missing_page_layout.ok);
+
+    // 4. MoveNodeParentAtomic on main page
+    let main_page_id = doc.pages[0].id.clone();
+    let target_node_id = doc.pages[0]
+        .topology
+        .nodes
+        .iter()
+        .find(|n| n.parent.is_some())
+        .or_else(|| doc.pages[0].topology.nodes.first())
+        .map(|n| n.id.clone())
+        .ok_or("expected at least one node in ha_three_tier")?;
+    let moved = bridge.cmd_move_node_parent_atomic(
+        &doc_id,
+        &MoveNodeParentRequest {
+            expected_document_revision: rev,
+            page_id: main_page_id.clone(),
+            node_id: target_node_id.clone(),
+            new_parent_id: None,
+            pin_position: Some(p2a_schema::layout::Point2D { x: 120.0, y: 140.0 }),
+            request_id: Some("req_move_desk".to_string()),
+        },
+    );
+    assert!(
+        moved.ok,
+        "move_node_parent failed: {:?}",
+        moved.error_message
+    );
+    let moved_data = moved.data.as_ref().ok_or("missing moved data")?;
+    assert_eq!(moved_data["node_id"], target_node_id);
+    assert!(moved_data["new_parent_id"].is_null());
+    rev = moved_data["summary"]["document_revision"]
+        .as_u64()
+        .unwrap_or(rev);
+
+    // 5. Populate page2, then verify non-empty delete requires approval and succeeds when approved
+    let added_elem = bridge.cmd_add_element_atomic(
+        &doc_id,
+        &AddElementRequest {
+            expected_document_revision: rev,
+            page_id: Some(page2_id.clone()),
+            element_type: AddElementType::Node,
+            catalog_entry_id: Some("service:storage:amazon-simple-storage-service".to_string()),
+            slug: Some("amazon-simple-storage-service".to_string()),
+            container_kind: None,
+            label: Some("DR Bucket".to_string()),
+            subtitle: None,
+            preferred_parent_id: None,
+            quick_connect_from: None,
+            pin_position: None,
+            request_id: Some("req_p2_s3".to_string()),
+        },
+    );
+    assert!(added_elem.ok);
+    rev = added_elem
+        .data
+        .as_ref()
+        .and_then(|d| d["summary"]["document_revision"].as_u64())
+        .unwrap_or(rev);
+
+    let unapproved_del = bridge.cmd_delete_page(&doc_id, &page2_id, rev, false, None);
+    assert!(!unapproved_del.ok);
+    assert_eq!(
+        unapproved_del.error_code.as_deref(),
+        Some("APP_APPROVAL_REQUIRED")
+    );
+
+    let approved_del = bridge.cmd_delete_page(&doc_id, &page2_id, rev, true, None);
+    assert!(
+        approved_del.ok,
+        "approved delete_page failed: {:?}",
+        approved_del.error_message
+    );
+    rev = approved_del
+        .data
+        .as_ref()
+        .and_then(|d| d["document_revision"].as_u64())
+        .unwrap_or(rev);
+    assert_eq!(
+        approved_del
+            .data
+            .as_ref()
+            .and_then(|d| d["document"]["pages"].as_array())
+            .map(Vec::len),
+        Some(1)
+    );
+
+    // 6. Deleting sole remaining page is rejected
+    let last_page_del = bridge.cmd_delete_page(&doc_id, &main_page_id, rev, true, None);
+    assert!(!last_page_del.ok);
+    assert_eq!(
+        last_page_del.error_code.as_deref(),
+        Some("APP_CANNOT_DELETE_LAST_PAGE")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn desktop_ipc_workspace_iac_files_and_drift_sync_parity() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = temp_test_dir("drift_path_r17_c1");
+    let iac_dir = dir.join("infra");
+    std::fs::create_dir_all(&iac_dir)?;
+    std::fs::write(
+        iac_dir.join("main.tf"),
+        "resource \"aws_s3_bucket\" \"uploads\" {\n  bucket = \"desktop-drift-uploads\"\n}\n",
+    )?;
+
+    let container = AppContainer::in_memory_with_workspace(&dir)?;
+    let bridge = DesktopIpcBridge::from_container(&container);
+
+    let files_resp = bridge.cmd_list_workspace_iac_files();
+    assert!(
+        files_resp.ok,
+        "list_workspace_iac_files failed: {:?}",
+        files_resp.error_message
+    );
+    let files = files_resp
+        .data
+        .as_ref()
+        .and_then(|d| d["files"].as_array())
+        .ok_or("missing files array")?;
+    assert!(files
+        .iter()
+        .any(|f| f["rel_path"].as_str() == Some("infra/main.tf")));
+
+    let sample = bridge.cmd_create_from_sample("ha_three_tier", None, None);
+    assert!(sample.ok);
+    let doc_id = sample
+        .data
+        .as_ref()
+        .and_then(|d| d["summary"]["id"].as_str())
+        .ok_or("missing doc_id")?
+        .to_string();
+
+    let compared = bridge.cmd_compare_drift_path(&doc_id, "infra/main.tf", Some("terraform"), None);
+    assert!(
+        compared.ok,
+        "compare_drift_path failed: {:?}",
+        compared.error_message
+    );
+    let cmp_data = compared.data.as_ref().ok_or("missing compare data")?;
+    assert_eq!(cmp_data["requires_approval"], true);
+    let proposal_id = cmp_data["proposal_id"]
+        .as_str()
+        .ok_or("missing proposal_id")?
+        .to_string();
+    let expected_rev = cmp_data["document_revision"]
+        .as_u64()
+        .ok_or("missing rev")?;
+    let base_fp = cmp_data["base_topology_fingerprint"]
+        .as_str()
+        .ok_or("missing base_topology_fingerprint")?
+        .to_string();
+    let token: prompt2aws_desktop::ApprovalToken =
+        serde_json::from_value(cmp_data["approval_token"].clone())?;
+
+    let applied = bridge.cmd_apply_drift_sync(
+        &doc_id,
+        DesktopDriftSyncApplyRequest {
+            direction: DriftSyncDirection::IacToDiagram,
+            proposal_id,
+            expected_document_revision: expected_rev,
+            base_topology_fingerprint: base_fp,
+            approval_token: token,
+            request_id: Some("desk_drift_apply_1".to_string()),
+            target_rel_path: None,
+        },
+    );
+    assert!(
+        applied.ok,
+        "apply_drift_sync failed: {:?}",
+        applied.error_message
+    );
+    assert_eq!(
+        applied
+            .data
+            .as_ref()
+            .and_then(|d| d["outcome"]["direction"].as_str()),
+        Some("iac_to_diagram")
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

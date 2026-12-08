@@ -266,6 +266,7 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
 fn build_api_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
     build_document_routes()
         .route("/health", get(bootstrap::health_handler))
+        .route("/session/refresh", post(bootstrap::session_refresh_handler))
         .route("/events", get(sse_events_handler))
         .route(
             "/session/byok",

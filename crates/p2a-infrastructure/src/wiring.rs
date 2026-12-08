@@ -52,8 +52,22 @@ pub(crate) fn build_ai_provider_extended_with_policy(
 ) -> Result<Box<dyn AiProviderPort>, PortError> {
     let cfg = AiHttpConfig::default();
     match provider.trim().to_ascii_lowercase().as_str() {
-        "openai" => Ok(Box::new(OpenAiAdapter::new(secret_store, model, cfg)?)),
-        "gemini" => Ok(Box::new(GeminiAdapter::new(secret_store, model, cfg)?)),
+        "openai" => {
+            let adapter = OpenAiAdapter::new(secret_store, model, cfg)?;
+            let adapter = match policy_override {
+                Some(policy) => adapter.with_policy(policy),
+                None => adapter,
+            };
+            Ok(Box::new(adapter))
+        }
+        "gemini" => {
+            let adapter = GeminiAdapter::new(secret_store, model, cfg)?;
+            let adapter = match policy_override {
+                Some(policy) => adapter.with_policy(policy),
+                None => adapter,
+            };
+            Ok(Box::new(adapter))
+        }
         "ollama" => {
             let adapter = OllamaAdapter::new(ollama_endpoint, model, cfg)?;
             let adapter = match policy_override {
@@ -96,7 +110,12 @@ pub(crate) fn build_ai_provider_extended_with_policy(
             let region = aws_region
                 .or_else(|| std::env::var("AWS_REGION").ok())
                 .unwrap_or_else(|| "us-east-1".to_string());
-            Ok(Box::new(BedrockAdapter::new(region, model, secret_store)))
+            let adapter = BedrockAdapter::new(region, model, secret_store);
+            let adapter = match policy_override {
+                Some(policy) => adapter.with_net_policy(policy),
+                None => adapter,
+            };
+            Ok(Box::new(adapter))
         }
         "mock" | "" => Ok(Box::new(MockAiAdapter::deterministic_offline())),
         other => Err(PortError::not_supported(format!(
@@ -105,24 +124,28 @@ pub(crate) fn build_ai_provider_extended_with_policy(
     }
 }
 
-/// Internal composition factory for `CloudDiscoveryPort` supporting optional AWS profile (`T4.1`).
+/// Internal composition factory for `CloudDiscoveryPort` supporting optional AWS profile
+/// and outbound SSRF policy override (`T4.1`, `R17-C3`).
 pub(crate) fn build_cloud_discovery_by_target_with_profile(
     target: &str,
     region: &str,
     profile: Option<String>,
     ministack_endpoint: Option<&str>,
+    policy_override: Option<OutboundNetPolicy>,
 ) -> Result<Box<dyn CloudDiscoveryPort>, PortError> {
     match target.trim().to_ascii_lowercase().as_str() {
         "aws" | "aws-live" => {
             #[cfg(feature = "aws-live")]
             {
-                Ok(Box::new(p2a_adapters::AwsLiveDiscoveryAdapter::new(
-                    p2a_adapters::AwsLiveConfig::new(region, profile),
-                )))
+                let mut cfg = p2a_adapters::AwsLiveConfig::new(region, profile);
+                if let Some(policy) = policy_override {
+                    cfg = cfg.with_net_policy(policy);
+                }
+                Ok(Box::new(p2a_adapters::AwsLiveDiscoveryAdapter::new(cfg)))
             }
             #[cfg(not(feature = "aws-live"))]
             {
-                let _ = profile;
+                let _ = (profile, policy_override);
                 Err(PortError::not_supported(
                     "live AWS discovery requires compiling with `--features aws-live`",
                 ))
@@ -133,7 +156,11 @@ pub(crate) fn build_cloud_discovery_by_target_with_profile(
         ))),
         "ministack-live" => {
             let endpoint = ministack_endpoint.unwrap_or("http://127.0.0.1:4566");
-            Ok(Box::new(MiniStackDiscoveryAdapter::new(endpoint)))
+            let adapter = match policy_override {
+                Some(policy) => MiniStackDiscoveryAdapter::new_with_policy(endpoint, policy),
+                None => MiniStackDiscoveryAdapter::new(endpoint),
+            };
+            Ok(Box::new(adapter))
         }
         "mock" | "aws-mock" | "" => Ok(Box::new(MockCloudDiscoveryAdapter::sample_aws(region))),
         other => Err(PortError::not_supported(format!(

@@ -147,14 +147,31 @@ fn resolve_redirect(current: &str, location: &str) -> Result<String, InfraError>
 }
 
 /// Fetches an official AWS icon URL using [`OutboundNetPolicy::for_aws_icon_sync()`]
-/// with bounded DNS resolution, connection-bound IP pinning, and revalidated redirects.
+/// (or an explicit `policy_override`) with bounded DNS resolution, connection-bound
+/// IP pinning, and revalidated redirects.
 pub fn fetch_https_bounded(
     initial_url: &str,
     max_bytes: u64,
     cancel: &dyn CancellationCheck,
 ) -> Result<Vec<u8>, InfraError> {
-    let policy = OutboundNetPolicy::for_aws_icon_sync();
-    fetch_with_policy_bounded(&policy, initial_url, max_bytes, cancel)
+    fetch_https_bounded_with_policy(initial_url, max_bytes, None, cancel)
+}
+
+/// Variant of [`fetch_https_bounded`] honoring an explicit [`OutboundNetPolicy`] override
+/// (e.g., cold-start denied-egress policy or loopback test policy).
+pub fn fetch_https_bounded_with_policy(
+    initial_url: &str,
+    max_bytes: u64,
+    policy_override: Option<&OutboundNetPolicy>,
+    cancel: &dyn CancellationCheck,
+) -> Result<Vec<u8>, InfraError> {
+    match policy_override {
+        Some(policy) => fetch_with_policy_bounded(policy, initial_url, max_bytes, cancel),
+        None => {
+            let policy = OutboundNetPolicy::for_aws_icon_sync();
+            fetch_with_policy_bounded(&policy, initial_url, max_bytes, cancel)
+        }
+    }
 }
 
 /// Fetches a URL enforcing `policy` via `validate_url_with_dns` and pinned `ureq::Agent` per hop.
