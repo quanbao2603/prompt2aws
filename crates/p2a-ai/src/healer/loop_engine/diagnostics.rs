@@ -2,12 +2,21 @@
 
 use p2a_ports::{AiCompletionResponse, TokenUsage};
 use p2a_schema::{Severity, TopologyPatch, ValidationIssue, ValidationReport};
+use p2a_validator::validator_codes;
 
 use crate::healer::{
     HealLoopState, HealRoundOutcome, HealRoundTrace, HealRunCtx, SemanticHealOutcome,
     SemanticHealStatus,
 };
 use crate::progress::AiProgressStage;
+
+const MAX_FEEDBACK_ISSUES: usize = 12;
+const MAX_FEEDBACK_WARNINGS: usize = 4;
+const HIGH_SIGNAL_WARNING_CODES: &[&str] = &[
+    validator_codes::BP_MIXED_EXTERNAL_CONTAINER,
+    validator_codes::BP_CW_LOGS_TO_ALARM_WITHOUT_FILTER,
+    validator_codes::BP_PLURAL_IAM_SINGLE_TARGET,
+];
 
 pub(super) struct RoundFailure<'a> {
     pub(super) round: u8,
@@ -25,6 +34,7 @@ pub(super) fn record_validation_report_errors(
     usage: TokenUsage,
     report: ValidationReport,
 ) {
+    let has_blocking_errors = report.has_errors();
     let err_count = report.errors().count().max(1);
     let warning_count = report.warnings().count();
     state.traces.push(HealRoundTrace {
@@ -34,7 +44,19 @@ pub(super) fn record_validation_report_errors(
         warning_count,
         usage,
     });
-    state.feedback_errors = report.errors().take(12).cloned().collect();
+    let mut feedback: Vec<ValidationIssue> =
+        report.errors().take(MAX_FEEDBACK_ISSUES).cloned().collect();
+    if has_blocking_errors && feedback.len() < MAX_FEEDBACK_ISSUES {
+        let warning_budget = (MAX_FEEDBACK_ISSUES - feedback.len()).min(MAX_FEEDBACK_WARNINGS);
+        feedback.extend(
+            report
+                .warnings()
+                .filter(|w| HIGH_SIGNAL_WARNING_CODES.contains(&w.code.as_str()))
+                .take(warning_budget)
+                .cloned(),
+        );
+    }
+    state.feedback_errors = feedback;
     state.last_validation = report;
     if round < ctx.config.max_heal_rounds {
         ctx.emit(

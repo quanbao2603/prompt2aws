@@ -1,8 +1,9 @@
 //! Per-edge hard obstacles, soft penalty zones, and outward port-to-grid stub snapping.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use p2a_schema::layout::PortSide;
+use p2a_schema::FlowDirection;
 
 use crate::geometry::{IntPoint, IntRect, Segment};
 use crate::hierarchy::{EdgeHierarchyKind, Hierarchy};
@@ -16,6 +17,9 @@ pub(crate) struct EdgeObstacleContext {
     pub near_rects: Vec<IntRect>,
     pub header_rects: Vec<IntRect>,
     pub container_outers: Vec<IntRect>,
+    pub unrelated_container_rects: Vec<IntRect>,
+    pub is_reverse_flow: bool,
+    pub is_long_reverse_flow: bool,
     pub lca_rect: Option<IntRect>,
 }
 
@@ -27,11 +31,13 @@ impl EdgeObstacleContext {
         nodes: &BTreeMap<String, NodeGeometry>,
         annotations: &BTreeMap<String, AnnotationGeometry>,
         clearance: i32,
+        direction: FlowDirection,
     ) -> Self {
         let mut hard_rects = Vec::new();
         let mut near_rects = Vec::new();
         let mut header_rects = Vec::new();
         let mut container_outers = Vec::new();
+        let mut unrelated_container_rects = Vec::new();
 
         // All nodes have 2-rect obstacles (body + label).
         // Even endpoints are marked hard for the *interior* A* grid so routes never loop back through them.
@@ -64,6 +70,18 @@ impl EdgeObstacleContext {
             .get(&edge.id)
             .is_some_and(|i| i.kind == EdgeHierarchyKind::AncestorDescendant);
 
+        // Exempt endpoint entities and their full ancestor chains from unrelated-container penalties
+        // so edges inside their own enclosing containers are never penalized.
+        let mut related_ids: BTreeSet<String> = BTreeSet::new();
+        related_ids.insert(edge.effective_from.clone());
+        related_ids.insert(edge.effective_to.clone());
+        for anc in hierarchy.ancestors_of(&edge.effective_from) {
+            related_ids.insert(anc);
+        }
+        for anc in hierarchy.ancestors_of(&edge.effective_to) {
+            related_ids.insert(anc);
+        }
+
         for c in containers.values() {
             container_outers.push(c.outer_rect);
             let is_target_container = c.id == edge.effective_to;
@@ -75,6 +93,9 @@ impl EdgeObstacleContext {
                 hard_rects.push(c.outer_rect);
             } else {
                 header_rects.push(c.header_rect);
+            }
+            if !related_ids.contains(&c.id) {
+                unrelated_container_rects.push(c.outer_rect);
             }
         }
 
@@ -98,11 +119,17 @@ impl EdgeObstacleContext {
             .and_then(|cid| containers.get(cid))
             .map(|cg| cg.outer_rect);
 
+        let (is_reverse_flow, is_long_reverse_flow) =
+            detect_reverse_flow(edge, direction, containers, nodes);
+
         Self {
             hard_rects,
             near_rects,
             header_rects,
             container_outers,
+            unrelated_container_rects,
+            is_reverse_flow,
+            is_long_reverse_flow,
             lca_rect,
         }
     }
@@ -203,4 +230,38 @@ pub(super) fn polyline_intersects_unrelated_node(
         }
     }
     false
+}
+
+fn entity_rect(
+    id: &str,
+    containers: &BTreeMap<String, ContainerGeometry>,
+    nodes: &BTreeMap<String, NodeGeometry>,
+) -> Option<IntRect> {
+    containers
+        .get(id)
+        .map(|c| c.outer_rect)
+        .or_else(|| nodes.get(id).map(|n| n.body_rect))
+}
+
+fn detect_reverse_flow(
+    edge: &SceneEdge,
+    direction: FlowDirection,
+    containers: &BTreeMap<String, ContainerGeometry>,
+    nodes: &BTreeMap<String, NodeGeometry>,
+) -> (bool, bool) {
+    let (Some(src), Some(dst)) = (
+        entity_rect(&edge.effective_from, containers, nodes),
+        entity_rect(&edge.effective_to, containers, nodes),
+    ) else {
+        return (false, false);
+    };
+    let sc = src.center();
+    let dc = dst.center();
+    let reverse_span = match direction {
+        FlowDirection::Lr => sc.x.saturating_sub(dc.x),
+        FlowDirection::Rl => dc.x.saturating_sub(sc.x),
+        FlowDirection::Tb => sc.y.saturating_sub(dc.y),
+        FlowDirection::Bt => dc.y.saturating_sub(sc.y),
+    };
+    (reverse_span > 0, reverse_span >= 160)
 }

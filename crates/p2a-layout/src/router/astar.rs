@@ -20,6 +20,8 @@ const COST_CONTAINER_HEADER: i32 = 50;
 const COST_CONTAINER_BORDER_ALONG: i32 = 20;
 const COST_CONTAINER_BORDER_CROSS: i32 = 4;
 const COST_LEAVE_LCA: i32 = 6;
+const COST_UNRELATED_CONTAINER_INTERIOR: i32 = 24;
+const COST_UNRELATED_CONTAINER_BACKWARD_INTERIOR: i32 = 40;
 
 pub(super) struct AStarRequest<'a> {
     pub start: (i32, i32),
@@ -223,6 +225,20 @@ fn build_soft_cost_map(
     mark_rect_cells(grid, &ctx.near_rects, true, &mut near_mark);
     let mut header_mark = vec![false; num_cells];
     mark_rect_cells(grid, &ctx.header_rects, false, &mut header_mark);
+    let interior_penalty = if ctx.is_long_reverse_flow {
+        COST_UNRELATED_CONTAINER_BACKWARD_INTERIOR
+    } else if ctx.is_reverse_flow {
+        COST_UNRELATED_CONTAINER_INTERIOR
+    } else {
+        0
+    };
+    let unrelated_mark = if interior_penalty > 0 && !ctx.unrelated_container_rects.is_empty() {
+        let mut mark = vec![false; num_cells];
+        mark_rect_cells(grid, &ctx.unrelated_container_rects, false, &mut mark);
+        mark
+    } else {
+        Vec::new()
+    };
 
     for idx in 0..num_cells {
         let mut c = 0i32;
@@ -231,6 +247,9 @@ fn build_soft_cost_map(
         }
         if header_mark[idx] {
             c += COST_CONTAINER_HEADER;
+        }
+        if unrelated_mark.get(idx).copied().unwrap_or(false) {
+            c += interior_penalty;
         }
         cell_soft_cost[idx] = c;
     }

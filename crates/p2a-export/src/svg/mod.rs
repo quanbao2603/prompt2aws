@@ -154,7 +154,7 @@ pub fn export_svg(
         .map(|e| (e.id.as_str(), e))
         .collect();
 
-    let container_svg = render_containers(&mut ctx, assets, layout, &containers_by_id);
+    let container_svg = render_containers(&mut ctx, assets, layout, &containers_by_id, registry);
     let node_svg = render_nodes(&mut ctx, assets, layout, &nodes_by_id, registry);
     let edge_svg = render_edges(layout, &edges_by_id, &theme, options);
     let annotation_svg = render_annotations(layout, &theme, options);

@@ -13,9 +13,30 @@ use crate::IconAssetProvider;
 use super::Ctx;
 
 /// Resolved icon drawing strategy for one element.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum IconDraw {
     Symbol { namespace: String },
     Badge { initials: String },
+    ActorGlyph,
+    ExternalSystemGlyph,
+}
+
+/// Fallback rendering style when no SVG icon asset is embedded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FallbackIconKind {
+    Badge,
+    Actor,
+    ExternalSystem,
+}
+
+/// Parameters required to resolve and sanitize an element's icon.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct IconRequest<'a> {
+    pub element_id: &'a str,
+    pub label: &'a str,
+    pub asset_path: Option<&'a str>,
+    pub aka: Option<&'a str>,
+    pub fallback: FallbackIconKind,
 }
 
 /// Deterministic 8-hex-digit namespace token derived from a stable input.
@@ -51,25 +72,31 @@ fn initials_for(label: &str, aka: Option<&str>) -> String {
     }
 }
 
+fn fallback_draw(req: &IconRequest<'_>) -> IconDraw {
+    match req.fallback {
+        FallbackIconKind::Badge => IconDraw::Badge {
+            initials: initials_for(req.label, req.aka),
+        },
+        FallbackIconKind::Actor => IconDraw::ActorGlyph,
+        FallbackIconKind::ExternalSystem => IconDraw::ExternalSystemGlyph,
+    }
+}
+
 /// Resolves the icon drawing strategy for a semantic element.
 pub(super) fn resolve_icon(
     ctx: &mut Ctx<'_>,
     assets: &dyn IconAssetProvider,
-    element_id: &str,
-    label: &str,
-    asset_path: Option<&str>,
-    aka: Option<&str>,
+    req: &IconRequest<'_>,
 ) -> IconDraw {
-    let Some(path) = asset_path else {
+    let element_id = req.element_id;
+    let Some(path) = req.asset_path else {
         ctx.icons_fallback += 1;
         ctx.warn(
             export_error_codes::ICON_FALLBACK_USED,
             Some(element_id),
             format!("no icon asset path for '{element_id}'; rendered fallback badge"),
         );
-        return IconDraw::Badge {
-            initials: initials_for(label, aka),
-        };
+        return fallback_draw(req);
     };
 
     let Some(bytes) = assets.load_svg_bytes(path) else {
@@ -79,9 +106,7 @@ pub(super) fn resolve_icon(
             Some(element_id),
             format!("icon asset '{path}' unavailable; rendered fallback badge"),
         );
-        return IconDraw::Badge {
-            initials: initials_for(label, aka),
-        };
+        return fallback_draw(req);
     };
 
     let raw = match String::from_utf8(bytes) {
@@ -93,9 +118,7 @@ pub(super) fn resolve_icon(
                 Some(element_id),
                 format!("icon asset '{path}' is not valid UTF-8; rendered fallback badge"),
             );
-            return IconDraw::Badge {
-                initials: initials_for(label, aka),
-            };
+            return fallback_draw(req);
         }
     };
 
@@ -115,14 +138,24 @@ pub(super) fn resolve_icon(
                 Some(element_id),
                 format!("icon '{path}' rejected ({err}); rendered fallback badge"),
             );
-            IconDraw::Badge {
-                initials: initials_for(label, aka),
-            }
+            fallback_draw(req)
         }
     }
 }
 
-/// Renders an icon (or fallback badge) into markup at the given rectangle.
+fn icon_box_transform(rect: IntRect) -> String {
+    let side = rect.w.min(rect.h).max(16);
+    let ix = rect.x + (rect.w - side) / 2;
+    let iy = rect.y + (rect.h - side) / 2;
+    if side == 48 {
+        format!("translate({ix},{iy})")
+    } else {
+        let scale = f64::from(side) / 48.0;
+        format!("translate({ix},{iy}) scale({scale:.4})")
+    }
+}
+
+/// Renders an icon (or fallback badge / vector glyph) into markup at the given rectangle.
 pub(super) fn render_icon(ctx: &Ctx<'_>, icon: &IconDraw, rect: IntRect) -> String {
     let mut out = String::new();
     match icon {
@@ -148,6 +181,57 @@ pub(super) fn render_icon(ctx: &Ctx<'_>, icon: &IconDraw, rect: IntRect) -> Stri
                 cy + font / 3,
                 ctx.theme.node_label,
                 escape_text(initials)
+            );
+        }
+        IconDraw::ActorGlyph => {
+            let transform = icon_box_transform(rect);
+            let glyph_attr = if ctx.options.include_trace_attributes {
+                " data-p2a-glyph=\"actor\""
+            } else {
+                ""
+            };
+            let _ = write!(
+                out,
+                "<g transform=\"{transform}\"{glyph_attr}>\
+                 <rect x=\"2\" y=\"2\" width=\"44\" height=\"44\" rx=\"10\" fill=\"{}\" \
+                 stroke=\"{}\" stroke-width=\"1.6\"/>\
+                 <circle cx=\"24\" cy=\"17\" r=\"5.5\" fill=\"{}\" stroke=\"{}\" \
+                 stroke-width=\"2\"/>\
+                 <path d=\"M 12 36 C 12 29 17.5 25.5 24 25.5 C 30.5 25.5 36 29 36 36 Z\" \
+                 fill=\"{}\" stroke=\"{}\" stroke-width=\"2\" stroke-linejoin=\"round\"/>\
+                 </g>",
+                ctx.theme.node_body_fill,
+                ctx.theme.actor_stroke,
+                ctx.theme.fallback_badge_fill,
+                ctx.theme.actor_stroke,
+                ctx.theme.fallback_badge_fill,
+                ctx.theme.actor_stroke,
+            );
+        }
+        IconDraw::ExternalSystemGlyph => {
+            let transform = icon_box_transform(rect);
+            let glyph_attr = if ctx.options.include_trace_attributes {
+                " data-p2a-glyph=\"external_system\""
+            } else {
+                ""
+            };
+            let _ = write!(
+                out,
+                "<g transform=\"{transform}\"{glyph_attr}>\
+                 <rect x=\"4\" y=\"6\" width=\"40\" height=\"36\" rx=\"6\" fill=\"{}\" \
+                 stroke=\"{}\" stroke-width=\"1.8\"/>\
+                 <path d=\"M 4 15 H 44\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.5\"/>\
+                 <circle cx=\"10\" cy=\"10.5\" r=\"1.4\" fill=\"{}\"/>\
+                 <circle cx=\"15.5\" cy=\"10.5\" r=\"1.4\" fill=\"{}\"/>\
+                 <path d=\"M 13 23 L 20 28.5 L 13 34 M 23 34 H 34\" fill=\"none\" stroke=\"{}\" \
+                 stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\
+                 </g>",
+                ctx.theme.node_body_fill,
+                ctx.theme.actor_stroke,
+                ctx.theme.actor_stroke,
+                ctx.theme.actor_stroke,
+                ctx.theme.actor_stroke,
+                ctx.theme.actor_stroke,
             );
         }
     }

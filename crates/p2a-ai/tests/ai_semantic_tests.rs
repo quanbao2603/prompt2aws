@@ -2237,8 +2237,8 @@ fn wave_b3_4b_seeds_96_non_aws_canonicalize_and_prompt_v4_work() {
         _ => unreachable!(),
     }
 
-    // 3. SYSTEM_PROMPT_VERSION bumped to p2a-ai-prompt/6 and vision rules + conciseness preserved.
-    assert_eq!(SYSTEM_PROMPT_VERSION, "p2a-ai-prompt/6");
+    // 3. SYSTEM_PROMPT_VERSION bumped to p2a-ai-prompt/7 and vision rules + conciseness preserved.
+    assert_eq!(SYSTEM_PROMPT_VERSION, "p2a-ai-prompt/7");
     let valid_img = AiImageAttachment {
         mime_type: "image/png".to_string(),
         base64_data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_string(),

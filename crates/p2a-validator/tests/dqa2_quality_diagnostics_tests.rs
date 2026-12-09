@@ -781,3 +781,608 @@ fn description_preservation_limit_and_typed_codes_are_exposed() -> TestResult {
         .any(|w| w.code == validator_codes::DESCRIPTION_PRESERVATION_LIMIT));
     Ok(())
 }
+
+fn make_edge(
+    id: &str,
+    from: &str,
+    to: &str,
+    label: Option<&str>,
+    description: Option<&str>,
+    direction: EdgeDirection,
+) -> Edge {
+    Edge {
+        id: id.to_string(),
+        from: from.to_string(),
+        to: to.to_string(),
+        label: label.map(str::to_string),
+        description: description.map(str::to_string),
+        direction,
+        relation: None,
+        style: None,
+        iac_dependency: None,
+        simulation_action: None,
+    }
+}
+
+#[test]
+fn u3_mixed_external_container_warns_only_when_mixing_pure_sources_and_sinks() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
+    let validator = ArchitectureValidator::new(&registry);
+
+    // 1. Positive: ExternalZone AND root Custom("generic_group") mixing pure source + sink both warn.
+    let mixed_doc = base_doc(
+        vec!["aws".to_string()],
+        Topology {
+            containers: vec![
+                make_container("aws_cloud", ContainerKind::AwsCloud, "AWS Cloud", None),
+                make_container(
+                    "region_east",
+                    ContainerKind::Region,
+                    "US East",
+                    Some("aws_cloud"),
+                ),
+                make_container(
+                    "ext_mixed",
+                    ContainerKind::ExternalZone,
+                    "External / Human",
+                    None,
+                ),
+                make_container(
+                    "grp_mixed",
+                    ContainerKind::Custom("generic_group".to_string()),
+                    "Shared External Box",
+                    None,
+                ),
+            ],
+            nodes: vec![
+                make_node(
+                    "demo_lambda",
+                    NodeKind::Service,
+                    "Demo Lambda",
+                    Some("region_east"),
+                    Some(aws_service_ref("compute", "aws-lambda")),
+                ),
+                make_node(
+                    "orch_lambda",
+                    NodeKind::Service,
+                    "Orchestrator Lambda",
+                    Some("region_east"),
+                    Some(aws_service_ref("compute", "aws-lambda")),
+                ),
+                make_node(
+                    "test_caller",
+                    NodeKind::Actor,
+                    "Test Caller",
+                    Some("ext_mixed"),
+                    None,
+                ),
+                make_node(
+                    "github_repo",
+                    NodeKind::ExternalSystem,
+                    "GitHub Repo",
+                    Some("ext_mixed"),
+                    None,
+                ),
+                make_node(
+                    "cli_trigger",
+                    NodeKind::Actor,
+                    "CLI Trigger",
+                    Some("grp_mixed"),
+                    None,
+                ),
+                make_node(
+                    "pager_sink",
+                    NodeKind::ExternalSystem,
+                    "Reviewer Sink",
+                    Some("grp_mixed"),
+                    None,
+                ),
+            ],
+            edges: vec![
+                make_edge(
+                    "e_caller_demo",
+                    "test_caller",
+                    "demo_lambda",
+                    Some("Invoke"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_orch_gh",
+                    "orch_lambda",
+                    "github_repo",
+                    Some("Open PR"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_cli_orch",
+                    "cli_trigger",
+                    "orch_lambda",
+                    Some("Run"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_orch_pager",
+                    "orch_lambda",
+                    "pager_sink",
+                    Some("Notify"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+            ],
+            annotations: Vec::new(),
+        },
+    );
+
+    let snapshot = mixed_doc.clone();
+    let report = validator.validate(&mixed_doc, ValidatorOptions::default());
+    assert_eq!(mixed_doc, snapshot);
+    assert!(!report.has_errors());
+    let mixed_warnings: Vec<_> = report
+        .warnings()
+        .filter(|w| w.code == validator_codes::BP_MIXED_EXTERNAL_CONTAINER)
+        .collect();
+    assert_eq!(mixed_warnings.len(), 2, "got: {mixed_warnings:?}");
+    for w in &mixed_warnings {
+        assert_eq!(w.severity, Severity::Warning);
+    }
+
+    // 2. Negative: separated entry trigger group vs downstream sink group, plus bidirectional Users <-> AWS.
+    let clean_doc = base_doc(
+        vec!["aws".to_string()],
+        Topology {
+            containers: vec![
+                make_container("aws_cloud", ContainerKind::AwsCloud, "AWS Cloud", None),
+                make_container(
+                    "region_east",
+                    ContainerKind::Region,
+                    "US East",
+                    Some("aws_cloud"),
+                ),
+                make_container(
+                    "ext_triggers",
+                    ContainerKind::ExternalZone,
+                    "Entry Triggers",
+                    None,
+                ),
+                make_container(
+                    "ext_sinks",
+                    ContainerKind::ExternalZone,
+                    "External / Human",
+                    None,
+                ),
+                make_container(
+                    "ext_bidi",
+                    ContainerKind::ComponentGroup,
+                    "Bidirectional Clients",
+                    None,
+                ),
+                make_container(
+                    "root_aws_grp",
+                    ContainerKind::ComponentGroup,
+                    "Hybrid AWS Group",
+                    None,
+                ),
+            ],
+            nodes: vec![
+                make_node(
+                    "demo_lambda",
+                    NodeKind::Service,
+                    "Demo Lambda",
+                    Some("region_east"),
+                    Some(aws_service_ref("compute", "aws-lambda")),
+                ),
+                make_node(
+                    "orch_lambda",
+                    NodeKind::Service,
+                    "Orchestrator Lambda",
+                    Some("region_east"),
+                    Some(aws_service_ref("compute", "aws-lambda")),
+                ),
+                make_node(
+                    "test_caller",
+                    NodeKind::Actor,
+                    "Test Caller",
+                    Some("ext_triggers"),
+                    None,
+                ),
+                make_node(
+                    "github_repo",
+                    NodeKind::ExternalSystem,
+                    "GitHub Repo",
+                    Some("ext_sinks"),
+                    None,
+                ),
+                make_node(
+                    "human_reviewer",
+                    NodeKind::Actor,
+                    "Human Reviewer",
+                    Some("ext_sinks"),
+                    None,
+                ),
+                make_node(
+                    "bidi_users",
+                    NodeKind::Actor,
+                    "Users",
+                    Some("ext_bidi"),
+                    None,
+                ),
+                make_node(
+                    "audit_sink",
+                    NodeKind::ExternalSystem,
+                    "Audit Sink",
+                    Some("ext_bidi"),
+                    None,
+                ),
+                make_node(
+                    "idle_actor",
+                    NodeKind::Actor,
+                    "Idle Observer",
+                    Some("ext_sinks"),
+                    None,
+                ),
+                make_node(
+                    "sqs_in_grp",
+                    NodeKind::Service,
+                    "SQS Queue",
+                    Some("root_aws_grp"),
+                    Some(aws_service_ref(
+                        "application-integration",
+                        "amazon-simple-queue-service",
+                    )),
+                ),
+            ],
+            edges: vec![
+                make_edge(
+                    "e_caller_demo",
+                    "test_caller",
+                    "demo_lambda",
+                    Some("Invoke"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_orch_gh",
+                    "orch_lambda",
+                    "github_repo",
+                    Some("Open PR"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_gh_rev",
+                    "github_repo",
+                    "human_reviewer",
+                    Some("Manual review"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_users_bidi",
+                    "bidi_users",
+                    "demo_lambda",
+                    Some("HTTPS"),
+                    None,
+                    EdgeDirection::Bidirectional,
+                ),
+                make_edge(
+                    "e_orch_audit",
+                    "orch_lambda",
+                    "audit_sink",
+                    Some("Export"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+            ],
+            annotations: Vec::new(),
+        },
+    );
+    let clean_report = validator.validate(&clean_doc, ValidatorOptions::default());
+    assert!(!clean_report.has_errors());
+    assert_eq!(
+        clean_report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_MIXED_EXTERNAL_CONTAINER)
+            .count(),
+        0,
+        "separated groups and bidirectional actor must not trigger BP_MIXED_EXTERNAL_CONTAINER: {:?}",
+        clean_report.issues
+    );
+    Ok(())
+}
+
+#[test]
+fn u3_cw_logs_to_alarm_and_plural_iam_warnings_have_precise_positive_and_negative_cases(
+) -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
+    let validator = ArchitectureValidator::new(&registry);
+
+    // 1. Positive: CW Logs -> CW Alarm without filter AND plural IAM Roles -> 1 of 2 Lambdas.
+    let defective_doc = base_doc(
+        vec!["aws".to_string()],
+        Topology {
+            containers: vec![
+                make_container("aws_cloud", ContainerKind::AwsCloud, "AWS Cloud", None),
+                make_container(
+                    "region_east",
+                    ContainerKind::Region,
+                    "US East",
+                    Some("aws_cloud"),
+                ),
+            ],
+            nodes: vec![
+                make_node(
+                    "demo_lambda",
+                    NodeKind::Service,
+                    "Demo Lambda",
+                    Some("region_east"),
+                    Some(aws_service_ref("compute", "aws-lambda")),
+                ),
+                make_node(
+                    "orch_lambda",
+                    NodeKind::Service,
+                    "Orchestrator Lambda",
+                    Some("region_east"),
+                    Some(aws_service_ref("compute", "aws-lambda")),
+                ),
+                make_node(
+                    "cw_logs",
+                    NodeKind::Service,
+                    "CloudWatch Logs",
+                    Some("region_east"),
+                    Some(aws_service_ref("management-tools", "amazon-cloudwatch")),
+                ),
+                make_node(
+                    "cw_alarm",
+                    NodeKind::Service,
+                    "CloudWatch Alarm",
+                    Some("region_east"),
+                    Some(aws_service_ref("management-tools", "amazon-cloudwatch")),
+                ),
+                make_node(
+                    "iam_roles",
+                    NodeKind::Service,
+                    "IAM Roles",
+                    Some("aws_cloud"),
+                    Some(aws_service_ref(
+                        "security-identity",
+                        "aws-identity-and-access-management",
+                    )),
+                ),
+            ],
+            edges: vec![
+                make_edge(
+                    "e_demo_logs",
+                    "demo_lambda",
+                    "cw_logs",
+                    Some("Emit logs"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_logs_alarm",
+                    "cw_logs",
+                    "cw_alarm",
+                    Some("Error telemetry"),
+                    Some("Forwards raw log stream directly to alarm"),
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_iam_orch",
+                    "iam_roles",
+                    "orch_lambda",
+                    Some("Execution role"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+            ],
+            annotations: Vec::new(),
+        },
+    );
+
+    let report = validator.validate(&defective_doc, ValidatorOptions::default());
+    assert!(
+        !report.has_errors(),
+        "warnings must not block: {:?}",
+        report.issues
+    );
+    assert_eq!(
+        report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_CW_LOGS_TO_ALARM_WITHOUT_FILTER)
+            .count(),
+        1
+    );
+    assert_eq!(
+        report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_PLURAL_IAM_SINGLE_TARGET)
+            .count(),
+        1
+    );
+
+    // 2. Negative: Metric Filter mentioned on Logs -> Alarm edge, EventBridge rule with Alarm subtitle,
+    //    and IAM Roles connected to BOTH Lambdas.
+    let mut eb_rule = make_node(
+        "eb_rule",
+        NodeKind::Service,
+        "EventBridge Rule",
+        Some("region_east"),
+        Some(aws_service_ref(
+            "application-integration",
+            "amazon-eventbridge",
+        )),
+    );
+    eb_rule.subtitle = Some("Alarm state rule".to_string());
+
+    let fixed_doc = base_doc(
+        vec!["aws".to_string()],
+        Topology {
+            containers: defective_doc.pages[0].topology.containers.clone(),
+            nodes: vec![
+                defective_doc.pages[0].topology.nodes[0].clone(),
+                defective_doc.pages[0].topology.nodes[1].clone(),
+                defective_doc.pages[0].topology.nodes[2].clone(),
+                defective_doc.pages[0].topology.nodes[3].clone(),
+                defective_doc.pages[0].topology.nodes[4].clone(),
+                eb_rule,
+            ],
+            edges: vec![
+                make_edge(
+                    "e_demo_logs",
+                    "demo_lambda",
+                    "cw_logs",
+                    Some("Emit logs"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_logs_alarm_filtered",
+                    "cw_logs",
+                    "cw_alarm",
+                    Some("Metric Filter ALARM"),
+                    Some("CloudWatch Metric Filter triggers alarm on error pattern"),
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_logs_eb",
+                    "cw_logs",
+                    "eb_rule",
+                    Some("Rule match"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_iam_demo",
+                    "iam_roles",
+                    "demo_lambda",
+                    Some("Demo role"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_iam_orch",
+                    "iam_roles",
+                    "orch_lambda",
+                    Some("Orch role"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+            ],
+            annotations: Vec::new(),
+        },
+    );
+    let fixed_report = validator.validate(&fixed_doc, ValidatorOptions::default());
+    assert!(!fixed_report.has_errors());
+    assert_eq!(
+        fixed_report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_CW_LOGS_TO_ALARM_WITHOUT_FILTER)
+            .count(),
+        0,
+        "metric filter and EventBridge exclusion must prevent false positives: {:?}",
+        fixed_report.issues
+    );
+    assert_eq!(
+        fixed_report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_PLURAL_IAM_SINGLE_TARGET)
+            .count(),
+        0,
+        "IAM Roles connected to both Lambdas must not warn: {:?}",
+        fixed_report.issues
+    );
+
+    // 3. Negative: singular "IAM Role" (2 Lambdas) and plural "IAM Roles" (only 1 compute node),
+    //    plus "subscription filter" / "log filter" wording on Logs -> Alarm.
+    let singular_iam_doc = base_doc(
+        vec!["aws".to_string()],
+        Topology {
+            containers: defective_doc.pages[0].topology.containers.clone(),
+            nodes: vec![
+                defective_doc.pages[0].topology.nodes[0].clone(),
+                defective_doc.pages[0].topology.nodes[1].clone(),
+                defective_doc.pages[0].topology.nodes[2].clone(),
+                defective_doc.pages[0].topology.nodes[3].clone(),
+                make_node(
+                    "iam_single",
+                    NodeKind::Service,
+                    "IAM Role",
+                    Some("aws_cloud"),
+                    Some(aws_service_ref(
+                        "security-identity",
+                        "aws-identity-and-access-management",
+                    )),
+                ),
+            ],
+            edges: vec![
+                make_edge(
+                    "e_logs_sub",
+                    "cw_logs",
+                    "cw_alarm",
+                    Some("Subscription Filter"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_iam_orch",
+                    "iam_single",
+                    "orch_lambda",
+                    Some("Execution role"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+            ],
+            annotations: Vec::new(),
+        },
+    );
+    let singular_report = validator.validate(&singular_iam_doc, ValidatorOptions::default());
+    assert!(!singular_report.has_errors());
+    assert_eq!(
+        singular_report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_CW_LOGS_TO_ALARM_WITHOUT_FILTER)
+            .count(),
+        0
+    );
+    assert_eq!(
+        singular_report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_PLURAL_IAM_SINGLE_TARGET)
+            .count(),
+        0
+    );
+
+    let single_compute_doc = base_doc(
+        vec!["aws".to_string()],
+        Topology {
+            containers: defective_doc.pages[0].topology.containers.clone(),
+            nodes: vec![
+                defective_doc.pages[0].topology.nodes[0].clone(),
+                defective_doc.pages[0].topology.nodes[4].clone(),
+            ],
+            edges: vec![make_edge(
+                "e_iam_demo",
+                "iam_roles",
+                "demo_lambda",
+                Some("Role"),
+                None,
+                EdgeDirection::OneWay,
+            )],
+            annotations: Vec::new(),
+        },
+    );
+    let single_compute_report =
+        validator.validate(&single_compute_doc, ValidatorOptions::default());
+    assert!(!single_compute_report.has_errors());
+    assert_eq!(
+        single_compute_report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_PLURAL_IAM_SINGLE_TARGET)
+            .count(),
+        0
+    );
+    Ok(())
+}

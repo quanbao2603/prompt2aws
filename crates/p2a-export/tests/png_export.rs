@@ -2,11 +2,15 @@
 
 #![cfg(feature = "png")]
 
+use std::collections::BTreeMap;
+
 use p2a_catalog::CatalogRegistry;
 use p2a_export::{
-    export_png, export_svg, ExportError, NoIconAssets, PngExportOptions, SvgExportOptions,
+    export_png, export_png_output, export_svg, ExportError, IconAssetProvider, NoIconAssets,
+    PngExportOptions, SvgExportOptions, ThemePreset,
 };
 use p2a_layout::{layout_page, ApproxTextMeasurer, LayoutOptions};
+use p2a_schema::layout::EdgeRoutingStyle;
 use p2a_schema::parse_yaml;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -131,6 +135,123 @@ fn golden_aws_rasterizes_and_enforces_max_pixels_and_scale_bounds() -> TestResul
             return Err("expected invalid scale rejection".into());
         };
         assert!(matches!(err, ExportError::InvalidInput { .. }));
+    }
+    Ok(())
+}
+
+struct PngMemoryAssets(BTreeMap<String, Vec<u8>>);
+
+impl PngMemoryAssets {
+    fn new() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    fn with_svg(mut self, path: &str, body: &str) -> Self {
+        self.0.insert(path.to_string(), body.as_bytes().to_vec());
+        self
+    }
+}
+
+impl IconAssetProvider for PngMemoryAssets {
+    fn load_svg_bytes(&self, relative_asset_path: &str) -> Option<Vec<u8>> {
+        self.0.get(relative_asset_path).cloned()
+    }
+}
+
+#[test]
+fn u1_container_headers_group_icons_and_actor_external_glyphs_rasterize_in_light_and_dark_themes(
+) -> TestResult {
+    let doc = parse_yaml(
+        r#"
+schema_version: 1
+meta: { id: "u1_png_theme_parity", title: "U1 PNG Light and Dark" }
+pages:
+  - id: "page_main"
+    name: "Main"
+    topology:
+      containers:
+        - { id: "c_cloud", kind: "aws_cloud", label: "AWS Cloud", subtitle: "prod" }
+        - { id: "c_acct", kind: "aws_account", label: "AWS Account", parent: "c_cloud" }
+        - { id: "c_reg", kind: "region", label: "Primary Region", subtitle: "us-east-1", parent: "c_acct" }
+        - { id: "c_grp", kind: "component_group", label: "Compute", subtitle: "Serverless", parent: "c_reg" }
+      nodes:
+        - id: "fn_handler"
+          label: "Orchestrator"
+          parent: "c_grp"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:compute:aws-lambda"
+            kind: "service"
+            slug: "aws-lambda"
+            asset: "icons/services/compute/aws-lambda.svg"
+        - id: "human_reviewer"
+          kind: "actor"
+          label: "Human Reviewer"
+        - id: "github_repo"
+          kind: "external_system"
+          label: "GitHub Repository"
+      edges:
+        - { id: "e_1", from: "fn_handler", to: "github_repo", label: "Open PR" }
+        - { id: "e_2", from: "github_repo", to: "human_reviewer", label: "Review" }
+"#,
+    )?;
+    let registry = CatalogRegistry::from_embedded()?;
+    let layout = layout_page(
+        &doc,
+        "page_main",
+        &LayoutOptions::default(),
+        &ApproxTextMeasurer,
+        &|| false,
+    )?;
+
+    let group_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="2" y="2" width="28" height="28" rx="4" fill="#147EBA"/></svg>"##;
+    let assets = PngMemoryAssets::new()
+        .with_svg("icons/groups/aws-cloud-logo_dark.svg", group_svg)
+        .with_svg("icons/groups/aws-cloud-logo.svg", group_svg)
+        .with_svg("icons/groups/aws-account.svg", group_svg)
+        .with_svg("icons/groups/region.svg", group_svg)
+        .with_svg("icons/services/compute/aws-lambda.svg", group_svg);
+
+    for preset in [ThemePreset::AwsOfficial, ThemePreset::Dark] {
+        let svg_opts = SvgExportOptions {
+            theme: preset,
+            edge_routing: EdgeRoutingStyle::SmoothStep,
+            include_trace_attributes: true,
+        };
+        let svg_out = export_svg(&doc, &layout, &registry, &assets, &svg_opts)?;
+        let svg = svg_out.as_str()?;
+        assert!(!svg.to_ascii_lowercase().contains("<foreignobject"));
+        assert_eq!(svg_out.provenance.icons_embedded, 4);
+        assert_eq!(svg_out.provenance.icons_fallback, 2);
+        assert!(svg.contains("data-p2a-glyph=\"actor\""));
+        assert!(svg.contains("data-p2a-glyph=\"external_system\""));
+
+        for cid in ["c_cloud", "c_acct", "c_reg", "c_grp"] {
+            let cg = &layout.containers[cid];
+            let title_x_attr = format!("<text x=\"{}\" ", cg.title_rect.x);
+            assert!(
+                svg.contains(&title_x_attr),
+                "{cid} missing title <text x=\"{}\">",
+                cg.title_rect.x
+            );
+            if let Some(ir) = cg.icon_rect {
+                assert!(cg.title_rect.x >= ir.right() + 6);
+            } else {
+                assert!(cg.title_rect.x >= cg.outer_rect.x + 8);
+            }
+        }
+
+        let png_out = export_png_output(
+            &doc,
+            &layout,
+            &registry,
+            &assets,
+            &svg_opts,
+            &PngExportOptions::default(),
+        )?;
+        let (w, h) = read_png_dimensions(&png_out.bytes)
+            .ok_or("expected valid PNG output for U1 light/dark parity")?;
+        assert!(w > 200 && h > 100);
     }
     Ok(())
 }

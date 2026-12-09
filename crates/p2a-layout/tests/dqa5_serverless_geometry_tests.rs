@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use p2a_layout::codes;
 use p2a_layout::{
-    layout_page, ApproxTextMeasurer, LayoutError, LayoutLimits, LayoutOptions,
-    LAYOUT_ENGINE_VERSION,
+    layout_page, ApproxTextMeasurer, IntPoint, IntRect, LayoutError, LayoutLimits, LayoutOptions,
+    Segment, LAYOUT_ENGINE_VERSION,
 };
 use p2a_schema::layout::{
     ContainerLayoutOverride, EdgeLayoutOverride, EdgeRoutingStyle, LayoutOverrides, LayoutTheme,
@@ -816,5 +816,423 @@ fn stress_matrix_5000_edges_respects_check_cap_and_cancellation() -> TestResult 
     let cancel_after_12 = || counter.fetch_add(1, Ordering::Relaxed) >= 12;
     let cancelled = layout_page(&doc, "p1", &opts, &ApproxTextMeasurer, &cancel_after_12);
     assert!(matches!(cancelled, Err(LayoutError::Cancelled)));
+    Ok(())
+}
+
+fn polyline_crosses_rect_interior(points: &[IntPoint], rect: IntRect) -> bool {
+    points
+        .windows(2)
+        .any(|w| Segment::new(w[0], w[1]).orthogonal_intersects_rect_interior(rect))
+}
+
+fn facing_corridor(a: IntRect, b: IntRect) -> Option<IntRect> {
+    let (left, right) = if a.x <= b.x { (a, b) } else { (b, a) };
+    let gap_x = right.x.saturating_sub(left.right());
+    if gap_x > 0 {
+        let y_top = a.y.min(b.y);
+        let y_bot = a.bottom().max(b.bottom());
+        return Some(IntRect::new(
+            left.right(),
+            y_top,
+            gap_x,
+            y_bot.saturating_sub(y_top),
+        ));
+    }
+    None
+}
+
+#[test]
+fn backward_external_caller_routes_outside_unrelated_containers_and_avoids_corridor_labels(
+) -> TestResult {
+    let measurer = ApproxTextMeasurer;
+
+    let build_doc = |with_aws_cloud: bool, ov: LayoutOverrides| {
+        let group_parent = if with_aws_cloud {
+            Some("aws_cloud")
+        } else {
+            None
+        };
+        let mut containers = Vec::new();
+        if with_aws_cloud {
+            containers.push(make_container(
+                "aws_cloud",
+                ContainerKind::AwsCloud,
+                "AWS Cloud",
+                None,
+                None,
+            ));
+        }
+        containers.extend([
+            make_container(
+                "ingestion",
+                ContainerKind::ComponentGroup,
+                "Ingestion",
+                group_parent,
+                None,
+            ),
+            make_container(
+                "observability",
+                ContainerKind::ComponentGroup,
+                "Observability & Events",
+                group_parent,
+                None,
+            ),
+            make_container(
+                "orchestration",
+                ContainerKind::ComponentGroup,
+                "Orchestration & Inference",
+                group_parent,
+                None,
+            ),
+            make_container(
+                "external_zone",
+                ContainerKind::ExternalZone,
+                "External / Human",
+                None,
+                None,
+            ),
+        ]);
+        wrap_doc(
+            "backward_external_caller",
+            FlowDirection::Lr,
+            containers,
+            vec![
+                make_node(
+                    "demo_lambda",
+                    NodeKind::Service,
+                    "Demo Lambda",
+                    Some("ingestion"),
+                ),
+                make_node(
+                    "eventbridge_rule",
+                    NodeKind::Service,
+                    "EventBridge Rule",
+                    Some("observability"),
+                ),
+                make_node(
+                    "orchestrator_lambda",
+                    NodeKind::Service,
+                    "Orchestrator Lambda",
+                    Some("orchestration"),
+                ),
+                make_node(
+                    "test_caller",
+                    NodeKind::Actor,
+                    "Test Caller",
+                    Some("external_zone"),
+                ),
+                make_node(
+                    "github",
+                    NodeKind::ExternalSystem,
+                    "GitHub Repository",
+                    Some("external_zone"),
+                ),
+            ],
+            vec![
+                make_edge(
+                    "e_demo_eb",
+                    "demo_lambda",
+                    "eventbridge_rule",
+                    Some("Error event"),
+                ),
+                make_edge(
+                    "e_eb_orch",
+                    "eventbridge_rule",
+                    "orchestrator_lambda",
+                    Some("Invoke target"),
+                ),
+                make_edge(
+                    "e_orch_gh_read",
+                    "orchestrator_lambda",
+                    "github",
+                    Some("Read allowlist"),
+                ),
+                make_edge(
+                    "e_orch_gh_pr",
+                    "orchestrator_lambda",
+                    "github",
+                    Some("Open PR"),
+                ),
+                make_edge(
+                    "e_caller_demo",
+                    "test_caller",
+                    "demo_lambda",
+                    Some("Invoke"),
+                ),
+            ],
+            ov,
+        )
+    };
+
+    // 1. Unpinned auto-layout (AWS Cloud left, External / Human right) + 2. Pinned horizontal-row
+    //    case forcing Left->Right entry ports directly across two unrelated middle containers.
+    let mut ov_pinned = LayoutOverrides::default();
+    ov_pinned.containers.insert(
+        "ingestion".to_string(),
+        ContainerLayoutOverride {
+            x: Some(40.0),
+            y: Some(144.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_pinned.containers.insert(
+        "observability".to_string(),
+        ContainerLayoutOverride {
+            x: Some(280.0),
+            y: Some(144.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_pinned.containers.insert(
+        "orchestration".to_string(),
+        ContainerLayoutOverride {
+            x: Some(560.0),
+            y: Some(144.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_pinned.containers.insert(
+        "external_zone".to_string(),
+        ContainerLayoutOverride {
+            x: Some(864.0),
+            y: Some(144.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_pinned.nodes.insert(
+        "demo_lambda".to_string(),
+        NodeLayoutOverride {
+            x: Some(80.0),
+            y: Some(192.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_pinned.nodes.insert(
+        "eventbridge_rule".to_string(),
+        NodeLayoutOverride {
+            x: Some(344.0),
+            y: Some(192.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_pinned.nodes.insert(
+        "orchestrator_lambda".to_string(),
+        NodeLayoutOverride {
+            x: Some(624.0),
+            y: Some(192.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_pinned.nodes.insert(
+        "test_caller".to_string(),
+        NodeLayoutOverride {
+            x: Some(928.0),
+            y: Some(192.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_pinned.nodes.insert(
+        "github".to_string(),
+        NodeLayoutOverride {
+            x: Some(928.0),
+            y: Some(320.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_pinned.edges.insert(
+        "e_caller_demo".to_string(),
+        EdgeLayoutOverride {
+            source_port: Some(PortAnchor {
+                side: PortSide::Left,
+                offset: 0.5,
+            }),
+            target_port: Some(PortAnchor {
+                side: PortSide::Right,
+                offset: 0.5,
+            }),
+            ..Default::default()
+        },
+    );
+
+    for (label, with_aws_cloud, ov) in [
+        ("auto_layout", true, LayoutOverrides::default()),
+        ("pinned_horizontal", false, ov_pinned),
+    ] {
+        let doc = build_doc(with_aws_cloud, ov);
+        let res = layout_page(&doc, "p1", &LayoutOptions::default(), &measurer, &|| false)?;
+        assert_clean_geometry(&res, label, true)?;
+        assert!(
+            res.nodes["test_caller"].body_rect.x > res.nodes["demo_lambda"].body_rect.right(),
+            "{label}: expected Test Caller to sit right of Demo Lambda"
+        );
+
+        let invoke_route = &res.edges["e_caller_demo"];
+        let obs_rect = res.containers["observability"].outer_rect;
+        let orch_rect = res.containers["orchestration"].outer_rect;
+        assert!(
+            !polyline_crosses_rect_interior(&invoke_route.points, obs_rect),
+            "{label}: backward Invoke route sliced through Observability {obs_rect:?}: {:?}",
+            invoke_route.points
+        );
+        assert!(
+            !polyline_crosses_rect_interior(&invoke_route.points, orch_rect),
+            "{label}: backward Invoke route sliced through Orchestration {orch_rect:?}: {:?}",
+            invoke_route.points
+        );
+
+        let r_invoke = invoke_route.label_rect.ok_or("missing Invoke label_rect")?;
+        let r_target = res.edges["e_eb_orch"]
+            .label_rect
+            .ok_or("missing Invoke target label_rect")?;
+        let padded_invoke = r_invoke.inflate_checked(6, 6, 1_000_000)?;
+        assert!(
+            !padded_invoke.intersects_strict(r_target),
+            "{label}: Invoke {r_invoke:?} did not maintain >=6px gap from Invoke target {r_target:?}"
+        );
+        if let Some(corridor) = facing_corridor(
+            res.nodes["eventbridge_rule"].body_rect,
+            res.nodes["orchestrator_lambda"].body_rect,
+        ) {
+            assert!(
+                !r_invoke.intersects_strict(corridor),
+                "{label}: Invoke {r_invoke:?} intruded into EventBridge->Orchestrator corridor {corridor:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn antiparallel_read_and_write_edges_get_distinct_routes_and_separated_labels() -> TestResult {
+    let measurer = ApproxTextMeasurer;
+
+    let build_antiparallel_doc = |ov: LayoutOverrides| {
+        wrap_doc(
+            "antiparallel_edges",
+            FlowDirection::Lr,
+            vec![],
+            vec![
+                make_node(
+                    "orchestrator",
+                    NodeKind::Service,
+                    "Orchestrator Lambda",
+                    None,
+                ),
+                make_node(
+                    "github",
+                    NodeKind::ExternalSystem,
+                    "GitHub Repository",
+                    None,
+                ),
+            ],
+            vec![
+                make_edge(
+                    "e_read",
+                    "orchestrator",
+                    "github",
+                    Some("Read allowlist files"),
+                ),
+                make_edge(
+                    "e_write",
+                    "github",
+                    "orchestrator",
+                    Some("Branch + commit + PR"),
+                ),
+            ],
+            ov,
+        )
+    };
+
+    // 1. Default auto-ports + 2. Forced horizontal opposing ports on same faces.
+    let mut ov_same_faces = LayoutOverrides::default();
+    ov_same_faces.nodes.insert(
+        "orchestrator".to_string(),
+        NodeLayoutOverride {
+            x: Some(80.0),
+            y: Some(160.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_same_faces.nodes.insert(
+        "github".to_string(),
+        NodeLayoutOverride {
+            x: Some(400.0),
+            y: Some(160.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_same_faces.edges.insert(
+        "e_read".to_string(),
+        EdgeLayoutOverride {
+            source_port: Some(PortAnchor {
+                side: PortSide::Right,
+                offset: 0.25,
+            }),
+            target_port: Some(PortAnchor {
+                side: PortSide::Left,
+                offset: 0.25,
+            }),
+            ..Default::default()
+        },
+    );
+    ov_same_faces.edges.insert(
+        "e_write".to_string(),
+        EdgeLayoutOverride {
+            source_port: Some(PortAnchor {
+                side: PortSide::Left,
+                offset: 0.75,
+            }),
+            target_port: Some(PortAnchor {
+                side: PortSide::Right,
+                offset: 0.75,
+            }),
+            ..Default::default()
+        },
+    );
+
+    for (label, ov) in [
+        ("auto_antiparallel", LayoutOverrides::default()),
+        ("same_face_antiparallel", ov_same_faces),
+    ] {
+        let doc = build_antiparallel_doc(ov);
+        let res = layout_page(&doc, "p1", &LayoutOptions::default(), &measurer, &|| false)?;
+        assert_clean_geometry(&res, label, true)?;
+
+        let r_read = &res.edges["e_read"];
+        let r_write = &res.edges["e_write"];
+        assert_ne!(
+            r_read.points, r_write.points,
+            "{label}: anti-parallel routes must remain distinct"
+        );
+        for wa in r_read.points.windows(2) {
+            let sa = Segment::new(wa[0], wa[1]);
+            for wb in r_write.points.windows(2) {
+                let sb = Segment::new(wb[0], wb[1]);
+                assert!(
+                    !sa.collinear_overlaps(sb),
+                    "{label}: anti-parallel segments overlapped collinearly: {sa:?} vs {sb:?}"
+                );
+            }
+        }
+
+        let lr_read = r_read.label_rect.ok_or("missing e_read label_rect")?;
+        let lr_write = r_write.label_rect.ok_or("missing e_write label_rect")?;
+        let padded_read = lr_read.inflate_checked(6, 6, 1_000_000)?;
+        assert!(
+            !padded_read.intersects_strict(lr_write),
+            "{label}: anti-parallel label_rects stacked too close: {lr_read:?} vs {lr_write:?}"
+        );
+    }
     Ok(())
 }

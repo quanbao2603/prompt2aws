@@ -1,6 +1,6 @@
-//! DQA-1b tests for `p2a-ai-prompt/6`, `summarizer.rs` non-mutating 512-char projection,
-//! `edge.description` parser/budget/redaction enforcement, stubbed provider flows, and
-//! prompt context byte budgets across Standard/Long/UltraLong tiers.
+//! DQA-1b / Wave U3 tests for `p2a-ai-prompt/7`, `summarizer.rs` non-mutating 512-char projection,
+//! `edge.description` parser/budget/redaction enforcement, stubbed provider flows, retry warning
+//! feedback, and prompt context byte budgets across Standard/Long/UltraLong tiers.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::error::Error;
@@ -43,7 +43,7 @@ use p2a_schema::{
     CatalogEntryKind, PatchApplyOutcome, CURRENT_SCHEMA_VERSION, CURRENT_SPEC_REVISION,
     MAX_AI_PAGE_DESCRIPTION_BYTES, MAX_EDGE_DESCRIPTION_BYTES,
 };
-use p2a_validator::{ArchitectureValidator, ValidatorOptions};
+use p2a_validator::{validator_codes, ArchitectureValidator, ValidatorOptions};
 
 fn block_on_ready<F: Future>(fut: F) -> Result<F::Output, Box<dyn Error>> {
     let waker = Waker::noop();
@@ -227,9 +227,9 @@ impl AiProviderPort for StubProvider {
 }
 
 #[test]
-fn prompt_v6_version_directives_few_shots_and_recovery_note_are_aligned(
+fn prompt_v7_version_directives_few_shots_and_recovery_note_are_aligned(
 ) -> Result<(), Box<dyn Error>> {
-    assert_eq!(SYSTEM_PROMPT_VERSION, "p2a-ai-prompt/6");
+    assert_eq!(SYSTEM_PROMPT_VERSION, "p2a-ai-prompt/7");
 
     let lower_recovery = TRUNCATION_RECOVERY_NOTE.to_ascii_lowercase();
     assert!(!lower_recovery.contains("omit redundant descriptions"));
@@ -243,10 +243,13 @@ fn prompt_v6_version_directives_few_shots_and_recovery_note_are_aligned(
     assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("edge.label <= 42"));
     assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("edge.description"));
     assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("ADR-014"));
+    assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("Metric Filter"));
+    assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("IAM Roles"));
+    assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("No auto-merge"));
 
     let empty = empty_doc("page_main");
     let (gen_req, _) = build_completion_request(PromptBuildInput {
-        request_id: "v6-gen",
+        request_id: "v7-gen",
         model: None,
         user_prompt: "Create serverless remediation workflow in us-east-1",
         document: &empty,
@@ -260,7 +263,7 @@ fn prompt_v6_version_directives_few_shots_and_recovery_note_are_aligned(
         image_attachments: Vec::new(),
         visual_edge_audit: false,
     })?;
-    assert!(gen_req.system_prompt.contains("p2a-ai-prompt/6"));
+    assert!(gen_req.system_prompt.contains("p2a-ai-prompt/7"));
     assert!(gen_req.system_prompt.contains("node.label <= 28"));
     assert!(gen_req.system_prompt.contains("edge.label <= 42"));
     assert!(gen_req.system_prompt.contains("edge.description"));
@@ -273,13 +276,17 @@ fn prompt_v6_version_directives_few_shots_and_recovery_note_are_aligned(
     assert!(gen_req
         .system_prompt
         .contains("separate API calls from IAM permissions"));
+    assert!(gen_req.system_prompt.contains("never in one external box"));
+    assert!(gen_req.system_prompt.contains("Metric Filter"));
+    assert!(gen_req.system_prompt.contains("IAM Roles"));
+    assert!(gen_req.system_prompt.contains("No auto-merge"));
 
     let valid_img = AiImageAttachment {
         mime_type: "image/png".to_string(),
         base64_data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_string(),
     };
     let (audit_req, _) = build_completion_request(PromptBuildInput {
-        request_id: "v6-audit",
+        request_id: "v7-audit",
         model: None,
         user_prompt: "Audit edges",
         document: &empty,
@@ -293,9 +300,12 @@ fn prompt_v6_version_directives_few_shots_and_recovery_note_are_aligned(
         image_attachments: vec![valid_img],
         visual_edge_audit: true,
     })?;
-    assert!(audit_req.system_prompt.contains("p2a-ai-prompt/6"));
+    assert!(audit_req.system_prompt.contains("p2a-ai-prompt/7"));
     assert!(audit_req.system_prompt.contains("edge.description"));
     assert!(audit_req.system_prompt.contains("<= 42 chars"));
+    assert!(audit_req.system_prompt.contains("Metric Filter"));
+    assert!(audit_req.system_prompt.contains("IAM Roles"));
+    assert!(audit_req.system_prompt.contains("No auto-merge"));
 
     // Verify all 3 few-shot examples parse cleanly and demonstrate `edge.description` + §1.3 label targets.
     let fp = fingerprint_topology(&empty)?;
@@ -743,7 +753,7 @@ fn stubbed_provider_drives_serverless_no_vpc_and_long_spec_through_real_use_case
     assert!(!outcome.validation.has_errors());
     let reqs = stub.captured();
     assert_eq!(reqs.len(), 1);
-    assert!(reqs[0].system_prompt.contains("p2a-ai-prompt/6"));
+    assert!(reqs[0].system_prompt.contains("p2a-ai-prompt/7"));
 
     let proposed = outcome
         .proposed_document
@@ -762,7 +772,7 @@ fn stubbed_provider_drives_serverless_no_vpc_and_long_spec_through_real_use_case
         .as_deref()
         .is_some_and(|d| d.contains("Bedrock Converse API"))));
 
-    // Long-spec pipeline driving `p2a-ai-prompt/6` + `SCOPED_PAGE_SYNTHESIS_NOTE`.
+    // Long-spec pipeline driving `p2a-ai-prompt/7` + `SCOPED_PAGE_SYNTHESIS_NOTE`.
     let long_prd = format!(
         "# 1. Incident Intake\nCloudWatch Alarm triggers EventBridge into Lambda.\n{}\n# 2. Remediation\nLambda reads SSM SecureString and calls Bedrock Converse API.\n{}",
         "Details on alarm ALARM filter and correlation ID. ".repeat(180),
@@ -831,7 +841,7 @@ fn stubbed_provider_drives_serverless_no_vpc_and_long_spec_through_real_use_case
         format!("long_spec failed after {count} provider call(s): {err}")
     })?;
     assert_eq!(ls_stub.captured().len(), 2);
-    assert_eq!(ls_res.provenance.prompt_contract_version, "p2a-ai-prompt/6");
+    assert_eq!(ls_res.provenance.prompt_contract_version, "p2a-ai-prompt/7");
     assert_eq!(
         ls_res.document.pages[0].topology.edges[0]
             .description
@@ -913,7 +923,7 @@ fn prompt_context_bytes_before_after_stay_bounded_across_standard_long_ultra_lon
             .ok_or("missing wire context")?;
         assert!(
             sys_bytes <= V5_SYSTEM_PROMPT_BYTES,
-            "{label}: p2a-ai-prompt/6 system prompt ({sys_bytes} B) exceeded v5 baseline ({V5_SYSTEM_PROMPT_BYTES} B)"
+            "{label}: p2a-ai-prompt/7 system prompt ({sys_bytes} B) exceeded v5 baseline ({V5_SYSTEM_PROMPT_BYTES} B)"
         );
         assert!(
             wire_json.len() <= budget.effective_max_context_bytes,
@@ -980,5 +990,254 @@ fn prompt_context_bytes_before_after_stay_bounded_across_standard_long_ultra_lon
         .split_once("WIRE CONTEXT (JSON):\n")
         .ok_or("missing dense wire context")?;
     assert!(dense_wire.len() < 20 * 1024);
+
+    // Also assert semantic-patch and visual-edge-audit system prompt variants stay <= V5_SYSTEM_PROMPT_BYTES.
+    assert!(dense_req.system_prompt.contains("p2a-ai-prompt/7"));
+    assert!(dense_req.system_prompt.contains("Metric Filter"));
+    assert!(dense_req.system_prompt.contains("IAM Roles"));
+    assert!(dense_req.system_prompt.contains("No auto-merge"));
+    assert!(
+        dense_req.system_prompt.len() <= V5_SYSTEM_PROMPT_BYTES,
+        "semantic patch system prompt ({} B) exceeded v5 baseline ({V5_SYSTEM_PROMPT_BYTES} B)",
+        dense_req.system_prompt.len()
+    );
+    let valid_img = AiImageAttachment {
+        mime_type: "image/png".to_string(),
+        base64_data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_string(),
+    };
+    let (audit_req, _) = build_completion_request(PromptBuildInput {
+        request_id: "audit-budget",
+        model: None,
+        user_prompt: "Audit edges",
+        document: &empty,
+        page_id: "page_main",
+        selection: AiSelection::default(),
+        catalog_hints: Vec::new(),
+        validation_errors: Vec::new(),
+        heal_round: 2,
+        max_output_tokens: 8192,
+        max_context_bytes: 128 * 1024,
+        image_attachments: vec![valid_img],
+        visual_edge_audit: true,
+    })?;
+    assert!(
+        audit_req.system_prompt.len() <= V5_SYSTEM_PROMPT_BYTES,
+        "visual_edge_audit system prompt ({} B) exceeded v5 baseline ({V5_SYSTEM_PROMPT_BYTES} B)",
+        audit_req.system_prompt.len()
+    );
+    Ok(())
+}
+
+#[test]
+fn retry_feedback_includes_high_signal_warnings_only_when_errors_trigger_retry(
+) -> Result<(), Box<dyn Error>> {
+    let registry = CatalogRegistry::from_embedded()?;
+    let starter = empty_doc("page_main");
+    let cfg = SemanticHealConfig {
+        max_heal_rounds: 3,
+        ..Default::default()
+    };
+
+    // Case A: Warnings-only (report.has_errors() == false) NEVER triggers a retry round.
+    let warnings_only_patch = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "__COPY_FP__",
+        "summary": "Topology with non-blocking warnings only",
+        "source": { "actor": "ai", "request_id": "warn-only-1" },
+        "operations": [
+            { "op": "add_container", "container": { "id": "aws_cloud", "kind": "aws_cloud", "label": "AWS Cloud" } },
+            { "op": "add_container", "container": { "id": "region_east", "kind": "region", "label": "US East", "subtitle": "us-east-1", "parent": "aws_cloud" } },
+            { "op": "add_container", "container": { "id": "ext_mixed", "kind": "external_zone", "label": "External" } },
+            { "op": "add_node", "node": { "id": "test_caller", "kind": "actor", "label": "Test Caller", "parent": "ext_mixed" } },
+            { "op": "add_node", "node": { "id": "github_repo", "kind": "external_system", "label": "GitHub", "parent": "ext_mixed" } },
+            { "op": "add_node", "node": { "id": "demo_lambda", "kind": "service", "label": "Demo Lambda", "parent": "region_east", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:compute:aws-lambda", "kind": "service", "slug": "aws-lambda" } } },
+            { "op": "add_node", "node": { "id": "orch_lambda", "kind": "service", "label": "Orchestrator Lambda", "parent": "region_east", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:compute:aws-lambda", "kind": "service", "slug": "aws-lambda" } } },
+            { "op": "add_node", "node": { "id": "cw_logs", "kind": "service", "label": "CloudWatch Logs", "parent": "region_east", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:management-tools:amazon-cloudwatch", "kind": "service", "slug": "amazon-cloudwatch" } } },
+            { "op": "add_node", "node": { "id": "cw_alarm", "kind": "service", "label": "CloudWatch Alarm", "parent": "region_east", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:management-tools:amazon-cloudwatch", "kind": "service", "slug": "amazon-cloudwatch" } } },
+            { "op": "add_node", "node": { "id": "iam_roles", "kind": "service", "label": "IAM Roles", "parent": "aws_cloud", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:security-identity:aws-identity-and-access-management", "kind": "service", "slug": "aws-identity-and-access-management" } } },
+            { "op": "add_edge", "edge": { "id": "e_call", "from": "test_caller", "to": "demo_lambda", "label": "Invoke", "direction": "one_way" } },
+            { "op": "add_edge", "edge": { "id": "e_logs_alarm", "from": "cw_logs", "to": "cw_alarm", "label": "Telemetry", "direction": "one_way" } },
+            { "op": "add_edge", "edge": { "id": "e_iam_orch", "from": "iam_roles", "to": "orch_lambda", "label": "Role", "direction": "one_way" } },
+            { "op": "add_edge", "edge": { "id": "e_orch_gh", "from": "orch_lambda", "to": "github_repo", "label": "Open PR", "direction": "one_way" } }
+        ]
+    })
+    .to_string();
+
+    let warn_stub = StubProvider::new(vec![warnings_only_patch], false);
+    let warn_outcome = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &warn_stub,
+        registry: &registry,
+        base_doc: &starter,
+        page_id: "page_main",
+        user_prompt: "Create serverless remediation flow in us-east-1",
+        selection: AiSelection::default(),
+        request_id: "warn-only-heal",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))??;
+    assert_eq!(warn_outcome.status, SemanticHealStatus::ReadyForApproval);
+    assert_eq!(warn_outcome.rounds_used, 1);
+    assert_eq!(warn_stub.captured().len(), 1);
+    assert!(!warn_outcome.validation.has_errors());
+    assert!(warn_outcome
+        .validation
+        .warnings()
+        .any(|w| w.code == validator_codes::BP_MIXED_EXTERNAL_CONTAINER));
+    assert!(warn_outcome
+        .validation
+        .warnings()
+        .any(|w| w.code == validator_codes::BP_CW_LOGS_TO_ALARM_WITHOUT_FILTER));
+    assert!(warn_outcome
+        .validation
+        .warnings()
+        .any(|w| w.code == validator_codes::BP_PLURAL_IAM_SINGLE_TARGET));
+
+    // Case B: When a blocking validation error triggers round 2, high-signal warnings (max 4, total <= 12)
+    // are appended to `validation_errors` in round 2's wire context while low-signal warnings stay excluded.
+    let err_plus_warnings_patch = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "__COPY_FP__",
+        "summary": "Defective patch with blocking error and high-signal warnings",
+        "source": { "actor": "ai", "request_id": "err-warn-r1" },
+        "operations": [
+            { "op": "add_container", "container": { "id": "aws_cloud", "kind": "aws_cloud", "label": "AWS Cloud" } },
+            { "op": "add_container", "container": { "id": "region_east", "kind": "region", "label": "US East", "subtitle": "us-east-1", "parent": "aws_cloud" } },
+            { "op": "add_container", "container": { "id": "ext_mixed", "kind": "external_zone", "label": "External" } },
+            { "op": "add_node", "node": { "id": "test_caller", "kind": "actor", "label": "Test Caller", "parent": "ext_mixed" } },
+            { "op": "add_node", "node": { "id": "github_repo", "kind": "external_system", "label": "GitHub", "parent": "ext_mixed" } },
+            { "op": "add_node", "node": { "id": "demo_lambda", "kind": "service", "label": "Demo Lambda With Excessively Verbose Display Label", "parent": "region_east", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:compute:aws-lambda", "kind": "service", "slug": "aws-lambda" } } },
+            { "op": "add_node", "node": { "id": "orch_lambda", "kind": "service", "label": "Orchestrator Lambda", "parent": "region_east", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:compute:aws-lambda", "kind": "service", "slug": "aws-lambda" } } },
+            { "op": "add_node", "node": { "id": "cw_logs", "kind": "service", "label": "CloudWatch Logs", "parent": "region_east", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:management-tools:amazon-cloudwatch", "kind": "service", "slug": "amazon-cloudwatch" } } },
+            { "op": "add_node", "node": { "id": "cw_alarm", "kind": "service", "label": "CloudWatch Alarm", "parent": "region_east", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:management-tools:amazon-cloudwatch", "kind": "service", "slug": "amazon-cloudwatch" } } },
+            { "op": "add_node", "node": { "id": "iam_roles", "kind": "service", "label": "IAM Roles", "parent": "aws_cloud", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:security-identity:aws-identity-and-access-management", "kind": "service", "slug": "aws-identity-and-access-management" } } },
+            { "op": "add_node", "node": { "id": "typo_svc", "kind": "service", "label": "Typo Service", "parent": "region_east", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:compute:aws-lambda-typo-xyz", "kind": "service", "slug": "aws-lambda-typo-xyz" } } },
+            { "op": "add_edge", "edge": { "id": "e_call", "from": "test_caller", "to": "demo_lambda", "label": "Invoke", "direction": "one_way" } },
+            { "op": "add_edge", "edge": { "id": "e_logs_alarm", "from": "cw_logs", "to": "cw_alarm", "label": "Telemetry", "direction": "one_way" } },
+            { "op": "add_edge", "edge": { "id": "e_iam_orch", "from": "iam_roles", "to": "orch_lambda", "label": "Role", "direction": "one_way" } },
+            { "op": "add_edge", "edge": { "id": "e_orch_gh", "from": "orch_lambda", "to": "github_repo", "label": "Open PR", "direction": "one_way" } }
+        ]
+    })
+    .to_string();
+
+    let clean_r2_patch = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "__COPY_FP__",
+        "summary": "Fixed topology",
+        "source": { "actor": "ai", "request_id": "err-warn-r2" },
+        "operations": [
+            { "op": "add_container", "container": { "id": "aws_cloud", "kind": "aws_cloud", "label": "AWS Cloud" } },
+            { "op": "add_container", "container": { "id": "region_east", "kind": "region", "label": "US East", "subtitle": "us-east-1", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "demo_lambda", "kind": "service", "label": "Demo Lambda", "parent": "region_east", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:compute:aws-lambda", "kind": "service", "slug": "aws-lambda" } } }
+        ]
+    })
+    .to_string();
+
+    let heal_stub = StubProvider::new(vec![err_plus_warnings_patch, clean_r2_patch.clone()], false);
+    let heal_outcome = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &heal_stub,
+        registry: &registry,
+        base_doc: &starter,
+        page_id: "page_main",
+        user_prompt: "Create serverless remediation flow in us-east-1",
+        selection: AiSelection::default(),
+        request_id: "err-warn-heal",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))??;
+    assert_eq!(heal_outcome.status, SemanticHealStatus::ReadyForApproval);
+    assert_eq!(heal_outcome.rounds_used, 2);
+
+    let captured = heal_stub.captured();
+    assert_eq!(captured.len(), 2);
+    let (_, r2_wire_str) = captured[1]
+        .user_prompt
+        .split_once("WIRE CONTEXT (JSON):\n")
+        .ok_or("missing round 2 wire context")?;
+    let r2_wire: serde_json::Value = serde_json::from_str(r2_wire_str)?;
+    let feedback = r2_wire["validation_errors"]
+        .as_array()
+        .ok_or("missing validation_errors array in round 2 wire context")?;
+    assert!(feedback.len() <= 12);
+
+    let codes: Vec<&str> = feedback
+        .iter()
+        .filter_map(|item| item["code"].as_str())
+        .collect();
+    assert!(codes.contains(&validator_codes::UNKNOWN_CATALOG_ENTRY));
+    assert!(codes.contains(&validator_codes::BP_MIXED_EXTERNAL_CONTAINER));
+    assert!(codes.contains(&validator_codes::BP_CW_LOGS_TO_ALARM_WITHOUT_FILTER));
+    assert!(codes.contains(&validator_codes::BP_PLURAL_IAM_SINGLE_TARGET));
+    assert!(!codes.contains(&validator_codes::BP_VERBOSE_NODE_LABEL));
+    assert!(!codes.contains(&validator_codes::BP_ISOLATED_NODE));
+
+    let warn_feedback_count = feedback
+        .iter()
+        .filter(|item| item["severity"].as_str() == Some("warning"))
+        .count();
+    assert_eq!(warn_feedback_count, 3);
+
+    // Case C: High-signal warnings injected into retry feedback are strictly capped at 4.
+    let mut cap_ops = vec![
+        serde_json::json!({ "op": "add_container", "container": { "id": "aws_cloud", "kind": "aws_cloud", "label": "AWS Cloud" } }),
+        serde_json::json!({ "op": "add_container", "container": { "id": "region_east", "kind": "region", "label": "US East", "subtitle": "us-east-1", "parent": "aws_cloud" } }),
+        serde_json::json!({ "op": "add_node", "node": { "id": "cw_logs", "kind": "service", "label": "CloudWatch Logs", "parent": "region_east", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:management-tools:amazon-cloudwatch", "kind": "service", "slug": "amazon-cloudwatch" } } }),
+        serde_json::json!({ "op": "add_node", "node": { "id": "cw_alarm", "kind": "service", "label": "CloudWatch Alarm", "parent": "region_east", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:management-tools:amazon-cloudwatch", "kind": "service", "slug": "amazon-cloudwatch" } } }),
+        serde_json::json!({ "op": "add_node", "node": { "id": "typo_svc", "kind": "service", "label": "Typo Service", "parent": "region_east", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:compute:aws-lambda-typo-xyz", "kind": "service", "slug": "aws-lambda-typo-xyz" } } }),
+    ];
+    for i in 0..6 {
+        cap_ops.push(serde_json::json!({
+            "op": "add_edge",
+            "edge": { "id": format!("e_la_{i}"), "from": "cw_logs", "to": "cw_alarm", "label": "Telemetry", "direction": "one_way" }
+        }));
+    }
+    let cap_r1 = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "__COPY_FP__",
+        "summary": "Cap test round 1",
+        "source": { "actor": "ai", "request_id": "cap-r1" },
+        "operations": cap_ops
+    })
+    .to_string();
+    let cap_stub = StubProvider::new(vec![cap_r1, clean_r2_patch], false);
+    let cap_outcome = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &cap_stub,
+        registry: &registry,
+        base_doc: &starter,
+        page_id: "page_main",
+        user_prompt: "Check warning feedback cap",
+        selection: AiSelection::default(),
+        request_id: "err-warn-cap",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))??;
+    assert_eq!(cap_outcome.status, SemanticHealStatus::ReadyForApproval);
+    assert_eq!(cap_outcome.rounds_used, 2);
+    let cap_captured = cap_stub.captured();
+    assert_eq!(cap_captured.len(), 2);
+    let (_, cap_wire_str) = cap_captured[1]
+        .user_prompt
+        .split_once("WIRE CONTEXT (JSON):\n")
+        .ok_or("missing cap round 2 wire context")?;
+    let cap_wire: serde_json::Value = serde_json::from_str(cap_wire_str)?;
+    let cap_feedback = cap_wire["validation_errors"]
+        .as_array()
+        .ok_or("missing cap validation_errors")?;
+    let cap_warns = cap_feedback
+        .iter()
+        .filter(|item| item["severity"].as_str() == Some("warning"))
+        .count();
+    assert_eq!(cap_warns, 4);
+    assert_eq!(cap_feedback.len(), 5);
     Ok(())
 }

@@ -6,12 +6,12 @@ use std::fmt::Write as _;
 use p2a_catalog::CatalogRegistry;
 use p2a_layout::{IntRect, LayoutResult};
 use p2a_schema::layout::LabelPosition;
-use p2a_schema::Node;
+use p2a_schema::{Node, NodeKind};
 
 use crate::svg_sanitize::escape_attr;
 use crate::IconAssetProvider;
 
-use super::defs::{render_icon, resolve_icon};
+use super::defs::{render_icon, resolve_icon, FallbackIconKind, IconRequest};
 use super::{render_lines, Ctx, TextBlock};
 
 /// Computes the label anchor `(x, start_y, centered)` for a node label placement.
@@ -61,13 +61,21 @@ pub(super) fn render_nodes(
             String::new()
         };
 
+        let fallback = match sem.kind {
+            NodeKind::Actor => FallbackIconKind::Actor,
+            NodeKind::ExternalSystem => FallbackIconKind::ExternalSystem,
+            _ => FallbackIconKind::Badge,
+        };
         let icon = resolve_icon(
             ctx,
             assets,
-            nid,
-            &sem.label,
-            asset_path.as_deref(),
-            aka.as_deref(),
+            &IconRequest {
+                element_id: nid,
+                label: &sem.label,
+                asset_path: asset_path.as_deref(),
+                aka: aka.as_deref(),
+                fallback,
+            },
         );
 
         let _ = write!(out, "<g{trace}>");

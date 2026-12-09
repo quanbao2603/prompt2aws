@@ -18,12 +18,15 @@ const CANDIDATE_FRACTIONS: [i32; 5] = [50, 35, 65, 25, 75];
 const MAX_LABEL_SEARCH_CHECKS: u64 = 1_000_000;
 const CANCEL_CHECK_INTERVAL: u64 = 256;
 const LABEL_CHIP_PAD: i32 = 6;
+const LABEL_PROXIMITY_PAD: i32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct LabelScore {
     hard_body_header_hits: u32,
     label_annotation_hits: u32,
     wire_hits: u32,
+    label_proximity_hits: u32,
+    unrelated_corridor_hits: u32,
     route_distance_penalty: i64,
     bend_rank: u32,
 }
@@ -85,7 +88,7 @@ pub(super) fn place_edge_labels_bounded(
         let default_rect = fallback_midpoint_rect(&points, lw, lh, offset, req.limits.coord_bound)?;
 
         if budget.exhausted {
-            buckets.insert_placed_edge_label(default_rect);
+            buckets.insert_placed_edge_label(default_rect, LABEL_PROXIMITY_PAD);
             if let Some(route) = edges.get_mut(eid) {
                 route.label_rect = Some(default_rect);
             }
@@ -97,7 +100,15 @@ pub(super) fn place_edge_labels_bounded(
         let mut best_score: Option<LabelScore> = None;
 
         for cand in candidates {
-            let Some(score) = score_candidate(&cand, edge_idx, &mut buckets, &mut budget)? else {
+            let Some(score) = score_candidate(
+                &cand,
+                edge_idx,
+                &se.effective_from,
+                &se.effective_to,
+                &mut buckets,
+                &mut budget,
+            )?
+            else {
                 break;
             };
             if best_score.is_none_or(|b| score < b) {
@@ -106,6 +117,8 @@ pub(super) fn place_edge_labels_bounded(
                 if score.hard_body_header_hits == 0
                     && score.label_annotation_hits == 0
                     && score.wire_hits == 0
+                    && score.label_proximity_hits == 0
+                    && score.unrelated_corridor_hits == 0
                     && score.route_distance_penalty == 0
                 {
                     break;
@@ -123,7 +136,7 @@ pub(super) fn place_edge_labels_bounded(
             }
         }
 
-        buckets.insert_placed_edge_label(best_rect);
+        buckets.insert_placed_edge_label(best_rect, LABEL_PROXIMITY_PAD);
         if let Some(route) = edges.get_mut(eid) {
             route.label_rect = Some(best_rect);
         }
@@ -276,6 +289,8 @@ fn fallback_midpoint_rect(
 fn score_candidate(
     cand: &EdgeLabelCandidate,
     cur_edge_idx: usize,
+    cur_from: &str,
+    cur_to: &str,
     buckets: &mut SpatialBuckets,
     budget: &mut SearchBudget<'_>,
 ) -> Result<Option<LabelScore>, LayoutError> {
@@ -292,6 +307,8 @@ fn score_candidate(
     let mut hard_hits = 0u32;
     let mut label_hits = 0u32;
     let mut wire_hits = 0u32;
+    let mut label_proximity_hits = 0u32;
+    let mut unrelated_corridor_hits = 0u32;
 
     for bx in bx0..=bx1 {
         for by in by0..=by1 {
@@ -323,6 +340,20 @@ fn score_candidate(
                     }
                 }
             }
+            if let Some(indices) = buckets.placed_edge_label_cells.get(&(bx, by)) {
+                for &idx in indices {
+                    if buckets.placed_edge_label_stamp[idx] == gen_id {
+                        continue;
+                    }
+                    buckets.placed_edge_label_stamp[idx] = gen_id;
+                    if !budget.tick()? {
+                        return Ok(None);
+                    }
+                    if buckets.placed_edge_label_rects[idx].intersects_strict(r) {
+                        label_proximity_hits += 1;
+                    }
+                }
+            }
             if let Some(indices) = buckets.wire_cells.get(&(bx, by)) {
                 for &idx in indices {
                     if buckets.wire_stamp[idx] == gen_id {
@@ -341,6 +372,28 @@ fn score_candidate(
                     }
                 }
             }
+            if let Some(indices) = buckets.corridor_cells.get(&(bx, by)) {
+                for &idx in indices {
+                    if buckets.corridor_stamp[idx] == gen_id {
+                        continue;
+                    }
+                    buckets.corridor_stamp[idx] = gen_id;
+                    let c = &buckets.corridors[idx];
+                    if c.from_id == cur_from
+                        || c.from_id == cur_to
+                        || c.to_id == cur_from
+                        || c.to_id == cur_to
+                    {
+                        continue;
+                    }
+                    if !budget.tick()? {
+                        return Ok(None);
+                    }
+                    if c.rect.intersects_strict(r) {
+                        unrelated_corridor_hits += 1;
+                    }
+                }
+            }
         }
     }
 
@@ -348,6 +401,8 @@ fn score_candidate(
         hard_body_header_hits: hard_hits,
         label_annotation_hits: label_hits,
         wire_hits,
+        label_proximity_hits,
+        unrelated_corridor_hits,
         route_distance_penalty: cand.route_distance_penalty,
         bend_rank: cand.bend_rank,
     }))

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use p2a_layout::codes;
 use p2a_layout::{
     grapheme_clusters, layout_page, wrap_edge_label_bounded, wrap_text, ApproxTextMeasurer,
-    LayoutError, LayoutLimits, LayoutMetrics, LayoutOptions, LayoutQualityMetrics,
+    LayoutError, LayoutLimits, LayoutMetrics, LayoutOptions, LayoutQualityMetrics, RouteOrigin,
     EDGE_LABEL_FONT_SIZE, EDGE_LABEL_LINE_HEIGHT, EDGE_LABEL_MAX_CONTENT_WIDTH,
     EDGE_LABEL_MAX_LINES, LAYOUT_ENGINE_VERSION,
 };
@@ -24,8 +24,8 @@ use p2a_schema::layout::{
     PortSide, ThemePreset,
 };
 use p2a_schema::{
-    parse_yaml, Annotation, ArchitectureDocument, ArchitecturePage, Container, ContainerKind,
-    DocumentMeta, Edge, EdgeDirection, FlowDirection, Node, NodeKind, Topology,
+    parse_yaml, Annotation, AnnotationKind, ArchitectureDocument, ArchitecturePage, Container,
+    ContainerKind, DocumentMeta, Edge, EdgeDirection, FlowDirection, Node, NodeKind, Topology,
     CURRENT_SCHEMA_VERSION, CURRENT_SPEC_REVISION,
 };
 
@@ -761,5 +761,205 @@ fn serverless_all_directions_and_modes_have_zero_port_or_label_collisions() -> T
             assert!(!res.quality.label_search_budget_exhausted, "{ctx}");
         }
     }
+    Ok(())
+}
+
+fn make_container(id: &str, kind: ContainerKind, label: &str, parent: Option<&str>) -> Container {
+    Container {
+        id: id.to_string(),
+        kind,
+        label: label.to_string(),
+        subtitle: None,
+        parent: parent.map(str::to_string),
+        icon_ref: None,
+        border_style: None,
+        metadata: BTreeMap::new(),
+        iac: None,
+        aws_ref: None,
+    }
+}
+
+fn make_wall(id: &str, text: &str) -> Annotation {
+    Annotation {
+        id: id.to_string(),
+        kind: AnnotationKind::Callout,
+        text: text.to_string(),
+        parent: None,
+        attach_to: None,
+    }
+}
+
+#[test]
+fn unrelated_container_blocked_corridors_and_no_path_preserve_deterministic_fallback() -> TestResult
+{
+    let measurer = ApproxTextMeasurer;
+
+    // 1. Sealed outer walls block top/bottom corridors around `mid`, forcing backward edge to
+    //    fall back gracefully through `mid`'s open interior lane despite strong soft penalties.
+    let mut ov_open_mid = LayoutOverrides::default();
+    ov_open_mid.containers.insert(
+        "mid".to_string(),
+        ContainerLayoutOverride {
+            x: Some(200.0),
+            y: Some(144.0),
+            w: Some(200.0),
+            h: Some(200.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_open_mid.nodes.insert(
+        "dst".to_string(),
+        NodeLayoutOverride {
+            x: Some(80.0),
+            y: Some(224.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_open_mid.nodes.insert(
+        "mid_svc".to_string(),
+        NodeLayoutOverride {
+            x: Some(264.0),
+            y: Some(192.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_open_mid.nodes.insert(
+        "src".to_string(),
+        NodeLayoutOverride {
+            x: Some(456.0),
+            y: Some(224.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_open_mid.edges.insert(
+        "e_back".to_string(),
+        EdgeLayoutOverride {
+            source_port: Some(PortAnchor {
+                side: PortSide::Left,
+                offset: 0.5,
+            }),
+            target_port: Some(PortAnchor {
+                side: PortSide::Right,
+                offset: 0.5,
+            }),
+            ..Default::default()
+        },
+    );
+    let wall_specs = [
+        ("wall_top", 40.0, 64.0, 520.0, 96.0),
+        ("wall_bot", 40.0, 328.0, 520.0, 96.0),
+        ("wall_left", 40.0, 128.0, 32.0, 232.0),
+        ("wall_right", 528.0, 128.0, 32.0, 232.0),
+    ];
+    let mut annotations = Vec::new();
+    for (id, x, y, w, h) in wall_specs {
+        annotations.push(make_wall(id, id));
+        ov_open_mid.annotations.insert(
+            id.to_string(),
+            AnnotationLayoutOverride {
+                x: Some(x),
+                y: Some(y),
+                w: Some(w),
+                h: Some(h),
+                pinned: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    let doc_open_mid = wrap_doc(
+        "blocked_corridor_fallback",
+        FlowDirection::Lr,
+        vec![make_container(
+            "mid",
+            ContainerKind::ComponentGroup,
+            "Middle",
+            None,
+        )],
+        vec![
+            make_node("dst", "Destination", None),
+            make_node("mid_svc", "Middle Service", Some("mid")),
+            make_node("src", "Caller", None),
+        ],
+        vec![make_edge("e_back", "src", "dst", Some("Reverse Call"))],
+        annotations.clone(),
+        ov_open_mid.clone(),
+    );
+    let res_open_mid = layout_page(
+        &doc_open_mid,
+        "p1",
+        &LayoutOptions::default(),
+        &measurer,
+        &|| false,
+    )?;
+    assert_eq!(res_open_mid.quality.hard.edge_node_intersections, 0);
+    assert_eq!(res_open_mid.quality.hard.non_orthogonal_segments, 0);
+    assert!(res_open_mid.edges["e_back"].points.len() >= 2);
+    assert!(res_open_mid.edges["e_back"].label_rect.is_some());
+
+    // 2. When the interior corridor is also completely blocked (no A* path exists under soft
+    //    penalties or relaxed retry), router falls back deterministically without panic/empty path.
+    let mut ov_no_path = ov_open_mid;
+    annotations.push(make_wall("wall_mid", "wall_mid"));
+    ov_no_path.annotations.insert(
+        "wall_mid".to_string(),
+        AnnotationLayoutOverride {
+            x: Some(192.0),
+            y: Some(128.0),
+            w: Some(216.0),
+            h: Some(232.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    let doc_no_path = wrap_doc(
+        "no_path_fallback",
+        FlowDirection::Lr,
+        vec![make_container(
+            "mid",
+            ContainerKind::ComponentGroup,
+            "Middle",
+            None,
+        )],
+        vec![
+            make_node("dst", "Destination", None),
+            make_node("mid_svc", "Middle Service", Some("mid")),
+            make_node("src", "Caller", None),
+        ],
+        vec![make_edge("e_back", "src", "dst", Some("Reverse Call"))],
+        annotations,
+        ov_no_path,
+    );
+    let res_a = layout_page(
+        &doc_no_path,
+        "p1",
+        &LayoutOptions::default(),
+        &measurer,
+        &|| false,
+    )?;
+    let res_b = layout_page(
+        &doc_no_path,
+        "p1",
+        &LayoutOptions::default(),
+        &measurer,
+        &|| false,
+    )?;
+    assert_eq!(
+        serde_json::to_string(&res_a)?,
+        serde_json::to_string(&res_b)?
+    );
+    let route = &res_a.edges["e_back"];
+    assert_eq!(route.origin, RouteOrigin::FallbackOrthogonal);
+    assert!(route.points.len() >= 2);
+    assert_eq!(res_a.quality.hard.non_orthogonal_segments, 0);
+    assert!(route.label_rect.is_some());
+    assert!(res_a
+        .diagnostics
+        .iter()
+        .any(|d| d.code == codes::LAYOUT_ROUTE_FALLBACK));
     Ok(())
 }

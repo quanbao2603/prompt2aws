@@ -19,6 +19,7 @@ use crate::error::LayoutError;
 use crate::geometry::{simplify_orthogonal_polyline, IntPoint, IntRect};
 use crate::hierarchy::{EdgeHierarchyKind, Hierarchy};
 use crate::limits::{CancelGuard, LayoutLimits};
+use crate::ports::candidates::effective_flow_direction;
 use crate::ports::ResolvedEdgePorts;
 use crate::result::{AnnotationGeometry, ContainerGeometry, EdgeRoute, NodeGeometry, RouteOrigin};
 use crate::scene::{Scene, SceneEdge};
@@ -254,6 +255,7 @@ fn route_auto_orthogonal(
     req: &RouteRequest<'_>,
     acc: &mut RouteAccum<'_>,
 ) -> Result<EdgeRoute, LayoutError> {
+    let direction = effective_flow_direction(&se.id, req.scene, req.hierarchy);
     let ctx = EdgeObstacleContext::build(
         se,
         req.hierarchy,
@@ -261,6 +263,7 @@ fn route_auto_orthogonal(
         req.nodes,
         req.annotations,
         req.scene.metrics.clearance,
+        direction,
     );
     let (start_stub, start_cell) = snap_port_to_grid_stub(
         ep.source_point,

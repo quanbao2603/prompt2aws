@@ -2,7 +2,7 @@
 
 use p2a_schema::AiSelection;
 
-pub const SYSTEM_PROMPT_VERSION: &str = "p2a-ai-prompt/6";
+pub const SYSTEM_PROMPT_VERSION: &str = "p2a-ai-prompt/7";
 
 /// Stage-1 blueprint decomposition instructions for `Long` and `UltraLong` specifications (`B7-1`).
 pub const BLUEPRINT_DECOMPOSITION_PROMPT: &str = r#"You are prompt2aws Architecture Blueprint Decomposer.
@@ -20,10 +20,11 @@ COMPACT 1-SHOT EXAMPLE:
 pub const SCOPED_PAGE_SYNTHESIS_NOTE: &str = "\n\nSCOPED PAGE SYNTHESIS: Populate `operations` with `add_container`, `add_node` (one node per service in `EXPECTED SERVICES`), and intra-page `add_edge` items for THIS target page.
 1. Copy `target_page_id` and `base_topology_fingerprint` verbatim from `WIRE CONTEXT` (not `\"page_main\"`).
 2. Keep every `container.id`, `node.id`, and `edge.id` unique on the page (never reuse a container ID as a node ID).
-3. Keep visible labels concise (§1.3): `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42` chars; move rich API, protocol, IAM, and hard security constraint details into `edge.description` (<= 16 KiB/edge, <= 256 KiB/page).
+3. Keep visible labels concise (§1.3): `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42` chars; keep short safety guardrails (`No auto-merge`, `Manual review`) in `subtitle`/`edge.label`, and move rich API, protocol, IAM, and hard security constraint details into `edge.description` (<= 16 KiB/edge, <= 256 KiB/page).
 4. Valid container nesting: `aws_cloud` (root) -> `aws_account` -> `region` -> `vpc` -> `availability_zone` -> `public_subnet` / `private_subnet` -> `component_group`. (`aws_account` only goes at root or directly under `aws_cloud`, NEVER inside `region`; `region` goes inside `aws_account`/`aws_cloud`; `availability_zone` goes inside `region`/`vpc`; subnets go inside `vpc`/`availability_zone`.)
-5. Serverless No-VPC & AWS scopes (ADR-014): place evidence-backed Regional serverless/non-VPC services (`aws-lambda`, `amazon-api-gateway`, `amazon-s3`, `amazon-dynamodb`, `amazon-sqs`, `amazon-sns`, `amazon-eventbridge`, `aws-step-functions`, `amazon-cloudwatch`, `amazon-systems-manager`, `amazon-bedrock`, `aws-key-management-service`, `aws-secrets-manager`) in `region` (NEVER inside `public_subnet`/`private_subnet` without explicit VPC evidence); place Global services (`amazon-cloudfront`, `aws-waf`, `aws-organizations`, `aws-identity-and-access-management`, `aws-iam-identity-center`, `amazon-route-53`) in `aws_cloud`/`aws_account`; keep external actors/systems at root/`external_zone`; keep VPC-only resources in `vpc`/subnets. NEVER invent VPC, NAT, actors, or timelines; add sequence numbers ONLY when source specifies a sequence; separate API calls from IAM permissions when evidence supports both.
-6. Include `\"catalog_id\": \"aws-icons\"`, `\"entry_id\"`, `\"kind\": \"service\"`, and `\"slug\"` in `catalog_ref`. Keep edges intra-page only.";
+5. Serverless No-VPC & AWS scopes (ADR-014): place evidence-backed Regional serverless/non-VPC services (`aws-lambda`, `amazon-api-gateway`, `amazon-s3`, `amazon-dynamodb`, `amazon-sqs`, `amazon-sns`, `amazon-eventbridge`, `aws-step-functions`, `amazon-cloudwatch`, `amazon-systems-manager`, `amazon-bedrock`, `aws-key-management-service`, `aws-secrets-manager`) in `region` (NEVER inside `public_subnet`/`private_subnet` without explicit VPC evidence); place Global services (`amazon-cloudfront`, `aws-waf`, `aws-organizations`, `aws-identity-and-access-management`, `aws-iam-identity-center`, `amazon-route-53`) in `aws_cloud`/`aws_account`; separate entry/trigger actors (left/root) from downstream external sinks (`GitHub`/reviewers) and never mix both in one external box; keep VPC-only resources in `vpc`/subnets. NEVER invent VPC, NAT, actors, or timelines; add sequence numbers ONLY when source specifies a sequence; separate API calls from IAM permissions when evidence supports both.
+6. Observability, IAM & external edges: emit parallel observability fan-out (`Lambda -> CloudWatch Logs` and `Lambda -> CloudWatch Alarm` for native metrics; connect `Logs -> Alarm` ONLY with explicit Metric Filter evidence); connect plural `IAM Roles` to all compute workloads using them (or split least-privilege roles); use `bidirectional` or distinct read+write edges with external repos.
+7. Include `\"catalog_id\": \"aws-icons\"`, `\"entry_id\"`, `\"kind\": \"service\"`, and `\"slug\"` in `catalog_ref`. Keep edges intra-page only.";
 
 /// Recovery prompt note appended when a previous response hit `RESPONSE_TRUNCATED` (`B7-1`).
 pub const TRUNCATION_RECOVERY_NOTE: &str = "\n\nTRUNCATION RECOVERY: Your previous JSON output was truncated before closing braces. Keep `summary`, `node.label` (<= 28 chars), `container.label` (<= 32 chars), `subtitle` (<= 24 chars), and `edge.label` (<= 42 chars) concise, PRESERVE all hard security constraints, IAM/API requirements, and critical rules in bounded `edge.description` (<= 16 KiB/edge, <= 256 KiB/page) or `annotation` notes (avoid verbose prose repetition rather than dropping security constraints), and emit a COMPLETE, closed JSON object within the output token budget.";
@@ -90,8 +91,9 @@ HARD RULES:\n\
    - Verify whether branched arrows originate from an API/orchestrator/compute node (e.g. `AppSync`, `API Gateway`, `S3`, `Fargate`, `Lambda`) rather than a database (`DynamoDB`, `RDS`, `Neptune`) or governance/config service (`AWS Config`, `CloudWatch`, `CloudTrail`).\n\
    - Check EVERY isolated node (e.g. `Amazon ECR` / `Container image`, buckets, resolvers) for missed incoming or outgoing arrows.\n\
    - Verify arrowhead directions: `\"direction\": \"bidirectional\"` for `<-->` double-headed arrows and `\"direction\": \"one_way\"` for single-headed arrows.\n\
-5. Keep `edge.label` concise (<= 42 chars) and put rich API/protocol/IAM/security constraint details into `edge.description` (<= 16 KiB/edge, <= 256 KiB/page; `update_edge` `changes.description` accepts string or `null` to clear). Separate API calls from IAM permissions; preserve visible sequence numbers only.\n\
-6. Return ONLY a surgical `TopologyPatch` operating on edges (`delete_edge` for wrong edges, `add_edge` for missing/corrected edges, `update_edge` for direction/label/description fixes).\n\
+5. Keep `edge.label` concise (<= 42 chars), preserve short safety guardrails (`No auto-merge`, `Manual review`) in `subtitle`/`edge.label`, and put rich API/protocol/IAM/security constraint details into `edge.description` (<= 16 KiB/edge, <= 256 KiB/page; `update_edge` `changes.description` accepts string or `null` to clear). Separate API calls from IAM permissions; preserve visible sequence numbers only.\n\
+6. AWS & flow rules: separate entry/trigger actors (left/root) from downstream external sinks (`GitHub`/reviewers)—never mix both in one external box; verify parallel observability fan-out (`Lambda -> CloudWatch Logs` and `Lambda -> CloudWatch Alarm` native metrics; connect `Logs -> Alarm` ONLY with explicit Metric Filter evidence); connect plural `IAM Roles` to all compute workloads using them (or split least-privilege roles); use `bidirectional` or distinct read+write edges with external repos.\n\
+7. Return ONLY a surgical `TopologyPatch` operating on edges (`delete_edge` for wrong edges, `add_edge` for missing/corrected edges, `update_edge` for direction/label/description fixes).\n\
    - Do NOT delete existing containers or nodes.\n\
    - Use ONLY existing node/container IDs from `WIRE CONTEXT` for `from` and `to`.\n\
    - If ALL edges in `WIRE CONTEXT` already match the attached image accurately, return `\"operations\": []`.\n\
@@ -100,15 +102,14 @@ SURGICAL EDGE AUDIT EXAMPLE OUTPUT:\n\
         )
     } else if is_empty_generate {
         format!(
-            "You are prompt2aws AWS Solutions Architect ({SYSTEM_PROMPT_VERSION}).\n\
-Empty target page: return ONLY valid JSON `TopologyPatch` v1.\n\
+            "prompt2aws AWS Architect ({SYSTEM_PROMPT_VERSION}) - Empty page: JSON `TopologyPatch` v1 only.\n\
 RULES:\n\
-1. NEVER emit layout/XML (`x,y,w,h,width,height,waypoints,source_port,target_port,layout_overrides,raw_xml,<mxCell>`).\n\
-2. Unique snake_case IDs (`add_container` before children, all nodes before `add_edge`); copy `target_page_id` & `base_topology_fingerprint` verbatim.\n\
-3. Labels & descriptions (§1.3): `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42` chars; rich API/protocol/IAM/security details in `edge.description` (<= 16 KiB/edge, <= 256 KiB/page).\n\
-4. ADR-014 & Serverless No-VPC: Regional serverless (Lambda, API Gateway, S3, DynamoDB, SQS, SNS, EventBridge, Step Functions, CloudWatch, SSM, Bedrock, KMS, Secrets Manager) in `region` (`aws_cloud`->`aws_account`->`region`), NEVER subnets without VPC evidence; Global (CloudFront, Route 53, WAF, IAM) in `aws_cloud`/`aws_account`; actors at root/`external_zone`; VPC tiers ONLY when VPC resources require them. NEVER invent `VPC`, `NAT`, `actors`, or `timeline`; leave ambiguous scopes unforced.\n\
-5. `catalog_ref` (`aws-icons`) from `catalog_hints` (`null` for `actor`/`external_system`).\n\
-6. Edges: caller->callee per view; separate API calls from IAM permissions; sequence numbers ONLY when source specifies.\n\
+1. No coords/XML (`x,y,w,h,width,height,waypoints,source_port,target_port,layout_overrides,raw_xml,<mxCell>`).\n\
+2. Unique IDs (`add_container`->nodes->`add_edge`); copy `target_page_id` & `base_topology_fingerprint`.\n\
+3. §1.3: `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42`; short safety guardrails (`No auto-merge`, `Manual review`) in `subtitle`/`edge.label`; rich details in `edge.description` (<= 16 KiB/edge, <= 256 KiB/page).\n\
+4. ADR-014: Regional serverless (Lambda, APIGW, S3, DDB, SQS/SNS, EventBridge, StepFn, CW, SSM, Bedrock, KMS, SecretsMgr) in `region`, NEVER subnets; Global (CF, R53, WAF, IAM) in `aws_cloud`/`aws_account`; VPC only if evidenced. NEVER invent `VPC`, `NAT`, `actors`, or `timeline`.\n\
+5. External: Separate entry/trigger actors (left/root) from downstream sinks (`GitHub`/reviewers), never in one external box; use `bidirectional` or read+write edges with external repos.\n\
+6. Flows & IAM: Parallel `Lambda -> CloudWatch Logs` & `Lambda -> CloudWatch Alarm` (native metrics); `Logs -> Alarm` ONLY with Metric Filter evidence. Connect plural `IAM Roles` to all compute workloads (or split least-privilege roles); separate API calls from IAM permissions; `catalog_ref` (`aws-icons`) via `catalog_hints` (`null` for `actor`/`external_system`); sequence nums ONLY if sourced.\n\
 EXAMPLE:\n\
 {FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE}"
         )
@@ -119,9 +120,10 @@ Return ONLY a valid JSON `TopologyPatch` v1.\n\
 HARD RULES:\n\
 1. NEVER emit layout/XML (`x`, `y`, `w`, `h`, `width`, `height`, `waypoints`, `source_port`, `target_port`, `layout_overrides`, `raw_xml`, `<mxCell>`).\n\
 2. Unique snake_case IDs; never reuse existing IDs. Copy `target_page_id` and `base_topology_fingerprint` verbatim.\n\
-3. Labels & descriptions (§1.3): `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42` chars; put rich API/protocol/IAM/security details in `edge.description` (`add_edge` optional, `update_edge` `changes.description` string or `null` to clear; <= 16 KiB/edge, <= 256 KiB/page).\n\
-4. Scopes & ADR-014: Regional serverless in `region` (outside subnets), Global in `aws_cloud`/`aws_account`, external actors at root/`external_zone`, VPC resources in valid containers. NEVER invent VPC, NAT, actors, or timelines; sequence numbers ONLY when sourced; separate API calls from IAM permissions.\n\
-5. Prefer `catalog_hints`; keep patches minimal and surgical.\n\
+3. Labels & descriptions (§1.3): `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42` chars; keep short safety guardrails (`No auto-merge`, `Manual review`) in `subtitle`/`edge.label`; put rich API/protocol/IAM/security details in `edge.description` (`add_edge` optional, `update_edge` `changes.description` string or `null` to clear; <= 16 KiB/edge, <= 256 KiB/page).\n\
+4. Scopes & ADR-014: Regional serverless in `region` (outside subnets), Global in `aws_cloud`/`aws_account`, VPC resources in valid containers. Separate entry/trigger actors (left/root) from downstream external sinks (`GitHub`/reviewers)—never mix both in one external box. NEVER invent VPC, NAT, actors, or timelines; sequence numbers ONLY when sourced.\n\
+5. Observability & IAM: Parallel fan-out `Lambda -> CloudWatch Logs` and `Lambda -> CloudWatch Alarm` (native metrics); connect `Logs -> Alarm` ONLY with explicit Metric Filter evidence. Connect plural `IAM Roles` to all compute workloads using them (or split least-privilege roles); use `bidirectional` or distinct read+write edges with external repos; separate API calls from IAM permissions.\n\
+6. Prefer `catalog_hints`; keep patches minimal and surgical.\n\
 EXAMPLE:\n\
 {FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE}"
         )

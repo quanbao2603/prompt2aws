@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 
 use p2a_catalog::CatalogRegistry;
-use p2a_schema::{ContainerKind, Node, NodeKind, ValidationIssue, ValidationReport};
+use p2a_schema::{
+    ContainerKind, Edge, EdgeDirection, Node, NodeKind, ValidationIssue, ValidationReport,
+};
 
 use crate::codes::validator_codes;
 use crate::context::PageContext;
@@ -62,6 +64,8 @@ fn validate_best_practices_inner(
     check_public_databases(ctx, page_path, registry, report);
     check_private_subnet_egress(ctx, page_path, registry, report);
     check_isolated_nodes(ctx, page_path, report);
+    check_cw_logs_to_alarm_edges(ctx, page_path, report);
+    check_plural_iam_single_target(ctx, page_path, report);
     if let Some(reg) = registry {
         quality_checks::validate_orphan_aws_nodes(ctx, page_path, reg, report);
     }
@@ -197,6 +201,205 @@ fn check_isolated_nodes(ctx: &PageContext<'_>, page_path: &str, report: &mut Val
                 format!("{page_path}.topology.nodes[{idx}]"),
                 format!("service node '{}' has no connected edges", node.id),
             ));
+        }
+    }
+}
+
+fn node_lower_fields(node: &Node) -> (String, String, String, String) {
+    let label = node.label.to_ascii_lowercase();
+    let sub = node.subtitle.as_deref().unwrap_or("").to_ascii_lowercase();
+    let slug = node
+        .catalog_ref
+        .as_ref()
+        .map(|c| c.slug.to_ascii_lowercase())
+        .unwrap_or_default();
+    let entry_id = node
+        .catalog_ref
+        .as_ref()
+        .map(|c| c.entry_id.to_ascii_lowercase())
+        .unwrap_or_default();
+    (label, sub, slug, entry_id)
+}
+
+fn has_ascii_token(text: &str, targets: &[&str]) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| targets.contains(&tok))
+}
+
+fn is_eventbridge_node(label: &str, sub: &str, slug: &str, entry_id: &str) -> bool {
+    slug.contains("eventbridge")
+        || entry_id.contains("eventbridge")
+        || label.contains("eventbridge")
+        || sub.contains("eventbridge")
+}
+
+fn has_logs_keyword(text: &str) -> bool {
+    has_ascii_token(text, &["log", "logs"])
+        || text.contains("log group")
+        || text.contains("log-group")
+        || text.contains("log_group")
+}
+
+/// Heuristic check (`CloudWatch Logs` and `CloudWatch Metric Alarm` share slug `amazon-cloudwatch`).
+fn is_cw_logs_node(node: &Node) -> bool {
+    let (label, sub, slug, entry_id) = node_lower_fields(node);
+    if is_eventbridge_node(&label, &sub, &slug, &entry_id)
+        || label.contains("alarm")
+        || sub.contains("alarm")
+        || slug.contains("alarm")
+        || entry_id.contains("alarm")
+    {
+        return false;
+    }
+    if node.catalog_ref.is_some() {
+        let is_cw_catalog = slug.contains("cloudwatch")
+            || entry_id.contains("cloudwatch")
+            || has_logs_keyword(&slug)
+            || has_logs_keyword(&entry_id);
+        if !is_cw_catalog {
+            return false;
+        }
+    } else if !label.contains("cloudwatch") && !has_logs_keyword(&label) {
+        return false;
+    }
+    has_logs_keyword(&slug)
+        || has_logs_keyword(&entry_id)
+        || has_logs_keyword(&label)
+        || has_logs_keyword(&sub)
+}
+
+/// Heuristic check excluding EventBridge rules whose subtitle may mention `"Alarm"`.
+fn is_cw_alarm_node(node: &Node) -> bool {
+    let (label, sub, slug, entry_id) = node_lower_fields(node);
+    if is_eventbridge_node(&label, &sub, &slug, &entry_id) {
+        return false;
+    }
+    if node.catalog_ref.is_some()
+        && !slug.contains("cloudwatch")
+        && !entry_id.contains("cloudwatch")
+        && !slug.contains("alarm")
+        && !entry_id.contains("alarm")
+    {
+        return false;
+    }
+    label.contains("alarm")
+        || sub.contains("alarm")
+        || slug.contains("alarm")
+        || entry_id.contains("alarm")
+}
+
+fn edge_mentions_log_filter(edge: &Edge) -> bool {
+    const FILTER_PHRASES: &[&str] = &["metric filter", "subscription filter", "log filter"];
+    let matches = |text: &str| {
+        let lower = text.to_ascii_lowercase();
+        FILTER_PHRASES.iter().any(|p| lower.contains(p))
+    };
+    edge.label.as_deref().is_some_and(matches) || edge.description.as_deref().is_some_and(matches)
+}
+
+fn check_cw_logs_to_alarm_edges(
+    ctx: &PageContext<'_>,
+    page_path: &str,
+    report: &mut ValidationReport,
+) {
+    for (idx, edge) in ctx.page.topology.edges.iter().enumerate() {
+        let (Some(src), Some(dst)) = (
+            ctx.nodes.get(edge.from.as_str()),
+            ctx.nodes.get(edge.to.as_str()),
+        ) else {
+            continue;
+        };
+        let connects_logs_to_alarm = (is_cw_logs_node(src) && is_cw_alarm_node(dst))
+            || (edge.direction == EdgeDirection::Bidirectional
+                && is_cw_logs_node(dst)
+                && is_cw_alarm_node(src));
+        if connects_logs_to_alarm && !edge_mentions_log_filter(edge) {
+            report.push(ValidationIssue::warning(
+                validator_codes::BP_CW_LOGS_TO_ALARM_WITHOUT_FILTER,
+                format!("{page_path}.topology.edges[{idx}]"),
+                format!(
+                    "edge '{}' connects CloudWatch Logs ('{}') to CloudWatch Alarm ('{}') without mentioning a metric filter, subscription filter, or log filter; use parallel compute -> Logs and compute -> Alarm (native metrics) or document the filter",
+                    edge.id, edge.from, edge.to
+                ),
+            ));
+        }
+    }
+}
+
+fn is_iam_node(node: &Node) -> bool {
+    let (label, _, slug, entry_id) = node_lower_fields(node);
+    has_ascii_token(&label, &["iam"])
+        || label.contains("iam role")
+        || slug.contains("iam")
+        || slug.contains("identity-and-access-management")
+        || entry_id.contains("iam")
+        || entry_id.contains("identity-and-access-management")
+}
+
+fn is_compute_service_node(node: &Node) -> bool {
+    if node.kind != NodeKind::Service || is_iam_node(node) {
+        return false;
+    }
+    let (label, _, slug, entry_id) = node_lower_fields(node);
+    if node.catalog_ref.is_some() {
+        if slug.contains("auto-scaling") || entry_id.contains("auto-scaling") {
+            return false;
+        }
+        return has_ascii_token(&slug, &["lambda", "ecs", "ec2", "fargate"])
+            || slug.contains("elastic-container-service")
+            || has_ascii_token(&entry_id, &["lambda", "ecs", "ec2", "fargate"])
+            || entry_id.contains("elastic-container-service");
+    }
+    if has_logs_keyword(&label) || label.contains("alarm") {
+        return false;
+    }
+    has_ascii_token(&label, &["lambda", "ecs", "ec2", "fargate"])
+        || label.contains("elastic container service")
+}
+
+fn check_plural_iam_single_target(
+    ctx: &PageContext<'_>,
+    page_path: &str,
+    report: &mut ValidationReport,
+) {
+    let compute_ids: HashSet<&str> = ctx
+        .page
+        .topology
+        .nodes
+        .iter()
+        .filter(|n| is_compute_service_node(n))
+        .map(|n| n.id.as_str())
+        .collect();
+    if compute_ids.len() < 2 {
+        return;
+    }
+
+    for (idx, node) in ctx.page.topology.nodes.iter().enumerate() {
+        if !is_iam_node(node) || !node.label.to_ascii_lowercase().contains("roles") {
+            continue;
+        }
+        let mut touched_compute: HashSet<&str> = HashSet::new();
+        for edge in &ctx.page.topology.edges {
+            if edge.from == node.id && compute_ids.contains(edge.to.as_str()) {
+                touched_compute.insert(edge.to.as_str());
+            } else if edge.to == node.id && compute_ids.contains(edge.from.as_str()) {
+                touched_compute.insert(edge.from.as_str());
+            }
+        }
+        if touched_compute.len() == 1 {
+            if let Some(&only_target) = touched_compute.iter().next() {
+                report.push(ValidationIssue::warning(
+                    validator_codes::BP_PLURAL_IAM_SINGLE_TARGET,
+                    format!("{page_path}.topology.nodes[{idx}]"),
+                    format!(
+                        "IAM node '{}' ('{}') has a plural label but connects to only 1 compute node ('{}') while {} compute nodes exist on this page; connect all workloads using these roles or split into per-service least-privilege roles",
+                        node.id,
+                        node.label,
+                        only_target,
+                        compute_ids.len()
+                    ),
+                ));
+            }
         }
     }
 }
