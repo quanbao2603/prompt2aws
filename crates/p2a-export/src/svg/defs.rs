@@ -18,6 +18,7 @@ pub(super) enum IconDraw {
     Symbol { namespace: String },
     Badge { initials: String },
     ActorGlyph,
+    CodeGlyph,
     ExternalSystemGlyph,
 }
 
@@ -26,6 +27,7 @@ pub(super) enum IconDraw {
 pub(super) enum FallbackIconKind {
     Badge,
     Actor,
+    Code,
     ExternalSystem,
 }
 
@@ -78,6 +80,7 @@ fn fallback_draw(req: &IconRequest<'_>) -> IconDraw {
             initials: initials_for(req.label, req.aka),
         },
         FallbackIconKind::Actor => IconDraw::ActorGlyph,
+        FallbackIconKind::Code => IconDraw::CodeGlyph,
         FallbackIconKind::ExternalSystem => IconDraw::ExternalSystemGlyph,
     }
 }
@@ -208,6 +211,25 @@ pub(super) fn render_icon(ctx: &Ctx<'_>, icon: &IconDraw, rect: IntRect) -> Stri
                 ctx.theme.actor_stroke,
             );
         }
+        IconDraw::CodeGlyph => {
+            let transform = icon_box_transform(rect);
+            let glyph_attr = if ctx.options.include_trace_attributes {
+                " data-p2a-glyph=\"code\""
+            } else {
+                ""
+            };
+            let _ = write!(
+                out,
+                "<g transform=\"{transform}\"{glyph_attr}>\
+                 <rect x=\"2\" y=\"2\" width=\"44\" height=\"44\" rx=\"10\" fill=\"{}\" \
+                 stroke=\"{}\" stroke-width=\"1.6\"/>\
+                 <path d=\"M 17 17 L 10 24 L 17 31 M 31 17 L 38 24 L 31 31 M 26.5 14 L 21.5 34\" \
+                 fill=\"none\" stroke=\"{}\" stroke-width=\"2.4\" stroke-linecap=\"round\" \
+                 stroke-linejoin=\"round\"/>\
+                 </g>",
+                ctx.theme.node_body_fill, ctx.theme.actor_stroke, ctx.theme.actor_stroke,
+            );
+        }
         IconDraw::ExternalSystemGlyph => {
             let transform = icon_box_transform(rect);
             let glyph_attr = if ctx.options.include_trace_attributes {
@@ -218,16 +240,22 @@ pub(super) fn render_icon(ctx: &Ctx<'_>, icon: &IconDraw, rect: IntRect) -> Stri
             let _ = write!(
                 out,
                 "<g transform=\"{transform}\"{glyph_attr}>\
-                 <rect x=\"4\" y=\"6\" width=\"40\" height=\"36\" rx=\"6\" fill=\"{}\" \
+                 <rect x=\"2\" y=\"2\" width=\"44\" height=\"44\" rx=\"10\" fill=\"{}\" \
+                 stroke=\"{}\" stroke-width=\"1.6\"/>\
+                 <rect x=\"8\" y=\"11\" width=\"32\" height=\"11\" rx=\"2.5\" fill=\"{}\" \
                  stroke=\"{}\" stroke-width=\"1.8\"/>\
-                 <path d=\"M 4 15 H 44\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.5\"/>\
-                 <circle cx=\"10\" cy=\"10.5\" r=\"1.4\" fill=\"{}\"/>\
-                 <circle cx=\"15.5\" cy=\"10.5\" r=\"1.4\" fill=\"{}\"/>\
-                 <path d=\"M 13 23 L 20 28.5 L 13 34 M 23 34 H 34\" fill=\"none\" stroke=\"{}\" \
-                 stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\
+                 <rect x=\"8\" y=\"26\" width=\"32\" height=\"11\" rx=\"2.5\" fill=\"{}\" \
+                 stroke=\"{}\" stroke-width=\"1.8\"/>\
+                 <circle cx=\"14\" cy=\"16.5\" r=\"1.6\" fill=\"{}\"/>\
+                 <circle cx=\"14\" cy=\"31.5\" r=\"1.6\" fill=\"{}\"/>\
+                 <path d=\"M 21 16.5 H 34 M 21 31.5 H 34\" fill=\"none\" stroke=\"{}\" \
+                 stroke-width=\"1.8\" stroke-linecap=\"round\"/>\
                  </g>",
                 ctx.theme.node_body_fill,
                 ctx.theme.actor_stroke,
+                ctx.theme.fallback_badge_fill,
+                ctx.theme.actor_stroke,
+                ctx.theme.fallback_badge_fill,
                 ctx.theme.actor_stroke,
                 ctx.theme.actor_stroke,
                 ctx.theme.actor_stroke,

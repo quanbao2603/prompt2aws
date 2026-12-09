@@ -1,7 +1,9 @@
 //! Validation feedback recording, round failure traces, and Edit Gate conflict outcomes.
 
 use p2a_ports::{AiCompletionResponse, TokenUsage};
-use p2a_schema::{Severity, TopologyPatch, ValidationIssue, ValidationReport};
+use p2a_schema::{
+    ArchitectureDocument, Severity, TopologyPatch, ValidationIssue, ValidationReport,
+};
 use p2a_validator::validator_codes;
 
 use crate::error::AiError;
@@ -16,22 +18,35 @@ use super::RoundOutcome;
 const MAX_FEEDBACK_ISSUES: usize = 12;
 const MAX_FEEDBACK_WARNINGS: usize = 4;
 pub(super) const MAX_QUALITY_FEEDBACK_WARNINGS: usize = 8;
-const HIGH_SIGNAL_WARNING_CODES: &[&str] = &[
+pub(super) const HIGH_SIGNAL_WARNING_CODES: &[&str] = &[
     validator_codes::BP_MIXED_EXTERNAL_CONTAINER,
     validator_codes::BP_CW_LOGS_TO_ALARM_WITHOUT_FILTER,
     validator_codes::BP_PLURAL_IAM_SINGLE_TARGET,
     validator_codes::BP_ORCHESTRATOR_MISSING_EVIDENCE_READ,
+    validator_codes::BP_EXTERNAL_NODE_INSIDE_AWS_BOUNDARY,
+    validator_codes::BP_GLOBAL_SERVICE_INSIDE_REGION,
+    validator_codes::BP_MISATTRIBUTED_SECRET_EDGE,
 ];
 
 pub(super) fn collect_high_signal_warnings(
     report: &ValidationReport,
     limit: usize,
 ) -> Vec<ValidationIssue> {
-    report
+    let mut ranked: Vec<(usize, usize, &ValidationIssue)> = report
         .warnings()
-        .filter(|w| HIGH_SIGNAL_WARNING_CODES.contains(&w.code.as_str()))
+        .enumerate()
+        .filter_map(|(idx, w)| {
+            HIGH_SIGNAL_WARNING_CODES
+                .iter()
+                .position(|code| *code == w.code.as_str())
+                .map(|prio| (prio, idx, w))
+        })
+        .collect();
+    ranked.sort_by_key(|(prio, idx, _)| (*prio, *idx));
+    ranked
+        .into_iter()
         .take(limit)
-        .cloned()
+        .map(|(_, _, w)| w.clone())
         .collect()
 }
 
@@ -181,6 +196,7 @@ pub(super) fn finalize_valid_pass_or_refine(
     state: &mut HealLoopState,
     round: u8,
     pass1: Pass1Candidate,
+    r1_document: Option<ArchitectureDocument>,
 ) -> Result<RoundOutcome, AiError> {
     let final_warning_count = pass1
         .val_report
@@ -205,9 +221,9 @@ pub(super) fn finalize_valid_pass_or_refine(
         if high_signal_count < prev_high_signal {
             state.ready_snapshot = None;
             let input = pass1_outcome_input(pass1, ctx.request_id);
-            return Ok(RoundOutcome::Done(Box::new(
-                state.take_ready_outcome(input),
-            )));
+            let mut outcome = state.take_ready_outcome(input);
+            outcome.pass1_document = r1_document;
+            return Ok(RoundOutcome::Done(Box::new(outcome)));
         }
         if let Some(fallback) = state.finalize_ready_snapshot() {
             return Ok(RoundOutcome::Done(Box::new(fallback)));

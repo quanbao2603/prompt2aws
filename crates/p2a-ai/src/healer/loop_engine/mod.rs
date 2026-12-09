@@ -2,6 +2,7 @@
 
 mod diagnostics;
 mod repair;
+mod surgical;
 
 use p2a_schema::ValidationReport;
 use p2a_security_core::Redactor;

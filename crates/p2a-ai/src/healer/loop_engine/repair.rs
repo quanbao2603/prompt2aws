@@ -22,6 +22,7 @@ use super::diagnostics::{
     build_conflict_outcome, finalize_valid_pass_or_refine, record_round_error,
     record_validation_report_errors, RoundFailure,
 };
+use super::surgical::{apply_quality_refinement_guard_and_merge, working_document};
 use super::RoundOutcome;
 
 const AI_VISION_EMPTY_EXTRACTION_CODE: &str = "AI_VISION_EMPTY_EXTRACTION";
@@ -73,9 +74,10 @@ pub(super) async fn execute_round(
         }
     };
     canonicalize_patch_catalog_refs(&mut patch, ctx.registry);
-    let hygiene_ctx = build_hygiene_context(ctx);
+    let working_doc = working_document(ctx, state);
+    let hygiene_ctx = build_hygiene_context(ctx, working_doc);
     let (patch, norm_report) = match normalize_ai_topology_patch(
-        ctx.base_doc,
+        working_doc,
         ctx.page_id,
         &patch,
         ctx.registry,
@@ -99,7 +101,7 @@ pub(super) async fn execute_round(
         }
     };
 
-    let candidate = match apply_topology_patch(ctx.base_doc, &patch) {
+    let candidate = match apply_topology_patch(working_doc, &patch) {
         Ok(PatchApplyOutcome::Applied { document, .. }) => *document,
         Ok(PatchApplyOutcome::Conflict { conflict }) => {
             return Ok(RoundOutcome::Done(Box::new(build_conflict_outcome(
@@ -130,9 +132,11 @@ pub(super) async fn execute_round(
     validate_and_finalize_round(ctx, state, round, response, patch, candidate, norm_report).await
 }
 
-fn build_hygiene_context(ctx: &HealRunCtx<'_>) -> HygieneContext {
-    let base_is_empty = ctx
-        .base_doc
+fn build_hygiene_context(
+    ctx: &HealRunCtx<'_>,
+    working_doc: &ArchitectureDocument,
+) -> HygieneContext {
+    let base_is_empty = working_doc
         .pages
         .iter()
         .find(|p| p.id == ctx.page_id)
@@ -158,7 +162,7 @@ fn build_hygiene_context(ctx: &HealRunCtx<'_>) -> HygieneContext {
         ctx.config
             .source_evidence
             .clone()
-            .or_else(|| extract_source_boundary_evidence(ctx.user_prompt, ctx.base_doc))
+            .or_else(|| extract_source_boundary_evidence(ctx.user_prompt, working_doc))
     } else {
         None
     };
@@ -200,11 +204,12 @@ async fn call_provider_round(
     round: u8,
 ) -> Result<AiCompletionResponse, AiError> {
     let round_req_id = format!("{}-r{round}", ctx.request_id);
+    let working_doc = working_document(ctx, state);
     let (completion_req, redaction_report) = build_completion_request(PromptBuildInput {
         request_id: &round_req_id,
         model: ctx.config.model.clone(),
         user_prompt: ctx.user_prompt,
-        document: ctx.base_doc,
+        document: working_doc,
         page_id: ctx.page_id,
         selection: ctx.selection.clone(),
         catalog_hints: ctx.hints.clone(),
@@ -300,8 +305,8 @@ async fn validate_and_finalize_round(
             ctx.config.max_heal_rounds
         ),
     );
-    let base_is_empty = ctx
-        .base_doc
+    let working_doc = working_document(ctx, state);
+    let base_is_empty = working_doc
         .pages
         .iter()
         .find(|p| p.id == ctx.page_id)
@@ -402,5 +407,25 @@ async fn validate_and_finalize_round(
         }
     }
 
-    finalize_valid_pass_or_refine(ctx, state, round, pass1)
+    let usage_for_guard = pass1.usage.clone();
+    let (pass1, r1_document) = match apply_quality_refinement_guard_and_merge(ctx, state, pass1) {
+        Ok(res) => res,
+        Err(reason) => {
+            record_round_error(
+                ctx,
+                state,
+                RoundFailure {
+                    round,
+                    usage: &usage_for_guard,
+                    outcome: HealRoundOutcome::ValidationFailed,
+                    code: "AI_QUALITY_REFINEMENT_REGRESSION",
+                    message: reason,
+                    progress_prefix: "Quality refinement regression",
+                },
+            );
+            return Ok(RoundOutcome::RetryNextRound);
+        }
+    };
+
+    finalize_valid_pass_or_refine(ctx, state, round, pass1, r1_document)
 }

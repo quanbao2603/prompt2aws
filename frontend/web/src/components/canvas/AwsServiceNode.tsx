@@ -6,7 +6,7 @@ import {
   useInternalNode,
   type NodeProps
 } from "@xyflow/react";
-import { IcoAlert, IcoPlus, IcoServer } from "../SvgIcon";
+import { classifyFallbackIcon, IcoAlert, IcoCode, IcoPlus, IcoServer, IcoUser } from "../SvgIcon";
 
 import { lookupServiceDescription } from "../../canvas/containerPresentation";
 import type { QuickConnectDirection } from "../../canvas/pinPatchBuilder";
@@ -93,6 +93,12 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         ? `rounded-sm ${PREVIEW_RING[d.previewStatus]}`
         : "";
 
+  const fallbackRole = iconUrl
+    ? null
+    : classifyFallbackIcon(d.kind, d.slug, d.label, d.subtitle ?? d.subtitleLines?.join(" "));
+  const FallbackIco =
+    fallbackRole === "code" ? IcoCode : fallbackRole === "user" ? IcoUser : IcoServer;
+
   const iconBlock = iconUrl ? (
     <img
       src={iconUrl}
@@ -103,8 +109,11 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       draggable={false}
     />
   ) : (
-    <div className={isCardMode ? "p2a-bg-s flex h-8 w-8 shrink-0 items-center justify-center rounded border p2a-bdr" : "p2a-card flex h-full w-full items-center justify-center rounded-md border"}>
-      <IcoServer className={isCardMode ? "h-5 w-5" : "h-6 w-6"} />
+    <div
+      data-fallback-icon={fallbackRole ?? undefined}
+      className={isCardMode ? "p2a-bg-s flex h-8 w-8 shrink-0 items-center justify-center rounded border p2a-bdr" : "p2a-card flex h-full w-full items-center justify-center rounded-md border"}
+    >
+      <FallbackIco className={isCardMode ? "h-5 w-5" : "h-6 w-6"} />
     </div>
   );
 

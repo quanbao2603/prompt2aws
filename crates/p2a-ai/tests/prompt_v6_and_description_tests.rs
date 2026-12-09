@@ -249,6 +249,10 @@ fn prompt_v7_version_directives_few_shots_and_recovery_note_are_aligned(
     assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("No auto-merge"));
     assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("Read incident logs"));
     assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("Read allowlist"));
+    assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("aws_account"));
+    assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("OUTSIDE `aws_cloud`"));
+    assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("Read token / GetParameter"));
+    assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("Branch + commit + PR"));
 
     let empty = empty_doc("page_main");
     let (gen_req, _) = build_completion_request(PromptBuildInput {
@@ -1450,7 +1454,7 @@ fn u7_write_only_orchestrator_patch(summary: &str, request_id: &str) -> String {
     .to_string()
 }
 
-fn u7_fixed_evidence_read_orchestrator_patch(summary: &str, request_id: &str) -> String {
+fn u7_surgical_evidence_read_patch(summary: &str, request_id: &str) -> String {
     serde_json::json!({
         "patch_kind": "topology",
         "patch_version": 1,
@@ -1459,16 +1463,8 @@ fn u7_fixed_evidence_read_orchestrator_patch(summary: &str, request_id: &str) ->
         "summary": summary,
         "source": { "actor": "ai", "request_id": request_id },
         "operations": [
-            { "op": "add_container", "container": { "id": "aws_cloud", "kind": "aws_cloud", "label": "AWS Cloud" } },
-            { "op": "add_container", "container": { "id": "region_east", "kind": "region", "label": "US East", "subtitle": "us-east-1", "parent": "aws_cloud" } },
-            { "op": "add_node", "node": { "id": "orch_lambda", "kind": "service", "label": "Orchestrator Lambda", "parent": "region_east", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:compute:aws-lambda", "kind": "service", "slug": "aws-lambda" } } },
-            { "op": "add_node", "node": { "id": "cw_logs", "kind": "service", "label": "CloudWatch Logs", "parent": "region_east", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:management-tools:amazon-cloudwatch", "kind": "service", "slug": "amazon-cloudwatch" } } },
-            { "op": "add_node", "node": { "id": "github_repo", "kind": "external_system", "label": "GitHub Repository" } },
-            { "op": "add_node", "node": { "id": "bedrock", "kind": "service", "label": "Amazon Bedrock", "parent": "region_east" } },
             { "op": "add_edge", "edge": { "id": "e_orch_logs_read", "from": "cw_logs", "to": "orch_lambda", "label": "Read incident logs", "direction": "one_way" } },
-            { "op": "add_edge", "edge": { "id": "e_orch_logs_write", "from": "orch_lambda", "to": "cw_logs", "label": "Audit logs", "direction": "one_way" } },
-            { "op": "add_edge", "edge": { "id": "e_orch_gh", "from": "orch_lambda", "to": "github_repo", "label": "Read allowlist + Branch/PR", "direction": "bidirectional" } },
-            { "op": "add_edge", "edge": { "id": "e_orch_bedrock", "from": "orch_lambda", "to": "bedrock", "label": "Converse API", "direction": "one_way" } }
+            { "op": "update_edge", "id": "e_orch_gh", "changes": { "label": "Read allowlist + Branch/PR", "direction": "bidirectional" } }
         ]
     })
     .to_string()
@@ -1550,6 +1546,10 @@ fn u7_prompt_v8_byte_budget_and_evidence_read_rules_across_all_branches(
             "{name} system prompt ({} B) exceeded {V5_SYSTEM_PROMPT_BYTES} B",
             req.system_prompt.len()
         );
+        assert!(req.system_prompt.contains("outside `aws_cloud`"));
+        assert!(req.system_prompt.contains("aws_account"));
+        assert!(req.system_prompt.contains("Read token / GetParameter"));
+        assert!(req.system_prompt.contains("Branch + commit + PR"));
     }
     for text in [
         empty_req.system_prompt.as_str(),
@@ -1565,6 +1565,7 @@ fn u7_prompt_v8_byte_budget_and_evidence_read_rules_across_all_branches(
     assert!(patch_req
         .user_prompt
         .contains("SEMANTIC QUALITY REFINEMENT"));
+    assert!(!patch_req.user_prompt.contains("complete replacement"));
     Ok(())
 }
 
@@ -1578,7 +1579,7 @@ fn u7_quality_self_heal_fixes_missing_evidence_read_on_round_2() -> Result<(), B
     };
 
     let r1 = u7_write_only_orchestrator_patch("Round 1 write-only", "u7-r1");
-    let r2 = u7_fixed_evidence_read_orchestrator_patch("Round 2 fixed evidence reads", "u7-r2");
+    let r2 = u7_surgical_evidence_read_patch("Round 2 surgical evidence reads", "u7-r2");
     let stub = OutcomeStubProvider::new(vec![Ok(r1), Ok(r2)], false);
 
     let outcome = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
@@ -1612,6 +1613,9 @@ fn u7_quality_self_heal_fixes_missing_evidence_read_on_round_2() -> Result<(), B
     assert!(captured[1]
         .user_prompt
         .contains("SEMANTIC QUALITY REFINEMENT"));
+    assert!(captured[1].user_prompt.contains("orch_lambda"));
+    assert!(captured[1].user_prompt.contains("e_orch_gh"));
+    assert!(!captured[1].system_prompt.contains("Empty page:"));
     assert!(captured[1]
         .user_prompt
         .contains(validator_codes::BP_ORCHESTRATOR_MISSING_EVIDENCE_READ));
@@ -1757,7 +1761,18 @@ fn u7_quality_self_heal_round_2_without_strict_warning_reduction_falls_back_to_r
     };
 
     let r1 = u7_write_only_orchestrator_patch("Round 1 kept on tie", "u7-tie-r1");
-    let r2_still_warns = u7_write_only_orchestrator_patch("Round 2 unimproved", "u7-tie-r2");
+    let r2_still_warns = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "__COPY_FP__",
+        "summary": "Round 2 unimproved",
+        "source": { "actor": "ai", "request_id": "u7-tie-r2" },
+        "operations": [
+            { "op": "update_edge", "id": "e_orch_bedrock", "changes": { "label": "Invoke Bedrock" } }
+        ]
+    })
+    .to_string();
     let stub = OutcomeStubProvider::new(vec![Ok(r1), Ok(r2_still_warns)], false);
 
     let outcome = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
@@ -1799,9 +1814,7 @@ fn u7_quality_self_heal_round_2_cancelled_always_propagates() -> Result<(), Box<
     let mut stub_a = OutcomeStubProvider::new(
         vec![
             Ok(u7_write_only_orchestrator_patch("Round 1", "u7-c1")),
-            Ok(u7_fixed_evidence_read_orchestrator_patch(
-                "Round 2", "u7-c2",
-            )),
+            Ok(u7_surgical_evidence_read_patch("Round 2", "u7-c2")),
         ],
         false,
     );

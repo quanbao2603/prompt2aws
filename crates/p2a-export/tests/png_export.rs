@@ -190,9 +190,13 @@ pages:
         - id: "github_repo"
           kind: "external_system"
           label: "GitHub Repository"
+        - id: "partner_api"
+          kind: "external_system"
+          label: "Partner API"
       edges:
         - { id: "e_1", from: "fn_handler", to: "github_repo", label: "Open PR" }
         - { id: "e_2", from: "github_repo", to: "human_reviewer", label: "Review" }
+        - { id: "e_3", from: "fn_handler", to: "partner_api", label: "Webhook" }
 "#,
     )?;
     let registry = CatalogRegistry::from_embedded()?;
@@ -222,8 +226,9 @@ pages:
         let svg = svg_out.as_str()?;
         assert!(!svg.to_ascii_lowercase().contains("<foreignobject"));
         assert_eq!(svg_out.provenance.icons_embedded, 4);
-        assert_eq!(svg_out.provenance.icons_fallback, 2);
+        assert_eq!(svg_out.provenance.icons_fallback, 3);
         assert!(svg.contains("data-p2a-glyph=\"actor\""));
+        assert!(svg.contains("data-p2a-glyph=\"code\""));
         assert!(svg.contains("data-p2a-glyph=\"external_system\""));
 
         for cid in ["c_cloud", "c_acct", "c_reg", "c_grp"] {

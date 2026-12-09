@@ -673,15 +673,29 @@ pages:
         - id: "human_reviewer"
           kind: "actor"
           label: "Human Reviewer"
+        - id: "test_caller"
+          kind: "actor"
+          label: "Test Caller"
+          subtitle: "Developer / script"
+        - id: "reviewer_ext"
+          kind: "external_system"
+          label: "Human Reviewer"
         - id: "github_repo"
           kind: "external_system"
           label: "GitHub Repository"
+          subtitle: "Branch + Pull Request"
+        - id: "partner_api"
+          kind: "external_system"
+          label: "Partner API"
         - id: "unknown_aws"
           kind: "service"
           label: "Custom AWS Service"
       edges:
+        - { id: "e_0", from: "test_caller", to: "unknown_aws" }
         - { id: "e_1", from: "human_reviewer", to: "github_repo" }
         - { id: "e_2", from: "github_repo", to: "unknown_aws" }
+        - { id: "e_3", from: "unknown_aws", to: "partner_api" }
+        - { id: "e_4", from: "github_repo", to: "reviewer_ext" }
 "#,
     )?;
     let registry = CatalogRegistry::from_embedded()?;
@@ -712,19 +726,33 @@ pages:
         let svg = out.as_str()?;
         assert!(!svg.to_ascii_lowercase().contains("<foreignobject"));
         assert_eq!(out.provenance.icons_embedded, 0);
-        assert_eq!(out.provenance.icons_fallback, 3);
+        assert_eq!(out.provenance.icons_fallback, 6);
         assert!(out.has_warning("EXPORT_ICON_FALLBACK_USED"));
         assert!(out.has_warning("EXPORT_ICON_FALLBACK_SUMMARY"));
 
-        let actor_g = extract_group_by_id(svg, "node", "human_reviewer")?;
-        assert!(actor_g.contains("data-p2a-glyph=\"actor\""));
-        assert!(actor_g.contains("<path") && actor_g.contains("<circle"));
-        assert!(!actor_g.contains(">HR</text>"));
+        for uid in ["human_reviewer", "test_caller", "reviewer_ext"] {
+            let actor_g = extract_group_by_id(svg, "node", uid)?;
+            assert!(
+                actor_g.contains("data-p2a-glyph=\"actor\""),
+                "{uid} should render actor/user glyph"
+            );
+            assert!(actor_g.contains("<path") && actor_g.contains("<circle"));
+            assert!(!actor_g.contains(">HR</text>") && !actor_g.contains(">TC</text>"));
+        }
 
-        let ext_g = extract_group_by_id(svg, "node", "github_repo")?;
+        let code_g = extract_group_by_id(svg, "node", "github_repo")?;
+        assert!(code_g.contains("data-p2a-glyph=\"code\""));
+        assert!(code_g.contains("<rect") && code_g.contains("M 17 17 L 10 24 L 17 31"));
+        assert!(!code_g.contains(">GR</text>"));
+
+        let ext_g = extract_group_by_id(svg, "node", "partner_api")?;
         assert!(ext_g.contains("data-p2a-glyph=\"external_system\""));
-        assert!(ext_g.contains("<rect") && ext_g.contains("<path"));
-        assert!(!ext_g.contains(">GR</text>"));
+        assert!(
+            ext_g.contains("<rect")
+                && ext_g.contains("<circle")
+                && ext_g.contains("M 21 16.5 H 34")
+        );
+        assert!(!ext_g.contains(">PA</text>"));
 
         let svc_g = extract_group_by_id(svg, "node", "unknown_aws")?;
         assert!(!svc_g.contains("data-p2a-glyph"));
@@ -753,5 +781,88 @@ pages:
     let users_g = extract_group_by_id(golden_svg, "node", "users")?;
     assert!(users_g.contains("<use href=\"#sym-"));
     assert!(!users_g.contains("data-p2a-glyph"));
+    Ok(())
+}
+
+#[test]
+fn semantic_fallback_glyphs_respect_word_boundaries_precedence_and_aws_service_badge() -> TestResult
+{
+    let doc = parse_yaml(
+        r#"
+schema_version: 1
+meta: { id: "semantic_fallback_edge_cases", title: "Semantic Fallback Edge Cases" }
+pages:
+  - id: "page_main"
+    name: "Main"
+    topology:
+      nodes:
+        - id: "code_reviewer"
+          kind: "external_system"
+          label: "Code Reviewer"
+        - id: "source_code"
+          kind: "external_system"
+          label: "Source Code"
+        - id: "terraform_cloud"
+          kind: "external_system"
+          label: "Terraform Cloud"
+        - id: "error_report"
+          kind: "external_system"
+          label: "Error Report"
+        - id: "digital_twin"
+          kind: "external_system"
+          label: "Digital Twin"
+        - id: "codecommit"
+          kind: "service"
+          label: "AWS CodeCommit"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:developer-tools:aws-codecommit"
+            kind: "service"
+            slug: "aws-codecommit"
+            asset: "icons/services/developer-tools/aws-codecommit.svg"
+        - id: "client_vpn"
+          kind: "service"
+          label: "AWS Client VPN"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:networking-content-delivery:aws-client-vpn"
+            kind: "service"
+            slug: "aws-client-vpn"
+            asset: "icons/services/networking-content-delivery/aws-client-vpn.svg"
+"#,
+    )?;
+    let registry = CatalogRegistry::from_embedded()?;
+    let layout = layout_page(
+        &doc,
+        "page_main",
+        &LayoutOptions::default(),
+        &ApproxTextMeasurer,
+        &|| false,
+    )?;
+    let out = export_svg(
+        &doc,
+        &layout,
+        &registry,
+        &MemoryAssets::empty(),
+        &SvgExportOptions::default(),
+    )?;
+    let svg = out.as_str()?;
+    assert!(!svg.to_ascii_lowercase().contains("<foreignobject"));
+
+    assert!(extract_group_by_id(svg, "node", "code_reviewer")?.contains("data-p2a-glyph=\"actor\""));
+    assert!(extract_group_by_id(svg, "node", "source_code")?.contains("data-p2a-glyph=\"code\""));
+    assert!(
+        extract_group_by_id(svg, "node", "terraform_cloud")?.contains("data-p2a-glyph=\"code\"")
+    );
+    assert!(extract_group_by_id(svg, "node", "error_report")?
+        .contains("data-p2a-glyph=\"external_system\""));
+    assert!(extract_group_by_id(svg, "node", "digital_twin")?
+        .contains("data-p2a-glyph=\"external_system\""));
+    let cc_g = extract_group_by_id(svg, "node", "codecommit")?;
+    assert!(!cc_g.contains("data-p2a-glyph"));
+    assert!(cc_g.contains("<circle") && cc_g.contains(">AC</text>"));
+    let vpn_g = extract_group_by_id(svg, "node", "client_vpn")?;
+    assert!(!vpn_g.contains("data-p2a-glyph"));
+    assert!(vpn_g.contains("<circle") && vpn_g.contains("</text>"));
     Ok(())
 }

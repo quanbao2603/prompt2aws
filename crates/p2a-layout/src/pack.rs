@@ -72,10 +72,16 @@ pub fn compute_hierarchical_placement(
         .lifted_edges_by_scope
         .get(&None)
         .map_or(&[][..], Vec::as_slice);
+    let empty_flows = BTreeMap::new();
+    let root_boundary_flows = hierarchy
+        .boundary_flows_by_scope
+        .get(&None)
+        .unwrap_or(&empty_flows);
     let root_layered = layout_scope_components(&ScopeLayoutRequest {
         children: root_children,
         child_sizes: &state.child_sizes,
         lifted_edges: root_lifted,
+        boundary_flows: root_boundary_flows,
         scene_edges: &scene.edges,
         direction: scene.direction,
         metrics: &scene.metrics,
@@ -157,10 +163,17 @@ fn size_container_bottom_up(
     // Chặng 2F.1 (D10): honor explicit per-container FlowDirection override while preserving
     // page default direction whenever `direction` is unset (zero regression on 2B baselines).
     let scope_direction = sc.ov.direction.unwrap_or(scene.direction);
+    let empty_flows = BTreeMap::new();
+    let boundary_flows = state
+        .hierarchy
+        .boundary_flows_by_scope
+        .get(&scope_key)
+        .unwrap_or(&empty_flows);
     let layered = layout_scope_components(&ScopeLayoutRequest {
         children,
         child_sizes: &state.child_sizes,
         lifted_edges: lifted,
+        boundary_flows,
         scene_edges: &scene.edges,
         direction: scope_direction,
         metrics: &scene.metrics,

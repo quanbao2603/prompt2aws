@@ -12,7 +12,7 @@ use p2a_schema::FlowDirection;
 
 use crate::error::LayoutError;
 use crate::geometry::{IntPoint, IntSize};
-use crate::hierarchy::LiftedEdge;
+use crate::hierarchy::{BoundaryFlow, LiftedEdge};
 use crate::limits::{CancelGuard, LayoutLimits};
 use crate::metrics::LayoutMetrics;
 use crate::scene::SceneEdge;
@@ -39,6 +39,7 @@ pub struct ScopeLayoutRequest<'a> {
     pub children: &'a [String],
     pub child_sizes: &'a BTreeMap<String, IntSize>,
     pub lifted_edges: &'a [LiftedEdge],
+    pub boundary_flows: &'a BTreeMap<String, BoundaryFlow>,
     pub scene_edges: &'a BTreeMap<String, SceneEdge>,
     pub direction: FlowDirection,
     pub metrics: &'a LayoutMetrics,
@@ -161,7 +162,7 @@ fn layout_connected_component(
     edges: &[&LiftedEdge],
     req: &ScopeLayoutRequest<'_>,
 ) -> Result<(ComponentPlacement, usize), LayoutError> {
-    let dag = build_oriented_dag(nodes, edges);
+    let dag = build_oriented_dag(nodes, edges, req.boundary_flows);
     let layer = assign_layers(&dag);
     let mut virtual_layers = build_virtual_layers(dag.n, &dag.dag_edge_weights, &layer);
     let (best_orders, sweeps_run) = reduce_crossings(

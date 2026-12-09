@@ -1,12 +1,27 @@
 use std::collections::HashSet;
 
 use p2a_schema::{
-    is_aws_catalog_id, ContainerKind, EdgeDirection, Node, NodeKind, ValidationIssue,
+    is_aws_catalog_id, Container, ContainerKind, EdgeDirection, Node, NodeKind, ValidationIssue,
     ValidationReport,
 };
 
 use crate::codes::validator_codes;
 use crate::context::PageContext;
+
+fn is_aws_infra_container_kind(kind: &ContainerKind) -> bool {
+    matches!(
+        kind,
+        ContainerKind::AwsCloud
+            | ContainerKind::AwsAccount
+            | ContainerKind::Region
+            | ContainerKind::Vpc
+            | ContainerKind::AvailabilityZone
+            | ContainerKind::PublicSubnet
+            | ContainerKind::PrivateSubnet
+            | ContainerKind::SecurityGroup
+            | ContainerKind::AutoScalingGroup
+    )
+}
 
 fn is_aws_effective_kind_str(kind: &str) -> bool {
     matches!(
@@ -23,8 +38,38 @@ fn is_aws_effective_kind_str(kind: &str) -> bool {
     )
 }
 
+/// Classifies external/actor nodes using the canonical node-kind and `general-icons:users` taxonomy.
+pub(super) fn is_external_or_actor_node(node: &Node) -> bool {
+    matches!(
+        node.kind,
+        NodeKind::Actor | NodeKind::ExternalSystem | NodeKind::TrafficSource
+    ) || node
+        .catalog_ref
+        .as_ref()
+        .is_some_and(|c| c.entry_id == "resource:general-icons:users" || c.slug == "users")
+}
+
+fn enclosing_aws_infra_container<'a>(
+    ctx: &PageContext<'a>,
+    start_parent: Option<&str>,
+) -> Option<&'a Container> {
+    let mut visited = HashSet::new();
+    let mut current = start_parent;
+    while let Some(cid) = current {
+        if !visited.insert(cid) {
+            break;
+        }
+        let container = ctx.containers.get(cid)?;
+        if is_aws_infra_container_kind(&container.kind) {
+            return Some(container);
+        }
+        current = container.parent.as_deref();
+    }
+    None
+}
+
 fn is_aws_node(ctx: &PageContext<'_>, node: &Node) -> bool {
-    if matches!(node.kind, NodeKind::Actor | NodeKind::ExternalSystem) {
+    if is_external_or_actor_node(node) {
         return false;
     }
     if is_aws_effective_kind_str(ctx.effective_parent_kind(node.parent.as_deref())) {
@@ -163,5 +208,33 @@ pub(super) fn check_mixed_external_containers(
                 ),
             ));
         }
+    }
+}
+
+/// Warns when external/actor nodes are nested inside any AWS infrastructure container
+/// (`AwsCloud`, `AwsAccount`, `Region`, `Vpc`, `Subnet`, etc.).
+pub(super) fn check_external_nodes_outside_aws_boundary(
+    ctx: &PageContext<'_>,
+    page_path: &str,
+    report: &mut ValidationReport,
+) {
+    for (idx, node) in ctx.page.topology.nodes.iter().enumerate() {
+        if !is_external_or_actor_node(node) {
+            continue;
+        }
+        let Some(aws_ancestor) = enclosing_aws_infra_container(ctx, node.parent.as_deref()) else {
+            continue;
+        };
+        report.push(ValidationIssue::warning(
+            validator_codes::BP_EXTERNAL_NODE_INSIDE_AWS_BOUNDARY,
+            format!("{page_path}.topology.nodes[{idx}].parent"),
+            format!(
+                "external/actor node '{}' ('{}') is nested inside AWS container '{}' ('{}'); external actors and systems must sit outside aws_cloud (root left for caller/input, or an external_zone outside aws_cloud for external repos/reviewers)",
+                node.id,
+                node.label,
+                aws_ancestor.id,
+                aws_ancestor.kind.as_str()
+            ),
+        ));
     }
 }

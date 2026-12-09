@@ -1,9 +1,11 @@
 mod evidence_reads;
 mod external_containers;
+mod global_scope;
 
 use std::collections::{BTreeMap, HashSet};
 
 use p2a_catalog::{CatalogRegistry, ResolvedRule};
+use p2a_schema::catalog::CuratedServiceRule;
 use p2a_schema::{
     is_aws_catalog_id, AwsScope, Container, ContainerKind, Node, NodeKind, ValidationIssue,
     ValidationReport, MAX_AI_PAGE_DESCRIPTION_BYTES,
@@ -11,6 +13,8 @@ use p2a_schema::{
 
 use crate::codes::{quality_targets, validator_codes};
 use crate::context::PageContext;
+
+pub(crate) use global_scope::check_global_services_inside_region;
 
 /// Runs shared (provider-neutral) diagram-quality diagnostic warnings without mutating `ctx.page`.
 pub(crate) fn validate_shared_quality_checks(
@@ -22,8 +26,30 @@ pub(crate) fn validate_shared_quality_checks(
     check_label_targets(ctx, page_path, report);
     check_duplicate_actor_labels(ctx, page_path, report);
     check_description_preservation_limit(ctx, page_path, report);
+    external_containers::check_external_nodes_outside_aws_boundary(ctx, page_path, report);
     external_containers::check_mixed_external_containers(ctx, page_path, report);
     evidence_reads::check_orchestrator_evidence_reads(ctx, page_path, report);
+    evidence_reads::check_misattributed_secret_edges(ctx, page_path, report);
+}
+
+pub(super) fn curated_aws_rule_for_node<'r>(
+    node: &Node,
+    registry: &'r CatalogRegistry,
+) -> Option<(&'r str, &'r CuratedServiceRule)> {
+    let cref = node.catalog_ref.as_ref()?;
+    if !is_aws_catalog_id(&cref.catalog_id) {
+        return None;
+    }
+    if cref.category.as_deref() == Some("general-icons")
+        || cref.entry_id.contains(":general-icons:")
+    {
+        return None;
+    }
+    let entry = registry.get(&cref.entry_id)?;
+    let ResolvedRule::Curated(rule) = registry.rule_for(&entry.id) else {
+        return None;
+    };
+    Some((entry.id.as_str(), rule))
 }
 
 /// Runs AWS-profile orphan-node & ambiguous-boundary diagnostics for curated `Regional` services.
@@ -52,24 +78,10 @@ pub(crate) fn validate_orphan_aws_nodes(
         .collect();
 
     for (idx, node) in ctx.page.topology.nodes.iter().enumerate() {
-        if matches!(node.kind, NodeKind::Actor | NodeKind::ExternalSystem) {
+        if external_containers::is_external_or_actor_node(node) {
             continue;
         }
-        let Some(cref) = &node.catalog_ref else {
-            continue;
-        };
-        if !is_aws_catalog_id(&cref.catalog_id) {
-            continue;
-        }
-        if cref.category.as_deref() == Some("general-icons")
-            || cref.entry_id.contains(":general-icons:")
-        {
-            continue;
-        }
-        if registry.get(&cref.entry_id).is_none() {
-            continue;
-        }
-        let ResolvedRule::Curated(rule) = registry.rule_for(&cref.entry_id) else {
+        let Some((entry_id, rule)) = curated_aws_rule_for_node(node, registry) else {
             continue;
         };
         if rule.scope != AwsScope::Regional {
@@ -85,7 +97,7 @@ pub(crate) fn validate_orphan_aws_nodes(
         if !regions.is_empty() {
             diagnose_root_regional_with_regions(
                 node,
-                &cref.entry_id,
+                entry_id,
                 node_region,
                 &regions,
                 path,
@@ -100,7 +112,7 @@ pub(crate) fn validate_orphan_aws_nodes(
                     format!(
                         "regional AWS node '{}' ('{}') sits at root; consider placing it inside a region or '{}' ({})",
                         node.id,
-                        cref.entry_id,
+                        entry_id,
                         target.id,
                         target.kind.as_str()
                     ),
@@ -112,7 +124,7 @@ pub(crate) fn validate_orphan_aws_nodes(
                     format!(
                         "regional AWS node '{}' ('{}') sits at root with {} candidate AWS account/cloud boundaries; leaving placement unchanged",
                         node.id,
-                        cref.entry_id,
+                        entry_id,
                         top_boundaries.len()
                     ),
                 ));
@@ -123,7 +135,7 @@ pub(crate) fn validate_orphan_aws_nodes(
                 path,
                 format!(
                     "regional AWS node '{}' ('{}') sits at root without a region boundary",
-                    node.id, cref.entry_id
+                    node.id, entry_id
                 ),
             ));
         }

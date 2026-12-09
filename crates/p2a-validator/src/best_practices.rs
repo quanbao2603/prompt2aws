@@ -69,6 +69,7 @@ fn validate_best_practices_inner(
     check_plural_iam_single_target(ctx, page_path, report);
     if let Some(reg) = registry {
         quality_checks::validate_orphan_aws_nodes(ctx, page_path, reg, report);
+        quality_checks::check_global_services_inside_region(ctx, page_path, reg, report);
     }
 }
 

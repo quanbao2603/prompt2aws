@@ -24,6 +24,15 @@ pub struct LiftedEdge {
     pub original_edge_ids: Vec<String>,
 }
 
+/// External boundary crossing counts for an item within its parent scope.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BoundaryFlow {
+    /// Number of edges entering this item from outside its parent scope.
+    pub incoming: usize,
+    /// Number of edges exiting this item to outside its parent scope.
+    pub outgoing: usize,
+}
+
 /// Parent scope key: `None` means page Root, `Some(container_id)` means inside that container.
 pub type ScopeKey = Option<String>;
 
@@ -41,6 +50,8 @@ pub struct Hierarchy {
     pub lifted_edges_by_scope: BTreeMap<ScopeKey, Vec<LiftedEdge>>,
     /// Classification and LCA scope for every visible edge ID.
     pub edge_info: BTreeMap<String, EdgeLiftingInfo>,
+    /// External boundary flow counts per scope (`ScopeKey -> child_id -> BoundaryFlow`).
+    pub boundary_flows_by_scope: BTreeMap<ScopeKey, BTreeMap<String, BoundaryFlow>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,16 +65,22 @@ impl Hierarchy {
         let (parent_of, children_by_scope) = build_parent_and_children(scene);
         let (containers_pre_order, containers_post_order) =
             compute_container_orders(scene, &children_by_scope);
-        let (lifted_edges_by_scope, edge_info) = lift_edges_to_lca(scene, &parent_of);
+        let lifted = lift_edges_to_lca(scene, &parent_of);
 
         Self {
             children_by_scope,
             parent_of,
             containers_post_order,
             containers_pre_order,
-            lifted_edges_by_scope,
-            edge_info,
+            lifted_edges_by_scope: lifted.lifted_edges_by_scope,
+            edge_info: lifted.edge_info,
+            boundary_flows_by_scope: lifted.boundary_flows_by_scope,
         }
+    }
+
+    /// Returns the per-item boundary flow counts for `scope`, if any.
+    pub fn boundary_flows(&self, scope: &ScopeKey) -> Option<&BTreeMap<String, BoundaryFlow>> {
+        self.boundary_flows_by_scope.get(scope)
     }
 
     /// Returns true if `ancestor` is a strict ancestor of `descendant`.
@@ -140,15 +157,18 @@ fn compute_container_orders(
     (containers_pre_order, containers_post_order)
 }
 
-type LiftedEdgeResult = (
-    BTreeMap<ScopeKey, Vec<LiftedEdge>>,
-    BTreeMap<String, EdgeLiftingInfo>,
-);
+struct EdgeLiftingOutput {
+    lifted_edges_by_scope: BTreeMap<ScopeKey, Vec<LiftedEdge>>,
+    edge_info: BTreeMap<String, EdgeLiftingInfo>,
+    boundary_flows_by_scope: BTreeMap<ScopeKey, BTreeMap<String, BoundaryFlow>>,
+}
 
-fn lift_edges_to_lca(scene: &Scene, parent_of: &BTreeMap<String, ScopeKey>) -> LiftedEdgeResult {
+fn lift_edges_to_lca(scene: &Scene, parent_of: &BTreeMap<String, ScopeKey>) -> EdgeLiftingOutput {
     let mut lifted_acc: BTreeMap<ScopeKey, BTreeMap<(String, String), Vec<String>>> =
         BTreeMap::new();
     let mut edge_info: BTreeMap<String, EdgeLiftingInfo> = BTreeMap::new();
+    let mut boundary_flows_by_scope: BTreeMap<ScopeKey, BTreeMap<String, BoundaryFlow>> =
+        BTreeMap::new();
 
     for edge in scene.edges.values() {
         let u = &edge.effective_from;
@@ -176,6 +196,9 @@ fn lift_edges_to_lca(scene: &Scene, parent_of: &BTreeMap<String, ScopeKey>) -> L
         {
             common_len += 1;
         }
+
+        // Propagate incoming/outgoing boundary context to all descendant scopes below LCA.
+        record_boundary_flows(&chain_u, &chain_v, common_len, &mut boundary_flows_by_scope);
 
         if common_len == chain_u.len() || common_len == chain_v.len() {
             // One endpoint is a strict ancestor of the other.
@@ -229,7 +252,41 @@ fn lift_edges_to_lca(scene: &Scene, parent_of: &BTreeMap<String, ScopeKey>) -> L
         lifted_edges_by_scope.insert(scope, list);
     }
 
-    (lifted_edges_by_scope, edge_info)
+    EdgeLiftingOutput {
+        lifted_edges_by_scope,
+        edge_info,
+        boundary_flows_by_scope,
+    }
+}
+
+/// Records boundary crossings for every child scope strictly below `common_len`.
+fn record_boundary_flows(
+    chain_u: &[String],
+    chain_v: &[String],
+    common_len: usize,
+    flows: &mut BTreeMap<ScopeKey, BTreeMap<String, BoundaryFlow>>,
+) {
+    let start = common_len.saturating_add(1);
+    for i in start..chain_u.len() {
+        let scope = Some(chain_u[i - 1].clone());
+        let item = chain_u[i].clone();
+        flows
+            .entry(scope)
+            .or_default()
+            .entry(item)
+            .or_default()
+            .outgoing += 1;
+    }
+    for j in start..chain_v.len() {
+        let scope = Some(chain_v[j - 1].clone());
+        let item = chain_v[j].clone();
+        flows
+            .entry(scope)
+            .or_default()
+            .entry(item)
+            .or_default()
+            .incoming += 1;
+    }
 }
 
 fn dfs_container_orders(
@@ -263,4 +320,125 @@ fn ancestor_chain_from_root(
     }
     rev.reverse();
     rev
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use p2a_schema::layout::LabelPosition;
+    use p2a_schema::FlowDirection;
+
+    use super::*;
+    use crate::geometry::IntSize;
+    use crate::metrics::LayoutMetrics;
+    use crate::overrides::{ParsedContainerOverride, ParsedEdgeOverride, ParsedNodeOverride};
+    use crate::scene::{SceneContainer, SceneEdge, SceneNode};
+
+    fn mk_c(id: &str, p: Option<&str>) -> (String, SceneContainer) {
+        let s = id.to_string();
+        let c = SceneContainer {
+            id: s.clone(),
+            label: s.clone(),
+            parent: p.map(str::to_string),
+            depth: 0,
+            has_icon: false,
+            header_h: 24,
+            header_min_w: 160,
+            title_w: 80,
+            collapsed: false,
+            ov: ParsedContainerOverride::default(),
+        };
+        (s, c)
+    }
+
+    fn mk_n(id: &str, p: Option<&str>) -> (String, SceneNode) {
+        let s = id.to_string();
+        let n = SceneNode {
+            id: s.clone(),
+            parent: p.map(str::to_string),
+            body_size: IntSize::new(64, 64),
+            label_size: IntSize::ZERO,
+            label_lines: Vec::new(),
+            subtitle_lines: Vec::new(),
+            label_position: LabelPosition::Bottom,
+            footprint_size: IntSize::new(64, 64),
+            body_offset_x: 0,
+            body_offset_y: 0,
+            label_offset_x: 0,
+            label_offset_y: 0,
+            ov: ParsedNodeOverride::default(),
+        };
+        (s, n)
+    }
+
+    fn mk_e(id: &str, u: &str, v: &str) -> (String, SceneEdge) {
+        let s = id.to_string();
+        let e = SceneEdge {
+            id: s.clone(),
+            from: u.into(),
+            to: v.into(),
+            effective_from: u.into(),
+            effective_to: v.into(),
+            label: None,
+            label_lines: Vec::new(),
+            label_size: IntSize::ZERO,
+            label_truncated: false,
+            ov: ParsedEdgeOverride::default(),
+        };
+        (s, e)
+    }
+
+    #[test]
+    fn hierarchy_propagates_boundary_flows_across_scopes() {
+        let c = [
+            mk_c("aws", None),
+            mk_c("reg", Some("aws")),
+            mk_c("obs", Some("reg")),
+            mk_c("orch", Some("reg")),
+            mk_c("ext", None),
+        ];
+        let n = [
+            mk_n("caller", None),
+            mk_n("demo", Some("reg")),
+            mk_n("logs", Some("obs")),
+            mk_n("eb", Some("obs")),
+            mk_n("fn", Some("orch")),
+            mk_n("gh", Some("ext")),
+        ];
+        let e = [
+            mk_e("e1", "caller", "demo"),
+            mk_e("e2", "demo", "logs"),
+            mk_e("e3", "eb", "fn"),
+            mk_e("e4", "fn", "logs"),
+            mk_e("e5", "fn", "logs"),
+            mk_e("e6", "fn", "gh"),
+        ];
+        let scene = Scene {
+            page_id: "p1".into(),
+            direction: FlowDirection::Lr,
+            grid: 8,
+            metrics: LayoutMetrics::icon_defaults(),
+            containers: c.into_iter().collect(),
+            nodes: n.into_iter().collect(),
+            edges: e.into_iter().collect(),
+            annotations: BTreeMap::new(),
+            hidden_ids: BTreeSet::new(),
+        };
+        let h = Hierarchy::build(&scene);
+        assert!(h.boundary_flows(&None).is_none());
+        let reg = h.boundary_flows(&Some("reg".into()));
+        let bf = |in_c, out_c| {
+            Some(BoundaryFlow {
+                incoming: in_c,
+                outgoing: out_c,
+            })
+        };
+        assert_eq!(reg.and_then(|m| m.get("demo")).copied(), bf(1, 0));
+        assert_eq!(reg.and_then(|m| m.get("orch")).copied(), bf(0, 1));
+        assert_eq!(reg.and_then(|m| m.get("obs")).copied(), None);
+        let obs = h.boundary_flows(&Some("obs".into()));
+        assert_eq!(obs.and_then(|m| m.get("logs")).copied(), bf(3, 0));
+        assert_eq!(obs.and_then(|m| m.get("eb")).copied(), bf(0, 1));
+    }
 }
