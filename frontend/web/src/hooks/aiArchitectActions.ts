@@ -118,7 +118,13 @@ export async function execRunAiProposal({
       : await api.proposeAiEdit(activeDocId, opts.prompt, resolvedProvider, resolvedModel, { ...commonReq, selection });
     assertActive();
     const firstPreviewLayout = res.page_layouts?.[0] ?? res.preview_layout ?? res.layout_preview;
-    const hasPreview = Boolean(firstPreviewLayout && res.proposed_document);
+    const layoutHasElements = Boolean(
+      firstPreviewLayout &&
+        (Object.keys(firstPreviewLayout.nodes ?? {}).length > 0 ||
+          Object.keys(firstPreviewLayout.containers ?? {}).length > 0)
+    );
+    const isReady = res.status === "ready_for_approval" || res.status === "ReadyForApproval";
+    const hasPreview = Boolean(isReady && layoutHasElements && res.proposed_document);
     onProposalReady(
       res,
       firstPreviewLayout?.page_id ?? res.proposed_document?.pages?.[0]?.id ?? "",
@@ -126,7 +132,13 @@ export async function execRunAiProposal({
       hasPreview ? buildAiPreviewDiff(res) : undefined
     );
     if (hasPreview) triggerFit();
-    showInfo(`Proposal "${res.proposal_id}" ready (${res.status}).`);
+    showInfo(
+      !isReady
+        ? `Proposal "${res.proposal_id}" failed validation (${res.status}). Check validation details in AI Architect.`
+        : firstPreviewLayout && !layoutHasElements
+          ? `Proposal "${res.proposal_id}" returned an empty preview (${res.status}).`
+          : `Proposal "${res.proposal_id}" ready (${res.status}).`
+    );
   } catch (err) {
     if (!isCurrentController()) return;
     const isCancelled =

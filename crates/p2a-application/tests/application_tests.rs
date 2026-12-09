@@ -564,3 +564,177 @@ fn patch_topology_formats_six_recent_redacted_bounded_history_turns() -> TestRes
     assert!(content_part.chars().count() < 400);
     Ok(())
 }
+
+#[test]
+fn ai_architecture_service_rejects_empty_text_operations_without_blank_preview() -> TestResult {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Mutex;
+    use std::task::{Context, Poll, Waker};
+
+    use p2a_ai::{
+        AiProgressEvent, AiProgressStage, FnProgressSink, SemanticHealConfig, SemanticHealStatus,
+    };
+    use p2a_application::{
+        AiArchitectureService, DefaultApprovalPolicy, GenerateTopologyRequest, PatchTopologyRequest,
+    };
+    use p2a_layout::LayoutOptions;
+    use p2a_ports::{
+        AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
+        ApprovalActor, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
+        TokenUsage,
+    };
+    use p2a_schema::AiSelection;
+
+    fn poll_ready<F: Future>(fut: F) -> Result<F::Output, Box<dyn std::error::Error>> {
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let mut pinned = Box::pin(fut);
+        match Pin::as_mut(&mut pinned).poll(&mut cx) {
+            Poll::Ready(out) => Ok(out),
+            Poll::Pending => Err("inline mock future must complete immediately".into()),
+        }
+    }
+
+    struct AlwaysEmptyOpsProvider;
+    impl AiProviderPort for AlwaysEmptyOpsProvider {
+        fn provider_id(&self) -> &str {
+            "empty-ops-mock"
+        }
+        fn capabilities(&self) -> AiProviderCapabilities {
+            AiProviderCapabilities {
+                provider_id: "empty-ops-mock".to_string(),
+                model_id: "mock-v1".to_string(),
+                supports_structured_json: true,
+                supports_vision: false,
+                supports_tool_calls: false,
+                max_context_bytes: 65536,
+                max_output_tokens: 4096,
+                network_state: NetworkState::LocalOnly,
+                data_residency: "in-memory".to_string(),
+            }
+        }
+        fn complete_structured<'a>(
+            &'a self,
+            request: AiCompletionRequest,
+            _cancel: &'a dyn CancellationCheck,
+        ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+            let fp = request
+                .user_prompt
+                .split("\"base_topology_fingerprint\":\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+                .unwrap_or("sha256:missing")
+                .to_string();
+            let content = serde_json::json!({
+                "patch_kind": "topology",
+                "patch_version": 1,
+                "target_page_id": "page_main",
+                "base_topology_fingerprint": fp,
+                "summary": "Empty ops response",
+                "source": { "actor": "ai", "request_id": request.request_id },
+                "operations": []
+            })
+            .to_string();
+            Box::pin(async move {
+                Ok(AiCompletionResponse {
+                    provider_id: "empty-ops-mock".to_string(),
+                    model_id: "mock-v1".to_string(),
+                    request_id: request.request_id,
+                    content,
+                    usage: TokenUsage::default(),
+                })
+            })
+        }
+    }
+
+    let registry = CatalogRegistry::from_embedded()?;
+    let policy = DefaultApprovalPolicy;
+    let svc = AiArchitectureService::new(&registry, &policy);
+    let cfg = SemanticHealConfig {
+        max_heal_rounds: 2,
+        ..Default::default()
+    };
+
+    // 1. generate_topology with all-empty text output -> ValidationFailed + layout_preview: None.
+    let gen_events: Mutex<Vec<AiProgressEvent>> = Mutex::new(Vec::new());
+    let gen_sink = FnProgressSink(|ev| {
+        if let Ok(mut g) = gen_events.lock() {
+            g.push(ev);
+        }
+    });
+    let gen_preview = poll_ready(svc.generate_topology_with_progress(
+        &AlwaysEmptyOpsProvider,
+        &GenerateTopologyRequest {
+            document_id: "gen-empty-text".to_string(),
+            document_title: "Gen Empty Text".to_string(),
+            page_id: "page_main".to_string(),
+            page_name: "Main".to_string(),
+            user_prompt: "Design serverless API with Lambda and DynamoDB".to_string(),
+            request_id: "req-gen-empty-text".to_string(),
+            actor: ApprovalActor::WebUser,
+            now_epoch_secs: 1_700_000_000,
+            ttl_secs: 600,
+            heal_config: cfg.clone(),
+            layout_options: LayoutOptions::default(),
+            ..Default::default()
+        },
+        &NeverCancelled,
+        &gen_sink,
+    ))??;
+    assert_eq!(gen_preview.status, SemanticHealStatus::ValidationFailed);
+    assert!(gen_preview.layout_preview.is_none());
+    assert!(gen_preview.proposed_document.is_none());
+    assert!(gen_preview.patch.is_none());
+    assert!(gen_preview
+        .validation
+        .issues
+        .iter()
+        .any(|i| i.code == "AI_EMPTY_PAGE_SYNTHESIS"));
+    let gen_emitted = gen_events.lock().map_err(|_| "lock poisoned")?;
+    assert!(!gen_emitted.iter().any(
+        |ev| ev.stage == AiProgressStage::Ready || ev.message.contains("Visual preview ready")
+    ));
+
+    // 2. patch_topology_with_progress on non-empty doc with all-empty output -> ValidationFailed + layout_preview: None.
+    let raw = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
+    let non_empty_doc = parse_yaml(raw)?;
+    let patch_events: Mutex<Vec<AiProgressEvent>> = Mutex::new(Vec::new());
+    let patch_sink = FnProgressSink(|ev| {
+        if let Ok(mut g) = patch_events.lock() {
+            g.push(ev);
+        }
+    });
+    let patch_preview = poll_ready(svc.patch_topology_with_progress(
+        &AlwaysEmptyOpsProvider,
+        &non_empty_doc,
+        &PatchTopologyRequest {
+            page_id: "page_main".to_string(),
+            user_prompt: "Add SQS dead-letter queue".to_string(),
+            selection: AiSelection::default(),
+            request_id: "req-patch-empty-text".to_string(),
+            actor: ApprovalActor::WebUser,
+            now_epoch_secs: 1_700_000_000,
+            ttl_secs: 600,
+            heal_config: cfg,
+            layout_options: LayoutOptions::default(),
+            history_context: Vec::new(),
+        },
+        &NeverCancelled,
+        &patch_sink,
+    ))??;
+    assert_eq!(patch_preview.status, SemanticHealStatus::ValidationFailed);
+    assert!(patch_preview.layout_preview.is_none());
+    assert!(patch_preview.proposed_document.is_none());
+    assert!(patch_preview.patch.is_none());
+    assert!(patch_preview
+        .validation
+        .issues
+        .iter()
+        .any(|i| i.code == "AI_EMPTY_TOPOLOGY_PATCH"));
+    let patch_emitted = patch_events.lock().map_err(|_| "lock poisoned")?;
+    assert!(!patch_emitted.iter().any(
+        |ev| ev.stage == AiProgressStage::Ready || ev.message.contains("Visual preview ready")
+    ));
+    Ok(())
+}

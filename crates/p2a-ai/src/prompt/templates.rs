@@ -106,7 +106,7 @@ SURGICAL EDGE AUDIT EXAMPLE OUTPUT:\n\
             "prompt2aws AWS Architect ({SYSTEM_PROMPT_VERSION}) - Empty page: JSON `TopologyPatch` v1 only.\n\
 RULES:\n\
 1. No coords/XML (`x,y,w,h,width,height,waypoints,source_port,target_port,layout_overrides,raw_xml,<mxCell>`).\n\
-2. Unique IDs (`add_container`->nodes->`add_edge`); copy `target_page_id` & `base_topology_fingerprint`.\n\
+2. Non-empty operations (NEVER `operations: []`); unique IDs (`add_container`->nodes->`add_edge`); copy `target_page_id` & `base_topology_fingerprint`.\n\
 3. §1.3: `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42`; short guardrails (`No auto-merge`, `Manual review`) in `subtitle`/`edge.label`; details in `edge.description` (<= 16 KiB/edge, <= 256 KiB/page).\n\
 4. ADR-014: Regional serverless (Lambda, APIGW, S3, DDB, SQS/SNS, EventBridge, StepFn, CW, SSM, Bedrock, KMS, SecretsMgr) in `region`, NEVER subnets; Global (CF, R53, WAF, IAM) in `aws_cloud`/`aws_account`; VPC only if evidenced. NEVER invent `VPC`, `NAT`, `actors`, or `timeline`.\n\
 5. External & Evidence: Separate triggers (left/root) from sinks (`GitHub`/reviewers), never in one external box. `Orchestrator`/`Collector`/`Agent` analyzing incidents or patching MUST keep BOTH evidence-read & write edges (`CloudWatch Logs` & `GitHub/Repo`: `bidirectional` or read+write; keep `Read incident logs` w/ `Audit logs`, `Read allowlist` w/ `Branch + PR`).\n\

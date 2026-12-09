@@ -267,6 +267,9 @@ fn prompt_v7_version_directives_few_shots_and_recovery_note_are_aligned(
         visual_edge_audit: false,
     })?;
     assert!(gen_req.system_prompt.contains("p2a-ai-prompt/8"));
+    assert!(gen_req
+        .system_prompt
+        .contains("Non-empty operations (NEVER `operations: []`)"));
     assert!(gen_req.system_prompt.contains("node.label <= 28"));
     assert!(gen_req.system_prompt.contains("edge.label <= 42"));
     assert!(gen_req.system_prompt.contains("edge.description"));
@@ -1900,5 +1903,230 @@ fn u7_quality_self_heal_skips_when_max_heal_rounds_is_one_or_has_images(
         .validation
         .warnings()
         .any(|w| w.code == validator_codes::BP_ORCHESTRATOR_MISSING_EVIDENCE_READ));
+    Ok(())
+}
+
+#[test]
+fn text_empty_operations_triggers_retry_then_succeeds_or_fails_validation(
+) -> Result<(), Box<dyn Error>> {
+    let registry = CatalogRegistry::from_embedded()?;
+    let starter = empty_doc("page_main");
+    let cfg = SemanticHealConfig {
+        max_heal_rounds: 2,
+        ..Default::default()
+    };
+    let empty_reply = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "__COPY_FP__",
+        "summary": "No operations",
+        "source": { "actor": "ai", "request_id": "empty-r" },
+        "operations": []
+    })
+    .to_string();
+    let valid_gen_reply = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "__COPY_FP__",
+        "summary": "Serverless S3 + Lambda",
+        "source": { "actor": "ai", "request_id": "gen-r2" },
+        "operations": [
+            { "op": "add_container", "container": { "id": "aws_cloud", "kind": "aws_cloud", "label": "AWS Cloud" } },
+            { "op": "add_container", "container": { "id": "region_east", "kind": "region", "label": "US East", "subtitle": "us-east-1", "parent": "aws_cloud" } },
+            { "op": "add_node", "node": { "id": "fn_api", "kind": "service", "label": "AWS Lambda", "parent": "region_east", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:compute:aws-lambda", "kind": "service", "slug": "aws-lambda" } } }
+        ]
+    })
+    .to_string();
+
+    // 1. Empty starter page: Round 1 returns `operations: []` -> AI_EMPTY_PAGE_SYNTHESIS retry -> Round 2 succeeds.
+    let gen_recover_stub = StubProvider::new(vec![empty_reply.clone(), valid_gen_reply], false);
+    let gen_recover = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &gen_recover_stub,
+        registry: &registry,
+        base_doc: &starter,
+        page_id: "page_main",
+        user_prompt: "Create an AWS Lambda function in us-east-1",
+        selection: AiSelection::default(),
+        request_id: "txt-empty-gen-recover",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))??;
+    assert_eq!(gen_recover.status, SemanticHealStatus::ReadyForApproval);
+    assert_eq!(gen_recover.rounds_used, 2);
+    assert_eq!(
+        gen_recover.traces[0].outcome,
+        HealRoundOutcome::ValidationFailed
+    );
+    assert_eq!(gen_recover.traces[1].outcome, HealRoundOutcome::Passed);
+    let gen_proposed = gen_recover
+        .proposed_document
+        .as_ref()
+        .ok_or("missing proposed_document on Round 2 recovery")?;
+    assert!(!gen_proposed.pages[0].topology.nodes.is_empty());
+    let gen_reqs = gen_recover_stub.captured();
+    assert_eq!(gen_reqs.len(), 2);
+    assert!(gen_reqs[0]
+        .system_prompt
+        .contains("Non-empty operations (NEVER `operations: []`)"));
+    assert!(gen_reqs[1].user_prompt.contains("AI_EMPTY_PAGE_SYNTHESIS"));
+
+    // 2. Empty starter page: all rounds return `operations: []` -> ValidationFailed (NEVER ReadyForApproval).
+    let gen_fail_stub = StubProvider::new(vec![empty_reply.clone(), empty_reply.clone()], false);
+    let gen_fail = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &gen_fail_stub,
+        registry: &registry,
+        base_doc: &starter,
+        page_id: "page_main",
+        user_prompt: "Create an AWS Lambda function in us-east-1",
+        selection: AiSelection::default(),
+        request_id: "txt-empty-gen-fail",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))??;
+    assert_eq!(gen_fail.status, SemanticHealStatus::ValidationFailed);
+    assert_eq!(gen_fail.rounds_used, 2);
+    assert!(gen_fail.proposed_document.is_none());
+    assert!(gen_fail.applied_patch.is_none());
+    assert!(gen_fail
+        .validation
+        .issues
+        .iter()
+        .any(|i| i.code == "AI_EMPTY_PAGE_SYNTHESIS"));
+
+    // 3. Non-empty page Patch: Round 1 returns `operations: []` -> AI_EMPTY_TOPOLOGY_PATCH retry -> Round 2 succeeds.
+    let mut non_empty = empty_doc("page_main");
+    non_empty.pages[0].topology.containers.push(Container {
+        id: "aws_cloud".to_string(),
+        kind: ContainerKind::AwsCloud,
+        label: "AWS Cloud".to_string(),
+        subtitle: None,
+        parent: None,
+        icon_ref: None,
+        border_style: None,
+        metadata: BTreeMap::new(),
+        iac: None,
+        aws_ref: None,
+    });
+    non_empty.pages[0].topology.containers.push(Container {
+        id: "region_east".to_string(),
+        kind: ContainerKind::Region,
+        label: "US East".to_string(),
+        subtitle: Some("us-east-1".to_string()),
+        parent: Some("aws_cloud".to_string()),
+        icon_ref: None,
+        border_style: None,
+        metadata: BTreeMap::new(),
+        iac: None,
+        aws_ref: None,
+    });
+    non_empty.pages[0].topology.nodes.push(sample_node(
+        "fn_existing",
+        "Existing Lambda",
+        Some("region_east"),
+        "aws-lambda",
+    ));
+    let valid_patch_reply = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": "__COPY_FP__",
+        "summary": "Add S3 audit bucket",
+        "source": { "actor": "ai", "request_id": "patch-r2" },
+        "operations": [
+            {
+                "op": "add_node",
+                "node": {
+                    "id": "s3_audit",
+                    "kind": "service",
+                    "label": "Audit Bucket",
+                    "parent": "region_east",
+                    "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:storage:amazon-simple-storage-service", "kind": "service", "slug": "amazon-simple-storage-service" }
+                }
+            }
+        ]
+    })
+    .to_string();
+
+    let patch_recover_stub = StubProvider::new(vec![empty_reply.clone(), valid_patch_reply], false);
+    let patch_recover = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &patch_recover_stub,
+        registry: &registry,
+        base_doc: &non_empty,
+        page_id: "page_main",
+        user_prompt: "Add an S3 audit bucket in region_east",
+        selection: AiSelection::default(),
+        request_id: "txt-empty-patch-recover",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))??;
+    assert_eq!(patch_recover.status, SemanticHealStatus::ReadyForApproval);
+    assert_eq!(patch_recover.rounds_used, 2);
+    assert_eq!(
+        patch_recover.traces[0].outcome,
+        HealRoundOutcome::ValidationFailed
+    );
+    assert_eq!(patch_recover.traces[1].outcome, HealRoundOutcome::Passed);
+    assert!(patch_recover_stub.captured()[1]
+        .user_prompt
+        .contains("AI_EMPTY_TOPOLOGY_PATCH"));
+    let patched_doc = patch_recover
+        .proposed_document
+        .as_ref()
+        .ok_or("missing proposed_document on Round 2 patch recovery")?;
+    assert_eq!(patched_doc.pages[0].topology.nodes.len(), 2);
+
+    // 4. Non-empty page Patch: all rounds return `operations: []` -> ValidationFailed (AI_EMPTY_TOPOLOGY_PATCH).
+    let patch_fail_stub = StubProvider::new(vec![empty_reply.clone(), empty_reply.clone()], false);
+    let patch_fail = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &patch_fail_stub,
+        registry: &registry,
+        base_doc: &non_empty,
+        page_id: "page_main",
+        user_prompt: "Add an S3 audit bucket in region_east",
+        selection: AiSelection::default(),
+        request_id: "txt-empty-patch-fail",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))??;
+    assert_eq!(patch_fail.status, SemanticHealStatus::ValidationFailed);
+    assert_eq!(patch_fail.rounds_used, 2);
+    assert!(patch_fail.proposed_document.is_none());
+    assert!(patch_fail.applied_patch.is_none());
+    assert!(patch_fail
+        .validation
+        .issues
+        .iter()
+        .any(|i| i.code == "AI_EMPTY_TOPOLOGY_PATCH"));
+
+    // 5. Quality refinement Round 2 returning `operations: []` falls back cleanly to validated Round 1.
+    let r1_warn = u7_write_only_orchestrator_patch("Round 1 kept on empty r2", "q-r1");
+    let q_stub = StubProvider::new(vec![r1_warn, empty_reply], false);
+    let q_out = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &q_stub,
+        registry: &registry,
+        base_doc: &starter,
+        page_id: "page_main",
+        user_prompt: "Create incident orchestrator in us-east-1",
+        selection: AiSelection::default(),
+        request_id: "txt-q-empty-fallback",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))??;
+    assert_eq!(q_out.status, SemanticHealStatus::ReadyForApproval);
+    assert_eq!(q_out.rounds_used, 1);
+    assert_eq!(q_out.traces.len(), 2);
+    assert_eq!(q_out.traces[0].outcome, HealRoundOutcome::Passed);
+    assert_eq!(q_out.traces[1].outcome, HealRoundOutcome::ValidationFailed);
+    assert_eq!(
+        q_out.applied_patch.as_ref().map(|p| p.summary.as_str()),
+        Some("Round 1 kept on empty r2")
+    );
     Ok(())
 }

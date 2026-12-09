@@ -25,6 +25,8 @@ use super::diagnostics::{
 use super::RoundOutcome;
 
 const AI_VISION_EMPTY_EXTRACTION_CODE: &str = "AI_VISION_EMPTY_EXTRACTION";
+const AI_EMPTY_PAGE_SYNTHESIS_CODE: &str = "AI_EMPTY_PAGE_SYNTHESIS";
+const AI_EMPTY_TOPOLOGY_PATCH_CODE: &str = "AI_EMPTY_TOPOLOGY_PATCH";
 
 pub(super) async fn execute_round(
     ctx: &HealRunCtx<'_>,
@@ -309,28 +311,13 @@ async fn validate_and_finalize_round(
         .iter()
         .find(|p| p.id == ctx.page_id)
         .is_some_and(|p| p.topology.containers.is_empty() && p.topology.nodes.is_empty());
-    if ctx.has_images && base_is_empty && candidate_is_empty {
-        record_round_error(
-            ctx,
-            state,
-            RoundFailure {
-                round,
-                usage: &response.usage,
-                outcome: HealRoundOutcome::ValidationFailed,
-                code: AI_VISION_EMPTY_EXTRACTION_CODE,
-                message: "Vision reconstruction returned an empty topology (0 containers, 0 nodes) on an empty starter page; inspect the attached diagram image and emit the full add_container, add_node, and add_edge operations in TopologyPatch v1.".to_string(),
-                progress_prefix: "Empty vision extraction",
-            },
-        );
-        return Ok(RoundOutcome::RetryNextRound);
-    }
     let r1_had_nodes = state.ready_snapshot.as_ref().is_some_and(|snap| {
         snap.outcome
             .proposed_document
             .as_ref()
             .is_some_and(|d| d.pages.iter().any(|p| !p.topology.nodes.is_empty()))
     });
-    if r1_had_nodes && candidate_is_empty {
+    if r1_had_nodes && (candidate_is_empty || patch.operations.is_empty()) {
         record_round_error(
             ctx,
             state,
@@ -339,8 +326,51 @@ async fn validate_and_finalize_round(
                 usage: &response.usage,
                 outcome: HealRoundOutcome::ValidationFailed,
                 code: "AI_QUALITY_EMPTY_REGRESSION",
-                message: "Quality refinement produced an empty page (0 containers, 0 nodes); falling back to validated Round 1 topology.".to_string(),
+                message: "Quality refinement produced an empty page (0 containers, 0 nodes, or 0 operations); falling back to validated Round 1 topology.".to_string(),
                 progress_prefix: "Empty refinement regression",
+            },
+        );
+        return Ok(RoundOutcome::RetryNextRound);
+    }
+    if base_is_empty && candidate_is_empty {
+        let (code, message, progress_prefix) = if ctx.has_images {
+            (
+                AI_VISION_EMPTY_EXTRACTION_CODE,
+                "Vision reconstruction returned an empty topology (0 containers, 0 nodes) on an empty starter page; inspect the attached diagram image and emit the full add_container, add_node, and add_edge operations in TopologyPatch v1.".to_string(),
+                "Empty vision extraction",
+            )
+        } else {
+            (
+                AI_EMPTY_PAGE_SYNTHESIS_CODE,
+                "AI returned an empty topology (0 containers, 0 nodes, 0 operations) on an empty starter page; NEVER return \"operations\": [] — emit the complete add_container, add_node, and add_edge operations in TopologyPatch v1 matching the user's architecture specification.".to_string(),
+                "Empty topology generation",
+            )
+        };
+        record_round_error(
+            ctx,
+            state,
+            RoundFailure {
+                round,
+                usage: &response.usage,
+                outcome: HealRoundOutcome::ValidationFailed,
+                code,
+                message,
+                progress_prefix,
+            },
+        );
+        return Ok(RoundOutcome::RetryNextRound);
+    }
+    if !base_is_empty && patch.operations.is_empty() {
+        record_round_error(
+            ctx,
+            state,
+            RoundFailure {
+                round,
+                usage: &response.usage,
+                outcome: HealRoundOutcome::ValidationFailed,
+                code: AI_EMPTY_TOPOLOGY_PATCH_CODE,
+                message: "AI returned an empty no-op TopologyPatch (0 operations) with no architecture changes; emit concrete add_*, update_*, delete_*, or move_node_parent operations matching the user request.".to_string(),
+                progress_prefix: "Empty topology patch",
             },
         );
         return Ok(RoundOutcome::RetryNextRound);

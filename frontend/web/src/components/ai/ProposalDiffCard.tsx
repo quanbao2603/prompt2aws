@@ -22,7 +22,12 @@ export const ProposalDiffCard: React.FC<ProposalDiffCardProps> = ({
   onSelectPreviewPage, onToggleVisualPreview, onApproveCommit, onDiscardProposal
 }) => {
   const canCommit = proposal.status === "ready_for_approval" || proposal.status === "ReadyForApproval";
-  const hasPreviewLayout = Boolean((proposal.page_layouts?.length ?? 0) > 0 || proposal.preview_layout || proposal.layout_preview);
+  const previewLayout = proposal.page_layouts?.[0] ?? proposal.preview_layout ?? proposal.layout_preview ?? null;
+  const isEmptyLayout = Boolean(
+    previewLayout &&
+      Object.keys(previewLayout.nodes ?? {}).length === 0 &&
+      Object.keys(previewLayout.containers ?? {}).length === 0
+  );
   const showSpecSummary = Boolean(proposal.coverage_report || (proposal.page_layouts?.length ?? 0) > 1 || proposal.blueprint?.unknown_services?.length);
   const diff = proposal.diff ?? null;
   const diffSummary = diff?.patch_summary ?? diff?.summary ?? "";
@@ -36,6 +41,18 @@ export const ProposalDiffCard: React.FC<ProposalDiffCardProps> = ({
         [diff.added_edges?.length, "p2a-inf", `+${diff.added_edges?.length} edges`]
       ]
     : [];
+  const hasAnyDiff =
+    (diff?.affected_elements ?? 0) > 0 ||
+    diffBullets.length > 0 ||
+    counts.some(([n]) => Boolean(n)) ||
+    Boolean(
+      diff?.updated_containers?.length ||
+        diff?.deleted_containers?.length ||
+        diff?.moved_nodes?.length ||
+        diff?.updated_edges?.length ||
+        diff?.deleted_edges?.length
+    );
+  const isEmptyNoOp = Boolean(canCommit && ((diff?.affected_elements === 0 && !hasAnyDiff) || isEmptyLayout));
 
   return (
     <div data-testid="ai-proposal-card" className="p2a-card flex flex-col rounded-xl border p-3">
@@ -99,14 +116,20 @@ export const ProposalDiffCard: React.FC<ProposalDiffCardProps> = ({
         </React.Suspense>
       ) : null}
 
-      {hasPreviewLayout && onToggleVisualPreview ? (
+      {isEmptyNoOp ? (
+        <div data-testid="ai-empty-proposal-warning" className="p2a-btn-accent mt-2.5 rounded-lg border px-2 py-1.5 p2a-xs font-medium">
+          AI returned 0 diagram changes (empty preview). Click Discard and retry, or switch to Generate / another model.
+        </div>
+      ) : null}
+
+      {previewLayout && !isEmptyLayout && !isEmptyNoOp && onToggleVisualPreview ? (
         <button type="button" data-testid="toggle-visual-preview" onClick={() => onToggleVisualPreview(!visualPreviewActive)} className={`mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 p2a-sm font-semibold ${visualPreviewActive ? "p2a-badge-success" : "p2a-card p2a-sub"}`}>
           Visual Preview on Canvas: {visualPreviewActive ? "ON" : "OFF"}
         </button>
       ) : null}
 
       <div className="mt-2.5 flex gap-1.5 pt-0.5">
-        <button type="button" disabled={!canCommit || busy} onClick={onApproveCommit} className="flex-1 rounded-lg bg-emerald-600 py-1.5 text-xs font-semibold text-white disabled:opacity-40">
+        <button type="button" disabled={!canCommit || isEmptyNoOp || busy} onClick={onApproveCommit} className="flex-1 rounded-lg bg-emerald-600 py-1.5 text-xs font-semibold text-white disabled:opacity-40">
           Approve &amp; Commit
         </button>
         <button type="button" disabled={busy} onClick={onDiscardProposal} className="p2a-card rounded-lg border px-3 py-1.5 text-xs font-medium p2a-sub disabled:opacity-40">

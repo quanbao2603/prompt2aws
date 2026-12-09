@@ -137,13 +137,19 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   }, [selectedId, setNodes, setEdges]);
 
   const lastAppliedFitSignalRef = useRef(0);
+  const lastPreviewFitRef = useRef("");
+  const previewFitKey = previewOverlay?.active ? (previewOverlay.activePreviewPageId || "_") : "";
   useEffect(() => {
-    if (fitSignal > 0 && fitSignal !== lastAppliedFitSignalRef.current && rfNodes.length > 0) {
-      lastAppliedFitSignalRef.current = fitSignal;
-      const t = setTimeout(() => void fitView({ ...FIT_VIEW_OPTIONS, duration: 0 }), 20);
+    if (!previewFitKey || !rfNodes.length) lastPreviewFitRef.current = "";
+    const bySig = fitSignal > 0 && fitSignal !== lastAppliedFitSignalRef.current;
+    const byPrev = Boolean(previewFitKey && previewFitKey !== lastPreviewFitRef.current);
+    if (rfNodes.length > 0 && (bySig || byPrev)) {
+      if (bySig) lastAppliedFitSignalRef.current = fitSignal;
+      if (byPrev) lastPreviewFitRef.current = previewFitKey;
+      const t = setTimeout(() => void fitView({ ...FIT_VIEW_OPTIONS, duration: 0 }), 50);
       return () => clearTimeout(t);
     }
-  }, [fitSignal, rfNodes.length, fitView]);
+  }, [fitSignal, previewFitKey, rfNodes.length, fitView]);
 
   const stopEv = (ev: React.SyntheticEvent) => { ev.preventDefault(); ev.stopPropagation(); };
   const panHandlers = {

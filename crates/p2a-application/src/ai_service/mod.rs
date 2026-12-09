@@ -300,6 +300,19 @@ fn compute_layout_preview(
     let Some(ref proposed) = heal.proposed_document else {
         return Ok(None);
     };
+    let target_page_is_empty = proposed
+        .pages
+        .iter()
+        .find(|p| p.id == req.page_id)
+        .is_some_and(|p| p.topology.containers.is_empty() && p.topology.nodes.is_empty());
+    if target_page_is_empty
+        && heal
+            .applied_patch
+            .as_ref()
+            .is_some_and(|p| p.operations.is_empty())
+    {
+        return Ok(None);
+    }
     progress.on_progress(AiProgressEvent::new(
         req.request_id.clone(),
         heal.provider_id.clone(),
@@ -370,4 +383,64 @@ fn build_prompt_with_history(user_prompt: &str, history: &[ChatHistoryTurn]) -> 
         lines.join("\n"),
         user_prompt
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use p2a_ai::{FnProgressSink, SemanticHealConfig};
+    use p2a_layout::LayoutOptions;
+    use p2a_ports::{ApprovalActor, NeverCancelled};
+    use p2a_schema::{TopologyPatch, ValidationReport};
+
+    use super::*;
+
+    #[test]
+    fn empty_preview_guard_skips_empty_patch() -> Result<(), Box<dyn std::error::Error>> {
+        let empty_doc = build_starter_document(&GenerateTopologyRequest::default());
+        let patch: TopologyPatch = serde_json::from_str(
+            r#"{"patch_kind":"topology","patch_version":1,"target_page_id":"page_main","base_topology_fingerprint":"","summary":"Empty","source":{"actor":"ai","request_id":"r"},"operations":[]}"#,
+        )?;
+        let heal = SemanticHealOutcome {
+            status: SemanticHealStatus::ReadyForApproval,
+            provider_id: "mock".to_string(),
+            model_id: "mock-1".to_string(),
+            request_id: "req-empty-guard".to_string(),
+            rounds_used: 1,
+            cumulative_tokens: 0,
+            traces: Vec::new(),
+            proposed_document: Some(empty_doc),
+            pass1_document: None,
+            applied_patch: Some(patch),
+            conflicts: Vec::new(),
+            validation: ValidationReport::default(),
+            normalization_report: None,
+            last_raw_response_redacted: None,
+            prompt_redactions: 0,
+        };
+        let req = PatchTopologyRequest {
+            page_id: "page_main".to_string(),
+            user_prompt: "Generate VPC".to_string(),
+            selection: AiSelection::default(),
+            request_id: "req-empty-guard".to_string(),
+            actor: ApprovalActor::WebUser,
+            now_epoch_secs: 0,
+            ttl_secs: 300,
+            heal_config: SemanticHealConfig::default(),
+            layout_options: LayoutOptions::default(),
+            history_context: Vec::new(),
+        };
+        let events: Mutex<Vec<AiProgressEvent>> = Mutex::new(Vec::new());
+        let sink = FnProgressSink(|ev| {
+            if let Ok(mut guard) = events.lock() {
+                guard.push(ev);
+            }
+        });
+        let preview = compute_layout_preview(&heal, &req, &NeverCancelled, &sink)?;
+        assert!(preview.is_none());
+        let emitted = events.lock().map_or(1, |g| g.len());
+        assert_eq!(emitted, 0);
+        Ok(())
+    }
 }

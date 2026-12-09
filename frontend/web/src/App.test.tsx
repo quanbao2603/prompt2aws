@@ -3247,4 +3247,110 @@ describe("App Workbench UI (Sprint 1)", () => {
 
     expect(fetchIconSpy).not.toHaveBeenCalled();
   });
+
+  it("blocks blank visual preview, shows warning, and disables Approve & Commit on empty ready_for_approval proposal", async () => {
+    const client = createStubClient(true);
+    const proposeSpy = vi.spyOn(client, "proposeAiEdit").mockResolvedValue({
+      proposal_id: "prop_empty_noop",
+      document_id: "aws_sample",
+      status: "ready_for_approval",
+      rounds_used: 1,
+      requires_approval: true,
+      committed: false,
+      proposed_document: {
+        ...MOCK_DOC,
+        pages: [{ id: "page_main", name: "Main", topology: { containers: [], nodes: [], edges: [] } }]
+      },
+      preview_layout: {
+        page_id: "page_main",
+        bounds: { x: 0, y: 0, w: 48, h: 48 },
+        topology_fingerprint: "sha256:t",
+        full_fingerprint: "sha256:f",
+        containers: {},
+        nodes: {},
+        edges: {}
+      },
+      provenance: {
+        document_id: "aws_sample",
+        base_document_revision: 1,
+        base_topology_fingerprint: "sha256:topo-1",
+        provider_id: "mock",
+        model_id: "mock-v1"
+      },
+      diff: {
+        patch_summary: "No changes",
+        bullet_lines: [],
+        affected_elements: 0,
+        has_destructive_deletes: false
+      }
+    });
+    const commitSpy = vi.spyOn(client, "commitAiProposal");
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    fireEvent.click(await screen.findByText("Propose Semantic Patch"));
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+
+    const card = await screen.findByTestId("ai-proposal-card");
+    expect(screen.queryByTestId("canvas-preview-banner")).toBeNull();
+    expect(within(card).queryByTestId("toggle-visual-preview")).toBeNull();
+    expect(within(card).getByTestId("ai-empty-proposal-warning").textContent).toContain(
+      "AI returned 0 diagram changes (empty preview)"
+    );
+    const approveBtn = within(card).getByRole("button", { name: /Approve & Commit/i }) as HTMLButtonElement;
+    expect(approveBtn.disabled).toBe(true);
+    expect(screen.getByText("Application LB")).toBeTruthy();
+    expect(screen.getByTestId("status-banner").textContent).toContain("empty preview");
+    expect(commitSpy).not.toHaveBeenCalled();
+  });
+
+  it("hides preview banner, renders AI_EMPTY_PAGE_SYNTHESIS issue, disables commit, and updates status-banner on validation_failed", async () => {
+    const client = createStubClient(true);
+    const proposeSpy = vi.spyOn(client, "proposeAiEdit").mockResolvedValue({
+      proposal_id: "prop_empty_failed",
+      document_id: "aws_sample",
+      status: "validation_failed",
+      rounds_used: 2,
+      requires_approval: true,
+      committed: false,
+      proposed_document: null,
+      preview_layout: null,
+      validation: {
+        issues: [
+          {
+            severity: "error",
+            code: "AI_EMPTY_PAGE_SYNTHESIS",
+            message: "AI returned an empty topology (0 containers, 0 nodes, 0 operations) on an empty starter page."
+          }
+        ]
+      },
+      provenance: {
+        document_id: "aws_sample",
+        base_document_revision: 1,
+        base_topology_fingerprint: "sha256:topo-1",
+        provider_id: "mock",
+        model_id: "mock-v1"
+      }
+    });
+    const commitSpy = vi.spyOn(client, "commitAiProposal");
+
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+
+    fireEvent.click(screen.getByTestId("dock-ai"));
+    fireEvent.click(await screen.findByText("Propose Semantic Patch"));
+    await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
+
+    const card = await screen.findByTestId("ai-proposal-card");
+    expect(screen.queryByTestId("canvas-preview-banner")).toBeNull();
+    expect(within(card).queryByTestId("toggle-visual-preview")).toBeNull();
+    expect(card.textContent).toContain("AI_EMPTY_PAGE_SYNTHESIS");
+    const approveBtn = within(card).getByRole("button", { name: /Approve & Commit/i }) as HTMLButtonElement;
+    expect(approveBtn.disabled).toBe(true);
+    expect(screen.getByTestId("status-banner").textContent).toContain("failed validation (validation_failed)");
+    expect(screen.getByText("Application LB")).toBeTruthy();
+    expect(commitSpy).not.toHaveBeenCalled();
+  });
 });

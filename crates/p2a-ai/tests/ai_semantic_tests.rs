@@ -2436,19 +2436,19 @@ fn wave_b3_4b_parser_prose_extraction_and_empty_patch_trap_work() {
         .iter()
         .any(|i| i.code == "AI_VISION_EMPTY_EXTRACTION"));
 
-    // Non-image empty ops on empty page still preserves existing ReadyForApproval behavior.
+    // Non-image empty ops on empty page triggers AI_EMPTY_PAGE_SYNTHESIS retry and fails ValidationFailed.
     let non_vis_cfg = SemanticHealConfig {
         max_heal_rounds: 2,
         image_attachments: Vec::new(),
         ..Default::default()
     };
-    let provider_non_img = ScriptedProvider::new(vec![empty_ops_reply]);
+    let provider_non_img = ScriptedProvider::new(vec![empty_ops_reply.clone(), empty_ops_reply]);
     let outcome_non_img = block_on_ready(run_semantic_healing(
         &provider_non_img,
         &registry,
         &empty_doc,
         "page_main",
-        "No changes needed",
+        "Create a serverless S3 bucket",
         AiSelection::default(),
         "non-vis-empty",
         &non_vis_cfg,
@@ -2456,8 +2456,15 @@ fn wave_b3_4b_parser_prose_extraction_and_empty_patch_trap_work() {
     ))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
-    assert_eq!(outcome_non_img.status, SemanticHealStatus::ReadyForApproval);
-    assert_eq!(outcome_non_img.rounds_used, 1);
+    assert_eq!(outcome_non_img.status, SemanticHealStatus::ValidationFailed);
+    assert_eq!(outcome_non_img.rounds_used, 2);
+    assert!(outcome_non_img.proposed_document.is_none());
+    assert!(outcome_non_img.applied_patch.is_none());
+    assert!(outcome_non_img
+        .validation
+        .issues
+        .iter()
+        .any(|i| i.code == "AI_EMPTY_PAGE_SYNTHESIS"));
 
     // Provider max_output_tokens cap (e.g. 8192) clamps VISION_MIN_OUTPUT_TOKENS (16384 -> 8192).
     struct CappedVisionProvider(Mutex<Vec<u32>>);
