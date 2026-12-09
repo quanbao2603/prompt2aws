@@ -44,7 +44,7 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
   return (
     <div
       data-preview-status={d.previewStatus ?? undefined}
-      className={`pointer-events-none h-full w-full rounded-sm p2a-tr ${spec.cls} ${previewRing} ${
+      className={`pointer-events-none h-full w-full rounded-sm p2a-tr p2a-ck ${spec.cls} ${previewRing} ${
         selected ? "p2a-sh" : ""
       }`}
     >

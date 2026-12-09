@@ -334,6 +334,11 @@ describe("DQA-4 Parity: Rust Geometry, Edge.description, Inspector & Clipboard",
     expect(hdr).toBeTruthy();
     expect(hdr.style.height).toBe("32px");
     expect(hdr.className).toContain("overflow-hidden");
+    expect(hdr.className).toContain("p2a-ck-hdr");
+    const box = hdr.parentElement as HTMLElement;
+    expect(box).toBeTruthy();
+    expect(box.className).toContain("p2a-ck");
+    expect(box.className).toContain("p2a-ck-region");
 
     const iconLabelWrap = screen.getByTestId("node-label-orch").parentElement as HTMLElement;
     expect(iconLabelWrap.getAttribute("data-node-display-mode")).toBe("icon");

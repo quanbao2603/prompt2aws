@@ -196,8 +196,35 @@ async function assertLogicalGeometryParity(page: Page, rustLayout: RustLayoutDto
         }
       }
 
-      // 2. Container headers stay within Rust header_rect height.
+      // 2. Container outer wrapper renders visible border/background (`p2a-ck`) matching `outer_rect`,
+      //    and headers stay within Rust `header_rect` height.
+      const tolContainer = zoom < 0.8 ? 6 : 4;
       for (const [cid, cg] of Object.entries(layout.containers)) {
+        const box = document.querySelector(
+          `.react-flow__node[data-id='${cid}'] > .p2a-ck`
+        ) as HTMLElement | null;
+        if (!box) {
+          issues.push(`Missing .p2a-ck outer box for container ${cid}`);
+        } else {
+          const domBox = toLogical(box.getBoundingClientRect());
+          if (
+            Math.abs(domBox.w - cg.outer_rect.w) > tolContainer ||
+            Math.abs(domBox.h - cg.outer_rect.h) > tolContainer
+          ) {
+            issues.push(`Container ${cid} outer box mismatch: dom=${JSON.stringify(domBox)} rust=${JSON.stringify(cg.outer_rect)}`);
+          }
+          const cs = window.getComputedStyle(box);
+          const edgesOk =
+            parseFloat(cs.borderTopWidth) > 0 &&
+            parseFloat(cs.borderRightWidth) > 0 &&
+            parseFloat(cs.borderBottomWidth) > 0 &&
+            parseFloat(cs.borderLeftWidth) > 0;
+          if (!edgesOk || cs.borderTopStyle === "none" || cs.borderTopColor === "rgba(0, 0, 0, 0)" || cs.backgroundColor === "rgba(0, 0, 0, 0)") {
+            issues.push(
+              `Container ${cid} missing visible wrapper border/bg: widths=${cs.borderTopWidth}/${cs.borderRightWidth}/${cs.borderBottomWidth}/${cs.borderLeftWidth} style=${cs.borderTopStyle} color=${cs.borderTopColor} bg=${cs.backgroundColor}`
+            );
+          }
+        }
         const hdr = document.querySelector(
           `.react-flow__node[data-id='${cid}'] .p2a-container-drag-handle`
         ) as HTMLElement | null;
