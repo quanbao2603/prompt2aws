@@ -129,7 +129,7 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
           d.label.trim().toLowerCase() !== spec.badge.trim().toLowerCase() ? (
             <span
               data-testid={`container-kind-badge-${id}`}
-              className={`rounded px-1.5 py-0.5 p2a-xs uppercase tracking-wider ${spec.badgeBg}`}
+              className={`rounded px-1.5 py-0.5 p2a-xs font-medium uppercase tracking-wider ${spec.badgeBg}`}
             >
               {spec.badge}
             </span>

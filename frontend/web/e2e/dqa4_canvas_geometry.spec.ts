@@ -268,24 +268,25 @@ async function assertContainerHeadersFitCleanly(
       if (badgeEl.innerText.trim() !== item.badgeText) {
         problems.push(`Container ${item.id} badge mismatch: "${badgeEl.innerText}" vs "${item.badgeText}"`);
       }
+      const labelFont = window.getComputedStyle(labelEl).fontFamily;
       if (labelEl.scrollWidth > labelEl.clientWidth + 1) {
         problems.push(
-          `Container ${item.id} label truncated: scrollWidth=${labelEl.scrollWidth} > clientWidth=${labelEl.clientWidth}`
+          `Container ${item.id} label truncated: scrollWidth=${labelEl.scrollWidth} > clientWidth=${labelEl.clientWidth} (hdrWidth=${hdr.clientWidth}, font=${labelFont})`
         );
       }
       if (subtitleEl.scrollWidth > subtitleEl.clientWidth + 1) {
         problems.push(
-          `Container ${item.id} subtitle truncated: scrollWidth=${subtitleEl.scrollWidth} > clientWidth=${subtitleEl.clientWidth}`
+          `Container ${item.id} subtitle truncated: scrollWidth=${subtitleEl.scrollWidth} > clientWidth=${subtitleEl.clientWidth} (hdrWidth=${hdr.clientWidth}, font=${labelFont})`
         );
       }
       if (badgeEl.scrollWidth > badgeEl.clientWidth + 1) {
         problems.push(
-          `Container ${item.id} badge truncated: scrollWidth=${badgeEl.scrollWidth} > clientWidth=${badgeEl.clientWidth}`
+          `Container ${item.id} badge truncated: scrollWidth=${badgeEl.scrollWidth} > clientWidth=${badgeEl.clientWidth} (hdrWidth=${hdr.clientWidth}, font=${labelFont})`
         );
       }
       if (hdr.scrollHeight > hdr.clientHeight + 1) {
         problems.push(
-          `Container ${item.id} header wrapped vertically: scrollHeight=${hdr.scrollHeight} > clientHeight=${hdr.clientHeight}`
+          `Container ${item.id} header wrapped vertically: scrollHeight=${hdr.scrollHeight} > clientHeight=${hdr.clientHeight} (hdrWidth=${hdr.clientWidth}, font=${labelFont})`
         );
       }
       const labelRect = labelEl.getBoundingClientRect();
@@ -293,16 +294,18 @@ async function assertContainerHeadersFitCleanly(
       const badgeRect = badgeEl.getBoundingClientRect();
       const hdrRect = hdr.getBoundingClientRect();
       if (labelRect.right > subtitleRect.left + 1) {
-        problems.push(`Container ${item.id} label overlaps subtitle: ${labelRect.right} > ${subtitleRect.left}`);
+        problems.push(
+          `Container ${item.id} label overlaps subtitle: ${labelRect.right} > ${subtitleRect.left} (hdrWidth=${hdr.clientWidth}, font=${labelFont})`
+        );
       }
       if (subtitleRect.right > badgeRect.left + 1) {
         problems.push(
-          `Container ${item.id} subtitle overlaps badge: subtitle.right=${subtitleRect.right} > badge.left=${badgeRect.left}`
+          `Container ${item.id} subtitle overlaps badge: subtitle.right=${subtitleRect.right} > badge.left=${badgeRect.left} (hdrWidth=${hdr.clientWidth}, font=${labelFont})`
         );
       }
       if (badgeRect.right > hdrRect.right + 1) {
         problems.push(
-          `Container ${item.id} badge overflows header right: badge.right=${badgeRect.right} > hdr.right=${hdrRect.right}`
+          `Container ${item.id} badge overflows header right: badge.right=${badgeRect.right} > hdr.right=${hdrRect.right} (hdrWidth=${hdr.clientWidth}, font=${labelFont})`
         );
       }
     }
@@ -670,6 +673,20 @@ test.describe("DQA-4 Browser Geometry Parity, Edge Description & Accessibility",
     await page.getByRole("radio", { name: /^Light$/ }).click();
     await page.keyboard.press("Escape");
     await assertContainerHeadersFitCleanly(page, expectedHeaders);
+
+    await page.evaluate(() => {
+      const style = document.createElement("style");
+      style.setAttribute("data-u5-wide-font-test", "1");
+      style.textContent = `.p2a-ck-hdr { font-family: "DejaVu Sans", Verdana, sans-serif !important; }`;
+      document.head.appendChild(style);
+    });
+    try {
+      await assertContainerHeadersFitCleanly(page, expectedHeaders);
+    } finally {
+      await page.evaluate(() => {
+        document.querySelector("style[data-u5-wide-font-test]")?.remove();
+      });
+    }
 
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);

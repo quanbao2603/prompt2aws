@@ -1,6 +1,6 @@
 @layer theme, base, xyflow, components, utilities;
 @import "tailwindcss/theme.css" layer(theme);
-@theme { --font-sans: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; --font-mono: ui-monospace, monospace; }
+@theme { --font-sans: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Liberation Sans", Arial, sans-serif; --font-mono: ui-monospace, monospace; }
 @layer base {
   *, ::before, ::after { box-sizing: border-box; border: 0 solid; }
   html, body { line-height: 1.5; font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif); margin: 0; }

@@ -1128,9 +1128,13 @@ fn u5_container_header_min_w_expands_for_label_subtitle_badge_and_clamps_at_576(
         LayoutOverrides::default(),
     );
     let min_res = layout_page(&min_doc, "p1", &opts, &measurer, &|| false)?;
+    let expected_grp_label_w = (min_label_w * 124 + 99) / 100;
     assert_eq!(
         min_res.containers["grp_box"].outer_rect.w,
-        snap_up_to_grid((min_label_w + 28).max(metrics.container_min_w), opts.grid)
+        snap_up_to_grid(
+            (expected_grp_label_w + 28).max(metrics.container_min_w),
+            opts.grid
+        )
     );
     assert!(
         min_res.containers["ext_box"].outer_rect.w > min_res.containers["grp_box"].outer_rect.w

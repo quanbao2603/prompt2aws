@@ -14,6 +14,15 @@ const FALLBACK_ICON_ALLOWANCE: i32 = 20;
 const SUBTITLE_FLEX_GAP: i32 = 6;
 const BADGE_CHIP_ALLOWANCE: i32 = 28;
 const HEADER_CHROME_ALLOWANCE: i32 = 28;
+/// Cross-platform bold (`font-semibold`/700) scale factor (+24%) for wide Linux fallback fonts (`DejaVu Sans`).
+const BOLD_LABEL_SCALE_NUM: i32 = 124;
+/// Uppercase tracked badge scale factor (+15%) across wide Linux fallback fonts.
+const BADGE_TEXT_SCALE_NUM: i32 = 115;
+const SCALE_DEN: i32 = 100;
+
+const fn scale_up_pct(px: i32, pct_num: i32) -> i32 {
+    px.saturating_mul(pct_num).saturating_add(SCALE_DEN - 1) / SCALE_DEN
+}
 
 const STYLE_KIND_RULES: &[(&[&str], &str, bool)] = &[
     (&["aws_cloud", "cloud"], "AWS Cloud", false),
@@ -61,11 +70,14 @@ pub(crate) fn container_header_badge_allowance(
         return 0;
     }
     // Web Canvas renders kind badges in `10px uppercase tracking-wider` (`px-1.5`).
-    // Measure uppercase text at `subtitle_font_size` (11px) plus chip padding and flex gap (`28px`).
+    // Measure uppercase text at `subtitle_font_size` (11px), scaled +15% for wide Linux fonts
+    // (`DejaVu Sans`), plus chip padding and flex gap (`28px`).
     let upper = trimmed_badge.to_ascii_uppercase();
-    measurer
-        .measure_line_width(&upper, metrics.subtitle_font_size)
-        .saturating_add(BADGE_CHIP_ALLOWANCE)
+    let badge_text_w = scale_up_pct(
+        measurer.measure_line_width(&upper, metrics.subtitle_font_size),
+        BADGE_TEXT_SCALE_NUM,
+    );
+    badge_text_w.saturating_add(BADGE_CHIP_ALLOWANCE)
 }
 
 /// Computes container `title_w` (`label + inline subtitle`) and `header_min_w` (`<= MAX_HEADER_MIN_W`).
@@ -104,8 +116,10 @@ pub(crate) fn compute_container_header_layout(
         0
     };
 
+    let header_label_w = scale_up_pct(label_w, BOLD_LABEL_SCALE_NUM);
     let raw_header_w = icon_allowance
-        .saturating_add(title_w)
+        .saturating_add(header_label_w)
+        .saturating_add(subtitle_w)
         .saturating_add(badge_w)
         .saturating_add(HEADER_CHROME_ALLOWANCE);
     let header_min_w = snap_up_to_grid(
@@ -166,5 +180,31 @@ mod tests {
             container_header_badge_allowance(&ext_custom, &m, &metrics)
                 > container_header_badge_allowance(&ext_zone, &m, &metrics)
         );
+    }
+
+    #[test]
+    fn bold_and_badge_scaling_reserves_cross_platform_headroom() {
+        let m = ApproxTextMeasurer;
+        let metrics = LayoutMetrics::icon_defaults();
+
+        let review = sample_container(
+            ContainerKind::ExternalZone,
+            "GitHub & Review",
+            Some("Human review control"),
+        );
+        let review_layout = compute_container_header_layout(&review, false, &m, &metrics, 8);
+        assert!(
+            review_layout.header_min_w >= 432,
+            "expected >= 432 for DejaVu Sans bold headroom, got {}",
+            review_layout.header_min_w
+        );
+
+        let max_c = sample_container(
+            ContainerKind::ExternalZone,
+            "External Review Boundary Service",
+            Some("Requires manual approval"),
+        );
+        let max_layout = compute_container_header_layout(&max_c, false, &m, &metrics, 8);
+        assert_eq!(max_layout.header_min_w, MAX_HEADER_MIN_W);
     }
 }
