@@ -45,12 +45,41 @@ pub async fn run_semantic_healing_request(
         prompt_redactions: 0,
         cumulative_tokens: 0,
         budget_tracker: MonotonicBudgetTracker::new(initial_budget),
+        ready_snapshot: None,
     };
 
     for round in 1..=ctx.config.max_heal_rounds {
-        if let RoundOutcome::Done(outcome) = execute_round(&ctx, &mut state, round).await? {
-            return Ok(*outcome);
+        let in_quality_refinement = state.ready_snapshot.is_some();
+        match execute_round(&ctx, &mut state, round).await {
+            Ok(RoundOutcome::Done(outcome)) => {
+                if in_quality_refinement && outcome.status != SemanticHealStatus::ReadyForApproval {
+                    if let Some(fallback) = state.finalize_ready_snapshot() {
+                        return Ok(fallback);
+                    }
+                }
+                return Ok(*outcome);
+            }
+            Ok(RoundOutcome::RetryNextRound) => {
+                if in_quality_refinement {
+                    if let Some(fallback) = state.finalize_ready_snapshot() {
+                        return Ok(fallback);
+                    }
+                }
+            }
+            Err(AiError::Cancelled) => return Err(AiError::Cancelled),
+            Err(err) => {
+                if in_quality_refinement {
+                    if let Some(fallback) = state.finalize_ready_snapshot() {
+                        return Ok(fallback);
+                    }
+                }
+                return Err(err);
+            }
         }
+    }
+
+    if let Some(fallback) = state.finalize_ready_snapshot() {
+        return Ok(fallback);
     }
 
     ctx.emit(

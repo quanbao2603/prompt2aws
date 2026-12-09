@@ -38,6 +38,7 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
   const [editing, setEditing] = useState(false);
   const canRename = Boolean(inlineRename && !inlineRename.disabled);
   const groupIconUrl = useAwsIcon(iconLoader, d.iconAsset);
+  const subtitle = d.subtitle?.trim() ?? "";
 
   const previewRing = (d.previewStatus && PREVIEW_RING[d.previewStatus]) || "";
 
@@ -60,7 +61,7 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
       />
       <div
         data-header-height={d.headerHeight || 28}
-        title={d.subtitle ? `${d.label} (${d.subtitle})` : d.label}
+        title={subtitle ? `${d.label} (${subtitle})` : d.label}
         className="p2a-container-drag-handle p2a-ck-hdr pointer-events-auto flex cursor-grab items-center justify-between gap-2 overflow-hidden whitespace-nowrap px-2 py-0 text-xs font-semibold active:cursor-grabbing"
         style={{ height: d.headerHeight || 28, boxSizing: "border-box", lineHeight: "16px" }}
       >
@@ -106,8 +107,13 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
               {d.label}
             </span>
           )}
-          {d.subtitle ? (
-            <span className="truncate p2a-xs font-normal opacity-80">({d.subtitle})</span>
+          {subtitle ? (
+            <span
+              data-testid={`container-subtitle-${id}`}
+              className="truncate p2a-xs font-normal opacity-80"
+            >
+              ({subtitle})
+            </span>
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -121,7 +127,10 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
           ) : null}
           {!spec.minimalHeader &&
           d.label.trim().toLowerCase() !== spec.badge.trim().toLowerCase() ? (
-            <span className={`rounded px-1.5 py-0.5 p2a-xs uppercase tracking-wider ${spec.badgeBg}`}>
+            <span
+              data-testid={`container-kind-badge-${id}`}
+              className={`rounded px-1.5 py-0.5 p2a-xs uppercase tracking-wider ${spec.badgeBg}`}
+            >
               {spec.badge}
             </span>
           ) : null}

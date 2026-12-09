@@ -109,6 +109,209 @@ pages:
 `;
 }
 
+function buildU5HeaderYaml(docId: string): string {
+  return `schema_version: 1
+spec_revision: "1.2"
+meta:
+  id: "${docId}"
+  title: "Wave U5 Container Header Geometry"
+  default_region: "us-east-1"
+pages:
+  - id: "page_main"
+    name: "Main"
+    direction: "LR"
+    topology:
+      containers:
+        - id: "region_1"
+          kind: "region"
+          label: "Primary Region"
+        - id: "external_review"
+          kind: "external_zone"
+          label: "GitHub & Review"
+          subtitle: "Human review control"
+        - id: "external_max"
+          kind: "external_zone"
+          label: "External Review Boundary Service"
+          subtitle: "Requires manual approval"
+      nodes:
+        - id: "app_lambda"
+          kind: "service"
+          label: "Backend Lambda"
+          parent: "region_1"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:compute:aws-lambda"
+            kind: "service"
+            category: "compute"
+            slug: "aws-lambda"
+        - id: "gh_repo"
+          kind: "external_system"
+          label: "GitHub Repository"
+          parent: "external_review"
+        - id: "reviewer"
+          kind: "external_system"
+          label: "Human Reviewer"
+          parent: "external_max"
+      edges:
+        - id: "e_pr"
+          from: "app_lambda"
+          to: "gh_repo"
+          label: "Send review"
+          direction: "one_way"
+          relation: "deploy"
+        - id: "e_review"
+          from: "app_lambda"
+          to: "reviewer"
+          label: "Manual review"
+          direction: "one_way"
+          relation: "auth"
+    layout_overrides:
+      theme:
+        preset: "aws_official"
+        edge_routing: "orthogonal"
+        node_display: "icon"
+`;
+}
+
+const EXAMPLE_PREFIXES = [
+  "golden_aws_workload_discovery",
+  "golden_logical_architecture",
+  "golden_logical_order_platform",
+  "golden_shorthand",
+  "shorthand_serverless_api",
+  "sample_ha_three_tier",
+  "sample_event_driven_eda"
+];
+
+function attachPageDiagnostics(page: Page) {
+  const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
+  const failedRequests: string[] = [];
+
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+  page.on("requestfailed", (req) => {
+    const errorText = req.failure()?.errorText ?? "failed";
+    if (req.url().includes("/api/v1/events") && errorText === "net::ERR_ABORTED") {
+      return;
+    }
+    failedRequests.push(`${req.method()} ${req.url()}: ${errorText}`);
+  });
+  page.on("response", (res) => {
+    if (res.status() >= 400) failedRequests.push(`${res.status()} ${res.url()}`);
+  });
+
+  return { pageErrors, consoleErrors, failedRequests };
+}
+
+async function openWorkspaceAndCheckInitial(page: Page) {
+  const initDocsPromise = page.waitForResponse(
+    (res) => res.url().endsWith("/api/v1/documents") && res.request().method() === "GET"
+  );
+  const initMetaPromise = page.waitForResponse(
+    (res) => res.url().endsWith("/api/v1/catalog/metadata") && res.request().method() === "GET"
+  );
+  await page.goto("/");
+  await expect(page.locator("header")).toBeVisible();
+  const [initDocsRes] = await Promise.all([initDocsPromise, initMetaPromise]);
+  const initDocsBody = (await initDocsRes.json()) as { documents?: Array<{ id: string }> };
+  const hasInitialUserDoc = (initDocsBody.documents ?? []).some(
+    (d) => !EXAMPLE_PREFIXES.some((p) => d.id.startsWith(p))
+  );
+  if (hasInitialUserDoc) {
+    await expect(page.getByTestId("architecture-canvas")).toBeVisible();
+  } else {
+    await expect(page.getByTestId("welcome-empty-state")).toBeVisible();
+  }
+}
+
+async function assertContainerHeadersFitCleanly(
+  page: Page,
+  checks: Array<{ id: string; label: string; subtitle: string; badgeText: string }>
+) {
+  const issues = await page.evaluate((items) => {
+    const problems: string[] = [];
+    for (const item of items) {
+      const box = document.querySelector(
+        `.react-flow__node[data-id='${item.id}'] > .p2a-ck`
+      ) as HTMLElement | null;
+      const hdr = document.querySelector(
+        `.react-flow__node[data-id='${item.id}'] .p2a-ck-hdr`
+      ) as HTMLElement | null;
+      const labelEl = document.querySelector(
+        `[data-testid='container-label-${item.id}']`
+      ) as HTMLElement | null;
+      const subtitleEl = document.querySelector(
+        `[data-testid='container-subtitle-${item.id}']`
+      ) as HTMLElement | null;
+      const badgeEl = document.querySelector(
+        `[data-testid='container-kind-badge-${item.id}']`
+      ) as HTMLElement | null;
+
+      if (!box || !hdr || !labelEl || !subtitleEl || !badgeEl) {
+        problems.push(
+          `Missing header DOM for ${item.id}: box=${Boolean(box)} hdr=${Boolean(hdr)} label=${Boolean(labelEl)} subtitle=${Boolean(subtitleEl)} badge=${Boolean(badgeEl)}`
+        );
+        continue;
+      }
+      if (!box.contains(hdr) || !hdr.contains(labelEl) || !hdr.contains(subtitleEl) || !hdr.contains(badgeEl)) {
+        problems.push(`Header elements for ${item.id} are not nested inside .p2a-ck / .p2a-ck-hdr`);
+      }
+      if (labelEl.textContent?.trim() !== item.label) {
+        problems.push(`Container ${item.id} label mismatch: "${labelEl.textContent}" vs "${item.label}"`);
+      }
+      if (subtitleEl.textContent?.trim() !== `(${item.subtitle})`) {
+        problems.push(`Container ${item.id} subtitle mismatch: "${subtitleEl.textContent}" vs "(${item.subtitle})"`);
+      }
+      if (badgeEl.innerText.trim() !== item.badgeText) {
+        problems.push(`Container ${item.id} badge mismatch: "${badgeEl.innerText}" vs "${item.badgeText}"`);
+      }
+      if (labelEl.scrollWidth > labelEl.clientWidth + 1) {
+        problems.push(
+          `Container ${item.id} label truncated: scrollWidth=${labelEl.scrollWidth} > clientWidth=${labelEl.clientWidth}`
+        );
+      }
+      if (subtitleEl.scrollWidth > subtitleEl.clientWidth + 1) {
+        problems.push(
+          `Container ${item.id} subtitle truncated: scrollWidth=${subtitleEl.scrollWidth} > clientWidth=${subtitleEl.clientWidth}`
+        );
+      }
+      if (badgeEl.scrollWidth > badgeEl.clientWidth + 1) {
+        problems.push(
+          `Container ${item.id} badge truncated: scrollWidth=${badgeEl.scrollWidth} > clientWidth=${badgeEl.clientWidth}`
+        );
+      }
+      if (hdr.scrollHeight > hdr.clientHeight + 1) {
+        problems.push(
+          `Container ${item.id} header wrapped vertically: scrollHeight=${hdr.scrollHeight} > clientHeight=${hdr.clientHeight}`
+        );
+      }
+      const labelRect = labelEl.getBoundingClientRect();
+      const subtitleRect = subtitleEl.getBoundingClientRect();
+      const badgeRect = badgeEl.getBoundingClientRect();
+      const hdrRect = hdr.getBoundingClientRect();
+      if (labelRect.right > subtitleRect.left + 1) {
+        problems.push(`Container ${item.id} label overlaps subtitle: ${labelRect.right} > ${subtitleRect.left}`);
+      }
+      if (subtitleRect.right > badgeRect.left + 1) {
+        problems.push(
+          `Container ${item.id} subtitle overlaps badge: subtitle.right=${subtitleRect.right} > badge.left=${badgeRect.left}`
+        );
+      }
+      if (badgeRect.right > hdrRect.right + 1) {
+        problems.push(
+          `Container ${item.id} badge overflows header right: badge.right=${badgeRect.right} > hdr.right=${hdrRect.right}`
+        );
+      }
+    }
+    return problems;
+  }, checks);
+
+  expect(issues, "Container header truncation or badge overlap issues").toEqual([]);
+}
+
 async function fetchRustLayout(page: Page, docId: string): Promise<RustLayoutDto> {
   return page.evaluate(async (id) => {
     const token = window.__P2A_BOOTSTRAP__?.token ?? "";
@@ -282,52 +485,8 @@ test.describe("DQA-4 Browser Geometry Parity, Edge Description & Accessibility",
   test("verifies icon & card modes, zoom 0.5/1/2, themes, Unicode/no-space chips, keyboard Inspector, null clear, and undo", async ({
     page
   }) => {
-    const pageErrors: string[] = [];
-    const consoleErrors: string[] = [];
-    const failedRequests: string[] = [];
-
-    page.on("pageerror", (err) => pageErrors.push(err.message));
-    page.on("console", (msg) => {
-      if (msg.type() === "error") consoleErrors.push(msg.text());
-    });
-    page.on("requestfailed", (req) => {
-      const errorText = req.failure()?.errorText ?? "failed";
-      if (req.url().includes("/api/v1/events") && errorText === "net::ERR_ABORTED") {
-        return;
-      }
-      failedRequests.push(`${req.method()} ${req.url()}: ${errorText}`);
-    });
-    page.on("response", (res) => {
-      if (res.status() >= 400) failedRequests.push(`${res.status()} ${res.url()}`);
-    });
-
-    const initDocsPromise = page.waitForResponse(
-      (res) => res.url().endsWith("/api/v1/documents") && res.request().method() === "GET"
-    );
-    const initMetaPromise = page.waitForResponse(
-      (res) => res.url().endsWith("/api/v1/catalog/metadata") && res.request().method() === "GET"
-    );
-    await page.goto("/");
-    await expect(page.locator("header")).toBeVisible();
-    const [initDocsRes] = await Promise.all([initDocsPromise, initMetaPromise]);
-    const initDocsBody = (await initDocsRes.json()) as { documents?: Array<{ id: string }> };
-    const EXAMPLE_PREFIXES = [
-      "golden_aws_workload_discovery",
-      "golden_logical_architecture",
-      "golden_logical_order_platform",
-      "golden_shorthand",
-      "shorthand_serverless_api",
-      "sample_ha_three_tier",
-      "sample_event_driven_eda"
-    ];
-    const hasInitialUserDoc = (initDocsBody.documents ?? []).some(
-      (d) => !EXAMPLE_PREFIXES.some((p) => d.id.startsWith(p))
-    );
-    if (hasInitialUserDoc) {
-      await expect(page.getByTestId("architecture-canvas")).toBeVisible();
-    } else {
-      await expect(page.getByTestId("welcome-empty-state")).toBeVisible();
-    }
+    const { pageErrors, consoleErrors, failedRequests } = attachPageDiagnostics(page);
+    await openWorkspaceAndCheckInitial(page);
 
     // 1. Import icon-mode YAML with short, long, Unicode, and no-space edge labels + descriptions.
     const iconDocId = `dqa4_icon_${Date.now()}`;
@@ -461,6 +620,56 @@ test.describe("DQA-4 Browser Geometry Parity, Edge Description & Accessibility",
       await setZoomViaControls(page, z);
       await assertLogicalGeometryParity(page, rustCardLayout, "card");
     }
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+    expect(failedRequests).toEqual([]);
+  });
+
+  test("verifies Wave U5 container headers fit label, subtitle, and EXTERNAL ZONE badge without ellipsis truncation or overlap", async ({
+    page
+  }) => {
+    const { pageErrors, consoleErrors, failedRequests } = attachPageDiagnostics(page);
+    await openWorkspaceAndCheckInitial(page);
+
+    const headerDocId = `u5_header_${Date.now()}`;
+    await page.locator("input[type='file'][accept*='.yaml']").setInputFiles({
+      name: `${headerDocId}.p2a.yaml`,
+      mimeType: "application/x-yaml",
+      buffer: Buffer.from(buildU5HeaderYaml(headerDocId), "utf8")
+    });
+    await expect(page.getByTestId("status-banner")).toContainText("validated with Rust schema");
+    await expect(page.getByTestId("container-label-external_review")).toBeVisible();
+    await expect(page.getByTestId("container-label-external_max")).toBeVisible();
+
+    const rustLayout = await fetchRustLayout(page, headerDocId);
+    expect(rustLayout.containers.external_review?.outer_rect.w).toBeGreaterThanOrEqual(360);
+    expect(rustLayout.containers.external_max?.outer_rect.w).toBeGreaterThan(480);
+    expect(rustLayout.containers.external_max?.outer_rect.w).toBeLessThanOrEqual(576);
+
+    await setZoomViaControls(page, 1.0);
+    await assertLogicalGeometryParity(page, rustLayout, "icon");
+
+    const expectedHeaders = [
+      {
+        id: "external_review",
+        label: "GitHub & Review",
+        subtitle: "Human review control",
+        badgeText: "EXTERNAL ZONE"
+      },
+      {
+        id: "external_max",
+        label: "External Review Boundary Service",
+        subtitle: "Requires manual approval",
+        badgeText: "EXTERNAL ZONE"
+      }
+    ];
+    await assertContainerHeadersFitCleanly(page, expectedHeaders);
+
+    await page.getByRole("button", { name: /Workspace settings, theme and history/i }).click();
+    await page.getByRole("radio", { name: /^Light$/ }).click();
+    await page.keyboard.press("Escape");
+    await assertContainerHeadersFitCleanly(page, expectedHeaders);
 
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);

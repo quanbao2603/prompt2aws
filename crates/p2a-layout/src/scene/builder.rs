@@ -17,6 +17,7 @@ use crate::text::{
     EDGE_LABEL_MAX_LINES,
 };
 
+use super::header_layout::compute_container_header_layout;
 use super::{
     compute_container_depth, compute_node_footprint, highest_collapsed_ancestor, Scene,
     SceneAnnotation, SceneContainer, SceneEdge, SceneNode,
@@ -152,18 +153,8 @@ fn build_containers(
             .unwrap_or_default();
         let has_icon = container_has_header_icon(c);
         let header_h = ctx.metrics.header_height(has_icon);
-        let title_w = ctx
-            .measurer
-            .measure_line_width(&c.label, ctx.metrics.label_font_size);
-        let icon_allowance = if has_icon {
-            ctx.metrics.container_header_icon_size + 8
-        } else {
-            0
-        };
-        let header_min_w = snap_up_to_grid(
-            (icon_allowance + title_w + 24).max(ctx.metrics.container_min_w),
-            ctx.grid,
-        );
+        let header_layout =
+            compute_container_header_layout(c, has_icon, ctx.measurer, ctx.metrics, ctx.grid);
         containers.insert(
             c.id.clone(),
             SceneContainer {
@@ -173,8 +164,8 @@ fn build_containers(
                 depth,
                 has_icon,
                 header_h,
-                header_min_w,
-                title_w,
+                header_min_w: header_layout.header_min_w,
+                title_w: header_layout.title_w,
                 collapsed: ov.collapsed,
                 ov,
             },

@@ -435,8 +435,11 @@ fn semantic_serverless_spec_via_healing_and_long_spec_preserves_boundaries_direc
     let starter = empty_doc("doc_serverless_heal", "page_main");
     let heal_provider =
         DeterministicStubProvider::new(vec![StubStep::PatchFromDocOps(ops.clone())]);
+    // Single-reply canonical fixture test uses `max_heal_rounds: 1` because Wave U7 enables
+    // quality self-healing on `BP_ORCHESTRATOR_MISSING_EVIDENCE_READ` when `max_heal_rounds >= 2`
+    // (the DQA-5 canonical fixture omits a `CloudWatch Logs -> Orchestrator` read edge).
     let heal_cfg = SemanticHealConfig {
-        max_heal_rounds: 3,
+        max_heal_rounds: 1,
         spec_mode: LongSpecMode::Auto,
         validator_options: ValidatorOptions {
             strict_aws: false,

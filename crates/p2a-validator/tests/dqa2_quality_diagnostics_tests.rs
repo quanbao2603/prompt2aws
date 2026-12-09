@@ -1386,3 +1386,296 @@ fn u3_cw_logs_to_alarm_and_plural_iam_warnings_have_precise_positive_and_negativ
     );
     Ok(())
 }
+
+#[test]
+fn u7_orchestrator_missing_evidence_read_positive_and_negative_cases() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
+    let validator = ArchitectureValidator::new(&registry);
+
+    // 1. Positive: Orchestrator Lambda write-only ("Audit logs") to CloudWatch Logs
+    //    AND write-only ("Branch + commit + PR") to GitHub Repository -> emits 2 warnings.
+    let positive_doc = base_doc(
+        vec!["aws".to_string()],
+        Topology {
+            containers: vec![
+                make_container("aws_cloud", ContainerKind::AwsCloud, "AWS Cloud", None),
+                make_container(
+                    "region_east",
+                    ContainerKind::Region,
+                    "US East",
+                    Some("aws_cloud"),
+                ),
+            ],
+            nodes: vec![
+                make_node(
+                    "orch_lambda",
+                    NodeKind::Service,
+                    "Orchestrator Lambda",
+                    Some("region_east"),
+                    Some(aws_service_ref("compute", "aws-lambda")),
+                ),
+                make_node(
+                    "cw_logs",
+                    NodeKind::Service,
+                    "CloudWatch Logs",
+                    Some("region_east"),
+                    Some(aws_service_ref("management-tools", "amazon-cloudwatch")),
+                ),
+                make_node(
+                    "github_repo",
+                    NodeKind::ExternalSystem,
+                    "GitHub Repository",
+                    None,
+                    None,
+                ),
+                make_node(
+                    "bedrock",
+                    NodeKind::Service,
+                    "Amazon Bedrock",
+                    Some("region_east"),
+                    None,
+                ),
+            ],
+            edges: vec![
+                make_edge(
+                    "e_orch_logs",
+                    "orch_lambda",
+                    "cw_logs",
+                    Some("Audit logs"),
+                    Some("Writes remediation correlation_id audit events"),
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_orch_gh",
+                    "orch_lambda",
+                    "github_repo",
+                    Some("Branch + commit + PR"),
+                    Some("Creates branch and opens pull request for review"),
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_orch_bedrock",
+                    "orch_lambda",
+                    "bedrock",
+                    Some("Converse API"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+            ],
+            annotations: Vec::new(),
+        },
+    );
+    let pos_snapshot = positive_doc.clone();
+    let pos_report = validator.validate(&positive_doc, ValidatorOptions::default());
+    assert_eq!(positive_doc, pos_snapshot, "validator must never mutate");
+    assert!(
+        !pos_report.has_errors(),
+        "evidence-read warnings must never block: {:?}",
+        pos_report.issues
+    );
+    let pos_warnings: Vec<_> = pos_report
+        .warnings()
+        .filter(|w| w.code == validator_codes::BP_ORCHESTRATOR_MISSING_EVIDENCE_READ)
+        .collect();
+    assert_eq!(pos_warnings.len(), 2, "got: {pos_warnings:?}");
+    assert!(pos_warnings.iter().all(|w| w.severity == Severity::Warning));
+    assert!(pos_warnings
+        .iter()
+        .any(|w| w.message.contains("cw_logs") && w.message.contains("CloudWatch Logs")));
+    assert!(pos_warnings
+        .iter()
+        .any(|w| w.message.contains("github_repo") && w.message.contains("external repository")));
+
+    // 2. Negative: EdgeDirection::Bidirectional -> 0 warnings.
+    let mut bidi_doc = positive_doc.clone();
+    bidi_doc.pages[0].topology.edges[0].direction = EdgeDirection::Bidirectional;
+    bidi_doc.pages[0].topology.edges[1].direction = EdgeDirection::Bidirectional;
+    let bidi_report = validator.validate(&bidi_doc, ValidatorOptions::default());
+    assert_eq!(
+        bidi_report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_ORCHESTRATOR_MISSING_EVIDENCE_READ)
+            .count(),
+        0,
+        "bidirectional edges must satisfy evidence-read check: {:?}",
+        bidi_report.issues
+    );
+
+    // 3. Negative: Paired read + write AND combined label ("Read allowlist + Branch/commit/PR") -> 0 warnings.
+    let mut paired_doc = positive_doc.clone();
+    paired_doc.pages[0].topology.edges[1].label =
+        Some("Read allowlist + Branch/commit/PR".to_string());
+    paired_doc.pages[0].topology.edges.push(make_edge(
+        "e_logs_read",
+        "cw_logs",
+        "orch_lambda",
+        Some("FilterLogEvents"),
+        None,
+        EdgeDirection::OneWay,
+    ));
+    let paired_report = validator.validate(&paired_doc, ValidatorOptions::default());
+    assert_eq!(
+        paired_report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_ORCHESTRATOR_MISSING_EVIDENCE_READ)
+            .count(),
+        0,
+        "paired read + write and combined allowlist label must not warn: {:?}",
+        paired_report.issues
+    );
+
+    // Also verify separate paired OneWay edges (orch -> repo "Read allowlist", orch -> repo "Open PR") -> 0 warnings.
+    let mut separate_paired_doc = positive_doc.clone();
+    separate_paired_doc.pages[0].topology.edges[0].label =
+        Some("Read & write audit logs".to_string());
+    separate_paired_doc.pages[0].topology.edges.push(make_edge(
+        "e_orch_gh_read",
+        "orch_lambda",
+        "github_repo",
+        Some("Read allowlist"),
+        None,
+        EdgeDirection::OneWay,
+    ));
+    let separate_paired_report =
+        validator.validate(&separate_paired_doc, ValidatorOptions::default());
+    assert_eq!(
+        separate_paired_report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_ORCHESTRATOR_MISSING_EVIDENCE_READ)
+            .count(),
+        0
+    );
+
+    // 4. Negative: Plain "Demo Lambda" writing "Runtime logs" AND Actor/ExternalSystem "Incident Collector" -> 0 warnings.
+    let negative_roles_doc = base_doc(
+        vec!["aws".to_string()],
+        Topology {
+            containers: vec![
+                make_container("aws_cloud", ContainerKind::AwsCloud, "AWS Cloud", None),
+                make_container(
+                    "region_east",
+                    ContainerKind::Region,
+                    "US East",
+                    Some("aws_cloud"),
+                ),
+            ],
+            nodes: vec![
+                make_node(
+                    "demo_lambda",
+                    NodeKind::Service,
+                    "Demo Lambda",
+                    Some("region_east"),
+                    Some(aws_service_ref("compute", "aws-lambda")),
+                ),
+                make_node(
+                    "actor_collector",
+                    NodeKind::Actor,
+                    "Incident Collector",
+                    None,
+                    None,
+                ),
+                make_node(
+                    "ext_collector",
+                    NodeKind::ExternalSystem,
+                    "Incident Collector",
+                    None,
+                    None,
+                ),
+                make_node(
+                    "cw_logs",
+                    NodeKind::Service,
+                    "CloudWatch Logs",
+                    Some("region_east"),
+                    Some(aws_service_ref("management-tools", "amazon-cloudwatch")),
+                ),
+                make_node(
+                    "github_repo",
+                    NodeKind::ExternalSystem,
+                    "GitHub Repository",
+                    None,
+                    None,
+                ),
+            ],
+            edges: vec![
+                make_edge(
+                    "e_demo_logs",
+                    "demo_lambda",
+                    "cw_logs",
+                    Some("Runtime logs"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_actor_logs",
+                    "actor_collector",
+                    "cw_logs",
+                    Some("Audit logs"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+                make_edge(
+                    "e_ext_gh",
+                    "ext_collector",
+                    "github_repo",
+                    Some("Branch + commit + PR"),
+                    None,
+                    EdgeDirection::OneWay,
+                ),
+            ],
+            annotations: Vec::new(),
+        },
+    );
+    let neg_roles_report = validator.validate(&negative_roles_doc, ValidatorOptions::default());
+    assert!(!neg_roles_report.has_errors());
+    assert_eq!(
+        neg_roles_report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_ORCHESTRATOR_MISSING_EVIDENCE_READ)
+            .count(),
+        0,
+        "Demo Lambda and non-Service Incident Collector nodes must not warn: {:?}",
+        neg_roles_report.issues
+    );
+
+    // 5. Negative: Logical profile runs cleanly without panicking.
+    let logical_doc = base_doc(
+        vec!["logical".to_string()],
+        Topology {
+            containers: vec![make_container(
+                "sys_box",
+                ContainerKind::ComponentGroup,
+                "Logical Components",
+                None,
+            )],
+            nodes: vec![
+                make_node(
+                    "svc_api",
+                    NodeKind::Service,
+                    "API Gateway",
+                    Some("sys_box"),
+                    None,
+                ),
+                make_node("ext_client", NodeKind::Actor, "Client", None, None),
+            ],
+            edges: vec![make_edge(
+                "e_client_api",
+                "ext_client",
+                "svc_api",
+                Some("HTTPS"),
+                None,
+                EdgeDirection::OneWay,
+            )],
+            annotations: Vec::new(),
+        },
+    );
+    let logical_report = validator.validate(&logical_doc, ValidatorOptions::default());
+    assert!(!logical_report.has_errors());
+    assert_eq!(
+        logical_report
+            .warnings()
+            .filter(|w| w.code == validator_codes::BP_ORCHESTRATOR_MISSING_EVIDENCE_READ)
+            .count(),
+        0
+    );
+    Ok(())
+}

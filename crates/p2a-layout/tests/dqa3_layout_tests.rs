@@ -12,10 +12,11 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use p2a_layout::codes;
+use p2a_layout::geometry::snap_up_to_grid;
 use p2a_layout::{
     grapheme_clusters, layout_page, wrap_edge_label_bounded, wrap_text, ApproxTextMeasurer,
     LayoutError, LayoutLimits, LayoutMetrics, LayoutOptions, LayoutQualityMetrics, RouteOrigin,
-    EDGE_LABEL_FONT_SIZE, EDGE_LABEL_LINE_HEIGHT, EDGE_LABEL_MAX_CONTENT_WIDTH,
+    TextMeasurer, EDGE_LABEL_FONT_SIZE, EDGE_LABEL_LINE_HEIGHT, EDGE_LABEL_MAX_CONTENT_WIDTH,
     EDGE_LABEL_MAX_LINES, LAYOUT_ENGINE_VERSION,
 };
 use p2a_schema::layout::{
@@ -961,5 +962,237 @@ fn unrelated_container_blocked_corridors_and_no_path_preserve_deterministic_fall
         .diagnostics
         .iter()
         .any(|d| d.code == codes::LAYOUT_ROUTE_FALLBACK));
+    Ok(())
+}
+
+fn make_container_with_sub(
+    id: &str,
+    kind: ContainerKind,
+    label: &str,
+    subtitle: Option<&str>,
+    parent: Option<&str>,
+) -> Container {
+    let mut c = make_container(id, kind, label, parent);
+    c.subtitle = subtitle.map(str::to_string);
+    c
+}
+
+#[test]
+fn u5_container_header_min_w_expands_for_label_subtitle_badge_and_clamps_at_576() -> TestResult {
+    let measurer = ApproxTextMeasurer;
+    let metrics = LayoutMetrics::icon_defaults();
+    let opts = LayoutOptions::default();
+
+    // 1. Concrete ExternalZone case: "GitHub & Review" + "Human review control" + badge "EXTERNAL ZONE"
+    let ext_doc = wrap_doc(
+        "u5_github_review",
+        FlowDirection::Lr,
+        vec![make_container_with_sub(
+            "ext_review",
+            ContainerKind::ExternalZone,
+            "GitHub & Review",
+            Some("Human review control"),
+            None,
+        )],
+        vec![Node {
+            kind: NodeKind::ExternalSystem,
+            ..make_node("gh", "GitHub", Some("ext_review"))
+        }],
+        vec![],
+        vec![],
+        LayoutOverrides::default(),
+    );
+    let ext_res = layout_page(&ext_doc, "p1", &opts, &measurer, &|| false)?;
+    assert!(ext_res.quality.hard.is_clean());
+    let ext_cg = &ext_res.containers["ext_review"];
+    let label_w = measurer.measure_line_width("GitHub & Review", metrics.label_font_size);
+    let subtitle_w =
+        measurer.measure_line_width(" (Human review control)", metrics.subtitle_font_size) + 6;
+    let badge_w = measurer.measure_line_width("EXTERNAL ZONE", metrics.subtitle_font_size) + 28;
+    let icon_allowance = 20;
+    let expected_title_w = label_w + subtitle_w;
+    assert!(
+        ext_cg.outer_rect.w >= icon_allowance + label_w + subtitle_w + badge_w + 24,
+        "ExternalZone outer_rect.w ({}) must cover icon + label + subtitle + badge + padding",
+        ext_cg.outer_rect.w
+    );
+    assert_eq!(ext_cg.title_rect.w, expected_title_w);
+    assert!(
+        ext_cg.title_rect.x + expected_title_w <= ext_cg.outer_rect.right(),
+        "title_rect + subtitle overflowed outer_rect.right(): {:?} vs {:?}",
+        ext_cg.title_rect,
+        ext_cg.outer_rect
+    );
+
+    // 2. Mandatory boundary test for MAX_HEADER_MIN_W = 576 (proves 480 cap would clip valid §1.3 labels):
+    //    exact 32-char label + exact 24-char subtitle on ExternalZone and Custom("external_system").
+    let sub_24 = "Manual approval required";
+    assert_eq!(sub_24.chars().count(), 24);
+    for (case_name, kind, label_32) in [
+        (
+            "external_zone_32_24",
+            ContainerKind::ExternalZone,
+            "External Partner Integration Hub",
+        ),
+        (
+            "custom_external_system_32_24",
+            ContainerKind::Custom("external_system".to_string()),
+            "AWS External Gateway Environment",
+        ),
+    ] {
+        assert_eq!(label_32.chars().count(), 32, "{case_name}");
+        let boundary_doc = wrap_doc(
+            case_name,
+            FlowDirection::Lr,
+            vec![make_container_with_sub(
+                "bound_box",
+                kind,
+                label_32,
+                Some(sub_24),
+                None,
+            )],
+            vec![],
+            vec![],
+            vec![],
+            LayoutOverrides::default(),
+        );
+        let boundary_res = layout_page(&boundary_doc, "p1", &opts, &measurer, &|| false)?;
+        let cg = &boundary_res.containers["bound_box"];
+        let lw = measurer.measure_line_width(label_32, metrics.label_font_size);
+        let sw =
+            measurer.measure_line_width(&format!(" ({sub_24})"), metrics.subtitle_font_size) + 6;
+        let tw = lw + sw;
+        assert!(
+            cg.outer_rect.w > 480 && cg.outer_rect.w <= 576,
+            "{case_name}: outer_rect.w={} must be in (480, 576]",
+            cg.outer_rect.w
+        );
+        assert_eq!(cg.title_rect.w, tw, "{case_name}");
+        assert!(
+            cg.title_rect.x + tw <= cg.outer_rect.right(),
+            "{case_name}: title_rect.x + title_w exceeded outer_rect.right()"
+        );
+    }
+
+    // 3. Super-long label (> 100 chars) clamps cleanly at MAX_HEADER_MIN_W = 576.
+    let super_long = "ExternalPartnerIntegrationGatewayWithVeryLongEnterpriseGovernanceNameThatExceedsOneHundredCharactersSafely";
+    assert!(super_long.chars().count() > 100);
+    let long_doc = wrap_doc(
+        "u5_super_long",
+        FlowDirection::Lr,
+        vec![make_container_with_sub(
+            "long_ext",
+            ContainerKind::ExternalZone,
+            super_long,
+            Some(sub_24),
+            None,
+        )],
+        vec![],
+        vec![],
+        vec![],
+        LayoutOverrides::default(),
+    );
+    let long_res = layout_page(&long_doc, "p1", &opts, &measurer, &|| false)?;
+    assert!(long_res.quality.hard.is_clean());
+    assert!(
+        long_res.containers["long_ext"].outer_rect.w <= 576,
+        "super-long container header must clamp at 576, got {}",
+        long_res.containers["long_ext"].outer_rect.w
+    );
+
+    // 4. ComponentGroup (`minimalHeader`) reserves zero badge & zero fallback icon width.
+    let min_label = "Core Commerce Processing Services";
+    let min_label_w = measurer.measure_line_width(min_label, metrics.label_font_size);
+    let min_doc = wrap_doc(
+        "u5_minimal_header",
+        FlowDirection::Lr,
+        vec![
+            make_container_with_sub(
+                "grp_box",
+                ContainerKind::ComponentGroup,
+                min_label,
+                None,
+                None,
+            ),
+            make_container_with_sub(
+                "ext_box",
+                ContainerKind::ExternalZone,
+                min_label,
+                None,
+                None,
+            ),
+        ],
+        vec![],
+        vec![],
+        vec![],
+        LayoutOverrides::default(),
+    );
+    let min_res = layout_page(&min_doc, "p1", &opts, &measurer, &|| false)?;
+    assert_eq!(
+        min_res.containers["grp_box"].outer_rect.w,
+        snap_up_to_grid((min_label_w + 28).max(metrics.container_min_w), opts.grid)
+    );
+    assert!(
+        min_res.containers["ext_box"].outer_rect.w > min_res.containers["grp_box"].outer_rect.w
+    );
+
+    // 5. Top container port avoids inline subtitle via updated SceneContainer.title_w.
+    let mut port_ov = LayoutOverrides::default();
+    port_ov.containers.insert(
+        "ext_port".to_string(),
+        ContainerLayoutOverride {
+            x: Some(40.0),
+            y: Some(160.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    port_ov.nodes.insert(
+        "caller".to_string(),
+        NodeLayoutOverride {
+            x: Some(280.0),
+            y: Some(40.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    port_ov.edges.insert(
+        "e_top".to_string(),
+        EdgeLayoutOverride {
+            target_port: Some(PortAnchor {
+                side: PortSide::Top,
+                offset: 0.5,
+            }),
+            ..Default::default()
+        },
+    );
+    let port_doc = wrap_doc(
+        "u5_top_port_subtitle",
+        FlowDirection::Lr,
+        vec![make_container_with_sub(
+            "ext_port",
+            ContainerKind::ExternalZone,
+            "GitHub & Review",
+            Some("Human review control"),
+            None,
+        )],
+        vec![make_node("caller", "Caller", None)],
+        vec![make_edge("e_top", "caller", "ext_port", Some("Review"))],
+        vec![],
+        port_ov,
+    );
+    let port_res = layout_page(&port_doc, "p1", &opts, &measurer, &|| false)?;
+    let port_cg = &port_res.containers["ext_port"];
+    let top_port = port_cg
+        .ports
+        .iter()
+        .find(|p| p.edge_id == "e_top" && p.side == PortSide::Top)
+        .ok_or("missing top port on ext_port")?;
+    assert!(
+        top_port.point.x >= port_cg.title_rect.right() + 12,
+        "top container port ({:?}) overlapped inline subtitle title_rect ({:?})",
+        top_port.point,
+        port_cg.title_rect
+    );
     Ok(())
 }

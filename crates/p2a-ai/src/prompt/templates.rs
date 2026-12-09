@@ -2,7 +2,7 @@
 
 use p2a_schema::AiSelection;
 
-pub const SYSTEM_PROMPT_VERSION: &str = "p2a-ai-prompt/7";
+pub const SYSTEM_PROMPT_VERSION: &str = "p2a-ai-prompt/8";
 
 /// Stage-1 blueprint decomposition instructions for `Long` and `UltraLong` specifications (`B7-1`).
 pub const BLUEPRINT_DECOMPOSITION_PROMPT: &str = r#"You are prompt2aws Architecture Blueprint Decomposer.
@@ -24,7 +24,8 @@ pub const SCOPED_PAGE_SYNTHESIS_NOTE: &str = "\n\nSCOPED PAGE SYNTHESIS: Populat
 4. Valid container nesting: `aws_cloud` (root) -> `aws_account` -> `region` -> `vpc` -> `availability_zone` -> `public_subnet` / `private_subnet` -> `component_group`. (`aws_account` only goes at root or directly under `aws_cloud`, NEVER inside `region`; `region` goes inside `aws_account`/`aws_cloud`; `availability_zone` goes inside `region`/`vpc`; subnets go inside `vpc`/`availability_zone`.)
 5. Serverless No-VPC & AWS scopes (ADR-014): place evidence-backed Regional serverless/non-VPC services (`aws-lambda`, `amazon-api-gateway`, `amazon-s3`, `amazon-dynamodb`, `amazon-sqs`, `amazon-sns`, `amazon-eventbridge`, `aws-step-functions`, `amazon-cloudwatch`, `amazon-systems-manager`, `amazon-bedrock`, `aws-key-management-service`, `aws-secrets-manager`) in `region` (NEVER inside `public_subnet`/`private_subnet` without explicit VPC evidence); place Global services (`amazon-cloudfront`, `aws-waf`, `aws-organizations`, `aws-identity-and-access-management`, `aws-iam-identity-center`, `amazon-route-53`) in `aws_cloud`/`aws_account`; separate entry/trigger actors (left/root) from downstream external sinks (`GitHub`/reviewers) and never mix both in one external box; keep VPC-only resources in `vpc`/subnets. NEVER invent VPC, NAT, actors, or timelines; add sequence numbers ONLY when source specifies a sequence; separate API calls from IAM permissions when evidence supports both.
 6. Observability, IAM & external edges: emit parallel observability fan-out (`Lambda -> CloudWatch Logs` and `Lambda -> CloudWatch Alarm` for native metrics; connect `Logs -> Alarm` ONLY with explicit Metric Filter evidence); connect plural `IAM Roles` to all compute workloads using them (or split least-privilege roles); use `bidirectional` or distinct read+write edges with external repos.
-7. Include `\"catalog_id\": \"aws-icons\"`, `\"entry_id\"`, `\"kind\": \"service\"`, and `\"slug\"` in `catalog_ref`. Keep edges intra-page only.";
+7. Evidence-read preservation: any `Orchestrator` / `Collector` / `Agent` node analyzing incidents or creating patches MUST preserve BOTH evidence-read and write/output edges (`CloudWatch Logs` and `GitHub/Repo`: use `bidirectional` or paired read+write edges; never drop `Read incident logs` when adding `Audit logs`, nor drop `Read allowlist` when adding `Branch + PR`).
+8. Include `\"catalog_id\": \"aws-icons\"`, `\"entry_id\"`, `\"kind\": \"service\"`, and `\"slug\"` in `catalog_ref`. Keep edges intra-page only.";
 
 /// Recovery prompt note appended when a previous response hit `RESPONSE_TRUNCATED` (`B7-1`).
 pub const TRUNCATION_RECOVERY_NOTE: &str = "\n\nTRUNCATION RECOVERY: Your previous JSON output was truncated before closing braces. Keep `summary`, `node.label` (<= 28 chars), `container.label` (<= 32 chars), `subtitle` (<= 24 chars), and `edge.label` (<= 42 chars) concise, PRESERVE all hard security constraints, IAM/API requirements, and critical rules in bounded `edge.description` (<= 16 KiB/edge, <= 256 KiB/page) or `annotation` notes (avoid verbose prose repetition rather than dropping security constraints), and emit a COMPLETE, closed JSON object within the output token budget.";
@@ -106,10 +107,10 @@ SURGICAL EDGE AUDIT EXAMPLE OUTPUT:\n\
 RULES:\n\
 1. No coords/XML (`x,y,w,h,width,height,waypoints,source_port,target_port,layout_overrides,raw_xml,<mxCell>`).\n\
 2. Unique IDs (`add_container`->nodes->`add_edge`); copy `target_page_id` & `base_topology_fingerprint`.\n\
-3. §1.3: `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42`; short safety guardrails (`No auto-merge`, `Manual review`) in `subtitle`/`edge.label`; rich details in `edge.description` (<= 16 KiB/edge, <= 256 KiB/page).\n\
+3. §1.3: `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42`; short guardrails (`No auto-merge`, `Manual review`) in `subtitle`/`edge.label`; details in `edge.description` (<= 16 KiB/edge, <= 256 KiB/page).\n\
 4. ADR-014: Regional serverless (Lambda, APIGW, S3, DDB, SQS/SNS, EventBridge, StepFn, CW, SSM, Bedrock, KMS, SecretsMgr) in `region`, NEVER subnets; Global (CF, R53, WAF, IAM) in `aws_cloud`/`aws_account`; VPC only if evidenced. NEVER invent `VPC`, `NAT`, `actors`, or `timeline`.\n\
-5. External: Separate entry/trigger actors (left/root) from downstream sinks (`GitHub`/reviewers), never in one external box; use `bidirectional` or read+write edges with external repos.\n\
-6. Flows & IAM: Parallel `Lambda -> CloudWatch Logs` & `Lambda -> CloudWatch Alarm` (native metrics); `Logs -> Alarm` ONLY with Metric Filter evidence. Connect plural `IAM Roles` to all compute workloads (or split least-privilege roles); separate API calls from IAM permissions; `catalog_ref` (`aws-icons`) via `catalog_hints` (`null` for `actor`/`external_system`); sequence nums ONLY if sourced.\n\
+5. External & Evidence: Separate triggers (left/root) from sinks (`GitHub`/reviewers), never in one external box. `Orchestrator`/`Collector`/`Agent` analyzing incidents or patching MUST keep BOTH evidence-read & write edges (`CloudWatch Logs` & `GitHub/Repo`: `bidirectional` or read+write; keep `Read incident logs` w/ `Audit logs`, `Read allowlist` w/ `Branch + PR`).\n\
+6. Flows & IAM: Parallel `Lambda -> CW Logs` & `Alarm` (native metrics; `Logs -> Alarm` ONLY w/ Metric Filter). Connect plural `IAM Roles` to all compute (or split roles); separate API calls from IAM permissions; `catalog_ref` (`aws-icons`) via `catalog_hints` (`null` for `actor`/`external_system`); seq nums only if sourced.\n\
 EXAMPLE:\n\
 {FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE}"
         )
@@ -123,7 +124,8 @@ HARD RULES:\n\
 3. Labels & descriptions (§1.3): `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42` chars; keep short safety guardrails (`No auto-merge`, `Manual review`) in `subtitle`/`edge.label`; put rich API/protocol/IAM/security details in `edge.description` (`add_edge` optional, `update_edge` `changes.description` string or `null` to clear; <= 16 KiB/edge, <= 256 KiB/page).\n\
 4. Scopes & ADR-014: Regional serverless in `region` (outside subnets), Global in `aws_cloud`/`aws_account`, VPC resources in valid containers. Separate entry/trigger actors (left/root) from downstream external sinks (`GitHub`/reviewers)—never mix both in one external box. NEVER invent VPC, NAT, actors, or timelines; sequence numbers ONLY when sourced.\n\
 5. Observability & IAM: Parallel fan-out `Lambda -> CloudWatch Logs` and `Lambda -> CloudWatch Alarm` (native metrics); connect `Logs -> Alarm` ONLY with explicit Metric Filter evidence. Connect plural `IAM Roles` to all compute workloads using them (or split least-privilege roles); use `bidirectional` or distinct read+write edges with external repos; separate API calls from IAM permissions.\n\
-6. Prefer `catalog_hints`; keep patches minimal and surgical.\n\
+6. Evidence Reads: Any `Orchestrator`/`Collector`/`Agent` analyzing incidents or creating patches MUST preserve BOTH evidence-read and write/output edges (`CloudWatch Logs` and `GitHub/Repo`: use `bidirectional` or paired read+write; never drop `Read incident logs` when adding `Audit logs`, nor drop `Read allowlist` when adding `Branch + PR`).\n\
+7. Prefer `catalog_hints`; keep patches minimal and surgical.\n\
 EXAMPLE:\n\
 {FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE}"
         )
@@ -182,13 +184,22 @@ pub(crate) fn build_vision_note(visual_edge_audit: bool, image_count: usize) -> 
     }
 }
 
-pub(crate) fn build_heal_note(visual_edge_audit: bool, heal_round: u8, has_images: bool) -> String {
+pub(crate) fn build_heal_note(
+    visual_edge_audit: bool,
+    heal_round: u8,
+    has_images: bool,
+    is_quality_refinement: bool,
+) -> String {
     if visual_edge_audit || heal_round <= 1 {
         return String::new();
     }
     if has_images {
         format!(
             "\n\nSELF-HEALING ROUND {heal_round}: Fix ALL structured `validation_errors` listed in the wire context — including any `AI_VISION_DISCONNECTED_GROUP` findings by carefully re-examining the attached image for missed cross-group arrows, branched T-junctions, or container-border connectors while preserving hard security constraints in bounded `edge.description` — and return a valid replacement `TopologyPatch` JSON."
+        )
+    } else if is_quality_refinement {
+        format!(
+            "\n\nSEMANTIC QUALITY REFINEMENT (ROUND {heal_round}): The topology passed schema/scope checks but triggered high-signal architectural quality warning(s) in `validation_errors`. Apply surgical fixes ONLY for the flagged quality warnings using source evidence (add missing evidence-read edges or `bidirectional` direction on `CloudWatch Logs` / `GitHub/Repo`, split mixed entry-trigger vs downstream-sink external boxes, connect `IAM Roles` to all compute workloads, or keep parallel observability unless Metric Filter is evidenced). NEVER invent unrequested services, VPC/NAT, actors, or timelines; preserve hard security constraints in bounded `edge.description`, and return a complete replacement `TopologyPatch` JSON."
         )
     } else {
         format!(

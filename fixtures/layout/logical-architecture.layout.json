@@ -16,7 +16,7 @@
     "bounds": {
       "x": 24,
       "y": 24,
-      "w": 664,
+      "w": 784,
       "h": 280
     },
     "containers": {
@@ -60,13 +60,13 @@
         "outer_rect": {
           "x": 528,
           "y": 96,
-          "w": 160,
+          "w": 280,
           "h": 144
         },
         "header_rect": {
           "x": 528,
           "y": 96,
-          "w": 160,
+          "w": 280,
           "h": 24
         },
         "icon_rect": null,
@@ -79,7 +79,7 @@
         "content_rect": {
           "x": 552,
           "y": 144,
-          "w": 112,
+          "w": 232,
           "h": 72
         },
         "collapsed": false,
@@ -457,8 +457,8 @@
         "edge_crossings": 0,
         "total_bends": 6,
         "total_edge_length": 712,
-        "bounds_area": 185920,
-        "aspect_ratio_permille": 2371,
+        "bounds_area": 219520,
+        "aspect_ratio_permille": 2800,
         "label_overlaps": 0,
         "fallback_routes": 0,
         "unresolved_overlaps": 0
@@ -471,7 +471,7 @@
       "edge_label_own_wire_non_anchor_overlaps": 0,
       "missing_visible_edge_labels": 0,
       "truncated_edge_labels": 0,
-      "label_search_checks": 7,
+      "label_search_checks": 166,
       "label_search_budget_exhausted": false
     }
   }

@@ -119,6 +119,11 @@ impl HealRunCtx<'_> {
     }
 }
 
+pub(crate) struct ReadySnapshot {
+    pub(crate) outcome: SemanticHealOutcome,
+    pub(crate) high_signal_warning_count: usize,
+}
+
 pub(crate) struct HealLoopState {
     pub(crate) feedback_errors: Vec<ValidationIssue>,
     pub(crate) traces: Vec<HealRoundTrace>,
@@ -128,6 +133,7 @@ pub(crate) struct HealLoopState {
     pub(crate) prompt_redactions: usize,
     pub(crate) cumulative_tokens: u32,
     pub(crate) budget_tracker: MonotonicBudgetTracker,
+    pub(crate) ready_snapshot: Option<ReadySnapshot>,
 }
 
 pub(crate) struct ReadyOutcomeInput<'a> {
@@ -141,9 +147,11 @@ pub(crate) struct ReadyOutcomeInput<'a> {
 }
 
 impl HealLoopState {
-    pub(crate) fn take_ready_outcome(
-        &mut self,
+    fn build_outcome(
+        &self,
         input: ReadyOutcomeInput<'_>,
+        traces: Vec<HealRoundTrace>,
+        last_raw_response_redacted: Option<String>,
     ) -> SemanticHealOutcome {
         SemanticHealOutcome {
             status: SemanticHealStatus::ReadyForApproval,
@@ -152,16 +160,43 @@ impl HealLoopState {
             request_id: input.request_id.to_string(),
             rounds_used: input.rounds_used,
             cumulative_tokens: self.cumulative_tokens,
-            traces: std::mem::take(&mut self.traces),
+            traces,
             proposed_document: Some(input.document),
             pass1_document: None,
             applied_patch: Some(input.patch),
             conflicts: Vec::new(),
             validation: input.validation,
             normalization_report: input.normalization_report,
-            last_raw_response_redacted: self.last_raw_redacted.take(),
+            last_raw_response_redacted,
             prompt_redactions: self.prompt_redactions,
         }
+    }
+
+    pub(crate) fn take_ready_outcome(
+        &mut self,
+        input: ReadyOutcomeInput<'_>,
+    ) -> SemanticHealOutcome {
+        let traces = std::mem::take(&mut self.traces);
+        let last_raw = self.last_raw_redacted.take();
+        self.build_outcome(input, traces, last_raw)
+    }
+
+    pub(crate) fn build_ready_snapshot(
+        &self,
+        input: ReadyOutcomeInput<'_>,
+        high_signal_warning_count: usize,
+    ) -> ReadySnapshot {
+        ReadySnapshot {
+            outcome: self.build_outcome(input, self.traces.clone(), self.last_raw_redacted.clone()),
+            high_signal_warning_count,
+        }
+    }
+
+    pub(crate) fn finalize_ready_snapshot(&mut self) -> Option<SemanticHealOutcome> {
+        let mut snapshot = self.ready_snapshot.take()?;
+        snapshot.outcome.cumulative_tokens = self.cumulative_tokens;
+        snapshot.outcome.traces = std::mem::take(&mut self.traces);
+        Some(snapshot.outcome)
     }
 }
 

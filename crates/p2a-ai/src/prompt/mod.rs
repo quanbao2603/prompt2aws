@@ -5,7 +5,8 @@ mod templates;
 
 use p2a_ports::{AiCompletionRequest, AiImageAttachment};
 use p2a_schema::{
-    build_ai_wire_request, AiSelection, ArchitectureDocument, CatalogHint, ValidationIssue,
+    build_ai_wire_request, AiSelection, ArchitectureDocument, CatalogHint, Severity,
+    ValidationIssue,
 };
 use p2a_security_core::{RedactionReport, Redactor};
 
@@ -66,10 +67,17 @@ pub fn build_completion_request(
     );
     let selection_note = build_selection_focus_note(&input.selection);
     let vision_note = build_vision_note(input.visual_edge_audit, validated_images.len());
+    let is_quality_refinement = input.heal_round > 1
+        && !input.validation_errors.is_empty()
+        && input
+            .validation_errors
+            .iter()
+            .all(|i| i.severity == Severity::Warning);
     let heal_note = build_heal_note(
         input.visual_edge_audit,
         input.heal_round,
         !validated_images.is_empty(),
+        is_quality_refinement,
     );
 
     let user_prompt = format!(

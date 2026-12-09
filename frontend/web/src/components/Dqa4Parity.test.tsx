@@ -352,6 +352,71 @@ describe("DQA-4 Parity: Rust Geometry, Edge.description, Inspector & Clipboard",
     expect(screen.getByTestId("node-label-card_node").textContent).toBe("Bedrock Converse");
   });
 
+  it("AwsContainerNode renders external_zone header with .p2a-ck wrapper, label, inline subtitle, and uppercase kind badge", () => {
+    const { container } = render(
+      <ReactFlowProvider>
+        <CanvasThemeContext.Provider value={{ theme: "light", resolvedTheme: "light" }}>
+          <AwsContainerNode
+            id="external_review"
+            type="awsContainer"
+            positionAbsoluteX={20}
+            positionAbsoluteY={20}
+            zIndex={1}
+            isConnectable={false}
+            dragging={false}
+            selectable
+            deletable
+            draggable
+            selected={false}
+            data={{
+              kind: "external_zone",
+              label: "GitHub & Review",
+              subtitle: "Human review control",
+              headerHeight: 24,
+              width: 408,
+              height: 160,
+              depth: 0,
+              pinned: false
+            }}
+          />
+        </CanvasThemeContext.Provider>
+      </ReactFlowProvider>
+    );
+
+    const hdr = container.querySelector("[data-header-height='24']") as HTMLElement;
+    expect(hdr).toBeTruthy();
+    expect(hdr.style.height).toBe("24px");
+    expect(hdr.className).toContain("p2a-ck-hdr");
+    expect(hdr.className).toContain("items-center");
+    expect(hdr.className).toContain("justify-between");
+    expect(hdr.className).toContain("overflow-hidden");
+    expect(hdr.getAttribute("title")).toBe("GitHub & Review (Human review control)");
+
+    const box = hdr.parentElement as HTMLElement;
+    expect(box).toBeTruthy();
+    expect(box.className).toContain("p2a-ck");
+    expect(box.className).toContain("p2a-ck-def");
+
+    const labelEl = screen.getByTestId("container-label-external_review");
+    const subtitleEl = screen.getByTestId("container-subtitle-external_review");
+    const badgeEl = screen.getByTestId("container-kind-badge-external_review");
+
+    expect(hdr.contains(labelEl)).toBe(true);
+    expect(hdr.contains(subtitleEl)).toBe(true);
+    expect(hdr.contains(badgeEl)).toBe(true);
+
+    expect(labelEl.textContent).toBe("GitHub & Review");
+    expect(labelEl.className).toContain("truncate");
+    expect(labelEl.parentElement?.className).toContain("min-w-0");
+
+    expect(subtitleEl.textContent).toBe("(Human review control)");
+    expect(subtitleEl.className).toContain("truncate");
+
+    expect(badgeEl.textContent).toBe("external zone");
+    expect(badgeEl.className).toContain("uppercase");
+    expect(badgeEl.parentElement?.className).toContain("shrink-0");
+  });
+
   it("EdgePropertiesForm handles omitted/set/null-clear description, prevents duplicate blur+submit revisions, and enforces capability/byte caps", () => {
     const onUpdateEdge = vi.fn();
     const baseEdge: TopologyEdge = {

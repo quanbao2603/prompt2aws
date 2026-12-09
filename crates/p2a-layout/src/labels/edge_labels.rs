@@ -19,6 +19,12 @@ const MAX_LABEL_SEARCH_CHECKS: u64 = 1_000_000;
 const CANCEL_CHECK_INTERVAL: u64 = 256;
 const LABEL_CHIP_PAD: i32 = 6;
 const LABEL_PROXIMITY_PAD: i32 = 6;
+const VERTICAL_SEGMENT_PENALTY: i64 = 48;
+const EARLY_TRUNK_PENALTY: i64 = 18;
+
+fn is_horiz_dom(seg: Segment) -> bool {
+    (seg.b.x - seg.a.x).abs() >= (seg.b.y - seg.a.y).abs()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct LabelScore {
@@ -199,13 +205,20 @@ fn build_edge_candidates(
     let first_pt = points[0];
     let last_pt = points[points.len() - 1];
     let last_seg_idx = points.len().saturating_sub(2);
+    let has_usable_horiz = segs
+        .iter()
+        .any(|(_, s)| is_horiz_dom(*s) && s.length() >= i64::from(lw) + 24);
     let longest_len = segs.first().map_or(0, |(_, s)| s.length());
     let mut candidates = Vec::with_capacity(segs.len() * 10);
 
     for (seg_rank, (seg_idx, seg)) in segs.into_iter().enumerate() {
         let seg_len = seg.length();
-        let seg_len_pen = longest_len.saturating_sub(seg_len) / 4;
-        let horiz_dom = (seg.b.x - seg.a.x).abs() >= (seg.b.y - seg.a.y).abs();
+        let horiz_dom = is_horiz_dom(seg);
+        let seg_len_pen = if seg_idx == last_seg_idx && horiz_dom && seg_len >= i64::from(lw) + 24 {
+            0
+        } else {
+            longest_len.saturating_sub(seg_len) / 4
+        };
         let chip_along = if horiz_dom { lw } else { lh };
         let arrow_zone = i64::from(chip_along / 2 + 12).min(seg_len / 2);
 
@@ -219,6 +232,12 @@ fn build_edge_candidates(
             let pt = IntPoint::new(px, py);
 
             let mut dist_pen = i64::from((pct - 50).abs()) * 2 + seg_len_pen;
+            if has_usable_horiz && !horiz_dom {
+                dist_pen = dist_pen.saturating_add(VERTICAL_SEGMENT_PENALTY);
+            }
+            if seg_idx == 0 && points.len() >= 4 && has_usable_horiz {
+                dist_pen = dist_pen.saturating_add(EARLY_TRUNK_PENALTY);
+            }
             if seg_idx == 0 {
                 let d0 = pt.manhattan_distance(first_pt);
                 if d0 < arrow_zone {
@@ -277,7 +296,7 @@ fn fallback_midpoint_rect(
         });
     let mx = (seg.a.x + seg.b.x) / 2;
     let my = (seg.a.y + seg.b.y) / 2;
-    let horiz_dom = (seg.b.x - seg.a.x).abs() >= (seg.b.y - seg.a.y).abs();
+    let horiz_dom = is_horiz_dom(seg);
     let base = if horiz_dom || seg.is_degenerate() {
         IntRect::new(mx - lw / 2, my - lh - LABEL_CHIP_PAD, lw, lh)
     } else {

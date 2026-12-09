@@ -25,7 +25,8 @@ const FALLBACK_EGRESS_GATEWAY_ENTRY_IDS: &[&str] = &[
 
 /// Layer 4 (shared): Emits non-blocking diagram-quality warnings that apply across both
 /// logical and AWS pages (`VALIDATOR_BP_EMPTY_CONTAINER`, `VALIDATOR_BP_VERBOSE_*`,
-/// `VALIDATOR_BP_DUPLICATE_ACTOR_LABEL`, `VALIDATOR_DESCRIPTION_PRESERVATION_LIMIT`).
+/// `VALIDATOR_BP_DUPLICATE_ACTOR_LABEL`, `VALIDATOR_BP_MIXED_EXTERNAL_CONTAINER`,
+/// `VALIDATOR_BP_ORCHESTRATOR_MISSING_EVIDENCE_READ`, `VALIDATOR_DESCRIPTION_PRESERVATION_LIMIT`).
 pub fn validate_shared_best_practices(
     ctx: &PageContext<'_>,
     page_path: &str,

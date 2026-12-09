@@ -1,6 +1,7 @@
 //! P1 & P2: Scene construction, collapsed descendant hiding, and 2-rect footprint measurement.
 
 mod builder;
+mod header_layout;
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -1,4 +1,4 @@
-# Architecture Generation Workflow (`p2a-ai-prompt/7`)
+# Architecture Generation Workflow (`p2a-ai-prompt/8`)
 
 For real cloud repositories, the highest-fidelity results come from pairing deterministic **Terraform Import** with targeted **AI Patch** edits, or following the 4-part prompt checklist when generating a new diagram from scratch.
 
@@ -24,7 +24,7 @@ For real cloud repositories, the highest-fidelity results come from pairing dete
 
 ## 2. Prompting Checklist for Greenfield Generation
 
-When generating a new AWS architecture solely from a prompt (`p2a-ai-prompt/7`), structure the prompt around four short sections:
+When generating a new AWS architecture solely from a prompt (`p2a-ai-prompt/8`), structure the prompt around four short sections:
 
 1. **Entry Triggers (Left / Root):**
    - Explicitly list who initiates requests (`Test Caller`, `Developer`, `Users`) outside `AWS Cloud` at root or in a dedicated left source group.
@@ -35,6 +35,6 @@ When generating a new AWS architecture solely from a prompt (`p2a-ai-prompt/7`),
 3. **IAM & Audit Logs:**
    - Either split least-privilege IAM roles per compute workload or ensure any shared plural `IAM Roles` node connects to **all** compute services (`Lambda`, `ECS`, `EC2`, `Fargate`) that assume those roles (`VALIDATOR_BP_PLURAL_IAM_SINGLE_TARGET`).
    - Name distinct CloudWatch Log Groups when functions require separate operational and `correlation_id` audit trails.
-4. **External Read/Write & Safety Guardrails:**
-   - Specify both read and write interactions with external repositories (`Read allowlist files` + `Open PR`, or a `bidirectional` edge).
+4. **External Read/Write, Evidence Reads & Safety Guardrails:**
+   - Ensure `Orchestrator` / `Collector` / `Agent` nodes preserve **both** evidence-read and write/output edges (`Read incident logs` / `FilterLogEvents` alongside `Audit logs` on `CloudWatch Logs`, and `Read allowlist files` alongside `Branch + commit + PR` on `GitHub`, or a `bidirectional` edge — `VALIDATOR_BP_ORCHESTRATOR_MISSING_EVIDENCE_READ`).
    - Keep critical safety guardrails concise directly in `subtitle` (`<= 24` chars) or `edge.label` (`<= 42` chars) — e.g., `No auto-merge`, `Manual review` — while placing detailed IAM policies, API parameters, and path allowlists in `Edge.description`.

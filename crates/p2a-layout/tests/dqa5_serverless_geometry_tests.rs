@@ -1236,3 +1236,356 @@ fn antiparallel_read_and_write_edges_get_distinct_routes_and_separated_labels() 
     }
     Ok(())
 }
+
+#[test]
+fn u6_fanout_prefers_horizontal_target_approaching_segment_for_bedrock_label() -> TestResult {
+    let measurer = ApproxTextMeasurer;
+    let opts = LayoutOptions::default();
+
+    // 1. Unpinned fan-out: Orchestrator Lambda -> {Amazon Bedrock ("Structured prompt"), SSM Parameter Store ("Read token")}
+    //    with Bedrock above SSM.
+    let build_fanout_doc = |ov: LayoutOverrides| {
+        wrap_doc(
+            "u6_fanout_bedrock_ssm",
+            FlowDirection::Lr,
+            vec![],
+            vec![
+                make_node(
+                    "orchestrator",
+                    NodeKind::Service,
+                    "Orchestrator Lambda",
+                    None,
+                ),
+                make_node("bedrock", NodeKind::Service, "Amazon Bedrock", None),
+                make_node("ssm", NodeKind::Service, "SSM Parameter Store", None),
+            ],
+            vec![
+                make_edge(
+                    "e_bedrock",
+                    "orchestrator",
+                    "bedrock",
+                    Some("Structured prompt"),
+                ),
+                make_edge("e_ssm", "orchestrator", "ssm", Some("Read token")),
+            ],
+            ov,
+        )
+    };
+
+    let auto_res = layout_page(
+        &build_fanout_doc(LayoutOverrides::default()),
+        "p1",
+        &opts,
+        &measurer,
+        &|| false,
+    )?;
+    assert_clean_geometry(&auto_res, "u6_auto_fanout", true)?;
+    let auto_bedrock_body = auto_res.nodes["bedrock"].body_rect;
+    let auto_ssm_body = auto_res.nodes["ssm"].body_rect;
+    assert!(
+        auto_bedrock_body.y < auto_ssm_body.y,
+        "expected Amazon Bedrock above SSM Parameter Store"
+    );
+    let auto_bedrock_lbl = auto_res.edges["e_bedrock"]
+        .label_rect
+        .ok_or("missing auto Structured prompt label_rect")?;
+    let auto_ssm_lbl = auto_res.edges["e_ssm"]
+        .label_rect
+        .ok_or("missing auto Read token label_rect")?;
+    assert!(
+        auto_ssm_lbl.y >= auto_bedrock_lbl.bottom(),
+        "auto fanout: Structured prompt ({auto_bedrock_lbl:?}) must stay cleanly above Read token ({auto_ssm_lbl:?})"
+    );
+
+    // 2. Multi-segment fan-out where vertical riser is longer than the horizontal target-approaching
+    //    segment into Bedrock: U6 must choose the horizontal target-approaching segment over the
+    //    vertical riser (and over the early trunk), keeping Structured prompt beside Bedrock's
+    //    entry segment and vertically clear above Read token.
+    let mut ov_zbend = LayoutOverrides::default();
+    ov_zbend.nodes.insert(
+        "orchestrator".to_string(),
+        NodeLayoutOverride {
+            x: Some(80.0),
+            y: Some(224.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_zbend.nodes.insert(
+        "bedrock".to_string(),
+        NodeLayoutOverride {
+            x: Some(320.0),
+            y: Some(48.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_zbend.nodes.insert(
+        "ssm".to_string(),
+        NodeLayoutOverride {
+            x: Some(320.0),
+            y: Some(224.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_zbend.edges.insert(
+        "e_bedrock".to_string(),
+        EdgeLayoutOverride {
+            source_port: Some(PortAnchor {
+                side: PortSide::Right,
+                offset: 0.25,
+            }),
+            target_port: Some(PortAnchor {
+                side: PortSide::Left,
+                offset: 0.5,
+            }),
+            waypoints: vec![Point2D { x: 160.0, y: 80.0 }],
+            ..Default::default()
+        },
+    );
+    ov_zbend.edges.insert(
+        "e_ssm".to_string(),
+        EdgeLayoutOverride {
+            source_port: Some(PortAnchor {
+                side: PortSide::Right,
+                offset: 0.75,
+            }),
+            target_port: Some(PortAnchor {
+                side: PortSide::Left,
+                offset: 0.5,
+            }),
+            ..Default::default()
+        },
+    );
+
+    let zbend_res = layout_page(&build_fanout_doc(ov_zbend), "p1", &opts, &measurer, &|| {
+        false
+    })?;
+    assert_clean_geometry(&zbend_res, "u6_zbend_fanout", true)?;
+    let bedrock_route = &zbend_res.edges["e_bedrock"];
+    let last_seg = bedrock_route
+        .points
+        .windows(2)
+        .last()
+        .map(|w| Segment::new(w[0], w[1]))
+        .ok_or("e_bedrock missing target-approaching segment")?;
+    assert!(
+        last_seg.is_horizontal(),
+        "expected horizontal target-approaching segment into Bedrock, got {:?}",
+        bedrock_route.points
+    );
+    let bedrock_lbl = bedrock_route
+        .label_rect
+        .ok_or("missing zbend Structured prompt label_rect")?;
+    let ssm_lbl = zbend_res.edges["e_ssm"]
+        .label_rect
+        .ok_or("missing zbend Read token label_rect")?;
+    let seg_min_x = last_seg.a.x.min(last_seg.b.x);
+    let seg_max_x = last_seg.a.x.max(last_seg.b.x);
+    assert!(
+        bedrock_lbl.x >= seg_min_x && bedrock_lbl.right() <= seg_max_x,
+        "Structured prompt ({bedrock_lbl:?}) must lie horizontally along target segment {last_seg:?}"
+    );
+    let seg_y = last_seg.a.y;
+    let vertical_gap_to_seg = if bedrock_lbl.bottom() <= seg_y {
+        seg_y - bedrock_lbl.bottom()
+    } else if bedrock_lbl.y >= seg_y {
+        bedrock_lbl.y - seg_y
+    } else {
+        i32::MAX
+    };
+    assert!(
+        vertical_gap_to_seg <= 12,
+        "Structured prompt ({bedrock_lbl:?}) must sit adjacent to target horizontal segment y={seg_y}"
+    );
+    assert!(
+        ssm_lbl.y >= bedrock_lbl.bottom(),
+        "Structured prompt ({bedrock_lbl:?}) must maintain vertical clearance above Read token ({ssm_lbl:?})"
+    );
+
+    // 3. Equal-length early trunk vs target-approaching horizontal segment: EARLY_TRUNK_PENALTY
+    //    must steer "Structured prompt" onto `last_seg_idx` (entering Bedrock), away from Read token.
+    let mut ov_early_vs_late = LayoutOverrides::default();
+    ov_early_vs_late.nodes.insert(
+        "orchestrator".to_string(),
+        NodeLayoutOverride {
+            x: Some(80.0),
+            y: Some(224.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_early_vs_late.nodes.insert(
+        "bedrock".to_string(),
+        NodeLayoutOverride {
+            x: Some(464.0),
+            y: Some(48.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_early_vs_late.nodes.insert(
+        "ssm".to_string(),
+        NodeLayoutOverride {
+            x: Some(464.0),
+            y: Some(224.0),
+            pinned: true,
+            ..Default::default()
+        },
+    );
+    ov_early_vs_late.edges.insert(
+        "e_bedrock".to_string(),
+        EdgeLayoutOverride {
+            source_port: Some(PortAnchor {
+                side: PortSide::Right,
+                offset: 0.25,
+            }),
+            target_port: Some(PortAnchor {
+                side: PortSide::Left,
+                offset: 0.5,
+            }),
+            waypoints: vec![
+                Point2D { x: 304.0, y: 242.0 },
+                Point2D { x: 304.0, y: 80.0 },
+            ],
+            ..Default::default()
+        },
+    );
+    ov_early_vs_late.edges.insert(
+        "e_ssm".to_string(),
+        EdgeLayoutOverride {
+            source_port: Some(PortAnchor {
+                side: PortSide::Right,
+                offset: 0.75,
+            }),
+            target_port: Some(PortAnchor {
+                side: PortSide::Left,
+                offset: 0.5,
+            }),
+            ..Default::default()
+        },
+    );
+    let early_late_res = layout_page(
+        &build_fanout_doc(ov_early_vs_late),
+        "p1",
+        &opts,
+        &measurer,
+        &|| false,
+    )?;
+    assert_clean_geometry(&early_late_res, "u6_early_vs_late", true)?;
+    let late_route = &early_late_res.edges["e_bedrock"];
+    let late_last_seg = late_route
+        .points
+        .windows(2)
+        .last()
+        .map(|w| Segment::new(w[0], w[1]))
+        .ok_or("missing late last_seg")?;
+    let late_bedrock_lbl = late_route
+        .label_rect
+        .ok_or("missing late Structured prompt label_rect")?;
+    let late_ssm_lbl = early_late_res.edges["e_ssm"]
+        .label_rect
+        .ok_or("missing late Read token label_rect")?;
+    assert!(
+        late_bedrock_lbl.x >= late_last_seg.a.x.min(late_last_seg.b.x)
+            && late_bedrock_lbl.right() <= late_last_seg.a.x.max(late_last_seg.b.x),
+        "Structured prompt ({late_bedrock_lbl:?}) must prefer target horizontal segment {late_last_seg:?} over early trunk"
+    );
+    assert!(
+        late_ssm_lbl.y >= late_bedrock_lbl.bottom(),
+        "late target segment label ({late_bedrock_lbl:?}) must stay vertically clear of Read token ({late_ssm_lbl:?})"
+    );
+    Ok(())
+}
+
+#[test]
+fn u6_edge_label_changes_never_alter_golden_route_points() -> TestResult {
+    #[derive(serde::Deserialize)]
+    struct SnapEdge {
+        points: Vec<IntPoint>,
+    }
+    #[derive(serde::Deserialize)]
+    struct SnapResult {
+        edges: BTreeMap<String, SnapEdge>,
+    }
+    #[derive(serde::Deserialize)]
+    struct SnapEnvelope {
+        result: SnapResult,
+    }
+
+    let measurer = ApproxTextMeasurer;
+    let opts = LayoutOptions::default();
+
+    // 1. Full 27-edge multi-segment verification against pre-U6 golden baseline `aws-workload-discovery.layout.json`.
+    let aws_yaml = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
+    let aws_snap: SnapEnvelope = serde_json::from_str(include_str!(
+        "../../../fixtures/layout/aws-workload-discovery.layout.json"
+    ))?;
+    let aws_doc = parse_yaml(aws_yaml)?;
+    let aws_res = layout_page(&aws_doc, "page_main", &opts, &measurer, &|| false)?;
+    assert_eq!(aws_res.edges.len(), aws_snap.result.edges.len());
+    for (eid, expected_edge) in &aws_snap.result.edges {
+        assert_eq!(
+            aws_res.edges[eid].points, expected_edge.points,
+            "aws-workload-discovery edge '{eid}' route.points changed"
+        );
+    }
+    // Explicit baseline spot-checks on multi-segment cross-container routes.
+    assert_eq!(
+        aws_res.edges["e01"].points,
+        vec![
+            IntPoint::new(72, 680),
+            IntPoint::new(80, 680),
+            IntPoint::new(80, 1080),
+            IntPoint::new(228, 1080),
+        ]
+    );
+    assert_eq!(
+        aws_res.edges["e09"].points,
+        vec![
+            IntPoint::new(488, 1088),
+            IntPoint::new(512, 1088),
+            IntPoint::new(512, 1256),
+            IntPoint::new(1584, 1256),
+        ]
+    );
+
+    // 2. Labeled multi-segment fixture `logical-architecture.p2a.yaml`:
+    //    every edge's `route.points` remains byte-identical to pre-U6 baseline.
+    let logical_yaml = include_str!("../../../fixtures/schema/logical-architecture.p2a.yaml");
+    let logical_doc = parse_yaml(logical_yaml)?;
+    let logical_res = layout_page(&logical_doc, "page_logical", &opts, &measurer, &|| false)?;
+    assert_eq!(
+        logical_res.edges["e_cust_api"].points,
+        vec![
+            IntPoint::new(80, 152),
+            IntPoint::new(184, 152),
+            IntPoint::new(184, 168),
+            IntPoint::new(192, 168),
+        ]
+    );
+    assert_eq!(
+        logical_res.edges["e_api_db"].points,
+        vec![
+            IntPoint::new(256, 184),
+            IntPoint::new(344, 184),
+            IntPoint::new(344, 224),
+            IntPoint::new(352, 224),
+        ]
+    );
+    assert_eq!(
+        logical_res.edges["e_api_queue"].points,
+        vec![
+            IntPoint::new(256, 152),
+            IntPoint::new(344, 152),
+            IntPoint::new(344, 128),
+            IntPoint::new(352, 128),
+        ]
+    );
+    assert_eq!(
+        logical_res.edges["e_api_pay"].points,
+        vec![IntPoint::new(256, 168), IntPoint::new(584, 168)]
+    );
+    Ok(())
+}

@@ -1,9 +1,7 @@
 //! Single self-healing round execution: preconditions, provider call, parse, patch apply, and validation.
 
 use p2a_ports::{AiCompletionResponse, PortErrorCategory};
-use p2a_schema::{
-    apply_topology_patch, ArchitectureDocument, PatchApplyOutcome, Severity, TopologyPatch,
-};
+use p2a_schema::{apply_topology_patch, ArchitectureDocument, PatchApplyOutcome, TopologyPatch};
 
 use crate::error::{ai_error_codes, AiError};
 use crate::healer::catalog_canonicalize::canonicalize_patch_catalog_refs;
@@ -13,8 +11,7 @@ use crate::healer::topology_hygiene::{
 };
 use crate::healer::vision_audit::{run_vision_audit_if_needed, VisionAuditResult};
 use crate::healer::{
-    usage_token_count, HealLoopState, HealRoundOutcome, HealRoundTrace, HealRunCtx, Pass1Candidate,
-    ReadyOutcomeInput,
+    usage_token_count, HealLoopState, HealRoundOutcome, HealRunCtx, Pass1Candidate,
 };
 use crate::long_spec::LongSpecMode;
 use crate::parser::extract_and_parse_wire_patch;
@@ -22,7 +19,8 @@ use crate::progress::{complete_structured_with_progress, AiProgressStage};
 use crate::prompt::{build_completion_request, PromptBuildInput};
 
 use super::diagnostics::{
-    build_conflict_outcome, record_round_error, record_validation_report_errors, RoundFailure,
+    build_conflict_outcome, finalize_valid_pass_or_refine, record_round_error,
+    record_validation_report_errors, RoundFailure,
 };
 use super::RoundOutcome;
 
@@ -186,7 +184,9 @@ fn check_round_preconditions(
         .budget_tracker
         .check_pre_round(&format!("round_{round}"), ctx.elapsed_ms())
     {
-        ctx.emit(AiProgressStage::Failed, round, err.to_string());
+        if state.ready_snapshot.is_none() {
+            ctx.emit(AiProgressStage::Failed, round, err.to_string());
+        }
         return Err(err);
     }
     Ok(())
@@ -257,11 +257,13 @@ async fn call_provider_round(
                 );
                 return Err(AiError::Cancelled);
             }
-            ctx.emit(
-                AiProgressStage::Failed,
-                round,
-                format!("Provider {} failed: {}", ctx.provider_id, source.code),
-            );
+            if state.ready_snapshot.is_none() {
+                ctx.emit(
+                    AiProgressStage::Failed,
+                    round,
+                    format!("Provider {} failed: {}", ctx.provider_id, source.code),
+                );
+            }
             return Err(AiError::Provider {
                 code: ai_error_codes::PROVIDER_ERROR,
                 source,
@@ -322,6 +324,27 @@ async fn validate_and_finalize_round(
         );
         return Ok(RoundOutcome::RetryNextRound);
     }
+    let r1_had_nodes = state.ready_snapshot.as_ref().is_some_and(|snap| {
+        snap.outcome
+            .proposed_document
+            .as_ref()
+            .is_some_and(|d| d.pages.iter().any(|p| !p.topology.nodes.is_empty()))
+    });
+    if r1_had_nodes && candidate_is_empty {
+        record_round_error(
+            ctx,
+            state,
+            RoundFailure {
+                round,
+                usage: &response.usage,
+                outcome: HealRoundOutcome::ValidationFailed,
+                code: "AI_QUALITY_EMPTY_REGRESSION",
+                message: "Quality refinement produced an empty page (0 containers, 0 nodes); falling back to validated Round 1 topology.".to_string(),
+                progress_prefix: "Empty refinement regression",
+            },
+        );
+        return Ok(RoundOutcome::RetryNextRound);
+    }
 
     let val_report = ctx
         .validator
@@ -349,28 +372,5 @@ async fn validate_and_finalize_round(
         }
     }
 
-    let final_warning_count = pass1
-        .val_report
-        .issues
-        .iter()
-        .filter(|i| i.severity == Severity::Warning)
-        .count();
-    state.traces.push(HealRoundTrace {
-        round: pass1.round,
-        outcome: HealRoundOutcome::Passed,
-        error_count: 0,
-        warning_count: final_warning_count,
-        usage: pass1.usage,
-    });
-    Ok(RoundOutcome::Done(Box::new(state.take_ready_outcome(
-        ReadyOutcomeInput {
-            provider_id: pass1.provider_id,
-            request_id: ctx.request_id,
-            rounds_used: pass1.round,
-            document: pass1.candidate,
-            patch: pass1.patch,
-            validation: pass1.val_report,
-            normalization_report: Some(pass1.norm_report),
-        },
-    ))))
+    finalize_valid_pass_or_refine(ctx, state, round, pass1)
 }
