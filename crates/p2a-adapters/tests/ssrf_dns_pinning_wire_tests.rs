@@ -13,8 +13,8 @@ use p2a_adapters::ai::probe::probe_ai_provider_with_policy;
 use p2a_adapters::ai::OpenAiCompatibleAdapter;
 use p2a_adapters::{GeminiAdapter, MiniStackDiscoveryAdapter, OpenAiAdapter};
 use p2a_ports::{
-    AiCompletionRequest, AiProviderPort, CloudDiscoveryPort, DiscoveryRequest, NeverCancelled,
-    PortErrorCategory, SecretKey, SecretStore, SecretString,
+    AiCompletionRequest, AiProviderPort, NeverCancelled, PortErrorCategory, SecretKey, SecretStore,
+    SecretString,
 };
 use p2a_security::{InMemorySecretStore, OutboundNetPolicy, ValidatedEndpoint};
 use reqwest::dns::Resolve;
@@ -272,7 +272,10 @@ async fn aws_live_blocks_ssrf_ips_and_never_follows_redirects_to_loopback_trap()
         AwsCredentials, AwsLiveConfig, AwsLiveDiscoveryAdapter, AwsLiveLogsAdapter,
         AwsOnlinePricingAdapter,
     };
-    use p2a_ports::{CloudLogsPort, CloudPricingPort, LogQueryRequest, PriceQuoteRequest};
+    use p2a_ports::{
+        CloudDiscoveryPort, CloudLogsPort, CloudPricingPort, DiscoveryRequest, LogQueryRequest,
+        PriceQuoteRequest,
+    };
 
     let (trap_addr, trap_hits) =
         spawn_counting_http_server("200 OK", "", "should-never-be-reached").await?;
@@ -427,7 +430,10 @@ async fn deny_all_policy_fails_closed_for_openai_gemini_probe_and_aws_live_witho
         use p2a_adapters::{
             AwsLiveConfig, AwsLiveDiscoveryAdapter, AwsLiveLogsAdapter, AwsOnlinePricingAdapter,
         };
-        use p2a_ports::{CloudLogsPort, CloudPricingPort, LogQueryRequest, PriceQuoteRequest};
+        use p2a_ports::{
+            CloudDiscoveryPort, CloudLogsPort, CloudPricingPort, DiscoveryRequest, LogQueryRequest,
+            PriceQuoteRequest,
+        };
 
         let aws_cfg = AwsLiveConfig::new("us-east-1", None).with_net_policy(deny_all);
         let disc_err = AwsLiveDiscoveryAdapter::new(aws_cfg.clone())

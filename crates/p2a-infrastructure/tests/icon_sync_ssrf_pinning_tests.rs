@@ -220,9 +220,7 @@ fn icon_sync_net_blocks_ssrf_urls_and_revalidates_redirects_failing_closed() -> 
 #[tokio::test]
 async fn app_container_propagates_deny_all_policy_to_catalog_sync_ai_and_cloud_ports() -> TestResult
 {
-    use p2a_application::{
-        ApplicationError, PricingEstimateOptions, ProbeModelRequest, ResolveAiProviderRequest,
-    };
+    use p2a_application::{ApplicationError, ProbeModelRequest, ResolveAiProviderRequest};
     use p2a_infrastructure::{AppContainer, AppContainerConfig};
     use p2a_ports::{AiCompletionRequest, CloudDiscoveryTargetRequest, DiscoveryRequest};
 
@@ -312,6 +310,8 @@ async fn app_container_propagates_deny_all_policy_to_catalog_sync_ai_and_cloud_p
 
     #[cfg(feature = "aws-live")]
     {
+        use p2a_application::PricingEstimateOptions;
+
         let aws_err = services
             .discover_cloud_preview(
                 &CloudDiscoveryTargetRequest {

@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
@@ -171,6 +171,7 @@ fn iac_atomic_promotion_failure_and_obstructed_target_rollback() -> TestResult {
     //    `prior` capture & `verify_prior_unchanged` to read it, while blocking `fs::rename` in Phase 2.
     #[cfg(windows)]
     {
+        use std::fs::OpenOptions;
         use std::os::windows::fs::OpenOptionsExt;
         let lock_handle = OpenOptions::new()
             .read(true)

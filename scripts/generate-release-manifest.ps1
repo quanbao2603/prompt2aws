@@ -23,6 +23,18 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+function Join-PathParts {
+    param(
+        [string]$Base,
+        [string[]]$Parts
+    )
+    $cur = $Base
+    foreach ($part in $Parts) {
+        $cur = Join-Path $cur $part
+    }
+    return $cur
+}
+
 function Read-RequiredFile {
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
@@ -60,7 +72,7 @@ function Strip-RustComments {
 
 function Get-SourceMcpTools {
     param([string]$Root)
-    $toolsModPath = Join-Path $Root "apps\prompt2aws-mcp\src\tools\mod.rs"
+    $toolsModPath = Join-PathParts $Root @("apps", "prompt2aws-mcp", "src", "tools", "mod.rs")
     $toolsModSrc = Strip-RustComments (Read-RequiredFile $toolsModPath)
 
     $allFnMatch = [regex]::Match($toolsModSrc, '(?s)fn\s+all_registered_tools\s*\(\s*\)\s*->\s*Vec<\s*RegisteredTool\s*>\s*\{(.*?)\n\}')
@@ -78,7 +90,7 @@ function Get-SourceMcpTools {
 
     foreach ($mm in $moduleMatches) {
         $modName = $mm.Groups[1].Value
-        $modFile = Join-Path $Root ("apps\prompt2aws-mcp\src\tools\" + $modName + ".rs")
+        $modFile = Join-PathParts $Root @("apps", "prompt2aws-mcp", "src", "tools", ($modName + ".rs"))
         $modSrc = Strip-RustComments (Read-RequiredFile $modFile)
         $toolMatches = [regex]::Matches($modSrc, 'build_tool\s*::\s*<[^>]+>\s*\(\s*"([^"]+)"')
         if ($toolMatches.Count -eq 0) {
@@ -191,23 +203,23 @@ if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
 $resolvedRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 
 # 1. p2a-schema constants
-$schemaLibPath = Join-Path $resolvedRoot "crates\p2a-schema\src\lib.rs"
+$schemaLibPath = Join-PathParts $resolvedRoot @("crates", "p2a-schema", "src", "lib.rs")
 $schemaLibSrc = Read-RequiredFile $schemaLibPath
 $schemaVersion = [int](Parse-RequiredMatch $schemaLibSrc 'pub\s+const\s+CURRENT_SCHEMA_VERSION\s*:\s*u32\s*=\s*(\d+)\s*;' "CURRENT_SCHEMA_VERSION" $schemaLibPath)
 $specRevision = Parse-RequiredMatch $schemaLibSrc 'pub\s+const\s+CURRENT_SPEC_REVISION\s*:\s*&str\s*=\s*"([^"]+)"\s*;' "CURRENT_SPEC_REVISION" $schemaLibPath
 
 # 2. p2a-persistence DB migration version
-$migrationsPath = Join-Path $resolvedRoot "crates\p2a-persistence\src\sqlite\migrations.rs"
+$migrationsPath = Join-PathParts $resolvedRoot @("crates", "p2a-persistence", "src", "sqlite", "migrations.rs")
 $migrationsSrc = Read-RequiredFile $migrationsPath
 $dbMigrationVersion = [int](Parse-RequiredMatch $migrationsSrc 'pub\s+const\s+CURRENT_DB_MIGRATION_VERSION\s*:\s*i64\s*=\s*(\d+)\s*;' "CURRENT_DB_MIGRATION_VERSION" $migrationsPath)
 
 # 3. prompt2aws-server API contract version
-$serverDtoPath = Join-Path $resolvedRoot "apps\prompt2aws-server\src\dto.rs"
+$serverDtoPath = Join-PathParts $resolvedRoot @("apps", "prompt2aws-server", "src", "dto.rs")
 $serverDtoSrc = Read-RequiredFile $serverDtoPath
 $apiContractVersion = Parse-RequiredMatch $serverDtoSrc 'pub\s+const\s+API_CONTRACT_VERSION\s*:\s*&str\s*=\s*"([^"]+)"\s*;' "API_CONTRACT_VERSION" $serverDtoPath
 
 # 4. prompt2aws-mcp schema version & tool registry count (plus optional runtime cross-check)
-$mcpTypesPath = Join-Path $resolvedRoot "apps\prompt2aws-mcp\src\tools\types.rs"
+$mcpTypesPath = Join-PathParts $resolvedRoot @("apps", "prompt2aws-mcp", "src", "tools", "types.rs")
 $mcpTypesSrc = Read-RequiredFile $mcpTypesPath
 $mcpSchemaVersion = [int](Parse-RequiredMatch $mcpTypesSrc 'pub\s+const\s+MCP_TOOL_SCHEMA_VERSION\s*:\s*u32\s*=\s*(\d+)\s*;' "MCP_TOOL_SCHEMA_VERSION" $mcpTypesPath)
 
@@ -231,12 +243,12 @@ if (-not [string]::IsNullOrWhiteSpace($McpBinaryPath)) {
 }
 
 # 5. p2a-well-architected ECA ruleset version
-$waRulesModPath = Join-Path $resolvedRoot "crates\p2a-well-architected\src\rules\mod.rs"
+$waRulesModPath = Join-PathParts $resolvedRoot @("crates", "p2a-well-architected", "src", "rules", "mod.rs")
 $waRulesModSrc = Read-RequiredFile $waRulesModPath
 $ecaRulesetVersion = Parse-RequiredMatch $waRulesModSrc 'pub\s+const\s+RULESET_VERSION\s*:\s*&str\s*=\s*"([^"]+)"\s*;' "RULESET_VERSION" $waRulesModPath
 
 # 6. Embedded catalog content_hash sanity check
-$embeddedCatalogPath = Join-Path $resolvedRoot "crates\p2a-catalog\data\catalog.generated.sample.json"
+$embeddedCatalogPath = Join-PathParts $resolvedRoot @("crates", "p2a-catalog", "data", "catalog.generated.sample.json")
 $embeddedCatalog = (Read-RequiredFile $embeddedCatalogPath) | ConvertFrom-Json
 $embeddedCatalogHash = [string]$embeddedCatalog.content_hash
 if ([string]::IsNullOrWhiteSpace($embeddedCatalogHash) -or (-not $embeddedCatalogHash.StartsWith("sha256:")) -or $embeddedCatalogHash.Contains("metadata-only")) {

@@ -4,9 +4,21 @@ Contract & negative tests for scripts/generate-release-manifest.ps1 and .github/
 #>
 $ErrorActionPreference = "Stop"
 
+function Join-PathParts {
+    param(
+        [string]$Base,
+        [string[]]$Parts
+    )
+    $cur = $Base
+    foreach ($part in $Parts) {
+        $cur = Join-Path $cur $part
+    }
+    return $cur
+}
+
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$scriptPath = Join-Path $repoRoot "scripts\generate-release-manifest.ps1"
-$releaseYmlPath = Join-Path $repoRoot ".github\workflows\release.yml"
+$scriptPath = Join-PathParts $repoRoot @("scripts", "generate-release-manifest.ps1")
+$releaseYmlPath = Join-PathParts $repoRoot @(".github", "workflows", "release.yml")
 
 function Assert-True {
     param([bool]$Cond, [string]$Msg)
@@ -50,18 +62,34 @@ try {
     Assert-True ($artManifest.artifacts[0].file -eq "sample.txt") "Expected artifact file sample.txt"
 
     # 3. Mock -McpBinaryPath failure when tool count drifts (26 vs 38)
-    $mockBadPs = Join-Path $tmpRoot "mock-mcp-bad.ps1"
-    $mockBadCmd = Join-Path $tmpRoot "mock-mcp-bad.cmd"
-    Set-Content -Path $mockBadPs -Encoding ASCII -Value @'
+    $isUnix = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Linux) -or
+        [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::OSX)
+    if ($isUnix) {
+        $mockBadBin = Join-Path $tmpRoot "mock-mcp-bad.sh"
+        $shScript = @'
+#!/bin/sh
+cat >/dev/null
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"p2a_list_documents"}]}}'
+exit 0
+'@
+        [System.IO.File]::WriteAllText($mockBadBin, $shScript.Replace("`r`n", "`n"), (New-Object System.Text.UTF8Encoding($false)))
+        & chmod +x $mockBadBin
+        if ($LASTEXITCODE -ne 0) { throw "Failed to chmod +x $mockBadBin" }
+    } else {
+        $mockBadPs = Join-Path $tmpRoot "mock-mcp-bad.ps1"
+        $mockBadBin = Join-Path $tmpRoot "mock-mcp-bad.cmd"
+        Set-Content -Path $mockBadPs -Encoding ASCII -Value @'
 $stdin = [Console]::In.ReadToEnd()
 Write-Output '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}'
 Write-Output '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"p2a_list_documents"}]}}'
 exit 0
 '@
-    Set-Content -Path $mockBadCmd -Encoding ASCII -Value "@powershell -NoProfile -ExecutionPolicy Bypass -File `"$mockBadPs`" %*"
+        Set-Content -Path $mockBadBin -Encoding ASCII -Value "@powershell -NoProfile -ExecutionPolicy Bypass -File `"$mockBadPs`" %*"
+    }
     $badFailed = $false
     try {
-        & $scriptPath -RepoRoot $repoRoot -CheckOnly -McpBinaryPath $mockBadCmd | Out-Null
+        & $scriptPath -RepoRoot $repoRoot -CheckOnly -McpBinaryPath $mockBadBin | Out-Null
     } catch {
         $badFailed = $true
     }
@@ -70,25 +98,27 @@ exit 0
     # 4. Placeholder catalog hash fails loudly (copy only minimal contract files)
     $synthRepo = Join-Path $tmpRoot "synth-repo"
     $relFiles = @(
-        "crates\p2a-schema\src\lib.rs",
-        "crates\p2a-persistence\src\sqlite\migrations.rs",
-        "apps\prompt2aws-server\src\dto.rs",
-        "apps\prompt2aws-mcp\src\tools\mod.rs",
-        "apps\prompt2aws-mcp\src\tools\types.rs",
-        "apps\prompt2aws-mcp\src\tools\core.rs",
-        "apps\prompt2aws-mcp\src\tools\lifecycle.rs",
-        "apps\prompt2aws-mcp\src\tools\ai.rs",
-        "apps\prompt2aws-mcp\src\tools\workbench.rs",
-        "apps\prompt2aws-mcp\src\tools\eca.rs",
-        "crates\p2a-well-architected\src\rules\mod.rs",
-        "crates\p2a-catalog\data\catalog.generated.sample.json"
+        "crates/p2a-schema/src/lib.rs",
+        "crates/p2a-persistence/src/sqlite/migrations.rs",
+        "apps/prompt2aws-server/src/dto.rs",
+        "apps/prompt2aws-mcp/src/tools/mod.rs",
+        "apps/prompt2aws-mcp/src/tools/types.rs",
+        "apps/prompt2aws-mcp/src/tools/core.rs",
+        "apps/prompt2aws-mcp/src/tools/lifecycle.rs",
+        "apps/prompt2aws-mcp/src/tools/ai.rs",
+        "apps/prompt2aws-mcp/src/tools/workbench.rs",
+        "apps/prompt2aws-mcp/src/tools/eca.rs",
+        "crates/p2a-well-architected/src/rules/mod.rs",
+        "crates/p2a-catalog/data/catalog.generated.sample.json"
     )
     foreach ($rf in $relFiles) {
-        $dst = Join-Path $synthRepo $rf
+        $parts = $rf -split '/'
+        $dst = Join-PathParts $synthRepo $parts
+        $src = Join-PathParts $repoRoot $parts
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
-        Copy-Item -LiteralPath (Join-Path $repoRoot $rf) -Destination $dst -Force
+        Copy-Item -LiteralPath $src -Destination $dst -Force
     }
-    $synthCatPath = Join-Path $synthRepo "crates\p2a-catalog\data\catalog.generated.sample.json"
+    $synthCatPath = Join-PathParts $synthRepo @("crates", "p2a-catalog", "data", "catalog.generated.sample.json")
     $synthCat = Get-Content -Raw -Path $synthCatPath
     $synthCat = $synthCat -replace '"content_hash"\s*:\s*"[^"]+"', '"content_hash": "sha256:embedded-baseline-metadata-only-v1"'
     Set-Content -Path $synthCatPath -Value $synthCat -Encoding UTF8

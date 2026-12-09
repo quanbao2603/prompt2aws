@@ -166,7 +166,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - name: Build frontend/web
         working-directory: frontend/web
         run: |
@@ -181,9 +181,9 @@ jobs:
         run: |
           cargo install tauri-cli --version "^2" --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Push-Location apps/prompt2aws-desktop
+          Push-Location apps/prompt2aws-desktop/src-tauri
           try {
-            cargo tauri icon src-tauri/icons/app-icon.png
+            cargo tauri icon icons/app-icon.png
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             cargo tauri build --bundles ${{ matrix.bundles }}
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -227,6 +227,7 @@ jobs:
           cargo cyclonedx --format json --features embed-web,aws-live --manifest-path apps/prompt2aws-server/Cargo.toml --override-filename sbom-server
           cargo cyclonedx --format json --features aws-live --manifest-path apps/prompt2aws-mcp/Cargo.toml --override-filename sbom-mcp
           cargo cyclonedx --format json --manifest-path apps/prompt2aws-desktop/Cargo.toml --override-filename sbom-desktop
+          cargo generate-lockfile --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml
           cargo cyclonedx --format json --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml --override-filename sbom-tauri
           python3 - <<'PY'
           import glob, json, shutil
