@@ -5,20 +5,87 @@
 //! `long_spec_preview` persistence with 15m TTL.
 
 use p2a_ai::{
-    run_long_spec_synthesis, AiEgressPolicy, AiError, AiProgressEvent, AiProgressSink,
-    AiProgressStage, LongSpecMode, LongSpecSynthesisRequest, SemanticHealStatus,
-    DEFAULT_COVERAGE_THRESHOLD_PCT, MAX_BLUEPRINT_PAGES, MAX_BLUEPRINT_REQUIREMENTS,
+    analyze_spec, run_long_spec_synthesis, AiEgressPolicy, AiError, AiProgressEvent,
+    AiProgressSink, AiProgressStage, LongSpecMode, LongSpecSynthesisRequest, SemanticHealConfig,
+    SemanticHealStatus, SpecTier, DEFAULT_COVERAGE_THRESHOLD_PCT, MAX_BLUEPRINT_PAGES,
+    MAX_BLUEPRINT_REQUIREMENTS,
 };
 use p2a_layout::{layout_page, ApproxTextMeasurer, LayoutResult};
 use p2a_ports::{AiProviderPort, CancellationCheck, ProposedAction};
+use p2a_schema::model::ArchitecturePage;
 use p2a_schema::{fingerprint_full, fingerprint_topology, ArchitectureDocument};
 use p2a_security_core::Redactor;
 
 use super::types::{
-    build_provenance, AiProposalPreview, GenerateTopologyRequest, ProvenanceBuildInput,
+    build_provenance, AiProposalPreview, ChatHistoryTurn, GenerateTopologyRequest,
+    ProvenanceBuildInput,
 };
 use super::AiArchitectureService;
 use crate::ApplicationError;
+
+const MAX_CHAT_HISTORY_TURNS: usize = 6;
+const MAX_CHAT_TURN_CHARS: usize = 399;
+
+pub(super) fn build_prompt_with_history(user_prompt: &str, history: &[ChatHistoryTurn]) -> String {
+    if history.is_empty() {
+        return user_prompt.to_string();
+    }
+    let start = history.len().saturating_sub(MAX_CHAT_HISTORY_TURNS);
+    let mut lines = Vec::new();
+    for turn in &history[start..] {
+        let role = match turn.role.trim().to_ascii_lowercase().as_str() {
+            "assistant" => "assistant",
+            "system" => "system",
+            _ => "user",
+        };
+        let sanitized =
+            p2a_security_core::sanitize_untrusted_context(&turn.content, MAX_CHAT_TURN_CHARS);
+        let trimmed = sanitized.trim();
+        if !trimmed.is_empty() {
+            let bounded: String = trimmed.chars().take(MAX_CHAT_TURN_CHARS).collect();
+            lines.push(format!("- {role}: {bounded}"));
+        }
+    }
+    if lines.is_empty() {
+        return user_prompt.to_string();
+    }
+    format!(
+        "RECENT CONVERSATION CONTEXT:\n{}\n\nCURRENT REQUEST:\n{}",
+        lines.join("\n"),
+        user_prompt
+    )
+}
+
+/// Prepares bounded prompt context and token budget policy for `patch_topology_with_progress`.
+pub(super) fn prepare_patch_prompt_and_heal_config(
+    page: &ArchitecturePage,
+    user_prompt: &str,
+    history: &[ChatHistoryTurn],
+    base_cfg: &SemanticHealConfig,
+) -> (String, SemanticHealConfig) {
+    let page_is_empty = page.topology.containers.is_empty()
+        && page.topology.nodes.is_empty()
+        && page.topology.edges.is_empty()
+        && page.topology.annotations.is_empty();
+    let raw_tier = analyze_spec(user_prompt).ok().map(|a| a.tier);
+    let effective_prompt =
+        if page_is_empty && matches!(raw_tier, Some(SpecTier::Long | SpecTier::UltraLong)) {
+            user_prompt.to_string()
+        } else {
+            build_prompt_with_history(user_prompt, history)
+        };
+
+    let mut heal_cfg = base_cfg.clone();
+    let effective_tier = analyze_spec(&effective_prompt).ok().map(|a| a.tier);
+    if (matches!(effective_tier, Some(SpecTier::Long | SpecTier::UltraLong))
+        || !heal_cfg.image_attachments.is_empty())
+        && heal_cfg.egress_policy.max_total_tokens == AiEgressPolicy::default().max_total_tokens
+    {
+        heal_cfg.egress_policy.max_total_tokens = AiEgressPolicy::for_long_spec().max_total_tokens;
+    }
+
+    (effective_prompt, heal_cfg)
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn synthesize_multi_page_preview(

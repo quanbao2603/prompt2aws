@@ -4,9 +4,10 @@ use p2a_ports::{AiCompletionResponse, TokenUsage};
 use p2a_schema::{
     ArchitectureDocument, Severity, TopologyPatch, ValidationIssue, ValidationReport,
 };
+use p2a_security_core::Redactor;
 use p2a_validator::validator_codes;
 
-use crate::error::AiError;
+use crate::error::{ai_error_codes, AiError};
 use crate::healer::{
     HealLoopState, HealRoundOutcome, HealRoundTrace, HealRunCtx, Pass1Candidate, ReadyOutcomeInput,
     SemanticHealOutcome, SemanticHealStatus,
@@ -258,4 +259,68 @@ pub(super) fn finalize_valid_pass_or_refine(
     Ok(RoundOutcome::Done(Box::new(
         state.take_ready_outcome(input),
     )))
+}
+
+const MAX_FAILURE_DIAGNOSTIC_CHARS: usize = 220;
+
+/// Enriches `AI_BUDGET_EXCEEDED` / `AI_DEADLINE_EXCEEDED` errors with a redacted, single-line
+/// summary of the prior round's failure when no `ready_snapshot` fallback exists.
+pub(super) fn enrich_budget_or_deadline_error(
+    err: AiError,
+    state: &HealLoopState,
+    redactor: &Redactor,
+) -> AiError {
+    let AiError::InvalidInput { code, mut message } = err else {
+        return err;
+    };
+    if !(code == ai_error_codes::BUDGET_EXCEEDED || code == ai_error_codes::DEADLINE_EXCEEDED)
+        || state.ready_snapshot.is_some()
+        || state.feedback_errors.is_empty()
+    {
+        return AiError::InvalidInput { code, message };
+    }
+
+    let Some(primary) = state
+        .feedback_errors
+        .iter()
+        .find(|issue| issue.severity == Severity::Error)
+        .or_else(|| state.feedback_errors.first())
+    else {
+        return AiError::InvalidInput { code, message };
+    };
+
+    let (redacted_msg, _) = redactor.redact_text(&primary.message);
+    let collapsed: String = redacted_msg
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let dup_prefix = format!("[{}] ", primary.code);
+    let body = collapsed
+        .strip_prefix(&dup_prefix)
+        .unwrap_or(collapsed.as_str());
+    let mut snippet: String = body.chars().take(MAX_FAILURE_DIAGNOSTIC_CHARS).collect();
+    if body.chars().count() > MAX_FAILURE_DIAGNOSTIC_CHARS {
+        snippet.push_str("...");
+    }
+
+    let round_ctx = state
+        .traces
+        .last()
+        .map(|trace| format!(" (round {}, {:?})", trace.round, trace.outcome))
+        .unwrap_or_default();
+    let more_count = state.feedback_errors.len().saturating_sub(1);
+    let more_suffix = if more_count > 0 {
+        format!(" (+{more_count} more)")
+    } else {
+        String::new()
+    };
+
+    let detail = if snippet.is_empty() {
+        format!("[{}]", primary.code)
+    } else {
+        format!("[{}] {snippet}", primary.code)
+    };
+    message.push_str(&format!("; last failure{round_ctx}: {detail}{more_suffix}"));
+
+    AiError::InvalidInput { code, message }
 }

@@ -93,8 +93,8 @@ pub(crate) async fn run_vision_audit_if_needed(
 
     let should_run_pass2 =
         pass1.round < ctx.config.max_heal_rounds && (!audit_issues.is_empty() || is_complex_vision);
-    let within_token_budget = ctx.config.egress_policy.max_total_tokens == 0
-        || state.cumulative_tokens < ctx.config.egress_policy.max_total_tokens;
+    let max_total = state.budget_tracker.budget.max_total_tokens;
+    let within_token_budget = max_total == 0 || state.cumulative_tokens < max_total;
 
     if !(should_run_pass2 && within_token_budget) {
         pass1

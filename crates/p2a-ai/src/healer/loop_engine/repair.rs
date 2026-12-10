@@ -19,8 +19,8 @@ use crate::progress::{complete_structured_with_progress, AiProgressStage};
 use crate::prompt::{build_completion_request, PromptBuildInput};
 
 use super::diagnostics::{
-    build_conflict_outcome, finalize_valid_pass_or_refine, record_round_error,
-    record_validation_report_errors, RoundFailure,
+    build_conflict_outcome, enrich_budget_or_deadline_error, finalize_valid_pass_or_refine,
+    record_round_error, record_validation_report_errors, RoundFailure,
 };
 use super::surgical::{apply_quality_refinement_guard_and_merge, working_document};
 use super::RoundOutcome;
@@ -39,9 +39,16 @@ pub(super) async fn execute_round(
 
     let added = usage_token_count(&response.usage);
     state.cumulative_tokens = state.budget_tracker.record_tokens(added);
-    state
+    if let Err(err) = state
         .budget_tracker
-        .record_elapsed_and_check("post_provider", ctx.elapsed_ms())?;
+        .record_elapsed_and_check("post_provider", ctx.elapsed_ms())
+    {
+        let err = enrich_budget_or_deadline_error(err, state, &ctx.redactor);
+        if state.ready_snapshot.is_none() {
+            ctx.emit(AiProgressStage::Failed, round, err.to_string());
+        }
+        return Err(err);
+    }
     state.last_model_id = response.model_id.clone();
     let (redacted_raw, _) = ctx.redactor.redact_text(&response.content);
     state.last_raw_redacted = Some(redacted_raw);
@@ -190,6 +197,7 @@ fn check_round_preconditions(
         .budget_tracker
         .check_pre_round(&format!("round_{round}"), ctx.elapsed_ms())
     {
+        let err = enrich_budget_or_deadline_error(err, state, &ctx.redactor);
         if state.ready_snapshot.is_none() {
             ctx.emit(AiProgressStage::Failed, round, err.to_string());
         }

@@ -176,12 +176,19 @@ pub fn compute_effective_long_spec_budget(
     } else {
         u32::MAX
     };
-    let max_total_tokens = if egress.max_total_tokens == 0 {
+    let default_total_tokens = AiEgressPolicy::default().max_total_tokens;
+    let candidate_total_tokens = if (matches!(tier, SpecTier::Long | SpecTier::UltraLong)
+        || has_images)
+        && egress.max_total_tokens == default_total_tokens
+    {
+        AiEgressPolicy::for_long_spec().max_total_tokens
+    } else {
+        egress.max_total_tokens
+    };
+    let max_total_tokens = if candidate_total_tokens == 0 {
         0
     } else {
-        egress
-            .max_total_tokens
-            .min(admission.max_total_tokens_ceiling)
+        candidate_total_tokens.min(admission.max_total_tokens_ceiling)
     };
     let mut effective_output_tokens = desired_output
         .min(cap_out)

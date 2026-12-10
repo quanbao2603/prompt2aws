@@ -174,7 +174,13 @@ impl<'a> AiArchitectureService<'a> {
             })
         })?;
 
-        let effective_prompt = build_prompt_with_history(&req.user_prompt, &req.history_context);
+        let (effective_prompt, effective_heal_cfg) =
+            long_spec::prepare_patch_prompt_and_heal_config(
+                page,
+                &req.user_prompt,
+                &req.history_context,
+                &req.heal_config,
+            );
 
         let heal = run_semantic_healing_with_progress(
             provider,
@@ -184,7 +190,7 @@ impl<'a> AiArchitectureService<'a> {
             &effective_prompt,
             req.selection.clone(),
             &req.request_id,
-            &req.heal_config,
+            &effective_heal_cfg,
             cancel,
             progress,
         )
@@ -350,39 +356,6 @@ fn compute_layout_preview(
         "Visual preview ready for approval.",
     ));
     Ok(Some(computed))
-}
-
-const MAX_CHAT_HISTORY_TURNS: usize = 6;
-const MAX_CHAT_TURN_CHARS: usize = 399;
-
-fn build_prompt_with_history(user_prompt: &str, history: &[ChatHistoryTurn]) -> String {
-    if history.is_empty() {
-        return user_prompt.to_string();
-    }
-    let start = history.len().saturating_sub(MAX_CHAT_HISTORY_TURNS);
-    let mut lines = Vec::new();
-    for turn in &history[start..] {
-        let role = match turn.role.trim().to_ascii_lowercase().as_str() {
-            "assistant" => "assistant",
-            "system" => "system",
-            _ => "user",
-        };
-        let sanitized =
-            p2a_security_core::sanitize_untrusted_context(&turn.content, MAX_CHAT_TURN_CHARS);
-        let trimmed = sanitized.trim();
-        if !trimmed.is_empty() {
-            let bounded: String = trimmed.chars().take(MAX_CHAT_TURN_CHARS).collect();
-            lines.push(format!("- {role}: {bounded}"));
-        }
-    }
-    if lines.is_empty() {
-        return user_prompt.to_string();
-    }
-    format!(
-        "RECENT CONVERSATION CONTEXT:\n{}\n\nCURRENT REQUEST:\n{}",
-        lines.join("\n"),
-        user_prompt
-    )
 }
 
 #[cfg(test)]
