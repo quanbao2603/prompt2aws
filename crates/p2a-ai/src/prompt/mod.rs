@@ -73,12 +73,40 @@ pub fn build_completion_request(
             .validation_errors
             .iter()
             .all(|i| i.severity == Severity::Warning);
+    let prev_truncated = input.heal_round > 1
+        && input
+            .validation_errors
+            .iter()
+            .any(|e| e.code == ai_error_codes::RESPONSE_TRUNCATED);
+    let prev_wire_retry =
+        input.heal_round > 1 && !is_quality_refinement && !input.validation_errors.is_empty();
     let heal_note = build_heal_note(
         input.visual_edge_audit,
         input.heal_round,
         !validated_images.is_empty(),
         is_quality_refinement,
+        prev_truncated,
     );
+
+    let (temperature_tenths, expect_json) = if prev_truncated {
+        (
+            match input.heal_round {
+                2 => 3,
+                _ => 5,
+            },
+            false,
+        )
+    } else if prev_wire_retry {
+        (
+            match input.heal_round {
+                2 => 2,
+                _ => 3,
+            },
+            true,
+        )
+    } else {
+        (1, true)
+    };
 
     let user_prompt = format!(
         "USER REQUEST:\n{clean_prompt}{selection_note}{vision_note}{heal_note}\n\nWIRE CONTEXT (JSON):\n{wire_json}"
@@ -91,8 +119,8 @@ pub fn build_completion_request(
             system_prompt,
             user_prompt,
             max_output_tokens: input.max_output_tokens,
-            temperature_tenths: 1,
-            expect_json: true,
+            temperature_tenths,
+            expect_json,
             image_attachments: validated_images,
         },
         redaction,

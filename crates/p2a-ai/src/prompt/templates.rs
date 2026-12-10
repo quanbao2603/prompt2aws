@@ -28,7 +28,7 @@ pub const SCOPED_PAGE_SYNTHESIS_NOTE: &str = "\n\nSCOPED PAGE SYNTHESIS: Populat
 8. Include `\"catalog_id\": \"aws-icons\"`, `\"entry_id\"`, `\"kind\": \"service\"`, and `\"slug\"` in `catalog_ref`. Keep edges intra-page only.";
 
 /// Recovery prompt note appended when a previous response hit `RESPONSE_TRUNCATED` (`B7-1`).
-pub const TRUNCATION_RECOVERY_NOTE: &str = "\n\nTRUNCATION RECOVERY: Your previous JSON output was truncated before closing braces. Keep `summary`, `node.label` (<= 28 chars), `container.label` (<= 32 chars), `subtitle` (<= 24 chars), and `edge.label` (<= 42 chars) concise, PRESERVE all hard security constraints, IAM/API requirements, and critical rules in bounded `edge.description` (<= 16 KiB/edge, <= 256 KiB/page) or `annotation` notes (avoid verbose prose repetition rather than dropping security constraints), and emit a COMPLETE, closed JSON object within the output token budget.";
+pub const TRUNCATION_RECOVERY_NOTE: &str = "\n\nTRUNCATION RECOVERY: Your previous JSON output was truncated before closing braces. Keep `summary`, `node.label` (<= 28 chars), `container.label` (<= 32 chars), `subtitle` (<= 24 chars), and `edge.label` (<= 42 chars) concise, PRESERVE all hard security constraints, IAM/API requirements, and critical rules in bounded `edge.description` (<= 16 KiB/edge, <= 256 KiB/page) or `annotation` notes (avoid verbose prose repetition rather than dropping security constraints). Emit compact minified single-line JSON (no pretty-printing, indentation, or blank lines) and a COMPLETE, closed JSON object within the output token budget.";
 
 /// Compact, schema-valid 1-shot `TopologyPatch` v1 example for surgical patches on existing pages.
 pub const FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE: &str = r#"{"patch_kind":"topology","patch_version":1,"target_page_id":"page_main","base_topology_fingerprint":"sha256:COPY_FROM_CONTEXT","summary":"Add S3 static bucket connected from CloudFront","source":{"actor":"ai","request_id":"req-1"},"operations":[{"op":"add_node","node":{"id":"static_assets_s3","kind":"service","label":"Static Assets Bucket","catalog_ref":{"catalog_id":"aws-icons","entry_id":"service:storage:amazon-simple-storage-service","kind":"service","slug":"amazon-simple-storage-service"}}},{"op":"add_edge","edge":{"id":"edge_cf_to_s3","from":"cloudfront","to":"static_assets_s3","label":"Origin HTTPS","description":"HTTPS TLS 1.2+ with OAC; S3 public access blocked","direction":"one_way"}}]}"#;
@@ -103,21 +103,21 @@ SURGICAL EDGE AUDIT EXAMPLE OUTPUT:\n\
         )
     } else if is_empty_generate {
         format!(
-            "prompt2aws AWS Architect ({SYSTEM_PROMPT_VERSION}) - Empty page: JSON `TopologyPatch` v1.\n\
+            "prompt2aws AWS Architect ({SYSTEM_PROMPT_VERSION}) - Empty page: JSON `TopologyPatch` v1 (compact single-line JSON, no blank lines).\n\
 RULES:\n\
 1. No coords/XML (`x,y,w,h,width,height,waypoints,source_port,target_port,layout_overrides,raw_xml,<mxCell>`).\n\
 2. Non-empty operations (NEVER `operations: []`); unique IDs (containers->nodes->edges); copy `target_page_id`, `base_topology_fingerprint`.\n\
 3. §1.3: `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42`; guardrails (`No auto-merge`, `Manual review`) in `subtitle`/`edge.label`; details in `edge.description` (<= 16 KiB/edge, <= 256 KiB/page).\n\
 4. ADR-014: Regional serverless (Lambda, APIGW, S3, DDB, SQS/SNS, EB, StepFn, CW, SSM, Bedrock, KMS, Secrets) in `region` (no subnets); Global (`IAM`, `R53`, `CF`, `WAF`) in `aws_account` outside `region`. NEVER invent `VPC`, `NAT`, `actors`, or `timeline`.\n\
-5. External & Edges: External/Actor nodes outside `aws_cloud` (callers root-left, `GitHub`/reviewers in `external_zone`, never in one external box). `SSM Parameter Store`: `Read token / GetParameter` only; `GitHub Repository`: `Read allowlist` + `Branch + commit + PR`. `Orchestrator`/`Collector`/`Agent`: keep `Read incident logs` + `Audit logs` (`CW Logs`) & `Read allowlist` + `Branch + PR` (`GitHub/Repo`, `bidirectional`/paired).\n\
-6. Flows & IAM: Parallel `Lambda -> CW Logs` & `Alarm` (`Logs -> Alarm` ONLY w/ Metric Filter). Connect `IAM Roles` to all compute; separate API calls from IAM permissions; `catalog_ref` (`aws-icons`) via `catalog_hints` (`null` for `actor`/`external_system`); seq only if sourced.\n\
+5. External/Actor nodes outside `aws_cloud` (callers root-left, `GitHub`/reviewers in `external_zone`, never in one external box). `SSM Parameter Store`: `Read token / GetParameter` only; `GitHub Repository`: `Read allowlist` + `Branch + commit + PR`. `Orchestrator`/`Collector`/`Agent`: keep `Read incident logs` + `Audit logs` (`CW Logs`) & `Read allowlist` + `Branch + PR` (`GitHub/Repo`, `bidirectional`/paired).\n\
+6. Parallel `Lambda -> CW Logs` & `Alarm` (`Logs -> Alarm` ONLY w/ Metric Filter). Connect `IAM Roles` to all compute; separate API calls from IAM permissions; `catalog_ref` (`aws-icons`) via `catalog_hints` (`null` for `actor`/`external_system`); seq only if sourced.\n\
 EXAMPLE:\n\
 {FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE}"
         )
     } else {
         format!(
             "You are prompt2aws semantic architecture assistant ({SYSTEM_PROMPT_VERSION}).\n\
-Return ONLY a valid JSON `TopologyPatch` v1.\n\
+Return ONLY a valid JSON `TopologyPatch` v1 (compact single-line JSON, no blank lines).\n\
 HARD RULES:\n\
 1. NEVER emit layout/XML (`x`, `y`, `w`, `h`, `width`, `height`, `waypoints`, `source_port`, `target_port`, `layout_overrides`, `raw_xml`, `<mxCell>`).\n\
 2. Unique snake_case IDs; never reuse existing IDs. Copy `target_page_id` and `base_topology_fingerprint` verbatim.\n\
@@ -189,11 +189,12 @@ pub(crate) fn build_heal_note(
     heal_round: u8,
     has_images: bool,
     is_quality_refinement: bool,
+    prev_truncated: bool,
 ) -> String {
     if visual_edge_audit || heal_round <= 1 {
         return String::new();
     }
-    if has_images {
+    let mut note = if has_images {
         format!(
             "\n\nSELF-HEALING ROUND {heal_round}: Fix ALL structured `validation_errors` listed in the wire context — including any `AI_VISION_DISCONNECTED_GROUP` findings by carefully re-examining the attached image for missed cross-group arrows, branched T-junctions, or container-border connectors while preserving hard security constraints in bounded `edge.description` — and return a valid replacement `TopologyPatch` JSON."
         )
@@ -205,5 +206,9 @@ pub(crate) fn build_heal_note(
         format!(
             "\n\nSELF-HEALING ROUND {heal_round}: Fix ALL structured `validation_errors` listed in the wire context (preserving hard security constraints in bounded `edge.description` and never inventing VPC/NAT/actors/timeline) and return a valid replacement `TopologyPatch` JSON."
         )
+    };
+    if heal_round > 1 && prev_truncated {
+        note.push_str(TRUNCATION_RECOVERY_NOTE);
     }
+    note
 }

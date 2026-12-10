@@ -213,6 +213,9 @@ async fn synthesize_single_page(
                 2 => 3,
                 _ => 5,
             };
+            if truncated_note {
+                completion_req.expect_json = false;
+            }
         }
 
         let resp = match complete_structured_with_progress(
@@ -245,7 +248,10 @@ async fn synthesize_single_page(
         )?;
 
         let mut patch: TopologyPatch = match extract_and_parse_wire_patch(&resp.content) {
-            Ok(p) => p,
+            Ok(p) => {
+                truncated_note = false;
+                p
+            }
             Err(err) => {
                 truncated_note = err.code() == ai_error_codes::RESPONSE_TRUNCATED;
                 feedback_errors = history.push_single(pass, err.code(), "$", err.to_string());

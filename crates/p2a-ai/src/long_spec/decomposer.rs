@@ -120,6 +120,7 @@ pub async fn decompose_spec_to_blueprint(
 
     let provider_id = input.provider.provider_id().to_string();
     let mut recovery_feedback = String::new();
+    let mut prev_truncated = false;
     let mut last_rejection: Option<(String, String)> = None;
     for attempt in 1..=MAX_BLUEPRINT_ATTEMPTS {
         if input.cancel.is_cancelled() {
@@ -142,14 +143,25 @@ pub async fn decompose_spec_to_blueprint(
         } else {
             format!("{summary_payload}\n\nRECOVERY FEEDBACK:\n{recovery_feedback}")
         };
+        let (temperature_tenths, expect_json) = if attempt > 1 && prev_truncated {
+            (
+                match attempt {
+                    2 => 3,
+                    _ => 5,
+                },
+                false,
+            )
+        } else {
+            (1, true)
+        };
         let req = AiCompletionRequest {
             request_id: format!("{}-bp-{attempt}", input.request_id),
             model: input.config.model.clone(),
             system_prompt: BLUEPRINT_DECOMPOSITION_PROMPT.to_string(),
             user_prompt,
             max_output_tokens: input.tracker.budget.stage_budget_tokens.max(1024),
-            temperature_tenths: 1,
-            expect_json: true,
+            temperature_tenths,
+            expect_json,
             image_attachments: Vec::new(),
         };
 
@@ -185,7 +197,8 @@ pub async fn decompose_spec_to_blueprint(
         {
             Ok(bp) => return Ok((bp, false)),
             Err(err) => {
-                let note = if err.code() == ai_error_codes::RESPONSE_TRUNCATED {
+                prev_truncated = err.code() == ai_error_codes::RESPONSE_TRUNCATED;
+                let note = if prev_truncated {
                     TRUNCATION_RECOVERY_NOTE
                 } else {
                     ""

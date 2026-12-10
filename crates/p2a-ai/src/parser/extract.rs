@@ -38,14 +38,20 @@ pub fn inspect_wire_truncation(raw_text: &str) -> Option<TruncatedResponseDiagno
             in_string,
         } => {
             let response_sha256 = hex::encode(Sha256::digest(raw_text.as_bytes()));
-            let (redacted, _) = Redactor::new().redact_text(raw_text);
-            let mut tail_rev: Vec<char> = redacted
-                .chars()
-                .rev()
-                .take(MAX_REDACTED_TAIL_CHARS)
-                .collect();
-            tail_rev.reverse();
-            let redacted_tail: String = tail_rev.into_iter().collect();
+            let trimmed_end = raw_text.trim_end();
+            let trailing_ws_bytes = raw_text.len().saturating_sub(trimmed_end.len());
+            let redactor = Redactor::new();
+            let redacted_tail = if trailing_ws_bytes >= 32 {
+                let suffix = format!(" [+{trailing_ws_bytes}B whitespace loop]");
+                let tail_budget = MAX_REDACTED_TAIL_CHARS.saturating_sub(suffix.chars().count());
+                let (redacted, _) = redactor.redact_text(trimmed_end);
+                let mut tail = tail_chars(&redacted, tail_budget);
+                tail.push_str(&suffix);
+                tail
+            } else {
+                let (redacted, _) = redactor.redact_text(raw_text);
+                tail_chars(&redacted, MAX_REDACTED_TAIL_CHARS)
+            };
             Some(TruncatedResponseDiagnostic {
                 parser_offset,
                 unclosed_depth,
@@ -55,6 +61,16 @@ pub fn inspect_wire_truncation(raw_text: &str) -> Option<TruncatedResponseDiagno
             })
         }
         _ => None,
+    }
+}
+
+fn tail_chars(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    match s.char_indices().rev().nth(max_chars - 1) {
+        Some((idx, _)) => s[idx..].to_string(),
+        None => s.to_string(),
     }
 }
 

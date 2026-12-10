@@ -177,6 +177,12 @@ impl OpenAiAdapter {
     }
 }
 
+/// Returns `true` for DeepSeek models whose `json_object` constrained decoding
+/// can degenerate into repeated whitespace loops (`\r\n\n `) until `max_tokens`.
+fn model_avoids_json_object_mode(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("deepseek")
+}
+
 /// Pure wire request builder (unit-testable offline).
 /// Emits OpenAI multimodal `content` array when `image_attachments` is non-empty.
 pub fn build_openai_request_body(request: &AiCompletionRequest, default_model: &str) -> Value {
@@ -209,7 +215,7 @@ pub fn build_openai_request_body(request: &AiCompletionRequest, default_model: &
             { "role": "user", "content": user_content }
         ]
     });
-    if request.expect_json {
+    if request.expect_json && !model_avoids_json_object_mode(model) {
         body["response_format"] = serde_json::json!({ "type": "json_object" });
     }
     body

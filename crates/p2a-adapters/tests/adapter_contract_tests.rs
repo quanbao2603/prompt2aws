@@ -88,6 +88,58 @@ fn openai_gemini_and_ollama_wire_builders_and_parsers_conform_to_contract() {
 }
 
 #[test]
+fn openai_request_body_omits_json_object_response_format_for_deepseek_models() {
+    let req = sample_req();
+
+    for non_deepseek in ["gpt-4.1-mini", "anthropic/claude-3.7-sonnet"] {
+        let body_default = build_openai_request_body(&req, non_deepseek);
+        assert_eq!(
+            body_default.get("response_format"),
+            Some(&serde_json::json!({ "type": "json_object" })),
+            "expected response_format for default model {non_deepseek}"
+        );
+
+        let mut override_req = req.clone();
+        override_req.model = Some(non_deepseek.to_string());
+        let body_override = build_openai_request_body(&override_req, "deepseek-chat");
+        assert_eq!(
+            body_override.get("response_format"),
+            Some(&serde_json::json!({ "type": "json_object" })),
+            "expected response_format for override model {non_deepseek}"
+        );
+    }
+
+    for deepseek_model in [
+        "creq/deepseek-v3",
+        "deepseek-chat",
+        "deepseek/deepseek-r1",
+        "DeepSeek-Reasoner",
+    ] {
+        let body_default = build_openai_request_body(&req, deepseek_model);
+        assert!(
+            body_default.get("response_format").is_none(),
+            "expected response_format omitted for default model {deepseek_model}"
+        );
+
+        let mut override_req = req.clone();
+        override_req.model = Some(deepseek_model.to_string());
+        let body_override = build_openai_request_body(&override_req, "gpt-4.1-mini");
+        assert!(
+            body_override.get("response_format").is_none(),
+            "expected response_format omitted for override model {deepseek_model}"
+        );
+    }
+
+    let mut no_json_req = req;
+    no_json_req.expect_json = false;
+    let body_no_json = build_openai_request_body(&no_json_req, "gpt-4.1-mini");
+    assert!(
+        body_no_json.get("response_format").is_none(),
+        "expected response_format omitted when expect_json == false"
+    );
+}
+
+#[test]
 fn http_status_classification_separates_retryable_and_redacts_secrets() {
     let e401 = classify_http_status("openai", 401, "invalid key sk-proj-1234567890abcdef123456");
     assert_eq!(e401.category, PortErrorCategory::Auth);
