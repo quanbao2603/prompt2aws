@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
-use p2a_ai::{AiProgressEvent, FnProgressSink, SemanticHealConfig};
+use p2a_ai::{AiEgressPolicy, AiProgressEvent, FnProgressSink, SemanticHealConfig};
 use p2a_application::{
     summarize_prompt_for_chat, AiProposalPreview, ChatHistoryTurn, CommitProposalRequest,
     GenerateTopologyRequest, NewChatTurn, PatchTopologyRequest, ResolveAiProviderRequest,
@@ -177,6 +177,7 @@ pub async fn ai_propose_handler(
                 heal_config: SemanticHealConfig {
                     max_heal_rounds: req.max_heal_rounds.unwrap_or(3),
                     model: resolved.effective_model,
+                    egress_policy: AiEgressPolicy::unbounded_tokens(),
                     image_attachments,
                     ..Default::default()
                 },
@@ -272,6 +273,7 @@ pub async fn ai_generate_handler(
                 heal_config: SemanticHealConfig {
                     max_heal_rounds: req.max_heal_rounds.unwrap_or(3).clamp(1, 5),
                     model: resolved.effective_model,
+                    egress_policy: AiEgressPolicy::unbounded_tokens(),
                     image_attachments,
                     ..Default::default()
                 },

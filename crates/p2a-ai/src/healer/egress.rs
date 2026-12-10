@@ -49,6 +49,15 @@ impl AiEgressPolicy {
         }
     }
 
+    /// Interactive policy without a cumulative token ceiling (`max_total_tokens = 0`);
+    /// requests remain bounded by `max_heal_rounds`, `max_output_tokens`, and `deadline_ms`.
+    pub fn unbounded_tokens() -> Self {
+        Self {
+            max_total_tokens: 0,
+            ..Default::default()
+        }
+    }
+
     /// Candidate egress budget policy for Long/UltraLong specifications (still clamped by provider
     /// capabilities, `LongSpecAdmissionPolicy`, and global deadline — never an unconditional 131K default).
     pub fn for_long_spec() -> Self {

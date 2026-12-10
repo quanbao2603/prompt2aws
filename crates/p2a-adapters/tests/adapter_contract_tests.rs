@@ -10,7 +10,9 @@ use p2a_adapters::ai::gemini::{
     GEMINI_INVALID_MODEL_ERROR_CODE,
 };
 use p2a_adapters::ai::ollama::{build_ollama_request_body, parse_ollama_response_body};
-use p2a_adapters::ai::openai::{build_openai_request_body, parse_openai_response_body};
+use p2a_adapters::ai::openai::{
+    build_openai_request_body, parse_openai_response_body, parse_openai_response_body_with_provider,
+};
 use p2a_adapters::ai::probe::probe_ai_provider_with_policy;
 use p2a_adapters::ai::{
     build_anthropic_request_body, normalize_anthropic_endpoint,
@@ -1499,4 +1501,137 @@ async fn live_preflight_ping_15_png() -> Result<(), String> {
         "preflight JSON missing API Gateway"
     );
     Ok(())
+}
+
+#[test]
+fn openai_parser_fails_fast_with_clear_error_on_empty_content_and_reasoning_exhaustion() {
+    let length_exhausted = serde_json::json!({
+        "model": "creq/deepseek-r1",
+        "choices": [{
+            "finish_reason": "length",
+            "message": {
+                "content": "",
+                "reasoning_content": "Thinking step 1... running out of tokens before writing JSON."
+            }
+        }],
+        "usage": { "prompt_tokens": 17000, "completion_tokens": 16384, "total_tokens": 33384 }
+    })
+    .to_string();
+    let err1 = parse_openai_response_body_with_provider(
+        "openai_compatible",
+        &length_exhausted,
+        "req-empty-1",
+        "creq/deepseek-r1",
+    )
+    .err()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(err1.category, PortErrorCategory::InvalidResponse);
+    assert!(!err1.is_retryable());
+    assert!(
+        err1.message.contains("reasoning_content"),
+        "{}",
+        err1.message
+    );
+    assert!(
+        err1.message.contains("finish_reason=length"),
+        "{}",
+        err1.message
+    );
+    assert!(err1.message.contains("16384"), "{}", err1.message);
+    assert!(err1.message.contains("non-thinking"), "{}", err1.message);
+
+    let null_with_reasoning = serde_json::json!({
+        "model": "creq/deepseek-thinking",
+        "choices": [{
+            "finish_reason": "stop",
+            "message": {
+                "content": null,
+                "reasoning": "Only reasoning field populated."
+            }
+        }],
+        "usage": { "prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150 }
+    })
+    .to_string();
+    let err2 = parse_openai_response_body_with_provider(
+        "openai_compatible",
+        &null_with_reasoning,
+        "req-empty-2",
+        "creq/deepseek-thinking",
+    )
+    .err()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(err2.category, PortErrorCategory::InvalidResponse);
+    assert!(!err2.is_retryable());
+    assert!(
+        err2.message.contains("reasoning_content"),
+        "{}",
+        err2.message
+    );
+
+    let whitespace_only = serde_json::json!({
+        "model": "gpt-4.1-mini",
+        "choices": [{
+            "finish_reason": "stop",
+            "message": { "content": "   \n\t  " }
+        }],
+        "usage": { "prompt_tokens": 50, "completion_tokens": 4, "total_tokens": 54 }
+    })
+    .to_string();
+    let err3 = parse_openai_response_body_with_provider(
+        "openai",
+        &whitespace_only,
+        "req-empty-3",
+        "gpt-4.1-mini",
+    )
+    .err()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(err3.category, PortErrorCategory::InvalidResponse);
+    assert!(!err3.is_retryable());
+    assert!(
+        err3.message.contains("empty message.content"),
+        "{}",
+        err3.message
+    );
+
+    let missing_content = serde_json::json!({
+        "model": "gpt-4.1-mini",
+        "choices": [{ "finish_reason": "stop", "message": {} }]
+    })
+    .to_string();
+    let err4 = parse_openai_response_body_with_provider(
+        "openai",
+        &missing_content,
+        "req-empty-4",
+        "gpt-4.1-mini",
+    )
+    .err()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(err4.category, PortErrorCategory::InvalidResponse);
+    assert!(
+        err4.message.contains("missing choices[0].message.content"),
+        "{}",
+        err4.message
+    );
+
+    let content_with_reasoning = serde_json::json!({
+        "model": "creq/deepseek-r1",
+        "choices": [{
+            "finish_reason": "stop",
+            "message": {
+                "content": "{\"ok\":true}",
+                "reasoning_content": "Internal reasoning trace."
+            }
+        }],
+        "usage": { "prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120 }
+    })
+    .to_string();
+    let ok_resp = parse_openai_response_body_with_provider(
+        "openai_compatible",
+        &content_with_reasoning,
+        "req-ok-reasoning",
+        "creq/deepseek-r1",
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(ok_resp.content, "{\"ok\":true}");
 }

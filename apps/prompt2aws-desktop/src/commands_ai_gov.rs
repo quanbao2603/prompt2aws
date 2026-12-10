@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use p2a_ai::{ai_error_codes, NoopProgressSink, SemanticHealConfig, SemanticHealStatus};
+use p2a_ai::{
+    ai_error_codes, AiEgressPolicy, NoopProgressSink, SemanticHealConfig, SemanticHealStatus,
+};
 use p2a_application::{
     redact_chat_text, AiProposalPreview, ApplicationError, ChatHistoryTurn,
     GenerateTopologyRequest, NewChatTurn, PatchTopologyRequest, ResolveAiProviderRequest,
@@ -320,6 +322,7 @@ fn heal_cfg(
     SemanticHealConfig {
         max_heal_rounds,
         model,
+        egress_policy: AiEgressPolicy::unbounded_tokens(),
         image_attachments,
         ..Default::default()
     }

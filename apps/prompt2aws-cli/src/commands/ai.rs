@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use clap::Args;
-use p2a_ai::SemanticHealConfig;
+use p2a_ai::{AiEgressPolicy, SemanticHealConfig};
 use p2a_application::{
     GenerateTopologyRequest, PatchTopologyRequest, ResolveAiProviderRequest, ResolvedAiProvider,
 };
@@ -214,6 +214,7 @@ pub fn run_generate(
         heal_config: SemanticHealConfig {
             max_heal_rounds: args.common.max_heal,
             model: resolved.effective_model,
+            egress_policy: AiEgressPolicy::unbounded_tokens(),
             image_attachments,
             ..Default::default()
         },
@@ -352,6 +353,7 @@ pub fn run_edit(
         heal_config: SemanticHealConfig {
             max_heal_rounds: args.common.max_heal,
             model: resolved.effective_model,
+            egress_policy: AiEgressPolicy::unbounded_tokens(),
             image_attachments,
             ..Default::default()
         },

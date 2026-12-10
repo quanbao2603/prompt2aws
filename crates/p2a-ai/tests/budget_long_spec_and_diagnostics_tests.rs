@@ -857,3 +857,163 @@ fn vision_pass2_uses_elevated_effective_budget_when_egress_is_default() -> TestR
     assert_eq!(*provider.calls.lock().map_err(|_| "lock poisoned")?, 2);
     Ok(())
 }
+
+#[test]
+fn unbounded_tokens_policy_allows_above_65536_across_rounds_while_keeping_round_and_deadline_bounds(
+) -> TestResult {
+    let policy = AiEgressPolicy::unbounded_tokens();
+    assert_eq!(policy.max_total_tokens, 0);
+
+    let registry = CatalogRegistry::from_embedded()?;
+    let doc = parse_yaml(GOLDEN_AWS)?;
+    let base_fp = fingerprint_topology(&doc)?;
+    let prompt = make_long_tier_prompt()?;
+
+    let computed = compute_effective_long_spec_budget(
+        SpecTier::Long,
+        4096,
+        false,
+        &default_caps(false, 16_384),
+        &policy,
+        &LongSpecAdmissionPolicy::default(),
+        None,
+    );
+    assert_eq!(computed.max_total_tokens, 0);
+
+    // Round 1 + Round 2 burn 35_000 each (70_000 > 65_536) and fail wire parse; Round 3 still runs.
+    let provider = BudgetTestProvider::new(
+        vec![
+            ScriptStep {
+                content: "not-json".to_string(),
+                usage: token_usage(35_000),
+                on_call: None,
+            },
+            ScriptStep {
+                content: "still-not-json".to_string(),
+                usage: token_usage(35_000),
+                on_call: None,
+            },
+            ScriptStep {
+                content: valid_add_sns_patch(&base_fp),
+                usage: token_usage(2_000),
+                on_call: None,
+            },
+        ],
+        false,
+        16_384,
+    );
+    let cfg = SemanticHealConfig {
+        max_heal_rounds: 3,
+        egress_policy: policy.clone(),
+        clock: Some(MonotonicClock::from_fn(|| 0)),
+        ..Default::default()
+    };
+
+    let outcome = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider,
+        registry: &registry,
+        base_doc: &doc,
+        page_id: "page_main",
+        user_prompt: &prompt,
+        selection: AiSelection::default(),
+        request_id: "req-unbounded",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
+    .ok_or("future remained pending")??;
+
+    assert_eq!(outcome.status, SemanticHealStatus::ReadyForApproval);
+    assert_eq!(outcome.rounds_used, 3);
+    assert_eq!(outcome.cumulative_tokens, 72_000);
+    assert_eq!(
+        provider.request_ids(),
+        vec!["req-unbounded-r1", "req-unbounded-r2", "req-unbounded-r3"]
+    );
+
+    // Still bounded by max_heal_rounds when all rounds fail, and by deadline_ms.
+    let failing = BudgetTestProvider::new(
+        vec![
+            ScriptStep {
+                content: "bad-1".to_string(),
+                usage: token_usage(40_000),
+                on_call: None,
+            },
+            ScriptStep {
+                content: "bad-2".to_string(),
+                usage: token_usage(40_000),
+                on_call: None,
+            },
+        ],
+        false,
+        16_384,
+    );
+    let capped_rounds = SemanticHealConfig {
+        max_heal_rounds: 2,
+        egress_policy: policy.clone(),
+        clock: Some(MonotonicClock::from_fn(|| 0)),
+        ..Default::default()
+    };
+    let round_limited = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &failing,
+        registry: &registry,
+        base_doc: &doc,
+        page_id: "page_main",
+        user_prompt: &prompt,
+        selection: AiSelection::default(),
+        request_id: "req-unbounded-rounds",
+        config: &capped_rounds,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
+    .ok_or("future remained pending")??;
+    assert_eq!(round_limited.status, SemanticHealStatus::ValidationFailed);
+    assert_eq!(round_limited.rounds_used, 2);
+
+    let ticks = Arc::new(AtomicU64::new(0));
+    let ticks_cb = Arc::clone(&ticks);
+    let deadline_provider = BudgetTestProvider::new(
+        vec![
+            ScriptStep {
+                content: "bad-1".to_string(),
+                usage: token_usage(40_000),
+                on_call: Some(Arc::new(move || {
+                    ticks_cb.store(1_000, Ordering::SeqCst);
+                })),
+            },
+            ScriptStep {
+                content: valid_add_sns_patch(&base_fp),
+                usage: token_usage(1_000),
+                on_call: None,
+            },
+        ],
+        false,
+        16_384,
+    );
+    let deadline_cfg = SemanticHealConfig {
+        max_heal_rounds: 3,
+        egress_policy: policy,
+        deadline_ms: Some(500),
+        clock: Some(MonotonicClock::from_fn(move || {
+            ticks.load(Ordering::SeqCst)
+        })),
+        ..Default::default()
+    };
+    let deadline_err = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &deadline_provider,
+        registry: &registry,
+        base_doc: &doc,
+        page_id: "page_main",
+        user_prompt: &prompt,
+        selection: AiSelection::default(),
+        request_id: "req-unbounded-deadline",
+        config: &deadline_cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
+    .ok_or("future remained pending")?
+    .err()
+    .ok_or("expected deadline error")?;
+    assert_eq!(deadline_err.code(), ai_error_codes::DEADLINE_EXCEEDED);
+    Ok(())
+}

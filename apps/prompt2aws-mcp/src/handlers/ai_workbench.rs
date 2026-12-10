@@ -1,7 +1,8 @@
 //! AI ask, AI surgical edit proposal, and sanitized model profile MCP handlers (`MCP-4`).
 
 use p2a_ai::{
-    AiProgressSink, SemanticHealConfig, SemanticHealStatus, MAX_INPUT_BYTES, MAX_INPUT_CHARS,
+    AiEgressPolicy, AiProgressSink, SemanticHealConfig, SemanticHealStatus, MAX_INPUT_BYTES,
+    MAX_INPUT_CHARS,
 };
 use p2a_application::{
     AskArchitectureRequest, PatchTopologyRequest, ProposalSubtype, ResolveAiProviderRequest,
@@ -137,7 +138,10 @@ impl McpExecutionContext {
 
         let now = unix_now_secs();
         let req_id = format!("mcp_edit_{now}");
-        let mut heal_config = SemanticHealConfig::default();
+        let mut heal_config = SemanticHealConfig {
+            egress_policy: AiEgressPolicy::unbounded_tokens(),
+            ..Default::default()
+        };
         if let Some(rounds) = args.max_heal_rounds {
             heal_config.max_heal_rounds = rounds.clamp(1, 3);
         }

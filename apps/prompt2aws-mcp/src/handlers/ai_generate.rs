@@ -5,7 +5,8 @@
 //! and zero exposure of raw prompt transcripts, geometry layouts, or approval secrets.
 
 use p2a_ai::{
-    AiProgressSink, SemanticHealConfig, SemanticHealStatus, MAX_INPUT_BYTES, MAX_INPUT_CHARS,
+    AiEgressPolicy, AiProgressSink, SemanticHealConfig, SemanticHealStatus, MAX_INPUT_BYTES,
+    MAX_INPUT_CHARS,
 };
 use p2a_application::{
     summarize_prompt_for_chat, AiProposalPreview, GenerateTopologyRequest, LongSpecMode,
@@ -97,6 +98,7 @@ impl McpExecutionContext {
             ttl_secs: 900,
             heal_config: SemanticHealConfig {
                 model: resolved.effective_model,
+                egress_policy: AiEgressPolicy::unbounded_tokens(),
                 ..Default::default()
             },
             spec_mode,
