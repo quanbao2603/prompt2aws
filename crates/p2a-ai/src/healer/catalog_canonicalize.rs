@@ -36,6 +36,24 @@ fn canonicalize_add_node(node: &mut Node, registry: &CatalogRegistry) {
         ),
         None => (None, None, Vec::new(), None),
     };
+    if matches!(node.kind, NodeKind::Actor | NodeKind::ExternalSystem) {
+        if let Some(entry) = registry.resolve_smart_with_subtitle(entry_id, slug, &node.label, None)
+        {
+            if is_general_icon_entry(entry) {
+                node.catalog_ref = Some(build_canonical_catalog_ref(
+                    entry,
+                    existing_aliases,
+                    existing_hash,
+                ));
+                if let Some(inferred_kind) = inferred_node_kind_for_catalog_entry(entry) {
+                    node.kind = inferred_kind;
+                }
+                return;
+            }
+        }
+        node.catalog_ref = None;
+        return;
+    }
     let resolved =
         registry.resolve_smart_with_subtitle(entry_id, slug, &node.label, node.subtitle.as_deref());
     if let Some(entry) = resolved {
@@ -62,6 +80,53 @@ fn canonicalize_update_node(changes: &mut NodeChanges, registry: &CatalogRegistr
         .label
         .as_deref()
         .is_some_and(is_non_aws_external_tool);
+    if matches!(
+        changes.kind,
+        Some(NodeKind::Actor | NodeKind::ExternalSystem)
+    ) {
+        match &mut changes.catalog_ref {
+            Some(Some(cref)) => {
+                let resolved = registry.resolve_smart_with_subtitle(
+                    Some(cref.entry_id.as_str()),
+                    Some(cref.slug.as_str()),
+                    label_ref,
+                    None,
+                );
+                if let Some(entry) = resolved.filter(|e| is_general_icon_entry(e)) {
+                    let aliases = std::mem::take(&mut cref.aliases);
+                    let hash = cref.catalog_content_hash.take();
+                    *cref = build_canonical_catalog_ref(entry, aliases, hash);
+                    if let Some(inferred_kind) = inferred_node_kind_for_catalog_entry(entry) {
+                        changes.kind = Some(inferred_kind);
+                    }
+                } else {
+                    changes.catalog_ref = Some(None);
+                }
+            }
+            Some(None) => {}
+            None => {
+                if changes.label.is_some() {
+                    if let Some(entry) =
+                        registry.resolve_smart_with_subtitle(None, None, label_ref, None)
+                    {
+                        if is_general_icon_entry(entry) {
+                            changes.catalog_ref =
+                                Some(Some(build_canonical_catalog_ref(entry, Vec::new(), None)));
+                            if let Some(inferred_kind) = inferred_node_kind_for_catalog_entry(entry)
+                            {
+                                changes.kind = Some(inferred_kind);
+                            }
+                            return;
+                        }
+                    }
+                }
+                if non_aws_tool {
+                    changes.catalog_ref = Some(None);
+                }
+            }
+        }
+        return;
+    }
     match &mut changes.catalog_ref {
         Some(Some(cref)) => {
             let resolved = registry.resolve_smart_with_subtitle(
@@ -109,6 +174,10 @@ fn canonicalize_update_node(changes: &mut NodeChanges, registry: &CatalogRegistr
             }
         }
     }
+}
+
+fn is_general_icon_entry(entry: &CatalogIconEntry) -> bool {
+    entry.category.as_deref() == Some("general-icons") || entry.id.contains(":general-icons:")
 }
 
 fn inferred_node_kind_for_catalog_entry(entry: &CatalogIconEntry) -> Option<NodeKind> {

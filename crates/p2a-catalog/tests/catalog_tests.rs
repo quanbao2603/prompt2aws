@@ -1023,3 +1023,60 @@ fn embedded_catalog_content_hash_matches_reproducible_sha256_digest() -> TestRes
     assert_eq!(catalog.content_hash, recomputed);
     Ok(())
 }
+
+#[test]
+fn bedrock_curated_rule_and_external_actor_names_resolve_cleanly() -> TestResult {
+    let embedded = CatalogRegistry::from_embedded()?;
+    let bedrock_id = "service:artificial-intelligence:amazon-bedrock";
+    match embedded.rule_for(bedrock_id) {
+        p2a_catalog::ResolvedRule::Curated(rule) => {
+            assert_eq!(rule.scope, p2a_schema::AwsScope::Regional);
+            assert_eq!(rule.short_label.as_deref(), Some("Bedrock"));
+        }
+        other => return Err(format!("expected curated rule for bedrock, got {other:?}").into()),
+    }
+
+    let mut synced_catalog = embedded.catalog().clone();
+    synced_catalog
+        .icons
+        .push(p2a_schema::catalog::CatalogIconEntry {
+            id: bedrock_id.to_string(),
+            kind: p2a_schema::CatalogEntryKind::Service,
+            name: "Bedrock".to_string(),
+            full_name: Some("Amazon Bedrock".to_string()),
+            slug: "amazon-bedrock".to_string(),
+            category: Some("artificial-intelligence".to_string()),
+            service_entry_id: None,
+            aka: None,
+            asset: "icons/services/artificial-intelligence/amazon-bedrock.svg".to_string(),
+            asset_dark: None,
+        });
+    let rules =
+        CatalogRegistry::parse_curated_rules_yaml(p2a_catalog::EMBEDDED_CURATED_RULES_YAML)?;
+    let synced = CatalogRegistry::from_parts(synced_catalog, rules, CatalogAssetMode::WithAssets)?;
+
+    assert_eq!(
+        synced.resolve_alias("bedrock").map(|e| e.id.as_str()),
+        Some(bedrock_id)
+    );
+    assert_eq!(
+        synced
+            .resolve_alias("amazon-bedrock")
+            .map(|e| e.id.as_str()),
+        Some(bedrock_id)
+    );
+
+    for label in ["Test Caller", "Human Reviewer", "GitHub Repository"] {
+        assert!(
+            is_non_aws_external_tool(label),
+            "expected '{label}' to be recognized as non-AWS external tool"
+        );
+        assert_eq!(
+            synced.resolve_smart_with_subtitle(None, None, label, Some("Invokes Demo Lambda")),
+            None,
+            "external/actor label '{label}' must not fall back to subtitle match"
+        );
+    }
+
+    Ok(())
+}

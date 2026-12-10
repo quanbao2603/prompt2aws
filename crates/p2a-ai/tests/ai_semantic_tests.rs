@@ -3385,3 +3385,144 @@ fn self_healing_forwards_schema_validation_failed_details_in_loop_engine() {
     assert!(prompts[1].contains("missing_parent_vpc"));
     assert!(prompts[1].contains("ghost_endpoint"));
 }
+
+#[test]
+fn canonicalize_never_hijacks_actor_or_external_nodes_via_subtitle() {
+    use p2a_ai::canonicalize_patch_catalog_refs;
+    use p2a_schema::layout::LayoutOverrides;
+    use p2a_schema::model::{ArchitecturePage, DocumentMeta, FlowDirection, NodeKind, Topology};
+    use p2a_schema::patch::TopologyOperation;
+    use p2a_schema::{
+        apply_topology_patch, ArchitectureDocument, PatchApplyOutcome, CURRENT_SCHEMA_VERSION,
+        CURRENT_SPEC_REVISION,
+    };
+    use p2a_validator::ArchitectureValidator;
+
+    let registry = CatalogRegistry::from_embedded()
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let empty_doc = ArchitectureDocument {
+        schema_version: CURRENT_SCHEMA_VERSION,
+        spec_revision: CURRENT_SPEC_REVISION.to_string(),
+        document_revision: 0,
+        meta: DocumentMeta {
+            id: "actor_canon_doc".to_string(),
+            title: "Actor Canon".to_string(),
+            description: None,
+            default_region: Some("us-east-1".to_string()),
+            aws_account_alias: None,
+            catalog_ref: None,
+            tags: Vec::new(),
+        },
+        pages: vec![ArchitecturePage {
+            id: "page_main".to_string(),
+            name: "Main".to_string(),
+            direction: FlowDirection::Lr,
+            profiles: vec!["aws".to_string()],
+            topology: Topology::default(),
+            layout_overrides: LayoutOverrides::default(),
+            projections: Default::default(),
+        }],
+        profiles: Default::default(),
+        extensions: Default::default(),
+    };
+    let base_fp = fingerprint_topology(&empty_doc).ok().unwrap_or_default();
+
+    let raw_patch = serde_json::json!({
+        "patch_kind": "topology",
+        "patch_version": 1,
+        "target_page_id": "page_main",
+        "base_topology_fingerprint": base_fp,
+        "summary": "Actor and external nodes with AWS-mentioning subtitles",
+        "source": { "actor": "ai", "request_id": "actor-canon-1" },
+        "operations": [
+            { "op": "add_container", "container": { "id": "ext", "kind": "external_zone", "label": "External" } },
+            { "op": "add_node", "node": { "id": "test_caller", "kind": "actor", "label": "Test Caller", "subtitle": "Invokes Demo Lambda", "parent": "ext", "catalog_ref": null } },
+            { "op": "add_node", "node": { "id": "hallucinated_actor", "kind": "actor", "label": "Ops Reviewer", "subtitle": "Lambda & Bedrock", "parent": "ext", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:compute:aws-lambda", "kind": "service", "slug": "aws-lambda" } } },
+            { "op": "add_node", "node": { "id": "hallucinated_ext", "kind": "external_system", "label": "Webhook Sink", "subtitle": "S3 bucket events", "parent": "ext", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:storage:amazon-simple-storage-service", "kind": "service", "slug": "amazon-simple-storage-service" } } },
+            { "op": "add_node", "node": { "id": "users_actor", "kind": "actor", "label": "Users", "subtitle": "Invokes Demo Lambda", "parent": "ext" } },
+            { "op": "add_node", "node": { "id": "svc_labeled_caller", "kind": "service", "label": "Test Caller", "subtitle": "Invokes Demo Lambda", "parent": "ext" } },
+            { "op": "update_node", "id": "test_caller", "changes": { "kind": "actor", "label": "Ops Reviewer", "subtitle": "Invokes Demo Lambda" } },
+            { "op": "update_node", "id": "test_caller", "changes": { "kind": "actor", "label": "Test Caller", "subtitle": "Invokes Demo Lambda" } },
+            { "op": "update_node", "id": "test_caller", "changes": { "kind": "actor", "label": "Test Caller", "subtitle": "Invokes Demo Lambda", "catalog_ref": { "catalog_id": "aws-icons", "entry_id": "service:compute:aws-lambda", "kind": "service", "slug": "aws-lambda" } } }
+        ]
+    })
+    .to_string();
+
+    let mut patch = extract_and_parse_wire_patch(&raw_patch)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    canonicalize_patch_catalog_refs(&mut patch, &registry);
+
+    let find_add = |id: &str| {
+        patch
+            .operations
+            .iter()
+            .find_map(|op| match op {
+                TopologyOperation::AddNode { node } if node.id == id => Some(node),
+                _ => None,
+            })
+            .unwrap_or_else(|| unreachable!())
+    };
+
+    let tc = find_add("test_caller");
+    assert_eq!(tc.kind, NodeKind::Actor);
+    assert!(tc.catalog_ref.is_none());
+
+    let ha = find_add("hallucinated_actor");
+    assert_eq!(ha.kind, NodeKind::Actor);
+    assert!(ha.catalog_ref.is_none());
+
+    let he = find_add("hallucinated_ext");
+    assert_eq!(he.kind, NodeKind::ExternalSystem);
+    assert!(he.catalog_ref.is_none());
+
+    let ua = find_add("users_actor");
+    assert_eq!(ua.kind, NodeKind::Actor);
+    assert_eq!(
+        ua.catalog_ref.as_ref().map(|c| c.entry_id.as_str()),
+        Some("resource:general-icons:users")
+    );
+
+    let slc = find_add("svc_labeled_caller");
+    assert_eq!(slc.kind, NodeKind::ExternalSystem);
+    assert!(slc.catalog_ref.is_none());
+
+    let op_len = patch.operations.len();
+    match patch.operations.get(op_len.saturating_sub(3)) {
+        Some(TopologyOperation::UpdateNode { changes, .. }) => {
+            assert_eq!(changes.catalog_ref, None);
+        }
+        _ => unreachable!(),
+    }
+    match patch.operations.get(op_len.saturating_sub(2)) {
+        Some(TopologyOperation::UpdateNode { changes, .. }) => {
+            assert_eq!(changes.catalog_ref, Some(None));
+        }
+        _ => unreachable!(),
+    }
+    match patch.operations.last() {
+        Some(TopologyOperation::UpdateNode { changes, .. }) => {
+            assert_eq!(changes.catalog_ref, Some(None));
+        }
+        _ => unreachable!(),
+    }
+
+    // Remove update_node operations before applying onto empty_doc so add_node operations validate cleanly inside external_zone.
+    patch.operations.pop();
+    patch.operations.pop();
+    patch.operations.pop();
+    let doc = match apply_topology_patch(&empty_doc, &patch)
+        .ok()
+        .unwrap_or_else(|| unreachable!())
+    {
+        PatchApplyOutcome::Applied { document, .. } => *document,
+        PatchApplyOutcome::Conflict { .. } => unreachable!(),
+    };
+    let report = ArchitectureValidator::new(&registry).validate(&doc, ValidatorOptions::default());
+    assert!(
+        !report.has_errors(),
+        "expected 0 validation errors for actor/external nodes inside external_zone, got: {:?}",
+        report.issues
+    );
+}

@@ -620,6 +620,17 @@ services:
     short_label: "SageMaker"
     description: "Fully managed platform to build, train, and deploy machine learning models at scale."
 
+  "service:artificial-intelligence:amazon-bedrock":
+    scope: regional
+    allowed_parent_kinds: [root, aws_cloud, aws_account, region]
+    contextual_parent_kinds: [vpc, availability_zone, private_subnet, public_subnet]
+    capabilities: { can_render: true, requires_approval: true }
+    drawio_shape: "mxgraph.aws4.bedrock"
+    terraform_resource: "aws_bedrock_custom_model"
+    semantic_tags: [ai, ml, genai, llm, foundation-models]
+    short_label: "Bedrock"
+    description: "Fully managed serverless service offering foundation models and generative AI inference via API."
+
   "service:migration-modernization:aws-database-migration-service":
     scope: regional
     allowed_parent_kinds: [root, aws_cloud, aws_account, region]
@@ -916,6 +927,8 @@ aliases:
   simple-email-service: "service:business-applications:amazon-simple-email-service"
   chatbot: "service:business-applications:aws-chatbot"
   sagemaker: "service:artificial-intelligence:amazon-sagemaker"
+  bedrock: "service:artificial-intelligence:amazon-bedrock"
+  amazon-bedrock: "service:artificial-intelligence:amazon-bedrock"
   dms: "service:migration-modernization:aws-database-migration-service"
   database-migration-service: "service:migration-modernization:aws-database-migration-service"
   data-migration-service: "service:migration-modernization:aws-database-migration-service"
