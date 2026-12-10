@@ -23,6 +23,8 @@ pub(super) const HIGH_SIGNAL_WARNING_CODES: &[&str] = &[
     validator_codes::BP_MIXED_EXTERNAL_CONTAINER,
     validator_codes::BP_CW_LOGS_TO_ALARM_WITHOUT_FILTER,
     validator_codes::BP_PLURAL_IAM_SINGLE_TARGET,
+    validator_codes::BP_SINGULAR_IAM_MULTI_COMPUTE,
+    validator_codes::BP_IAM_DIRECT_TO_TARGET_SERVICE,
     validator_codes::BP_ORCHESTRATOR_MISSING_EVIDENCE_READ,
     validator_codes::BP_EXTERNAL_NODE_INSIDE_AWS_BOUNDARY,
     validator_codes::BP_GLOBAL_SERVICE_INSIDE_REGION,

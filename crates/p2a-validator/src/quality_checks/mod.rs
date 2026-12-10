@@ -1,6 +1,7 @@
 mod evidence_reads;
 mod external_containers;
 mod global_scope;
+mod iam_hygiene;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -15,6 +16,7 @@ use crate::codes::{quality_targets, validator_codes};
 use crate::context::PageContext;
 
 pub(crate) use global_scope::check_global_services_inside_region;
+pub(crate) use iam_hygiene::validate_iam_hygiene;
 
 /// Runs shared (provider-neutral) diagram-quality diagnostic warnings without mutating `ctx.page`.
 pub(crate) fn validate_shared_quality_checks(

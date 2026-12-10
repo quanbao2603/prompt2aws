@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use p2a_schema::{ArchitectureDocument, Severity, ValidationReport};
+use p2a_validator::validator_codes;
 
 use crate::healer::{HealLoopState, HealRunCtx, Pass1Candidate};
 
@@ -72,11 +73,26 @@ pub(super) fn apply_quality_refinement_guard_and_merge(
         ));
     }
 
-    if r2_page.topology.edges.len() < r1_page.topology.edges.len() {
+    let r1_iam_target = count_warning_code(
+        &snap.outcome.validation,
+        validator_codes::BP_IAM_DIRECT_TO_TARGET_SERVICE,
+    );
+    let r2_iam_target = count_warning_code(
+        &pass2.val_report,
+        validator_codes::BP_IAM_DIRECT_TO_TARGET_SERVICE,
+    );
+    let allowed_edge_drops = r1_iam_target.saturating_sub(r2_iam_target);
+    let min_allowed_edges = r1_page
+        .topology
+        .edges
+        .len()
+        .saturating_sub(allowed_edge_drops);
+    if r2_page.topology.edges.len() < min_allowed_edges {
         return Err(format!(
-            "Round 2 quality refinement dropped edges ({} < {}); keeping Round 1 topology",
+            "Round 2 quality refinement dropped edges ({} < {}, allowed IAM-target drops: {}); keeping Round 1 topology",
             r2_page.topology.edges.len(),
-            r1_page.topology.edges.len()
+            r1_page.topology.edges.len(),
+            allowed_edge_drops
         ));
     }
 
