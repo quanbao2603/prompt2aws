@@ -57,7 +57,7 @@ export const DocumentMenu: React.FC<DocumentMenuProps> = ({
       ? `${activeProjectDoc.title} (r${activeProjectDoc.document_revision})`
       : activeDocTitle
         ? `${activeDocTitle} (r${revision})`
-        : "My Canvases (0)";
+        : `My Canvases (${documents.length})`;
 
   return (
     <div className="relative min-w-0 shrink">

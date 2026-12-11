@@ -51,6 +51,18 @@ export const App: React.FC<AppProps> = ({ client }) => {
   } = s;
   const previews = usePreviewCoordinator({ api, ws, ai, mcpInbox, conflictRecovery, previewOverlay, setActiveTab });
 
+  const handleGoHome = () => {
+    previews.clearAllPreviews();
+    clearSelection();
+    setLeftPanel(null);
+    setActiveTab("canvas");
+    setQuickSearchOpen(false);
+    setShortcutsOpen(false);
+    history.setVersionsOpen(false);
+    mcpInbox.setInboxOpen(false);
+    void ws.loadDocument("");
+  };
+
   return (
     <div data-theme={resolvedTheme} className="flex h-screen w-screen flex-col overflow-hidden p2a-bg-c p2a-txt">
       <input
@@ -82,6 +94,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
         onOpenVersions={() => history.setVersionsOpen(true)} onToggleAiDrawer={toggleAiDrawer}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         mcpPendingCount={mcpInbox.pendingCount} onOpenMcpInbox={() => mcpInbox.setInboxOpen(true)}
+        onGoHome={handleGoHome}
       />
 
       <WorkspaceBanners

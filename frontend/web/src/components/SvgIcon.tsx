@@ -49,6 +49,9 @@ export const IcoUser = mk("M8 7a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM3 14a5 5 0 
 export const IcoSliders = mk("M2.5 4h11M2.5 8h11M2.5 12h11M6 2.5v3M10.5 6.5v3M5 10.5v3");
 export const IcoChevron = mk("M4 6l4 4 4-4");
 export const IcoSparkles = mk("M8 1.5 9.3 5.7 13.5 7 9.3 8.3 8 12.5 6.7 8.3 2.5 7 6.7 5.7ZM13 2v2M14 3h-2M3 11.5v2M4 12.5H2");
+export const IcoAutoLayout = mk(
+  "M3 2h3a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM10 9h3a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1ZM4.5 7v3q0 1.5 1.5 1.5h3"
+);
 export const IcoLoader = mk("M8 2a6 6 0 1 0 6 6");
 
 export type FallbackIconRole = "code" | "user" | "server";

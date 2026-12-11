@@ -88,6 +88,7 @@ export default defineConfig({
             return "lazy-mutations";
           }
           if (
+            norm.includes("/src/assets/logo.svg") ||
             norm.endsWith("/src/hooks/useAwsIcon.ts") ||
             norm.endsWith("/src/hooks/useOutsideClick.ts") ||
             norm.endsWith("/src/hooks/useMcpInbox.ts") ||

@@ -1,5 +1,6 @@
 import React from "react";
 
+import brandLogoUrl from "../../assets/logo.svg?no-inline";
 import { IcoDownload, IcoLayers, IcoSparkles } from "../SvgIcon";
 
 interface WelcomeEmptyStateProps {
@@ -25,9 +26,7 @@ export const WelcomeEmptyState: React.FC<WelcomeEmptyStateProps> = ({
       className="flex h-full w-full flex-col items-center justify-center p2a-bg-c p-8 p2a-txt"
     >
       <div className="max-w-2xl text-center">
-        <div className="p2a-sh mx-auto mb-4 inline-flex h-12 w-12 items-center justify-center rounded-xl p2a-navy p2a-aws">
-          <IcoLayers className="h-6 w-6" />
-        </div>
+        <img src={brandLogoUrl} alt="prompt2aws logo" className="mx-auto mb-4 h-20 w-20 drop-shadow" />
         <h2 className="text-2xl font-bold tracking-tight">prompt2aws Local Architecture Workbench</h2>
         <p className="mt-2 text-sm p2a-sub">
           Local-first AWS diagramming, Rust deterministic auto-layout, Terraform HCL baseline,

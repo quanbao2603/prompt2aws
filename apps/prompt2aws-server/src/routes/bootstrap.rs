@@ -206,7 +206,7 @@ pub async fn index_bootstrap_handler(State(state): State<Arc<ServerState>>) -> R
         .into_response()
 }
 
-const FAVICON_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" rx=\"6\" fill=\"#0f172a\"/><path d=\"M7 21l5-10h4l-5 10H7zm9 0l5-10h4l-5 10h-4z\" fill=\"#ff9900\"/></svg>";
+const FAVICON_SVG: &str = include_str!("../../../../docs/assets/logo.svg");
 
 pub async fn favicon_handler() -> Response {
     (

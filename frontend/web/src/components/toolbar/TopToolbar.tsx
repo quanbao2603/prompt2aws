@@ -1,6 +1,7 @@
 import React, { useCallback, useRef, useState } from "react";
 
-import { IcoChevron, IcoCloud, IcoDownload, IcoHistory, IcoLayers, IcoSliders, IcoSparkles, IcoUndo } from "../SvgIcon";
+import brandLogoUrl from "../../assets/logo.svg?no-inline";
+import { IcoChevron, IcoDownload, IcoHistory, IcoLayers, IcoSliders, IcoSparkles, IcoUndo } from "../SvgIcon";
 
 import { ToolsDropdown } from "./ToolsDropdown";
 
@@ -52,6 +53,7 @@ export interface TopToolbarProps {
   onOpenShortcuts?: () => void;
   mcpPendingCount?: number;
   onOpenMcpInbox?: () => void;
+  onGoHome?: () => void;
 }
 
 const TOOL_LABELS: Record<Exclude<WorkbenchTab, "canvas">, string> = {
@@ -93,7 +95,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onToggleAiDrawer,
   onOpenShortcuts,
   mcpPendingCount = 0,
-  onOpenMcpInbox
+  onOpenMcpInbox,
+  onGoHome
 }) => {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const [editingDocId, setEditingDocId] = useState<string | null>(null);
@@ -122,10 +125,17 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-slate-700 p2a-navy px-3"
     >
       <div className="flex min-w-0 items-center gap-2">
-        <div className="flex shrink-0 items-center gap-1.5 pr-1">
-          <IcoCloud className="h-5 w-5 shrink-0 p2a-aws" />
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => { closeMenus(); onGoHome?.(); }}
+          title="Return to Home"
+          aria-label="prompt2aws Home"
+          className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded px-1.5 py-0.5 text-left transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400 disabled:opacity-60"
+        >
+          <img src={brandLogoUrl} alt="" aria-hidden="true" className="h-8 w-8 shrink-0" />
           <span className="whitespace-nowrap text-sm font-bold tracking-tight">prompt2aws</span>
-        </div>
+        </button>
 
         <DocumentMenu
           documents={documents}

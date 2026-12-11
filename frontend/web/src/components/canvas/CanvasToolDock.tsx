@@ -1,6 +1,6 @@
 import React from "react";
 
-import { IcoFit, IcoGrid, IcoLayers, IcoMap, IcoRefresh, IcoServer, IcoSliders, IcoSparkles, IcoTrash, IcoUndo } from "../SvgIcon";
+import { IcoAutoLayout, IcoFit, IcoGrid, IcoLayers, IcoMap, IcoRefresh, IcoServer, IcoSliders, IcoSparkles, IcoTrash, IcoUndo } from "../SvgIcon";
 
 export type LeftDockPanel = "ai" | "catalog" | "outline" | null;
 
@@ -61,7 +61,7 @@ export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
     <DockBtn label="Undo" title="Undo (Ctrl+Z)" disabled={!canUndo || busy} onClick={onUndo} Icon={IcoUndo} />
     <DockBtn label="Redo" title="Redo (Ctrl+Shift+Z)" disabled={!canRedo || busy} onClick={onRedo} Icon={IcoUndo} iconCls="p2a-flip" />
     <DockBtn testId="dock-delete" label="Delete selected element" title="Delete selected" disabled={!hasSelection || busy} onClick={onDeleteSelected} cls="p2a-hdng" Icon={IcoTrash} />
-    <DockBtn testId="dock-auto-layout" label="Auto layout architecture" title="Auto-Layout + Containment" disabled={!hasActiveDoc || busy} onClick={onAutoLayout} cls="p2a-tok p2a-hsuc" Icon={IcoSparkles} />
+    <DockBtn testId="dock-auto-layout" label="Auto layout architecture" title="Auto-Layout + Containment" disabled={!hasActiveDoc || busy} onClick={onAutoLayout} cls="p2a-tok p2a-hsuc" Icon={IcoAutoLayout} />
     {onClearPinsAutoLayout ? <DockBtn testId="clear-pins-btn" label="Clear Pins Only" disabled={!hasActiveDoc || busy} onClick={onClearPinsAutoLayout} Icon={IcoRefresh} /> : null}
     <DockBtn label="Fit architecture to view" title="Fit View (Ctrl+0)" disabled={!hasActiveDoc} onClick={onFitView} Icon={IcoFit} />
     <div className="my-0.5 h-px w-6 p2a-bg-b" />

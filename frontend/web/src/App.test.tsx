@@ -3353,4 +3353,54 @@ describe("App Workbench UI (Sprint 1)", () => {
     expect(screen.getByText("Application LB")).toBeTruthy();
     expect(commitSpy).not.toHaveBeenCalled();
   });
+
+  it("returns to Welcome Empty State, clears hash/drawers, and keeps saved canvas count when clicking prompt2aws Home icon", async () => {
+    const client = createStubClient(true);
+    vi.spyOn(client, "getTerraformBundle").mockResolvedValue({
+      provenance: {
+        generator_version: "p2a-iac/1",
+        document_id: "aws_sample",
+        document_revision: 1,
+        page_id: "page_main",
+        topology_fingerprint: "sha256:topo-1",
+        catalog_content_hash: "sha256:cat"
+      },
+      files: { "main.tf": 'resource "aws_vpc" "vpc_1" {}\n' },
+      mapped_resources: ["aws_vpc.vpc_1"],
+      unmapped_ids: [],
+      warnings: [],
+      requires_approval: true
+    });
+    render(<App client={client} />);
+    await screen.findByTestId("architecture-canvas");
+    expect(window.location.hash).toContain("doc=aws_sample");
+
+    // Open a workbench tab first so Home must reset activeTab back to canvas -> WelcomeEmptyState.
+    fireEvent.click(screen.getByTestId("workbench-tools-trigger"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Terraform/i }));
+    expect(await screen.findByText(/requires_approval: true/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "prompt2aws Home" }));
+
+    expect(await screen.findByTestId("welcome-empty-state")).toBeTruthy();
+    const homeBtnImg = screen.getByRole("button", { name: "prompt2aws Home" }).querySelector("img");
+    expect(homeBtnImg?.getAttribute("src")).toContain("logo.svg");
+    const heroLogo = screen.getByAltText("prompt2aws logo") as HTMLImageElement;
+    expect(heroLogo.getAttribute("src")).toContain("logo.svg");
+    expect(window.location.hash).toBe("");
+    const docMenuBtn = screen.getByRole("button", { name: "Active architecture document" });
+    expect(docMenuBtn.textContent).toContain("My Canvases (1)");
+
+    // Saved canvas can still be reopened directly from the dropdown menu.
+    fireEvent.click(docMenuBtn);
+    fireEvent.click(await screen.findByText("AWS Sample Architecture"));
+    expect(await screen.findByTestId("architecture-canvas")).toBeTruthy();
+
+    // Auto-Layout dock button must render its own node-connector icon distinct from AI Architect sparkles.
+    const aiIconPath = screen.getByTestId("dock-ai").querySelector("path")?.getAttribute("d");
+    const autoLayoutIconPath = screen.getByTestId("dock-auto-layout").querySelector("path")?.getAttribute("d");
+    expect(aiIconPath).toBeTruthy();
+    expect(autoLayoutIconPath).toBeTruthy();
+    expect(autoLayoutIconPath).not.toBe(aiIconPath);
+  });
 });
