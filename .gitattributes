@@ -1,2 +1,5 @@
 # Preserve LF line endings for long-spec benchmark fixtures so SHA-256 hashes verified by long_spec_benchmark_tests.rs match on Windows (core.autocrlf=true) clones.
 fixtures/long-spec-benchmark/*.md text eol=lf
+
+# Preserve LF line endings for embedded MCP App HTML assets so inline CSP SHA-256 hashes and byte sizes remain deterministic on Windows (core.autocrlf=true) clones.
+apps/prompt2aws-mcp/assets/*.html text eol=lf

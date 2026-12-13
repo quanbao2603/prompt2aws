@@ -264,6 +264,11 @@ pub fn validate_mcp_app_html_invariants(html: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Normalizes CRLF and bare CR newlines to LF per HTML5 §13.2.3.5 before CSP hashing.
+fn normalize_html_newlines(input: &str) -> String {
+    input.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 fn extract_tag_sha256_b64(html: &str, open: &str, close: &str) -> Result<String, String> {
     let start = html
         .find(open)
@@ -273,7 +278,8 @@ fn extract_tag_sha256_b64(html: &str, open: &str, close: &str) -> Result<String,
         .find(close)
         .ok_or_else(|| format!("missing {close} closing tag"))?
         + start;
-    let digest = Sha256::digest(&html.as_bytes()[start..end]);
+    let normalized = normalize_html_newlines(&html[start..end]);
+    let digest = Sha256::digest(normalized.as_bytes());
     Ok(BASE64_STANDARD.encode(digest))
 }
 
@@ -283,7 +289,34 @@ mod tests {
 
     #[test]
     fn embedded_mcp_app_assets_satisfy_all_security_invariants() {
-        assert!(validate_mcp_app_html_invariants(DIAGRAM_VIEWER_HTML).is_ok());
-        assert!(validate_mcp_app_html_invariants(PROPOSAL_DIFF_HTML).is_ok());
+        assert!(!DIAGRAM_VIEWER_HTML.contains('\r'));
+        assert!(!PROPOSAL_DIFF_HTML.contains('\r'));
+        assert_eq!(
+            validate_mcp_app_html_invariants(DIAGRAM_VIEWER_HTML),
+            Ok(())
+        );
+        assert_eq!(validate_mcp_app_html_invariants(PROPOSAL_DIFF_HTML), Ok(()));
+    }
+
+    #[test]
+    fn validate_mcp_app_html_normalizes_crlf_and_rejects_tampered_blocks() {
+        let diagram_crlf = DIAGRAM_VIEWER_HTML.replace('\n', "\r\n");
+        let proposal_crlf = PROPOSAL_DIFF_HTML.replace('\n', "\r\n");
+        assert_eq!(validate_mcp_app_html_invariants(&diagram_crlf), Ok(()));
+        assert_eq!(validate_mcp_app_html_invariants(&proposal_crlf), Ok(()));
+
+        let tampered_style = DIAGRAM_VIEWER_HTML.replacen("</style>", "/*tamper*/</style>", 1);
+        let err_style = validate_mcp_app_html_invariants(&tampered_style);
+        assert!(
+            matches!(err_style, Err(ref msg) if msg.contains("hash does not match")),
+            "unexpected style tamper result: {err_style:?}"
+        );
+
+        let tampered_script = DIAGRAM_VIEWER_HTML.replacen("</script>", "/*tamper*/</script>", 1);
+        let err_script = validate_mcp_app_html_invariants(&tampered_script);
+        assert!(
+            matches!(err_script, Err(ref msg) if msg.contains("hash does not match")),
+            "unexpected script tamper result: {err_script:?}"
+        );
     }
 }
