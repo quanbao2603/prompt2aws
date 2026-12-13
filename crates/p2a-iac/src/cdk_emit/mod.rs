@@ -5,6 +5,8 @@
 //! security groups, and least-privilege IAM policies without `*` wildcards.
 
 mod constructs;
+mod edge;
+mod genai_containers;
 mod wiring;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,18 +14,22 @@ use std::fmt::Write as _;
 
 use p2a_schema::{ArchitectureDocument, ArchitecturePage, ContainerKind};
 
+use crate::hcl_emit::resolve_subnet_az_key;
 use crate::mapping::{find_ancestor_vpc, NodeMappingResult};
+use crate::types::IacWarning;
 use crate::IAC_GENERATOR_VERSION;
 use constructs::{emit_cdk_node_construct, pascal_ident, sanitize_ts_string, unique_ts_var};
+use edge::CdkExtraCtx;
+use genai_containers::{emit_cdk_bedrock_nodes, emit_cdk_edge_genai_container_node};
 use wiring::emit_cdk_edge_wiring;
 
-/// Emits the 4-file AWS CDK TypeScript bundle (`files`, `mapped_resources`).
+/// Emits the 4-file AWS CDK TypeScript bundle (`files`, `mapped_resources`, `warnings`).
 pub(crate) fn emit_cdk_typescript_bundle(
     canonical: &ArchitectureDocument,
     page: &ArchitecturePage,
     topo_fp: &str,
     mapping: &NodeMappingResult,
-) -> (BTreeMap<String, String>, Vec<String>) {
+) -> (BTreeMap<String, String>, Vec<String>, Vec<IacWarning>) {
     let mut files = BTreeMap::new();
     let stack_class = format!("{}Stack", pascal_ident(&canonical.meta.id, "Architecture"));
     let stack_id = sanitize_ts_string(&canonical.meta.id);
@@ -37,11 +43,11 @@ pub(crate) fn emit_cdk_typescript_bundle(
         "bin/app.ts".to_string(),
         emit_bin_app(canonical, page, topo_fp, &stack_class, &stack_id),
     );
-    let (stack_ts, mapped_resources) =
+    let (stack_ts, mapped_resources, warnings) =
         emit_stack_ts(canonical, page, topo_fp, &stack_class, mapping);
     files.insert("lib/architecture-stack.ts".to_string(), stack_ts);
 
-    (files, mapped_resources)
+    (files, mapped_resources, warnings)
 }
 
 fn emit_package_json(doc_id: &str) -> String {
@@ -100,13 +106,14 @@ fn emit_stack_ts(
     topo_fp: &str,
     stack_class: &str,
     mapping: &NodeMappingResult,
-) -> (String, Vec<String>) {
+) -> (String, Vec<String>, Vec<IacWarning>) {
     let mut used_vars = BTreeSet::new();
     let mut vpc_var_by_id: BTreeMap<String, String> = BTreeMap::new();
     let mut node_var_by_id: BTreeMap<String, String> = BTreeMap::new();
     let mut sg_var_by_node: BTreeMap<String, String> = BTreeMap::new();
     let mut imports: BTreeSet<&'static str> = BTreeSet::new();
     let mut mapped_resources = Vec::new();
+    let mut warnings = Vec::new();
     let mut body = String::new();
 
     for c in &page.topology.containers {
@@ -115,6 +122,18 @@ fn emit_stack_ts(
         }
         imports.insert("aws_ec2 as ec2");
         let var = unique_ts_var("vpc", &c.id, &mut used_vars);
+        let mut vpc_azs = BTreeSet::new();
+        for s in &page.topology.containers {
+            if matches!(
+                s.kind,
+                ContainerKind::PublicSubnet | ContainerKind::PrivateSubnet
+            ) && find_ancestor_vpc(&s.parent, &page.topology.containers) == Some(c.id.as_str())
+            {
+                if let Some(az) = resolve_subnet_az_key(s, &page.topology.containers) {
+                    vpc_azs.insert(az);
+                }
+            }
+        }
         let has_priv = page.topology.containers.iter().any(|s| {
             s.kind == ContainerKind::PrivateSubnet
                 && find_ancestor_vpc(&s.parent, &page.topology.containers) == Some(c.id.as_str())
@@ -125,8 +144,9 @@ fn emit_stack_ts(
         });
         let _ = writeln!(
             body,
-            "    const {var} = new ec2.Vpc(this, '{}', {{\n      maxAzs: 2,\n      natGateways: {},\n      subnetConfiguration: [",
+            "    const {var} = new ec2.Vpc(this, '{}', {{\n      maxAzs: {},\n      natGateways: {},\n      subnetConfiguration: [",
             pascal_ident(&c.id, "Vpc"),
+            vpc_azs.len().max(2),
             if has_pub && has_priv { 1 } else { 0 }
         );
         if has_pub || !has_priv {
@@ -147,23 +167,65 @@ fn emit_stack_ts(
     }
 
     for node in &page.topology.nodes {
+        if mapping.node_tf_type.contains_key(&node.id) {
+            let var = unique_ts_var("res", &node.id, &mut used_vars);
+            node_var_by_id.insert(node.id.clone(), var);
+        }
+    }
+
+    for node in &page.topology.nodes {
         let Some(tf_type) = mapping.node_tf_type.get(&node.id) else {
             continue;
         };
-        let var = unique_ts_var("res", &node.id, &mut used_vars);
+        let Some(var) = node_var_by_id.get(&node.id).cloned() else {
+            continue;
+        };
         let vpc_var = find_ancestor_vpc(&node.parent, &page.topology.containers)
             .and_then(|vid| vpc_var_by_id.get(vid))
             .map(String::as_str);
-        emit_cdk_node_construct(
-            &mut body,
-            node,
-            tf_type,
-            &var,
-            vpc_var,
-            &mut imports,
-            &mut mapped_resources,
-        );
-        node_var_by_id.insert(node.id.clone(), var);
+        let handled = {
+            let mut extra_ctx = CdkExtraCtx {
+                page,
+                node_tf_type: &mapping.node_tf_type,
+                node_var_by_id: &node_var_by_id,
+                used_vars: &mut used_vars,
+                imports: &mut imports,
+                mapped_resources: &mut mapped_resources,
+                warnings: &mut warnings,
+            };
+            emit_cdk_edge_genai_container_node(
+                &mut extra_ctx,
+                &mut body,
+                node,
+                tf_type,
+                &var,
+                vpc_var,
+            )
+        };
+        if !handled {
+            emit_cdk_node_construct(
+                &mut body,
+                node,
+                tf_type,
+                &var,
+                vpc_var,
+                &mut imports,
+                &mut mapped_resources,
+            );
+        }
+    }
+
+    {
+        let mut extra_ctx = CdkExtraCtx {
+            page,
+            node_tf_type: &mapping.node_tf_type,
+            node_var_by_id: &node_var_by_id,
+            used_vars: &mut used_vars,
+            imports: &mut imports,
+            mapped_resources: &mut mapped_resources,
+            warnings: &mut warnings,
+        };
+        emit_cdk_bedrock_nodes(&mut extra_ctx, &mut body, &mapping.bedrock_targets);
     }
 
     emit_cdk_edge_wiring(
@@ -195,5 +257,5 @@ fn emit_stack_ts(
         "import {{ Construct }} from 'constructs';\n\n\
          export class {stack_class} extends cdk.Stack {{\n  constructor(scope: Construct, id: string, props?: cdk.StackProps) {{\n    super(scope, id, props);\n\n{body}  }}\n}}\n"
     );
-    (ts, mapped_resources)
+    (ts, mapped_resources, warnings)
 }

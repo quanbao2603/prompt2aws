@@ -1,7 +1,8 @@
-import React, { Suspense, lazy } from "react";
+import React, { Suspense, lazy, useState } from "react";
 
-import type { ExportBundleFormat, ExportFormat } from "../../api/types";
+import type { ExportBundleFormat, ExportFormat, ExportThemePreset } from "../../api/types";
 import { IcoChevron, IcoDownload } from "../SvgIcon";
+import type { ExportThemeSelection } from "./ExportDropdown";
 
 const ExportDropdown = lazy(() =>
   import("./ExportDropdown").then((m) => ({ default: m.ExportDropdown }))
@@ -13,8 +14,17 @@ interface ExportMenuProps {
   pageCount?: number;
   onToggle: () => void;
   onClose: () => void;
-  onExport: (format: ExportFormat, scale?: number) => void;
-  onExportBundle?: (format: ExportBundleFormat, scale?: number) => void;
+  onExport: (
+    format: ExportFormat,
+    scale?: number,
+    filenameExt?: string,
+    themeOverride?: ExportThemePreset
+  ) => void;
+  onExportBundle?: (
+    format: ExportBundleFormat,
+    scale?: number,
+    themeOverride?: ExportThemePreset
+  ) => void;
 }
 
 export const ExportMenu: React.FC<ExportMenuProps> = ({
@@ -25,27 +35,33 @@ export const ExportMenu: React.FC<ExportMenuProps> = ({
   onClose,
   onExport,
   onExportBundle
-}) => (
-  <div className="relative shrink-0">
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={onToggle}
-      className="p2a-tbtn p2a-tbtn-slate"
-    >
-      <IcoDownload className="h-3.5 w-3.5 shrink-0" />
-      <span>Export</span>
-      <IcoChevron className="h-3 w-3 shrink-0" />
-    </button>
-    {open ? (
-      <Suspense fallback={null}>
-        <ExportDropdown
-          pageCount={pageCount}
-          onClose={onClose}
-          onExport={onExport}
-          onExportBundle={onExportBundle}
-        />
-      </Suspense>
-    ) : null}
-  </div>
-);
+}) => {
+  const [selectedTheme, setSelectedTheme] = useState<ExportThemeSelection>("match_canvas");
+
+  return (
+    <div className="relative shrink-0">
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={onToggle}
+        className="p2a-tbtn p2a-tbtn-slate"
+      >
+        <IcoDownload className="h-3.5 w-3.5 shrink-0" />
+        <span>Export</span>
+        <IcoChevron className="h-3 w-3 shrink-0" />
+      </button>
+      {open ? (
+        <Suspense fallback={null}>
+          <ExportDropdown
+            pageCount={pageCount}
+            selectedTheme={selectedTheme}
+            onSelectTheme={setSelectedTheme}
+            onClose={onClose}
+            onExport={onExport}
+            onExportBundle={onExportBundle}
+          />
+        </Suspense>
+      ) : null}
+    </div>
+  );
+};

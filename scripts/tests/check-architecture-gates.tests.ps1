@@ -260,27 +260,57 @@ Assert-HasViolation -TestName "Gate11-Negative-StaleSampleDropdown" `
     -Violations @(Test-SampleRegistryParity -RustSampleTemplatesSrc $rustSamples -TsDocumentTypesSrc $tsDocTypesOk -TsSampleDropdownSrc $tsDropdownStale) `
     -ExpectedPattern 'SampleDropdown\.tsx options drifted.*serverless_incident_remediation'
 
-$handlersTsOk = 'export function d(inv: any) { return inv("cmd_get_document", {}); }'
-$transportTsOk = 'export class T { f() { return this.invokeCmd<unknown>("cmd_health"); } }'
-$mainRsOk = @'
-fn main() {
-    tauri::Builder::default().invoke_handler(tauri::generate_handler![
-        cmd_health,
-        cmd_get_document,
-    ]);
+$desktopRetiredArgs = @{
+    WorkspacePackageNames = @("prompt2aws-cli", "prompt2aws-server", "prompt2aws-mcp")
+    DesktopAppPresent = $false
+    TauriTransportPresent = $false
+    TauriRouteHandlersPresent = $false
+    TauriParityTestPresent = $false
+    ClientSource = 'export const client = new HttpTransport(baseUrl, token);'
+    ViteConfigSource = 'return "ai-models";'
+    CiYmlContent = "cargo test --workspace --all-features"
+    ReleaseYmlContent = "cargo cyclonedx --override-filename sbom-cli sbom-server sbom-mcp"
+    ReadmeContent = "The application has exactly three supported entrypoints: Local Web Canvas, CLI, and MCP Server"
+    ContributingContent = "CLI, server, and MCP"
+    ReleaseGuideContent = "CLI/server/MCP artifacts only"
 }
-'@
-Assert-ZeroViolations -TestName "Gate11-Positive-TauriCommandParity" `
-    -Violations @(Test-TauriCommandParity -TauriRouteHandlersTs $handlersTsOk -TauriTransportTs $transportTsOk -TauriMainRs $mainRsOk)
+Assert-ZeroViolations -TestName "Gate11-Positive-DesktopRetired-ThreeEntrypoints" `
+    -Violations @(Test-DesktopRetired @desktopRetiredArgs)
 
-$handlersTsMissing = 'export function d(inv: any) { return inv("cmd_missing_page_op", {}); }'
-Assert-HasViolation -TestName "Gate11-Negative-MissingTauriCommand" `
-    -Violations @(Test-TauriCommandParity -TauriRouteHandlersTs $handlersTsMissing -TauriTransportTs $transportTsOk -TauriMainRs $mainRsOk) `
-    -ExpectedPattern 'cmd_missing_page_op'
+$desktopStillInWorkspace = $desktopRetiredArgs.Clone()
+$desktopStillInWorkspace.WorkspacePackageNames = @("prompt2aws-cli", "prompt2aws-server", "prompt2aws-mcp", "prompt2aws-desktop")
+Assert-HasViolation -TestName "Gate11-Negative-DesktopWorkspaceMember" `
+    -Violations @(Test-DesktopRetired @desktopStillInWorkspace) `
+    -ExpectedPattern 'prompt2aws-desktop remains in the Cargo workspace'
+
+$unexpectedFourthApp = $desktopRetiredArgs.Clone()
+$unexpectedFourthApp.WorkspacePackageNames = @("prompt2aws-cli", "prompt2aws-server", "prompt2aws-mcp", "prompt2aws-vscode")
+Assert-HasViolation -TestName "Gate11-Negative-FourthInboundApp" `
+    -Violations @(Test-DesktopRetired @unexpectedFourthApp) `
+    -ExpectedPattern 'expected exactly CLI/server/MCP inbound apps'
+
+$tauriRuntimeStillPresent = $desktopRetiredArgs.Clone()
+$tauriRuntimeStillPresent.ClientSource = 'if (isTauriRuntime()) return new TauriTransport();'
+Assert-HasViolation -TestName "Gate11-Negative-TauriRuntimeDetection" `
+    -Violations @(Test-DesktopRetired @tauriRuntimeStillPresent) `
+    -ExpectedPattern 'auto-detects or dispatches Tauri IPC'
+
+$readmeStillFourApps = $desktopRetiredArgs.Clone()
+$readmeStillFourApps.ReadmeContent = "Four thin entrypoints include Tauri v2 Desktop"
+Assert-HasViolation -TestName "Gate11-Negative-READMEClaimsDesktop" `
+    -Violations @(Test-DesktopRetired @readmeStillFourApps) `
+    -ExpectedPattern 'README still describes Desktop as a supported entrypoint'
+
+$tauriReleaseStillPresent = $desktopRetiredArgs.Clone()
+$tauriReleaseStillPresent.ReleaseYmlContent = "cargo cyclonedx apps/prompt2aws-desktop/src-tauri/Cargo.toml"
+Assert-HasViolation -TestName "Gate11-Negative-TauriReleaseArtifacts" `
+    -Violations @(Test-DesktopRetired @tauriReleaseStillPresent) `
+    -ExpectedPattern 'CI or release workflow still builds or packages Desktop/Tauri'
 
 $releaseOk = @'
-cargo cyclonedx --format json --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml --override-filename sbom-tauri
-("prompt2aws-tauri-app", "apps/prompt2aws-desktop/src-tauri/sbom-tauri*.json")
+cargo cyclonedx --format json --manifest-path apps/prompt2aws-cli/Cargo.toml --override-filename sbom-cli
+cargo cyclonedx --format json --manifest-path apps/prompt2aws-server/Cargo.toml --override-filename sbom-server
+cargo cyclonedx --format json --manifest-path apps/prompt2aws-mcp/Cargo.toml --override-filename sbom-mcp
 ./scripts/generate-release-manifest.ps1 -CheckOnly
 '@
 Assert-ZeroViolations -TestName "Gate11-Positive-ReleaseTruth" `
@@ -313,18 +343,11 @@ jobs:
     steps:
       - run: npm run lint
       - run: npm run build
-      - run: |
-          cargo check --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml
-          cargo clippy --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
-          cargo test --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml
+      - run: npm run test:e2e
   windows-cross-check:
     runs-on: windows-latest
     steps:
-      - run: npm run build
-      - run: |
-          cargo check --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml
-          cargo clippy --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
-          cargo test --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml
+      - run: cargo test -p prompt2aws-cli -p prompt2aws-mcp -p p2a-adapters --all-features
 '@
 Assert-ZeroViolations -TestName "Gate11-Positive-CiWorkflow" `
     -Violations @(Test-CiWorkflowParity -CiYmlContent $ciOk)
@@ -333,6 +356,74 @@ $ciMissingLint = $ciOk.Replace("npm run lint", "npm run noop")
 Assert-HasViolation -TestName "Gate11-Negative-CiMissingLint" `
     -Violations @(Test-CiWorkflowParity -CiYmlContent $ciMissingLint) `
     -ExpectedPattern 'npm run lint'
+
+$ciStillBuildsDesktop = $ciOk + "`n  desktop-tauri: cargo check --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml"
+Assert-HasViolation -TestName "Gate11-Negative-CiDesktopBuild" `
+    -Violations @(Test-CiWorkflowParity -CiYmlContent $ciStillBuildsDesktop) `
+    -ExpectedPattern 'retired Desktop/Tauri build steps'
+
+$riskRegOk = @'
+RUSTSEC-2024-0449 unsafe-libyaml 0.2.11
+RUSTSEC-2026-0206 rustybuzz 0.20.1
+RUSTSEC-2026-0192 ttf-parser 0.25.1
+base64 0.22.1
+windows-sys 0.52.0
+windows-targets 0.52.6 windows_*
+Milestones Exit Criteria Quarterly cargo audit cargo deny check p2a-export --no-default-features
+'@
+$denyOk = @'
+[advisories]
+ignore = []
+[bans]
+skip = [
+    { crate = "base64@0.22.1", reason = "test" },
+    { crate = "windows-sys@0.52.0", reason = "test" },
+    { crate = "windows_x86_64_msvc@0.52.6", reason = "test" },
+]
+'@
+$lockOk = @'
+[[package]]
+name = "unsafe-libyaml"
+version = "0.2.11"
+
+[[package]]
+name = "rustybuzz"
+version = "0.20.1"
+
+[[package]]
+name = "ttf-parser"
+version = "0.25.1"
+
+[[package]]
+name = "base64"
+version = "0.22.1"
+
+[[package]]
+name = "windows-sys"
+version = "0.52.0"
+
+[[package]]
+name = "windows_x86_64_msvc"
+version = "0.52.6"
+'@
+Assert-ZeroViolations -TestName "Gate11-Positive-DependencyRiskRegisterParity" `
+    -Violations @(Test-DependencyRiskRegisterParity -RiskRegisterContent $riskRegOk -DenyTomlContent $denyOk -CargoLockContent $lockOk)
+
+Assert-HasViolation -TestName "Gate11-Negative-RiskRegisterTauriRef" `
+    -Violations @(Test-DependencyRiskRegisterParity -RiskRegisterContent ($riskRegOk + "`nsrc-tauri") -DenyTomlContent $denyOk -CargoLockContent $lockOk) `
+    -ExpectedPattern 'retired Desktop/Tauri'
+
+Assert-HasViolation -TestName "Gate11-Negative-RiskRegisterMissingAdvisory" `
+    -Violations @(Test-DependencyRiskRegisterParity -RiskRegisterContent ($riskRegOk.Replace("RUSTSEC-2024-0449", "RUSTSEC-0000-0000")) -DenyTomlContent $denyOk -CargoLockContent $lockOk) `
+    -ExpectedPattern 'missing tracked advisory.*RUSTSEC-2024-0449'
+
+Assert-HasViolation -TestName "Gate11-Negative-DenyTomlStaleSkip" `
+    -Violations @(Test-DependencyRiskRegisterParity -RiskRegisterContent $riskRegOk -DenyTomlContent ($denyOk.Replace("base64@0.22.1", "base64@0.21.0")) -CargoLockContent $lockOk) `
+    -ExpectedPattern 'deny\.toml skip entry.*base64@0\.21\.0.*stale'
+
+Assert-HasViolation -TestName "Gate11-Negative-DenyTomlSilentIgnore" `
+    -Violations @(Test-DependencyRiskRegisterParity -RiskRegisterContent $riskRegOk -DenyTomlContent ($denyOk.Replace("ignore = []", 'ignore = ["RUSTSEC-2024-0449"]')) -CargoLockContent $lockOk) `
+    -ExpectedPattern '\[advisories\]\.ignore must be empty'
 
 if ($script:FailedCases.Count -gt 0) {
     throw ("ARCHITECTURE GATE SELF-TESTS FAILED ($($script:FailedCases.Count) failure(s)):`n" + ($script:FailedCases -join "`n"))

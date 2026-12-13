@@ -16,6 +16,8 @@ export type ModelProtocol =
 
 export type ModelStorageMode = "keyring" | "memory";
 
+export type ReasoningEffort = "auto" | "none" | "low" | "medium" | "high";
+
 export interface SessionModelProfile {
   id: string;
   provider_preset: string;
@@ -24,6 +26,8 @@ export interface SessionModelProfile {
   base_url?: string | null;
   has_api_key: boolean;
   storage_mode?: ModelStorageMode;
+  reasoning_effort?: ReasoningEffort | null;
+  max_output_tokens?: number | null;
 }
 
 export interface SaveSessionModelInput {
@@ -34,6 +38,8 @@ export interface SaveSessionModelInput {
   api_key?: string | null;
   clear_api_key?: boolean;
   base_url?: string | null;
+  reasoning_effort?: ReasoningEffort | null;
+  max_output_tokens?: number | null;
 }
 
 export interface TestSessionModelInput {
@@ -273,4 +279,27 @@ export interface ChatEntry {
   text: string;
   imageName?: string;
   ok?: boolean;
+}
+
+export interface DistillSpecRequest {
+  prompt: string;
+  provider?: string;
+  model?: string;
+  model_profile_id?: string;
+  request_id?: string;
+}
+
+export type DistillMode = "ai" | "deterministic";
+
+export interface DistillSpecResponse {
+  api_version?: string;
+  request_id: string;
+  provider_id: string;
+  model_id: string;
+  brief_markdown: string;
+  input_chars: number;
+  output_chars: number;
+  detected_services: string[];
+  prompt_redactions: number;
+  mode: DistillMode;
 }

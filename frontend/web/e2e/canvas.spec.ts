@@ -545,13 +545,25 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
 
     await page.getByRole("button", { name: /Export/i }).click();
     const drawioDownloadPromise = page.waitForEvent("download");
-    await page.getByRole("button", { name: /Download Draw\.io/i }).click();
+    await page.getByRole("button", { name: "Download Draw.io (.drawio)", exact: true }).click();
     const drawioDownload = await drawioDownloadPromise;
     expect(drawioDownload.suggestedFilename()).toMatch(/\.drawio$/);
     const drawioPath = await drawioDownload.path();
     expect(drawioPath).toBeTruthy();
     if (drawioPath) {
       const xmlText = fs.readFileSync(drawioPath, "utf8");
+      expect(xmlText).toContain("<mxfile");
+    }
+
+    await page.getByRole("button", { name: /Export/i }).click();
+    const drawioXmlDownloadPromise = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download Draw.io XML (.drawio.xml)", exact: true }).click();
+    const drawioXmlDownload = await drawioXmlDownloadPromise;
+    expect(drawioXmlDownload.suggestedFilename()).toMatch(/\.drawio\.xml$/);
+    const drawioXmlPath = await drawioXmlDownload.path();
+    expect(drawioXmlPath).toBeTruthy();
+    if (drawioXmlPath) {
+      const xmlText = fs.readFileSync(drawioXmlPath, "utf8");
       expect(xmlText).toContain("<mxfile");
     }
 
@@ -894,6 +906,152 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     const inspector = page.getByLabel("Properties Inspector Drawer");
     await expect(inspector).toBeVisible();
     await expect(inspector.getByLabel("Label")).toHaveValue("AWS Lambda");
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("E2E-7 (Wave U9 Diagram Polish): per-edge routing_style, Legend annotation pin/edit, Distribute H, and Export Theme Print B&W", async ({
+    page
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await openSavedAwsExample(page);
+    const main = page.locator("main[aria-label='Architecture Workspace']");
+    const topoBefore = await main.getAttribute("data-topology-fingerprint");
+    expect(topoBefore).toBeTruthy();
+
+    // 1. U9-1: Select first edge -> switch Route Style to "bezier" -> reload persists without changing topology_fingerprint.
+    const firstEdge = page.locator(".react-flow__edge").first();
+    await expect(firstEdge).toBeVisible();
+    const edgeId = await firstEdge.getAttribute("data-id");
+    expect(edgeId).toBeTruthy();
+    const edgeMid = await page.evaluate((eid) => {
+      const path = document.querySelector(`.react-flow__edge[data-id='${eid}'] path.react-flow__edge-path`) as SVGPathElement | null;
+      if (!path) return null;
+      const pt = path.getPointAtLength(path.getTotalLength() * 0.5);
+      const ctm = path.getScreenCTM();
+      if (!ctm) return null;
+      const s = pt.matrixTransform(ctm);
+      return { x: s.x, y: s.y };
+    }, edgeId);
+    expect(edgeMid).not.toBeNull();
+    if (edgeMid) await page.mouse.click(edgeMid.x, edgeMid.y);
+
+    const routeSelect = page.getByTestId("edge-routing-style-select");
+    await expect(routeSelect).toBeVisible();
+    await routeSelect.selectOption("bezier");
+    await expect(page.getByTestId("status-banner")).toContainText(`Updated route style for "${edgeId}"`);
+    await expect(main).toHaveAttribute("data-topology-fingerprint", topoBefore ?? "");
+    await expect(page.locator(`.react-flow__edge[data-id='${edgeId}'] [data-routing-style='bezier']`)).toBeVisible();
+
+    await page.reload();
+    await expect(page.locator(`.react-flow__edge[data-id='${edgeId}'] [data-routing-style='bezier']`)).toBeVisible();
+
+    // 2. U9-2: Quick-add Legend -> edit multi-line text -> drag pin -> reload persists.
+    await page.getByTestId("dock-add-annotation").click();
+    await page.getByTestId("add-annotation-legend").click();
+    const legendNode = page.getByTestId("annotation-node-legend_1");
+    await expect(legendNode).toBeVisible();
+    await expect(legendNode).toHaveAttribute("data-annotation-kind", "legend");
+
+    const textInput = page.getByTestId("annotation-text-input");
+    await expect(textInput).toBeVisible();
+    await textInput.fill("LEGEND\nPublic Tier: ALB\nData Tier: RDS");
+    await textInput.blur();
+    await expect(page.getByTestId("status-banner")).toContainText('Saved annotation "legend_1"');
+    await expect(legendNode).toContainText("Public Tier: ALB");
+    await expect(legendNode).toContainText("Data Tier: RDS");
+
+    // Close Inspector drawer, dismiss overlapping bottom-right toasts & fit view so Legend is unobstructed before dragging.
+    await page.getByLabel("Close inspector").click();
+    while ((await page.getByLabel("Dismiss notification").count()) > 0) {
+      await page.getByLabel("Dismiss notification").first().click();
+    }
+    await page.getByRole("button", { name: "Fit architecture to view" }).click();
+    await page.waitForTimeout(150);
+    await expect.poll(async () => {
+      const box = await legendNode.boundingBox();
+      return box ? box.x + box.width / 2 : 9999;
+    }).toBeLessThan(1360);
+    await expect.poll(async () => {
+      const box = await legendNode.boundingBox();
+      return box ? box.y + box.height / 2 : 9999;
+    }).toBeLessThan(820);
+
+    const topoBeforePin = await main.getAttribute("data-topology-fingerprint");
+    const legendBox = await legendNode.boundingBox();
+    expect(legendBox).not.toBeNull();
+    if (legendBox) {
+      const cx = legendBox.x + legendBox.width / 2;
+      const cy = legendBox.y + legendBox.height / 2;
+      await page.mouse.move(cx, cy);
+      await page.mouse.down();
+      await page.mouse.move(cx - 90, cy - 60, { steps: 8 });
+      await page.mouse.up();
+    }
+    await expect(page.getByTestId("status-banner")).toContainText('Saved position for "legend_1"');
+    await expect(main).toHaveAttribute("data-topology-fingerprint", topoBeforePin ?? "");
+
+    await page.reload();
+    await expect(page.getByTestId("annotation-node-legend_1")).toContainText("Public Tier: ALB");
+
+    // 3. U9-3: Select 3 horizontally non-overlapping service nodes -> Distribute H preserves topology_fingerprint.
+    const distIds = await page.evaluate(() => {
+      const els = Array.from(document.querySelectorAll(".react-flow__node-awsService"))
+        .map((el) => ({ id: el.getAttribute("data-id") ?? "", rect: el.getBoundingClientRect() }))
+        .filter((x) => x.id && x.rect.width > 0)
+        .sort((a, b) => a.rect.left - b.rect.left);
+      const picked: Array<{ id: string; rect: DOMRect }> = [];
+      for (const item of els) {
+        if (picked.length === 0 || item.rect.left > picked[picked.length - 1].rect.right + 12) {
+          picked.push(item);
+          if (picked.length === 3) break;
+        }
+      }
+      return picked.map((p) => p.id);
+    });
+    expect(distIds).toHaveLength(3);
+    const topoBeforeDist = await main.getAttribute("data-topology-fingerprint");
+    await page.locator(`.react-flow__node[data-id='${distIds[0]}']`).click({ force: true });
+    await page.keyboard.down("Shift");
+    await page.locator(`.react-flow__node[data-id='${distIds[1]}']`).click({ force: true });
+    await page.locator(`.react-flow__node[data-id='${distIds[2]}']`).click({ force: true });
+    await page.keyboard.up("Shift");
+    const alignBar = page.getByTestId("selection-align-bar");
+    await expect(alignBar).toBeVisible();
+    await expect(alignBar.getByTestId("align-distribute_h")).toBeEnabled();
+    await alignBar.getByTestId("align-distribute_h").click();
+    await expect(page.getByTestId("status-banner")).toContainText("Distributed 3 elements (horizontal)");
+    await expect(main).toHaveAttribute("data-topology-fingerprint", topoBeforeDist ?? "");
+
+    // 4. U9-4: Export Theme Print B&W -> SVG download uses #000000/#FFFFFF; Draw.io All Pages still succeeds cleanly.
+    await page.getByRole("button", { name: /^Export$/i }).click();
+    await expect(page.getByTestId("export-theme-selector")).toBeVisible();
+    await page.getByTestId("export-theme-pill-minimal_bw").click();
+    await expect(page.getByTestId("export-theme-selector")).toBeVisible();
+    const svgPromise = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download SVG" }).click();
+    const svgDownload = await svgPromise;
+    expect(svgDownload.suggestedFilename()).toMatch(/\.svg$/);
+    const svgPath = await svgDownload.path();
+    if (svgPath) {
+      const svgText = fs.readFileSync(svgPath, "utf8");
+      expect(svgText).toContain("#000000");
+      expect(svgText).toContain("#FFFFFF");
+    }
+
+    await page.getByRole("button", { name: /^Export$/i }).click();
+    await expect(page.getByTestId("export-theme-pill-minimal_bw")).toHaveAttribute("aria-checked", "true");
+    const drawioPromise = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Draw.io (All Pages)" }).click();
+    const drawioDownload = await drawioPromise;
+    expect(drawioDownload.suggestedFilename()).toMatch(/\.drawio$/);
+
+    const storageCounts = await page.evaluate(() => ({
+      local: window.localStorage.length,
+      session: window.sessionStorage.length
+    }));
+    expect(storageCounts).toEqual({ local: 0, session: 0 });
     expect(pageErrors).toEqual([]);
   });
 });

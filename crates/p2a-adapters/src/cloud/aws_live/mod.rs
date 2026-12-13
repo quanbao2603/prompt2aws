@@ -22,6 +22,7 @@ mod extract_network;
 mod extract_services;
 mod logs;
 mod pricing;
+mod transport;
 mod wire;
 mod xml;
 
@@ -99,9 +100,25 @@ mod tests {
         assert!(!e401.is_retryable());
         assert!(!e401.message.contains("AKIAIOSFODNN7EXAMPLE"));
 
-        let e429 = classify_aws_http_status("s3", "ListBuckets", 429, b"throttled");
+        let e429 = classify_aws_http_status(
+            "s3",
+            "ListBuckets",
+            429,
+            b"throttled x-amz-security-token: FwoSecretToken AWS_SESSION_TOKEN=SecretTok",
+        );
         assert_eq!(e429.category, PortErrorCategory::RateLimited);
         assert!(e429.is_retryable());
+        assert!(!e429.message.contains("FwoSecretToken"));
+        assert!(!e429.message.contains("SecretTok"));
+
+        let e400_throttle = classify_aws_http_status(
+            "ec2",
+            "DescribeInstances",
+            400,
+            b"<Error><Code>RequestLimitExceeded</Code></Error>",
+        );
+        assert_eq!(e400_throttle.category, PortErrorCategory::RateLimited);
+        assert!(e400_throttle.is_retryable());
 
         let e503 = classify_aws_http_status("logs", "FilterLogEvents", 503, b"unavailable");
         assert_eq!(e503.category, PortErrorCategory::Network);

@@ -4,6 +4,8 @@
 //! and unresolved intrinsic functions (`Ref`, `Fn::GetAtt`, `Fn::Sub`, etc.) as opaque metadata.
 
 mod builder;
+mod edge;
+mod genai_containers;
 mod mapping;
 
 use std::collections::BTreeMap;

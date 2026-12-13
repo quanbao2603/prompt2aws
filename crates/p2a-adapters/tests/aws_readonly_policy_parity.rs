@@ -24,8 +24,10 @@ fn aws_readonly_policy_json_matches_discovery_iam_actions_100_percent() -> Resul
         .and_then(Value::as_array)
         .ok_or("policy Statement must be an array")?;
 
-    let mut policy_actions = BTreeSet::new();
+    let mut discovery_actions = BTreeSet::new();
+    let mut preflight_actions = BTreeSet::new();
     for stmt in statements {
+        let sid = stmt.get("Sid").and_then(Value::as_str).unwrap_or_default();
         assert_eq!(stmt.get("Effect").and_then(Value::as_str), Some("Allow"));
         assert_eq!(stmt.get("Resource").and_then(Value::as_str), Some("*"));
         let actions = stmt
@@ -33,7 +35,7 @@ fn aws_readonly_policy_json_matches_discovery_iam_actions_100_percent() -> Resul
             .and_then(Value::as_array)
             .ok_or("Statement.Action must be an array")?;
         for act in actions {
-            let s = act.as_str().ok_or("Action entry must be a string")?;
+            let s = act.as_str().ok_or("Action entry must be a string")?.trim();
             assert!(
                 !s.contains('*'),
                 "read-only policy must not use wildcard action '{s}'"
@@ -47,10 +49,17 @@ fn aws_readonly_policy_json_matches_discovery_iam_actions_100_percent() -> Resul
                     || op == "FilterLogEvents",
                 "unexpected non-readonly action '{s}'"
             );
-            assert!(
-                policy_actions.insert(s.to_string()),
-                "duplicate IAM action '{s}' in examples/aws-readonly-policy.json"
-            );
+            if sid == "Prompt2AwsOptionalPreflightIdentity" {
+                assert!(
+                    preflight_actions.insert(s.to_string()),
+                    "duplicate optional preflight action '{s}' in examples/aws-readonly-policy.json"
+                );
+            } else {
+                assert!(
+                    discovery_actions.insert(s.to_string()),
+                    "duplicate IAM action '{s}' in examples/aws-readonly-policy.json"
+                );
+            }
         }
     }
 
@@ -63,9 +72,21 @@ fn aws_readonly_policy_json_matches_discovery_iam_actions_100_percent() -> Resul
     }
 
     assert_eq!(
-        policy_actions, code_actions,
+        discovery_actions, code_actions,
         "examples/aws-readonly-policy.json drifted from DISCOVERY_IAM_ACTIONS"
     );
     assert_eq!(DISCOVERY_IAM_ACTIONS.len(), 26);
+
+    if !preflight_actions.is_empty() {
+        let expected_preflight: BTreeSet<String> = ["sts:GetCallerIdentity".to_string()].into();
+        assert_eq!(
+            preflight_actions, expected_preflight,
+            "optional preflight statement must contain only sts:GetCallerIdentity"
+        );
+        assert!(
+            !code_actions.contains("sts:GetCallerIdentity"),
+            "sts:GetCallerIdentity must remain separate from DISCOVERY_IAM_ACTIONS"
+        );
+    }
     Ok(())
 }

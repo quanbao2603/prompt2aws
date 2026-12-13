@@ -1,9 +1,8 @@
 //! AWS resource classifiers and policy/metadata extraction helpers.
 
-use std::collections::BTreeMap;
+use p2a_schema::{Node, NodeKind};
 
-use p2a_schema::{ArchitectureDocument, Container, ContainerKind, Node, NodeKind};
-use serde_json::Value;
+pub(crate) use super::az_classifier::resolved_node_az_count;
 
 /// Valid AWS CloudWatch Logs `retention_in_days` values (`PutRetentionPolicy`).
 pub(crate) const VALID_LOG_RETENTION_DAYS: [u64; 22] = [
@@ -239,120 +238,195 @@ pub(crate) fn is_compute_caller(node: &Node) -> bool {
     is_lambda(node) || is_compute_node(node) || node_slug(node).contains("fargate")
 }
 
-pub(crate) fn meta_bool(map: &BTreeMap<String, Value>, keys: &[&str]) -> Option<bool> {
-    for k in keys {
-        if let Some(v) = map.get(*k) {
-            if let Some(b) = v.as_bool() {
-                return Some(b);
-            }
-            if let Some(s) = v.as_str() {
-                if s.eq_ignore_ascii_case("true") {
-                    return Some(true);
-                }
-                if s.eq_ignore_ascii_case("false") {
-                    return Some(false);
-                }
-            }
-        }
+pub(crate) fn is_bedrock_guardrail_node(node: &Node) -> bool {
+    if matches!(
+        node_iac_type(node),
+        Some("aws_bedrock_guardrail" | "AWS::Bedrock::Guardrail")
+    ) {
+        return true;
     }
-    None
+    let s = node_slug(node);
+    let lbl = node.label.to_ascii_lowercase();
+    s.contains("bedrock-guardrail")
+        || s.contains("bedrock_guardrail")
+        || ((s.contains("guardrail") || lbl.contains("bedrock guardrail"))
+            && !s.contains("amazon-bedrock"))
 }
 
-pub(crate) fn meta_u64(map: &BTreeMap<String, Value>, keys: &[&str]) -> Option<u64> {
-    for k in keys {
-        if let Some(v) = map.get(*k) {
-            if let Some(n) = v.as_u64() {
-                return Some(n);
-            }
-            if let Some(s) = v.as_str() {
-                if let Ok(n) = s.trim().parse::<u64>() {
-                    return Some(n);
-                }
-            }
-        }
+pub(crate) fn is_bedrock_node(node: &Node) -> bool {
+    if is_bedrock_guardrail_node(node) {
+        return false;
     }
-    None
+    if matches!(
+        node_iac_type(node),
+        Some(
+            "aws_bedrock_custom_model"
+                | "aws_bedrock_inference_profile"
+                | "aws_bedrock_agent_agent"
+                | "aws_bedrock_knowledge_base"
+                | "aws_bedrockagent_agent"
+                | "aws_bedrockagent_knowledge_base"
+                | "AWS::Bedrock::Agent"
+                | "AWS::Bedrock::KnowledgeBase"
+                | "AWS::Bedrock::ApplicationInferenceProfile"
+        )
+    ) {
+        return true;
+    }
+    let s = node_slug(node);
+    s == "bedrock"
+        || s.contains("amazon-bedrock")
+        || (s.contains("bedrock") && !s.contains("guardrail"))
 }
 
-pub(crate) fn meta_str<'a>(map: &'a BTreeMap<String, Value>, keys: &[&str]) -> Option<&'a str> {
-    for k in keys {
-        if let Some(v) = map.get(*k).and_then(Value::as_str) {
-            return Some(v);
-        }
+pub(crate) fn is_apigw_authorizer_node(node: &Node) -> bool {
+    if matches!(
+        node_iac_type(node),
+        Some(
+            "aws_apigatewayv2_authorizer"
+                | "aws_api_gateway_authorizer"
+                | "AWS::ApiGatewayV2::Authorizer"
+                | "AWS::ApiGateway::Authorizer"
+        )
+    ) {
+        return true;
     }
-    None
+    node_slug(node).contains("authorizer")
 }
 
-pub(crate) fn doc_policy_map(
-    doc: &ArchitectureDocument,
-) -> Option<&serde_json::Map<String, Value>> {
-    doc.extensions
-        .get("x-p2a-policy")
-        .or_else(|| doc.extensions.get("x-well-architected-policy"))
-        .and_then(Value::as_object)
+pub(crate) fn is_apigw_node(node: &Node) -> bool {
+    if is_apigw_authorizer_node(node) {
+        return false;
+    }
+    if matches!(
+        node_iac_type(node),
+        Some(
+            "aws_apigatewayv2_api"
+                | "aws_api_gateway_rest_api"
+                | "aws_apigatewayv2_stage"
+                | "aws_api_gateway_stage"
+                | "AWS::ApiGatewayV2::Api"
+                | "AWS::ApiGateway::RestApi"
+        )
+    ) {
+        return true;
+    }
+    let s = node_slug(node);
+    s.contains("api-gateway")
+        || s.contains("api_gateway")
+        || s == "apigw"
+        || s.contains("apigateway")
 }
 
-pub(crate) fn doc_policy_u64(doc: &ArchitectureDocument, keys: &[&str]) -> Option<u64> {
-    let map = doc_policy_map(doc)?;
-    for k in keys {
-        if let Some(v) = map.get(*k) {
-            if let Some(n) = v.as_u64() {
-                return Some(n);
-            }
-            if let Some(s) = v.as_str() {
-                if let Ok(n) = s.trim().parse::<u64>() {
-                    return Some(n);
-                }
-            }
-        }
+pub(crate) fn is_cloudfront_oac_node(node: &Node) -> bool {
+    if matches!(
+        node_iac_type(node),
+        Some("aws_cloudfront_origin_access_control" | "AWS::CloudFront::OriginAccessControl")
+    ) {
+        return true;
     }
-    None
+    let s = node_slug(node);
+    s.contains("origin-access-control") || s.contains("origin_access_control") || s == "oac"
 }
 
-pub(crate) fn doc_policy_bool(doc: &ArchitectureDocument, keys: &[&str]) -> Option<bool> {
-    let map = doc_policy_map(doc)?;
-    for k in keys {
-        if let Some(v) = map.get(*k) {
-            if let Some(b) = v.as_bool() {
-                return Some(b);
-            }
-        }
+pub(crate) fn is_cloudfront_node(node: &Node) -> bool {
+    if is_cloudfront_oac_node(node) {
+        return false;
     }
-    None
+    if matches!(
+        node_iac_type(node),
+        Some("aws_cloudfront_distribution" | "AWS::CloudFront::Distribution")
+    ) {
+        return true;
+    }
+    let s = node_slug(node);
+    s.contains("cloudfront") || s == "cdn"
 }
 
-pub(crate) fn doc_policy_str<'a>(doc: &'a ArchitectureDocument, keys: &[&str]) -> Option<&'a str> {
-    let map = doc_policy_map(doc)?;
-    for k in keys {
-        if let Some(s) = map.get(*k).and_then(Value::as_str) {
-            return Some(s);
-        }
+pub(crate) fn is_waf_node(node: &Node) -> bool {
+    if matches!(
+        node_iac_type(node),
+        Some(
+            "aws_wafv2_web_acl"
+                | "aws_waf_web_acl"
+                | "aws_wafregional_web_acl"
+                | "AWS::WAFv2::WebACL"
+                | "AWS::WAF::WebACL"
+        )
+    ) {
+        return true;
     }
-    None
+    let s = node_slug(node);
+    s == "waf"
+        || s.contains("aws-waf")
+        || s.contains("wafv2")
+        || s.contains("web-acl")
+        || s.contains("web_acl")
 }
 
-pub(crate) fn container_ancestors_public(
-    parent_id: Option<&str>,
-    containers: &BTreeMap<&str, &Container>,
-) -> bool {
-    let mut cur = parent_id;
-    let mut depth = 0usize;
-    while let Some(pid) = cur {
-        if depth > 32 {
-            break;
-        }
-        depth += 1;
-        if let Some(c) = containers.get(pid) {
-            if matches!(
-                c.kind,
-                ContainerKind::PublicSubnet | ContainerKind::ExternalZone
-            ) {
-                return true;
-            }
-            cur = c.parent.as_deref();
-        } else {
-            break;
-        }
+pub(crate) fn is_cognito_or_authorizer_node(node: &Node) -> bool {
+    if is_apigw_authorizer_node(node) {
+        return true;
     }
-    false
+    if matches!(
+        node_iac_type(node),
+        Some("aws_cognito_user_pool" | "AWS::Cognito::UserPool")
+    ) {
+        return true;
+    }
+    node_slug(node).contains("cognito")
+}
+
+pub(crate) fn is_ecs_node(node: &Node) -> bool {
+    if matches!(
+        node_iac_type(node),
+        Some(
+            "aws_ecs_cluster"
+                | "aws_ecs_service"
+                | "aws_ecs_task_definition"
+                | "AWS::ECS::Cluster"
+                | "AWS::ECS::Service"
+                | "AWS::ECS::TaskDefinition"
+        )
+    ) {
+        return true;
+    }
+    if is_eks_node(node) {
+        return false;
+    }
+    let s = node_slug(node);
+    s.contains("elastic-container-service")
+        || s.contains("elastic_container_service")
+        || s == "ecs"
+        || s.contains("ecs-service")
+        || s.contains("ecs_service")
+        || s.contains("ecs-cluster")
+        || s.contains("ecs_cluster")
+        || s.contains("fargate")
+}
+
+pub(crate) fn is_eks_node(node: &Node) -> bool {
+    if matches!(
+        node_iac_type(node),
+        Some(
+            "aws_eks_cluster"
+                | "aws_eks_node_group"
+                | "aws_eks_fargate_profile"
+                | "AWS::EKS::Cluster"
+                | "AWS::EKS::Nodegroup"
+        )
+    ) {
+        return true;
+    }
+    let s = node_slug(node);
+    s.contains("elastic-kubernetes-service")
+        || s.contains("elastic_kubernetes_service")
+        || s == "eks"
+        || s.contains("eks-cluster")
+        || s.contains("eks_cluster")
+        || s.contains("eks-node")
+}
+
+pub(crate) fn is_log_destination_node(node: &Node) -> bool {
+    is_log_group(node) || is_s3(node)
 }

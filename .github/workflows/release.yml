@@ -1,4 +1,4 @@
-name: Release prompt2aws (Multi-Platform + Tauri Desktop + SBOM)
+name: Release prompt2aws (CLI + Local Web + MCP + SBOM)
 
 on:
   push:
@@ -12,7 +12,7 @@ on:
         default: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify-gates:
@@ -27,7 +27,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny,cargo-audit
-      - name: Architecture Gates 2.0 (10/10)
+      - name: Architecture Gates 3.0 (11/11)
         shell: pwsh
         run: ./scripts/check-architecture-gates.ps1
       - name: Format, Clippy & Workspace Tests
@@ -82,9 +82,120 @@ jobs:
           cargo build --release --target ${{ matrix.target }} -p prompt2aws-cli --features aws-live
           cargo build --release --target ${{ matrix.target }} -p prompt2aws-server --features embed-web,aws-live
           cargo build --release --target ${{ matrix.target }} -p prompt2aws-mcp --features aws-live
-      - name: Post-build native binary smoke test (Core + ECA + MCP contract-verified tools)
+      - name: Conditional platform code signing & verification (gated on secrets)
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path signing-meta | Out-Null
+          $binDir = "target/${{ matrix.target }}/release"
+          $binaries = @(
+            "$binDir/prompt2aws${{ matrix.ext }}",
+            "$binDir/prompt2aws-server${{ matrix.ext }}",
+            "$binDir/prompt2aws-mcp${{ matrix.ext }}"
+          )
+          $signedAndVerified = $false
+          $method = "none"
+
+          if ("${{ matrix.os }}" -eq "windows-latest") {
+            if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64) -and -not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PASSWORD)) {
+              $signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending | Select-Object -First 1
+              if (-not $signtool) {
+                throw "WINDOWS_CERT_PFX_BASE64 is configured, but signtool.exe was not found"
+              }
+              $tmpPfx = Join-Path ([System.IO.Path]::GetTempPath()) ("p2a_win_cert_" + [Guid]::NewGuid().ToString("N") + ".pfx")
+              try {
+                [System.IO.File]::WriteAllBytes($tmpPfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+                foreach ($bin in $binaries) {
+                  & $signtool.FullName sign /f $tmpPfx /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 $bin
+                  if ($LASTEXITCODE -ne 0) { throw "Authenticode sign failed for $bin" }
+                  & $signtool.FullName verify /pa $bin
+                  if ($LASTEXITCODE -ne 0) { throw "Authenticode signtool verify failed for $bin" }
+                  $psSig = Get-AuthenticodeSignature -FilePath $bin
+                  if ($psSig.Status -ne "Valid") { throw "Get-AuthenticodeSignature status '$($psSig.Status)' for $bin" }
+                }
+                $signedAndVerified = $true
+                $method = "windows-authenticode"
+              } finally {
+                Remove-Item -LiteralPath $tmpPfx -Force -ErrorAction SilentlyContinue
+              }
+            } else {
+              Write-Host "Windows signing secrets not configured; leaving Windows binaries unsigned-preview."
+            }
+          } elseif ("${{ matrix.os }}" -eq "macos-latest") {
+            if (-not [string]::IsNullOrWhiteSpace($env:APPLE_CERTIFICATE_BASE64) -and -not [string]::IsNullOrWhiteSpace($env:APPLE_CERTIFICATE_PASSWORD) -and -not [string]::IsNullOrWhiteSpace($env:APPLE_SIGNING_IDENTITY)) {
+              $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("p2a_apple_sign_" + [Guid]::NewGuid().ToString("N"))
+              New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+              $tmpP12 = Join-Path $tmpDir "cert.p12"
+              $keychain = Join-Path $tmpDir "p2a-signing.keychain-db"
+              $kcPass = [Guid]::NewGuid().ToString("N")
+              try {
+                [System.IO.File]::WriteAllBytes($tmpP12, [Convert]::FromBase64String($env:APPLE_CERTIFICATE_BASE64))
+                $origKeychains = @(& security list-keychains -d user | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ })
+                $allKeychains = @($keychain) + $origKeychains
+                & security create-keychain -p $kcPass $keychain
+                if ($LASTEXITCODE -ne 0) { throw "security create-keychain failed" }
+                & security set-keychain-settings -lut 21600 $keychain
+                & security unlock-keychain -p $kcPass $keychain
+                & security import $tmpP12 -P $env:APPLE_CERTIFICATE_PASSWORD -A -t cert -f pkcs12 -k $keychain
+                if ($LASTEXITCODE -ne 0) { throw "security import failed" }
+                & security set-key-partition-list -S "apple-tool:,apple:,codesign:" -s -k $kcPass $keychain
+                if ($LASTEXITCODE -ne 0) { throw "security set-key-partition-list failed" }
+                & security list-keychains -d user -s $allKeychains
+
+                foreach ($bin in $binaries) {
+                  & codesign --force --options runtime --timestamp --keychain $keychain --sign $env:APPLE_SIGNING_IDENTITY $bin
+                  if ($LASTEXITCODE -ne 0) { throw "codesign failed for $bin" }
+                  & codesign --verify --deep --strict --verbose=2 $bin
+                  if ($LASTEXITCODE -ne 0) { throw "codesign --verify failed for $bin" }
+                }
+
+                if (-not [string]::IsNullOrWhiteSpace($env:APPLE_ID) -and -not [string]::IsNullOrWhiteSpace($env:APPLE_APP_SPECIFIC_PASSWORD) -and -not [string]::IsNullOrWhiteSpace($env:APPLE_TEAM_ID)) {
+                  $notarizeZip = Join-Path $tmpDir "notarize.zip"
+                  & ditto -c -k --keepParent $binDir $notarizeZip
+                  if ($LASTEXITCODE -ne 0) { throw "ditto zip for notarization failed" }
+                  & xcrun notarytool submit $notarizeZip --apple-id $env:APPLE_ID --password $env:APPLE_APP_SPECIFIC_PASSWORD --team-id $env:APPLE_TEAM_ID --wait
+                  if ($LASTEXITCODE -ne 0) { throw "xcrun notarytool submit failed" }
+                  $method = "apple-codesign-notarized"
+                } else {
+                  $method = "apple-codesign"
+                }
+                $signedAndVerified = $true
+              } finally {
+                if ($origKeychains.Count -gt 0) {
+                  & security list-keychains -d user -s $origKeychains 2>$null | Out-Null
+                }
+                & security delete-keychain $keychain 2>$null | Out-Null
+                Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+              }
+            } else {
+              Write-Host "Apple signing secrets not configured; leaving macOS binaries unsigned-preview."
+            }
+          } else {
+            $method = "cosign-deferred"
+            Write-Host "Linux archive/checksum signing is evaluated via Cosign in publish-release."
+          }
+
+          $meta = [ordered]@{
+            target = "${{ matrix.target }}"
+            os = "${{ matrix.os }}"
+            signed_and_verified = $signedAndVerified
+            method = $method
+          }
+          $meta | ConvertTo-Json | Set-Content -Path "signing-meta/${{ matrix.target }}.json" -Encoding utf8
+      - name: Post-build native binary smoke test (Core + ECA + embed-web + MCP contract-verified tools)
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $binDir = "target/${{ matrix.target }}/release"
           & "$binDir/prompt2aws${{ matrix.ext }}" --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -94,6 +205,96 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or ($revOut -notmatch '"ruleset_hash"')) {
             throw "CLI review smoke test failed: $revOut"
           }
+          $mcpCfgOut = (& "$binDir/prompt2aws${{ matrix.ext }}" mcp-config --client cursor --workspace .) | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "CLI mcp-config smoke test failed (exit $LASTEXITCODE)" }
+          $mcpCfgJson = $mcpCfgOut | ConvertFrom-Json
+          if ($mcpCfgJson.mcpServers.prompt2aws.command -ne "prompt2aws-mcp") {
+            throw "CLI mcp-config returned unexpected command: $mcpCfgOut"
+          }
+
+          # Live single-binary embed-web smoke test (MUST run WITHOUT --web-dir on an ephemeral loopback port)
+          $tmpSrvDir = Join-Path ([System.IO.Path]::GetTempPath()) ("p2a_embed_smoke_" + [Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Force -Path $tmpSrvDir | Out-Null
+          $srvLogOut = Join-Path $tmpSrvDir "server.stdout.log"
+          $srvLogErr = Join-Path $tmpSrvDir "server.stderr.log"
+          $srvDb = Join-Path $tmpSrvDir ".prompt2aws/prompt2aws.sqlite"
+          $srvProc = $null
+          try {
+            $srvBin = (Resolve-Path "$binDir/prompt2aws-server${{ matrix.ext }}").Path
+            $srvProc = Start-Process -FilePath $srvBin `
+              -ArgumentList @("--host", "127.0.0.1", "--port", "0", "--workspace", $tmpSrvDir, "--db", $srvDb) `
+              -WorkingDirectory $tmpSrvDir `
+              -RedirectStandardOutput $srvLogOut `
+              -RedirectStandardError $srvLogErr `
+              -PassThru
+
+            $baseUrl = $null
+            $deadline = (Get-Date).AddSeconds(20)
+            while ((Get-Date) -lt $deadline) {
+              if ($srvProc.HasExited) {
+                $errText = if (Test-Path $srvLogErr) { Get-Content -Raw $srvLogErr } else { "" }
+                throw "prompt2aws-server exited prematurely ($($srvProc.ExitCode)): $errText"
+              }
+              if (Test-Path $srvLogErr) {
+                $errText = Get-Content -Raw $srvLogErr -ErrorAction SilentlyContinue
+                if ($errText -match 'listening on (http://127\.0\.0\.1:\d+)') {
+                  $baseUrl = $Matches[1]
+                  break
+                }
+              }
+              Start-Sleep -Milliseconds 150
+            }
+            if (-not $baseUrl) {
+              $errText = if (Test-Path $srvLogErr) { Get-Content -Raw $srvLogErr } else { "" }
+              throw "Timed out waiting for prompt2aws-server to bind loopback port. stderr: $errText"
+            }
+
+            $indexResp = Invoke-WebRequest -Uri "$baseUrl/" -UseBasicParsing -TimeoutSec 10
+            if ($indexResp.StatusCode -ne 200) {
+              throw "embed-web GET / returned HTTP $($indexResp.StatusCode)"
+            }
+            $html = [string]$indexResp.Content
+            if ($html -notmatch 'window\.__P2A_BOOTSTRAP__') {
+              throw "embed-web GET / missing window.__P2A_BOOTSTRAP__ bootstrap script"
+            }
+            $bundleMatch = [regex]::Match($html, '(/assets/[^"''\s>]+\.js)')
+            if (-not $bundleMatch.Success) {
+              throw "embed-web GET / missing embedded frontend /assets/*.js bundle reference"
+            }
+            $tokenMatch = [regex]::Match($html, 'token:"([0-9a-fA-F]+)"')
+            if (-not $tokenMatch.Success) {
+              throw "embed-web GET / missing session bootstrap token"
+            }
+            $sessionToken = $tokenMatch.Groups[1].Value
+
+            $bundleUrl = "$baseUrl$($bundleMatch.Groups[1].Value)"
+            $bundleResp = Invoke-WebRequest -Uri $bundleUrl -UseBasicParsing -TimeoutSec 10
+            if ($bundleResp.StatusCode -ne 200 -or ([string]$bundleResp.Content).Length -le 0) {
+              throw "embed-web GET $bundleUrl failed (HTTP $($bundleResp.StatusCode))"
+            }
+
+            $healthResp = Invoke-WebRequest -Uri "$baseUrl/api/v1/health" -Headers @{ "X-P2A-Token" = $sessionToken } -UseBasicParsing -TimeoutSec 10
+            if ($healthResp.StatusCode -ne 200) {
+              throw "embed-web GET /api/v1/health returned HTTP $($healthResp.StatusCode)"
+            }
+            $healthJson = ([string]$healthResp.Content) | ConvertFrom-Json
+            if ($healthJson.status -ne "ok") {
+              throw "embed-web GET /api/v1/health returned unexpected payload: $($healthResp.Content)"
+            }
+            Write-Host "embed-web live smoke test PASSED on $baseUrl (bundle=$($bundleMatch.Groups[1].Value))"
+          } finally {
+            if ($null -ne $srvProc) {
+              try {
+                if (-not $srvProc.HasExited) {
+                  Stop-Process -Id $srvProc.Id -Force -ErrorAction SilentlyContinue
+                  $null = $srvProc.WaitForExit(5000)
+                }
+              } catch {}
+              try { $srvProc.Dispose() } catch {}
+            }
+            Remove-Item -LiteralPath $tmpSrvDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
           $contract = (& ./scripts/generate-release-manifest.ps1 -CheckOnly -McpBinaryPath "$binDir/prompt2aws-mcp${{ matrix.ext }}" | Out-String) | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $contract.mcp_tools_count -le 0) {
             throw "MCP binary contract verification failed"
@@ -134,111 +335,46 @@ jobs:
           path: |
             dist-release/*.zip
             dist-release/*.tar.gz
-
-  build-desktop-tauri:
-    name: Build Tauri v2 Desktop (${{ matrix.os }})
-    needs: verify-gates
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            bundles: msi,nsis
-          - os: ubuntu-latest
-            bundles: deb
-          - os: macos-latest
-            bundles: dmg
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            . -> target
-            apps/prompt2aws-desktop/src-tauri -> apps/prompt2aws-desktop/src-tauri/target
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: frontend/web/package-lock.json
-      - name: Install Linux WebKit2GTK dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
-      - name: Build frontend/web
-        working-directory: frontend/web
-        run: |
-          npm ci
-          npm run build
-      - name: Install tauri-cli, generate icons, and bundle installer
-        env:
-          NO_STRIP: "true"
-          # Code signing is opt-in: see docs/RELEASE_SECURITY_AND_RECOVERY.md to enable
-          # TAURI_SIGNING_PRIVATE_KEY / Windows Authenticode / Apple notarization secrets.
-        shell: pwsh
-        run: |
-          cargo install tauri-cli --version "^2" --locked
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Push-Location apps/prompt2aws-desktop/src-tauri
-          try {
-            cargo tauri icon icons/app-icon.png
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cargo tauri build --bundles ${{ matrix.bundles }}
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            Pop-Location
-          }
-      - name: Verify Tauri desktop installer output exists
-        shell: pwsh
-        run: |
-          $bundleRoot = "apps/prompt2aws-desktop/src-tauri/target/release/bundle"
-          $found = @(Get-ChildItem -Path $bundleRoot -File -Recurse -ErrorAction SilentlyContinue | Where-Object {
-            $_.Extension -in @('.exe', '.msi', '.dmg', '.deb', '.AppImage') -and $_.Length -gt 0
-          })
-          if ($found.Count -eq 0) {
-            throw "Tauri build produced zero non-empty desktop installers under $bundleRoot"
-          }
-          foreach ($f in $found) {
-            Write-Host "Verified Tauri installer: $($f.FullName) ($($f.Length) bytes)"
-          }
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ matrix.os }}
-          path: |
-            apps/prompt2aws-desktop/src-tauri/target/release/bundle/**/*
+          name: signing-meta-${{ matrix.target }}
+          path: signing-meta/${{ matrix.target }}.json
 
   publish-release:
-    name: Generate SHA256SUMS, CycloneDX SBOM & Release Manifest
-    needs: [build-native, build-desktop-tauri]
+    name: Generate SHA256SUMS, CycloneDX SBOM, Provenance & Release Manifest
+    needs: [build-native]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/download-artifact@v4
         with:
+          pattern: binaries-*
           path: release-artifacts
           merge-multiple: true
-      - name: Generate & validate CycloneDX SBOM (Workspace + src-tauri)
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: signing-meta-*
+          path: signing-meta
+          merge-multiple: true
+      - name: Generate & validate CycloneDX SBOM (three supported entrypoints)
         run: |
           cargo install cargo-cyclonedx --locked
           cargo cyclonedx --format json --features aws-live --manifest-path apps/prompt2aws-cli/Cargo.toml --override-filename sbom-cli
           cargo cyclonedx --format json --features embed-web,aws-live --manifest-path apps/prompt2aws-server/Cargo.toml --override-filename sbom-server
           cargo cyclonedx --format json --features aws-live --manifest-path apps/prompt2aws-mcp/Cargo.toml --override-filename sbom-mcp
-          cargo cyclonedx --format json --manifest-path apps/prompt2aws-desktop/Cargo.toml --override-filename sbom-desktop
-          cargo generate-lockfile --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml
-          cargo cyclonedx --format json --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml --override-filename sbom-tauri
           python3 - <<'PY'
-          import glob, json, shutil
+          import glob, json
           from pathlib import Path
 
           inputs = [
               ("prompt2aws-cli", "apps/prompt2aws-cli/sbom-cli*.json"),
               ("prompt2aws-server", "apps/prompt2aws-server/sbom-server*.json"),
               ("prompt2aws-mcp", "apps/prompt2aws-mcp/sbom-mcp*.json"),
-              ("prompt2aws-desktop", "apps/prompt2aws-desktop/sbom-desktop*.json"),
-              ("prompt2aws-tauri-app", "apps/prompt2aws-desktop/src-tauri/sbom-tauri*.json"),
           ]
           merged_components = {}
           merged_deps = {}
@@ -250,8 +386,6 @@ jobs:
               assert matches, f"Missing CycloneDX SBOM for {pkg_name} ({pattern})"
               doc = json.loads(Path(matches[0]).read_text(encoding="utf-8"))
               assert doc.get("bomFormat") == "CycloneDX", f"Invalid bomFormat in {matches[0]}"
-              if pkg_name == "prompt2aws-tauri-app":
-                  shutil.copyfile(matches[0], "release-artifacts/sbom-tauri.cdx.json")
               if base_doc is None:
                   base_doc = {
                       "bomFormat": doc.get("bomFormat", "CycloneDX"),
@@ -310,33 +444,19 @@ jobs:
               throw "Missing or empty required release artifact: $pat"
             }
           }
-          $installers = @(Get-ChildItem -Path release-artifacts -File -Recurse | Where-Object { $_.Extension -in @('.exe', '.msi', '.dmg', '.deb', '.AppImage') })
-          if ($installers.Count -eq 0) {
-            throw "No Tauri desktop installer artifacts (.exe/.msi/.dmg/.deb/.AppImage) found in release-artifacts"
-          }
-          Write-Host "Verified $($requiredPatterns.Count) core archives + $($installers.Count) desktop installer(s)."
-      - name: Generate & self-verify SHA256SUMS.txt and release-manifest-v1.0.json
-        id: manifest
+          Write-Host "Verified $($requiredPatterns.Count) CLI/server/MCP release archives."
+      - name: Generate & self-verify SHA256SUMS.txt
         shell: pwsh
         run: |
-          # Marked honestly as unsigned-preview until Authenticode/Notarization signing steps
-          # and repository signing secrets are configured (docs/RELEASE_SECURITY_AND_RECOVERY.md).
-          $signingStatus = "unsigned-preview"
-          $prereleaseFlag = "true"
-          "signing_status=$signingStatus" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "prerelease=$prereleaseFlag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-
+          $ErrorActionPreference = "Stop"
           $files = Get-ChildItem -Path release-artifacts -File -Recurse | Sort-Object FullName
           $sums = @()
-          $entries = @()
           foreach ($f in $files) {
             $rel = [System.IO.Path]::GetRelativePath((Resolve-Path release-artifacts), $f.FullName).Replace("\", "/")
             $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             $sums += "$hash  $rel"
-            $entries += @{ file = $rel; sha256 = $hash; bytes = $f.Length }
           }
           $sums | Set-Content -Path release-artifacts/SHA256SUMS.txt
-          # Self-verify generated checksums
           Push-Location release-artifacts
           try {
             sha256sum -c SHA256SUMS.txt
@@ -344,6 +464,98 @@ jobs:
           } finally {
             Pop-Location
           }
+      - uses: sigstore/cosign-installer@v3
+        with:
+          cosign-release: "v2.4.3"
+      - name: Conditional Cosign signing & verification (gated on secrets)
+        id: cosign
+        shell: pwsh
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+          COSIGN_PUBLIC_KEY: ${{ secrets.COSIGN_PUBLIC_KEY }}
+          COSIGN_KEYLESS_ENABLED: ${{ secrets.COSIGN_KEYLESS_ENABLED }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cosignVerified = $false
+          $subjects = @("release-artifacts/SHA256SUMS.txt", "release-artifacts/sbom.cdx.json")
+
+          if (-not [string]::IsNullOrWhiteSpace($env:COSIGN_PRIVATE_KEY) -and -not [string]::IsNullOrWhiteSpace($env:COSIGN_PASSWORD)) {
+            $tmpKeyDir = Join-Path ([System.IO.Path]::GetTempPath()) ("p2a_cosign_" + [Guid]::NewGuid().ToString("N"))
+            New-Item -ItemType Directory -Force -Path $tmpKeyDir | Out-Null
+            $privKeyPath = Join-Path $tmpKeyDir "cosign.key"
+            $pubKeyPath = Join-Path $tmpKeyDir "cosign.pub"
+            try {
+              [System.IO.File]::WriteAllText($privKeyPath, $env:COSIGN_PRIVATE_KEY)
+              if (-not [string]::IsNullOrWhiteSpace($env:COSIGN_PUBLIC_KEY)) {
+                [System.IO.File]::WriteAllText($pubKeyPath, $env:COSIGN_PUBLIC_KEY)
+              } else {
+                $pubOut = (& cosign public-key --key $privKeyPath) | Out-String
+                if ($LASTEXITCODE -ne 0) { throw "cosign public-key extraction failed" }
+                [System.IO.File]::WriteAllText($pubKeyPath, $pubOut)
+              }
+              foreach ($subj in $subjects) {
+                & cosign sign-blob --yes --key $privKeyPath --output-signature "$subj.sig" --bundle "$subj.sigstore.json" $subj
+                if ($LASTEXITCODE -ne 0) { throw "cosign keyed sign-blob failed for $subj" }
+                & cosign verify-blob --key $pubKeyPath --signature "$subj.sig" $subj
+                if ($LASTEXITCODE -ne 0) { throw "cosign keyed verify-blob failed for $subj" }
+              }
+              $cosignVerified = $true
+            } finally {
+              Remove-Item -LiteralPath $tmpKeyDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          } elseif ($env:COSIGN_KEYLESS_ENABLED -eq "true") {
+            foreach ($subj in $subjects) {
+              & cosign sign-blob --yes --output-signature "$subj.sig" --output-certificate "$subj.pem" --bundle "$subj.sigstore.json" $subj
+              if ($LASTEXITCODE -ne 0) { throw "cosign keyless sign-blob failed for $subj" }
+              & cosign verify-blob `
+                --certificate "$subj.pem" `
+                --signature "$subj.sig" `
+                --certificate-oidc-issuer "https://token.actions.githubusercontent.com" `
+                --certificate-identity-regexp "^https://github\.com/${{ github.repository }}/" `
+                $subj
+              if ($LASTEXITCODE -ne 0) { throw "cosign keyless verify-blob failed for $subj" }
+            }
+            $cosignVerified = $true
+          } else {
+            Write-Host "Cosign secrets not configured; keeping signing_status=unsigned-preview."
+          }
+
+          $verifiedStr = if ($cosignVerified) { "true" } else { "false" }
+          "verified=$verifiedStr" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+      - name: Evaluate truthful signing status & generate release-manifest-v1.0.json
+        id: manifest
+        shell: pwsh
+        env:
+          COSIGN_VERIFIED: ${{ steps.cosign.outputs.verified }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $winMetaPath = "signing-meta/x86_64-pc-windows-msvc.json"
+          $macMetaPath = "signing-meta/aarch64-apple-darwin.json"
+          $winSigned = $false
+          $macSigned = $false
+          if (Test-Path -LiteralPath $winMetaPath) {
+            $winSigned = [bool]((Get-Content -Raw $winMetaPath | ConvertFrom-Json).signed_and_verified)
+          }
+          if (Test-Path -LiteralPath $macMetaPath) {
+            $macSigned = [bool]((Get-Content -Raw $macMetaPath | ConvertFrom-Json).signed_and_verified)
+          }
+          $cosignVerified = ($env:COSIGN_VERIFIED -eq "true")
+
+          # signing_status becomes "signed-release" (prerelease=false) ONLY when ALL platform
+          # signing hooks AND Cosign signing + verification actually passed.
+          # Build provenance attestation is tracked separately and NEVER flips signing_status.
+          if ($winSigned -and $macSigned -and $cosignVerified) {
+            $signingStatus = "signed-release"
+            $prereleaseFlag = "false"
+          } else {
+            $signingStatus = "unsigned-preview"
+            $prereleaseFlag = "true"
+          }
+          Write-Host "Signing gate evaluation: win=$winSigned mac=$macSigned cosign=$cosignVerified => signing_status=$signingStatus prerelease=$prereleaseFlag"
+          "signing_status=$signingStatus" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$prereleaseFlag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
           $tmpMcpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("p2a_rel_mcp_" + [Guid]::NewGuid().ToString("N"))
           New-Item -ItemType Directory -Force -Path $tmpMcpDir | Out-Null
           try {
@@ -363,6 +575,40 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $tmpMcpDir -Recurse -Force -ErrorAction SilentlyContinue
           }
+      - name: Attest build provenance for archives, SHA256SUMS.txt, and sbom.cdx.json
+        id: attest
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-artifacts/*.zip
+            release-artifacts/*.tar.gz
+            release-artifacts/SHA256SUMS.txt
+            release-artifacts/sbom.cdx.json
+      - name: Verify build provenance attestation bundle
+        id: verify_attest
+        shell: pwsh
+        env:
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ([string]::IsNullOrWhiteSpace($env:BUNDLE_PATH) -or -not (Test-Path -LiteralPath $env:BUNDLE_PATH)) {
+            throw "Missing provenance attestation bundle at '$($env:BUNDLE_PATH)'"
+          }
+          $subjects = @(
+            @(Get-ChildItem -Path release-artifacts -File -Filter "*.zip" | ForEach-Object { $_.FullName }),
+            @(Get-ChildItem -Path release-artifacts -File -Filter "*.tar.gz" | ForEach-Object { $_.FullName }),
+            "release-artifacts/SHA256SUMS.txt",
+            "release-artifacts/sbom.cdx.json"
+          ) | ForEach-Object { $_ } | Where-Object { $_ }
+          foreach ($subj in $subjects) {
+            gh attestation verify $subj --bundle $env:BUNDLE_PATH --repo "${{ github.repository }}"
+            if ($LASTEXITCODE -ne 0) {
+              throw "gh attestation verify failed for $subj"
+            }
+          }
+          "provenance_status=attested" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Build provenance attested and verified (provenance_status=attested; signing_status=${{ steps.manifest.outputs.signing_status }})."
       - uses: actions/upload-artifact@v4
         with:
           name: final-release-bundle
@@ -373,14 +619,13 @@ jobs:
         with:
           prerelease: ${{ steps.manifest.outputs.prerelease == 'true' }}
           generate_release_notes: true
+          fail_on_unmatched_files: false
           files: |
             release-artifacts/*.zip
             release-artifacts/*.tar.gz
-            release-artifacts/**/*.msi
-            release-artifacts/**/*.exe
-            release-artifacts/**/*.deb
-            release-artifacts/**/*.dmg
             release-artifacts/SHA256SUMS.txt
             release-artifacts/sbom.cdx.json
-            release-artifacts/sbom-tauri.cdx.json
             release-artifacts/release-manifest-v1.0.json
+            release-artifacts/*.sig
+            release-artifacts/*.pem
+            release-artifacts/*.sigstore.json

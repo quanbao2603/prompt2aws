@@ -102,6 +102,8 @@ pub struct ImportSummary {
     pub containers_mapped: usize,
     pub nodes_mapped: usize,
     pub edges_mapped: usize,
+    #[serde(default)]
+    pub annotations_mapped: usize,
     pub opaque_cells_preserved: usize,
     pub opaque_pages_preserved: usize,
     pub cells_skipped: usize,

@@ -1,7 +1,7 @@
 /**
  * Thin facade composing all narrow domain API ports (`DocumentApiPort`, `CatalogApiPort`,
- * `AiApiPort`, `WorkbenchApiPort`, `GovernanceApiPort`, `IconLoaderPort`) over a shared
- * `TransportPort` (`HttpTransport` on Web, lazy `TauriTransport` on Desktop).
+ * `AiApiPort`, `WorkbenchApiPort`, `GovernanceApiPort`, `IconLoaderPort`) over the shared
+ * loopback HTTP `TransportPort`.
  */
 
 import type { AiApiPort } from "./aiApi";
@@ -14,10 +14,8 @@ import { ApiClientError, HttpTransport } from "./httpTransport";
 import {
   isAlreadyDecidedProposalError,
   isRevisionConflictError,
-  isTauriRuntime,
   type SseSubscriptionOptions,
-  type TransportPort,
-  type TransportRequestInit
+  type TransportPort
 } from "./transport";
 import type { SseEnvelope } from "./types";
 import type {
@@ -28,8 +26,7 @@ import type {
 export {
   ApiClientError,
   isAlreadyDecidedProposalError,
-  isRevisionConflictError,
-  isTauriRuntime
+  isRevisionConflictError
 };
 export type {
   AiApiPort,
@@ -41,48 +38,6 @@ export type {
   TransportPort,
   WorkbenchApiPort
 };
-
-function createLazyTauriTransport(): TransportPort {
-  let pending: Promise<TransportPort> | null = null;
-  const load = (): Promise<TransportPort> => {
-    if (!pending) pending = import("./tauriTransport").then((m) => new m.TauriTransport());
-    return pending;
-  };
-  return {
-    requestJson<T>(path: string, init?: TransportRequestInit): Promise<T> {
-      return load().then((t) => t.requestJson<T>(path, init));
-    },
-    requestArrayBuffer(path: string, init?: TransportRequestInit): Promise<ArrayBuffer> {
-      return load().then((t) => {
-        if (!t.requestArrayBuffer) {
-          throw new ApiClientError(
-            501,
-            "DESKTOP_IPC_UNSUPPORTED",
-            "Binary IPC transport is not available"
-          );
-        }
-        return t.requestArrayBuffer(path, init);
-      });
-    },
-    fetchIconDataUrl(assetPath: string): Promise<string | null> {
-      return load().then((t) => t.fetchIconDataUrl(assetPath));
-    },
-    invalidateIcons(): void {
-      if (pending) void pending.then((t) => t.invalidateIcons?.());
-    },
-    subscribeEvents(onEvent: (envelope: SseEnvelope) => void, options?: SseSubscriptionOptions) {
-      let unsub: (() => void) | undefined;
-      let cancelled = false;
-      void load().then((t) => {
-        if (!cancelled) unsub = t.subscribeEvents?.(onEvent, options);
-      });
-      return () => {
-        cancelled = true;
-        unsub?.();
-      };
-    }
-  };
-}
 
 function lazyPort<T extends object>(loadOnce: () => Promise<T>, keys: ReadonlyArray<keyof T>): T {
   let pending: Promise<T> | null = null;
@@ -105,7 +60,7 @@ const createLazyDocWriteApi = (t: TransportPort): DocumentWriteApiPort =>
 
 const createLazyAiApi = (t: TransportPort): AiApiPort =>
   lazyPort(() => import("./aiApi").then((m) => m.createAiApi(t)), [
-    "proposeAiEdit", "generateAiArchitecture", "askAiQuestion", "commitAiProposal",
+    "proposeAiEdit", "generateAiArchitecture", "askAiQuestion", "distillSpec", "commitAiProposal",
     "listSessionModels", "saveSessionModel", "deleteSessionModel", "testSessionModel",
     "getSessionByokStatus", "setSessionByok", "deleteSessionByok",
     "listChatMessages", "clearChatMessages"
@@ -139,10 +94,7 @@ export const LocalCanvasApiClient = function (
   baseUrl = "",
   sessionToken?: string
 ) {
-  const t =
-    !baseUrl && !sessionToken && isTauriRuntime()
-      ? createLazyTauriTransport()
-      : new HttpTransport(baseUrl, sessionToken);
+  const t = new HttpTransport(baseUrl, sessionToken);
   Object.assign(
     this,
     createDocumentReadApi(t),

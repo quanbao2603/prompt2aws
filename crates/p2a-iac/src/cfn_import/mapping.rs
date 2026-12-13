@@ -162,6 +162,34 @@ const CFN_NODE_MAPPINGS: &[(&str, &str, &str, &str, NodeKind)] = &[
         "management-tools",
         NodeKind::Service,
     ),
+    (
+        "AWS::EKS::Cluster",
+        "amazon-elastic-kubernetes-service",
+        "service:containers:amazon-elastic-kubernetes-service",
+        "containers",
+        NodeKind::Service,
+    ),
+    (
+        "AWS::WAFv2::WebACL",
+        "aws-waf",
+        "service:security-identity:aws-waf",
+        "security-identity",
+        NodeKind::Service,
+    ),
+    (
+        "AWS::Cognito::UserPool",
+        "amazon-cognito",
+        "service:security-identity:amazon-cognito",
+        "security-identity",
+        NodeKind::Service,
+    ),
+    (
+        "AWS::Bedrock::Guardrail",
+        "amazon-bedrock",
+        "service:artificial-intelligence:amazon-bedrock",
+        "artificial-intelligence",
+        NodeKind::Service,
+    ),
 ];
 
 pub(super) fn map_cfn_type(cfn_type: &str, props: &Value) -> Option<CfnMapping> {
@@ -249,6 +277,7 @@ pub(super) fn build_cfn_metadata(
     }
 
     enrich_serverless_cfn_metadata(rtype, props, &mut metadata, redactor);
+    super::edge::enrich_cfn_edge_genai_metadata(rtype, props, &mut metadata, redactor);
     metadata
 }
 

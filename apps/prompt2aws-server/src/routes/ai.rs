@@ -176,6 +176,7 @@ pub async fn ai_propose_handler(
                 ttl_secs: 900,
                 heal_config: SemanticHealConfig {
                     max_heal_rounds: req.max_heal_rounds.unwrap_or(3),
+                    max_output_tokens: resolved.max_output_tokens.unwrap_or(4096),
                     model: resolved.effective_model,
                     egress_policy: AiEgressPolicy::unbounded_tokens(),
                     image_attachments,
@@ -272,6 +273,7 @@ pub async fn ai_generate_handler(
                 ttl_secs: 900,
                 heal_config: SemanticHealConfig {
                     max_heal_rounds: req.max_heal_rounds.unwrap_or(3).clamp(1, 5),
+                    max_output_tokens: resolved.max_output_tokens.unwrap_or(4096),
                     model: resolved.effective_model,
                     egress_policy: AiEgressPolicy::unbounded_tokens(),
                     image_attachments,

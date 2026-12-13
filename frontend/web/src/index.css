@@ -21,6 +21,7 @@
 @source not "./canvas/pinPatchBuilder.ts";
 @source not "./canvas/edgeWaypointBuilder.ts";
 @source not "./canvas/clipboardAlign.ts";
+@source not "./canvas/alignDistribute.ts";
 @source not "./canvas/layoutAdapter.ts";
 @source not "./canvas/rustEdgePath.ts";
 @source not "./canvas/docHelpers.ts";

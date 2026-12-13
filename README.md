@@ -40,7 +40,7 @@
 
 ## Overview
 
-`prompt2aws` is an open-source, **local-first, AWS-first semantic architecture workbench** written in Rust. One pure-Rust Hexagonal core powers four thin entrypoints — **Local Web Canvas**, **CLI**, **MCP Server**, and **Tauri v2 Desktop** — with zero cloud accounts, Docker, or telemetry required to design, validate, review, simulate, and export architectures.
+`prompt2aws` is an open-source, **local-first, AWS-first semantic architecture workbench** written in Rust. One pure-Rust Hexagonal core powers exactly three supported entrypoints — **Local Web Canvas**, **CLI**, and **MCP Server** — with zero cloud accounts, Docker, or telemetry required to design, validate, review, simulate, and export architectures.
 
 Unlike generic LLM diagram generators that ask a language model to guess pixel coordinates or raw Draw.io XML, `prompt2aws` enforces a strict separation between **semantic topology** and **deterministic layout**:
 
@@ -60,12 +60,11 @@ Unlike generic LLM diagram generators that ask a language model to guess pixel c
 - **Bounded Self-Healing & Quality Refinement:** Validates schema, AWS container/scope hierarchy (`Global` services in `aws_account` outside `region`, Regional serverless without fabricated VPC/NAT, External/Actor nodes outside `aws_cloud`), parallel CloudWatch observability (`Logs` vs native `Alarm`), `Orchestrator`/`Agent` bidirectional evidence-read edges, and IAM least-privilege edge hygiene (attaching `IAM Roles` only to compute principals and storing IAM action constraints in `Edge.description`), followed by a surgical fallback-safe Round 2 refinement pass.
 - **Rich `Edge.description` (Q2):** Additive backward-compatible metadata (`16 KiB`/edge, `256 KiB`/AI page, `1 MiB`/document) preserving security/API/IAM rules alongside concise visual edge labels (`<= 42` chars).
 
-### Interactive Local Web Canvas & Desktop (`Tauri v2`)
+### Interactive Local Web Canvas
 
 - **Interactive React Flow Shell:** Thin React 19 UI over Rust `LayoutResult` — click the top-left `prompt2aws` brand button anytime to return Home while keeping saved canvases accessible under `My Canvases`, double-click inline rename, Quick Search (`Ctrl+K`), atomic duplicate (`Ctrl+D`), Snap-to-Grid, MiniMap, keyboard-accessible Properties Inspector, and multi-page tabs (`addPage`, `renamePage`, `deletePage`).
 - **7 Built-In Templates:** `blank` plus 6 curated AWS examples (including `AWS Workload Discovery` and `Serverless Incident Remediation`).
 - **Logical Undo/Redo & Version History:** Persistent parent-chain `document_history_cursor` in SQLite `v7` across page mutations, plus visual Version Diff previews and approval-gated restore.
-- **Tauri v2 Desktop Parity (`ADR-018`):** In-process `DesktopIpcBridge` sharing the exact Rust `AppServices` layer, bounded event polling, and explicit typed `501 DESKTOP_IPC_UNSUPPORTED` for routes only available on HTTP/CLI.
 
 ### High-Fidelity Exports & Round-Trip Draw.io Import
 
@@ -103,7 +102,6 @@ flowchart TB
         CLI["prompt2aws CLI<br/>(25 visible subcommands)"]
         WEB["Local Web Canvas<br/>(Axum + React Flow + Tailwind)"]
         MCP["prompt2aws-mcp<br/>(stdio JSON-RPC · 38 Tools / 5 Toolsets)"]
-        DESKTOP["prompt2aws-desktop<br/>(Tauri v2 In-Process IPC)"]
     end
 
     APP["p2a-application<br/>(Use Cases, CAS Concurrency, Policy & Approval Gates)"]
@@ -130,7 +128,7 @@ flowchart TB
         SEC["p2a-security<br/>(OS Keyring + OsEntropy + Pinned SSRF Policy)"]
     end
 
-    CLI & WEB & MCP & DESKTOP --> APP
+    CLI & WEB & MCP --> APP
     APP --> Core
     APP --> PORTS
     INFRA --> ADAPT & SQLITE & SEC
@@ -236,7 +234,6 @@ See [`integrations/mcp/README.md`](integrations/mcp/README.md) and [`integration
 | **Core & Architecture** | Rust `1.89+` modular monolith (`13` pure core crates, Hexagonal / Clean Architecture) |
 | **Local HTTP Server** | `axum`, `tokio`, `tower-http`, SSE live progress & WAL sync, CSPRNG token rotation |
 | **Web Canvas UI** | React `19`, TypeScript, Vite `6`, Tailwind CSS `v4`, `@xyflow/react` (`v13`, view-only renderer) |
-| **Desktop Host** | Tauri `v2` (`apps/prompt2aws-desktop/src-tauri`) with in-process `DesktopIpcBridge` |
 | **Persistence & Leasing** | SQLite WAL `v7` (`rusqlite`), atomic workspace FS, single-owner `FileWorkspaceLeaseManager` |
 | **Security & SSRF Defense** | `p2a-security-core`, OS `keyring`, `OsEntropySource`, HMAC-SHA256 approval tokens, DNS-pinned `reqwest`/`ureq` |
 | **Layout & Rendering** | `p2a-layout` (integer compound + orthogonal LCA routing), pure-Rust SVG / Draw.io `mxfile` XML / Mermaid, `resvg` PNG |
@@ -278,13 +275,11 @@ pwsh ./scripts/generate-release-manifest.ps1 -CheckOnly
 cargo deny check
 cargo audit
 
-# Frontend typecheck, AST lint, Vitest suite, production build & bundle budget gate (must run before src-tauri checks)
+# Frontend typecheck, AST lint, Vitest suite, production build & bundle budget gate
 cd frontend/web && npm run typecheck && npm run lint && npm exec -- vitest run --maxWorkers=1 && npm run build && node scripts/check-bundle-budget.mjs && cd ../..
 
-# Native Tauri Desktop boundary checks (after frontend/web/dist is built)
-cargo check --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml
-cargo clippy --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml
+# Browser E2E against the Local Web Canvas
+cd frontend/web && npx playwright test --workers=1 --retries=0 && cd ../..
 ```
 
 ---
@@ -302,7 +297,7 @@ cargo test --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Development setup, crate boundaries, and mandatory pre-PR checklist.
 - [SECURITY.md](SECURITY.md) — Security architecture, local-first trust boundaries, and vulnerability reporting.
-- [docs/RELEASE_SECURITY_AND_RECOVERY.md](docs/RELEASE_SECURITY_AND_RECOVERY.md) — Release manifest, CycloneDX SBOM (workspace + `src-tauri`), code signing status, and DB `v7` / drift recovery.
+- [docs/RELEASE_SECURITY_AND_RECOVERY.md](docs/RELEASE_SECURITY_AND_RECOVERY.md) — Release manifest, CycloneDX SBOM for the supported CLI/server/MCP binaries, signing status, and DB `v7` / drift recovery.
 - [docs/ARCHITECTURE_GENERATION_WORKFLOW.md](docs/ARCHITECTURE_GENERATION_WORKFLOW.md) — Recommended `Import -> Terraform` + `AI Patch` workflow and 4-part prompt checklist (`p2a-ai-prompt/8`).
 - [docs/DEPENDENCY_RISK_REGISTER.md](docs/DEPENDENCY_RISK_REGISTER.md) — RustSec advisory tracking, 54-package pure-core resolved audit, and duplicate dependency disposition.
 - [CHANGELOG.md](CHANGELOG.md) — Release and milestone history.

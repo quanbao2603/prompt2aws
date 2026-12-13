@@ -7,6 +7,7 @@
 
 mod assemble;
 mod decode;
+mod finalize;
 mod style_infer;
 mod xml_parser;
 

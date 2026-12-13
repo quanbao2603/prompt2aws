@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use parser::parse_hcl_blocks;
-use rules::{scan_threat_model_lines, validate_module_block, validate_resource_block};
+use rules::{
+    scan_threat_model_lines, validate_cross_resource_security, validate_module_block,
+    validate_resource_block,
+};
 
 pub const MAX_HCL_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_HCL_DEPTH: usize = 32;
@@ -80,6 +83,7 @@ pub fn validate_hcl_files(files: &BTreeMap<String, String>) -> HclValidationRepo
     let mut diagnostics = Vec::new();
     let mut resource_addresses = Vec::new();
     let mut seen_addresses = BTreeSet::new();
+    let mut all_blocks = Vec::new();
     let mut block_count = 0usize;
     let redactor = Redactor::new();
 
@@ -102,7 +106,9 @@ pub fn validate_hcl_files(files: &BTreeMap<String, String>) -> HclValidationRepo
                 validate_module_block(b, &mut diagnostics);
             }
         }
+        all_blocks.extend(blocks);
     }
+    validate_cross_resource_security(&all_blocks, &mut diagnostics);
 
     resource_addresses.sort();
     let valid = !diagnostics.iter().any(|d| d.severity == HclSeverity::Error);

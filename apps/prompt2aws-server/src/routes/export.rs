@@ -29,8 +29,13 @@ enum ExportTarget {
     Document(CanonicalExportFormat),
 }
 
-fn parse_theme(raw: Option<&str>) -> ThemePreset {
-    match raw.unwrap_or("aws_official") {
+pub(crate) fn parse_theme(raw: Option<&str>) -> ThemePreset {
+    match raw
+        .unwrap_or("aws_official")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "minimal_bw" => ThemePreset::MinimalBw,
         "dark" => ThemePreset::Dark,
         _ => ThemePreset::AwsOfficial,

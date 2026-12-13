@@ -8,9 +8,9 @@ use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
 use p2a_application::ExportFormat;
-use p2a_schema::layout::ThemePreset;
 
 use crate::dto::{ApiError, ExportBundleRequestDto};
+use crate::routes::export::parse_theme;
 use crate::routes::export_bundle_zip::{
     build_document_zip_bundle, sanitize_slug, BundleBuildParams,
 };
@@ -50,11 +50,7 @@ pub async fn export_bundle_handler(
         bundle_fmt,
         page_fmt,
         ext,
-        theme: match req.theme.as_deref().unwrap_or("aws_official") {
-            "minimal_bw" => ThemePreset::MinimalBw,
-            "dark" => ThemePreset::Dark,
-            _ => ThemePreset::AwsOfficial,
-        },
+        theme: parse_theme(req.theme.as_deref()),
         scale: req.scale.unwrap_or(1.0).clamp(1.0, 4.0),
         strict_aws: req.strict_aws,
     };

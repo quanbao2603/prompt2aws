@@ -4,8 +4,12 @@ All notable changes to `prompt2aws` are documented in this file.
 
 ## [Unreleased] — Executable Cloud Architecture, Quality & Focused Surface Cleanup
 
-### Wave EXT-D — Focused Entrypoint Architecture & Verified Documentation
-- **Focused Local-First Architecture (`ADR-015`):** Focused repository entrypoints, CI/release pipelines, and documentation on **Local Web Canvas (`prompt2aws-server` + `frontend/web`)**, **MCP Server (`prompt2aws-mcp`)**, **CLI (`prompt2aws-cli`)**, and **Desktop (`prompt2aws-desktop` / Tauri v2)**, while preserving all **13 pure Hexagonal core crates** free of OS, network, Tokio, SQLite, and keyring dependencies and keeping all **10/10 Architecture Gates** enforced.
+### ADR-019 — Retire Tauri Desktop
+- **Three supported entrypoints:** Removed `apps/prompt2aws-desktop`, the Tauri v2 host, frontend Tauri IPC transports/parity checks, and Desktop-specific CI/release installer/SBOM steps. The supported product surfaces are now Local Web Canvas, CLI, and MCP Server; local SQLite/workspace data is preserved and remains accessible through those surfaces.
+- **Architecture impact:** Kept the shared Rust core/application/ports and all 13 pure core crates unchanged. Historical ADR-008/ADR-018 and milestone notes remain as history; ADR-019 supersedes their Desktop delivery decisions.
+
+### Wave EXT-D — Focused Entrypoint Architecture & Verified Documentation (historical milestone; superseded by ADR-019 for Desktop scope)
+- **Focused Local-First Architecture (`ADR-015`):** At that milestone, focused repository entrypoints, CI/release pipelines, and documentation on **Local Web Canvas (`prompt2aws-server` + `frontend/web`)**, **MCP Server (`prompt2aws-mcp`)**, **CLI (`prompt2aws-cli`)**, and **Desktop (`prompt2aws-desktop` / Tauri v2)**, while preserving all **13 pure Hexagonal core crates** free of OS, network, Tokio, SQLite, and keyring dependencies and keeping all **10/10 Architecture Gates** enforced.
 - **Verified Documentation (`README.md`, `CHANGELOG.md`, `integrations/mcp/`):** Re-inventoried live source counts (**38** `p2a_*` MCP tools across 5 toolsets, **10** resource URI shapes, **5** advisory prompts, **25** visible CLI subcommands / **26** `Commands` variants, **23** Well-Architected rules, **13** pure Hexagonal core crates) and documented additive Q2 compatibility, format fidelity limits, and `Unknown`/manual Auto-Fix rules honestly.
 
 ### Wave EXT-C — Bounded Serverless IaC & Evidence-Gated Well-Architected Rules

@@ -260,6 +260,7 @@ fn mcp4_ask_edit_pin_preservation_models_url_sanitization_and_secret_redaction()
                 api_key: Some("sk-proj-MCP4SECRETKEY9999999999999".to_string()),
                 clear_api_key: false,
                 base_url: Some("http://127.0.0.1:11434/v1?api_key=leak#frag".to_string()),
+                ..Default::default()
             },
             now * 1000,
         )

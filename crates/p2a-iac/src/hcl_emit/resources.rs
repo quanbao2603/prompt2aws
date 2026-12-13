@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 
 use p2a_schema::{ArchitecturePage, Node};
 
-use super::{escape_hcl, format_subnet_list, MainTfEmitter, SubnetRefs};
+use super::{escape_hcl, format_subnet_list, node_bool_arg, MainTfEmitter, SubnetRefs};
 use crate::hygiene::redact_untrusted_text;
 
 impl MainTfEmitter {
@@ -20,10 +20,29 @@ impl MainTfEmitter {
         companion_hcl: &mut String,
     ) -> BTreeSet<&'static str> {
         let mut skip_args = BTreeSet::new();
-        if self.emit_compute_storage_body(tf_type, ident, subnets) {
+        if self.emit_compute_storage_body(
+            page,
+            node_tf_type,
+            tf_type,
+            ident,
+            node,
+            subnets,
+            companion_hcl,
+            &mut skip_args,
+        ) {
             return skip_args;
         }
-        if self.emit_network_edge_body(tf_type, ident, node, vpc_ref, subnets, companion_hcl) {
+        if self.emit_network_edge_body(
+            page,
+            node_tf_type,
+            tf_type,
+            ident,
+            node,
+            vpc_ref,
+            subnets,
+            companion_hcl,
+            &mut skip_args,
+        ) {
             return skip_args;
         }
         if self.emit_serverless_body(
@@ -47,42 +66,45 @@ impl MainTfEmitter {
         skip_args
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_compute_storage_body(
         &mut self,
+        page: &ArchitecturePage,
+        node_tf_type: &BTreeMap<String, String>,
         tf_type: &str,
         ident: &str,
+        node: &Node,
         subnets: &SubnetRefs,
+        companion_hcl: &mut String,
+        skip_args: &mut BTreeSet<&'static str>,
     ) -> bool {
         match tf_type {
             "aws_s3_bucket" => {
-                let _ = writeln!(
-                    self.main_tf,
-                    "  bucket_prefix = \"${{var.project_name}}-{ident}-\""
-                );
+                self.emit_s3_bucket_with_pab(ident, node, companion_hcl, skip_args);
             }
             "aws_sqs_queue"
             | "aws_sns_topic"
             | "aws_ecr_repository"
-            | "aws_ecs_cluster"
             | "aws_cognito_user_pool"
             | "aws_cloudwatch_event_bus" => {
                 let _ = writeln!(self.main_tf, "  name = \"${{var.project_name}}-{ident}\"");
+            }
+            "aws_ecs_cluster" | "aws_ecs_service" | "aws_eks_cluster" => {
+                self.emit_ecs_eks_body(
+                    page,
+                    node_tf_type,
+                    tf_type,
+                    ident,
+                    node,
+                    subnets,
+                    companion_hcl,
+                    skip_args,
+                );
             }
             "aws_lambda_function" => {
                 let _ = writeln!(
                     self.main_tf,
                     "  function_name = \"${{var.project_name}}-{ident}\"\n  runtime       = \"provided.al2023\"\n  handler       = \"bootstrap\"\n  role          = \"<attach-iam-role-arn>\""
-                );
-            }
-            "aws_eks_cluster" => {
-                let eks_subnets = if !subnets.private.is_empty() {
-                    format!("[{}]", subnets.private.join(", "))
-                } else {
-                    "[]".to_string()
-                };
-                let _ = writeln!(
-                    self.main_tf,
-                    "  name     = \"${{var.project_name}}-{ident}\"\n  role_arn = \"<attach-eks-role-arn>\"\n  vpc_config {{\n    subnet_ids = {eks_subnets}\n  }}"
                 );
             }
             "aws_instance" => {
@@ -96,14 +118,18 @@ impl MainTfEmitter {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_network_edge_body(
         &mut self,
+        page: &ArchitecturePage,
+        node_tf_type: &BTreeMap<String, String>,
         tf_type: &str,
         ident: &str,
         node: &Node,
         vpc_ref: Option<&str>,
         subnets: &SubnetRefs,
         companion_hcl: &mut String,
+        skip_args: &mut BTreeSet<&'static str>,
     ) -> bool {
         let safe_label = redact_untrusted_text(&node.label);
         match tf_type {
@@ -131,16 +157,23 @@ impl MainTfEmitter {
                     .push(format!("aws_lb_target_group.{ident}_tg"));
             }
             "aws_cloudfront_distribution" => {
-                let _ = writeln!(
-                    self.main_tf,
-                    "  enabled = true\n  comment = \"{}\"\n  origin {{\n    domain_name = \"origin.example.internal\"\n    origin_id   = \"{ident}-origin\"\n  }}\n  default_cache_behavior {{\n    allowed_methods        = [\"GET\", \"HEAD\"]\n    cached_methods         = [\"GET\", \"HEAD\"]\n    target_origin_id       = \"{ident}-origin\"\n    viewer_protocol_policy = \"redirect-to-https\"\n    forwarded_values {{\n      query_string = false\n      cookies {{\n        forward = \"none\"\n      }}\n    }}\n  }}\n  restrictions {{\n    geo_restriction {{\n      restriction_type = \"none\"\n    }}\n  }}\n  viewer_certificate {{\n    cloudfront_default_certificate = true\n  }}",
-                    escape_hcl(&safe_label)
+                self.emit_cloudfront_body(
+                    page,
+                    node_tf_type,
+                    ident,
+                    node,
+                    companion_hcl,
+                    skip_args,
                 );
             }
             "aws_apigatewayv2_api" => {
-                let _ = writeln!(
-                    self.main_tf,
-                    "  name          = \"${{var.project_name}}-{ident}\"\n  protocol_type = \"HTTP\""
+                self.emit_apigateway_body(
+                    page,
+                    node_tf_type,
+                    ident,
+                    node,
+                    companion_hcl,
+                    skip_args,
                 );
             }
             "aws_internet_gateway" => {
@@ -219,5 +252,32 @@ impl MainTfEmitter {
             _ => return false,
         }
         true
+    }
+
+    fn emit_s3_bucket_with_pab(
+        &mut self,
+        ident: &str,
+        node: &Node,
+        companion_hcl: &mut String,
+        skip_args: &mut BTreeSet<&'static str>,
+    ) {
+        skip_args.extend([
+            "public_access_block",
+            "block_public_access",
+            "oac_bucket_policy",
+        ]);
+        let _ = writeln!(
+            self.main_tf,
+            "  bucket_prefix = \"${{var.project_name}}-{ident}-\""
+        );
+        if node_bool_arg(node, &["public_access_block", "block_public_access"]) == Some(true) {
+            let pab_ident = format!("{ident}_pab");
+            let _ = writeln!(
+                companion_hcl,
+                "resource \"aws_s3_bucket_public_access_block\" \"{pab_ident}\" {{\n  bucket                  = aws_s3_bucket.{ident}.id\n  block_public_acls       = true\n  block_public_policy     = true\n  ignore_public_acls      = true\n  restrict_public_buckets = true\n}}\n"
+            );
+            self.mapped_resources
+                .push(format!("aws_s3_bucket_public_access_block.{pab_ident}"));
+        }
     }
 }

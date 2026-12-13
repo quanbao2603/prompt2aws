@@ -39,13 +39,13 @@ try {
     $manifest = (Get-Content -Raw -Path $outPath) | ConvertFrom-Json
     Assert-True ($manifest.release_version -eq "v1.0.0-test") "Expected release_version v1.0.0-test"
     Assert-True ($manifest.commit -eq "deadbeef") "Expected commit deadbeef"
-    Assert-True ($manifest.db_migration_version -eq 7) "Expected db_migration_version=7, got $($manifest.db_migration_version)"
+    Assert-True ($manifest.db_migration_version -eq 8) "Expected db_migration_version=8, got $($manifest.db_migration_version)"
     Assert-True ($manifest.mcp_tools_count -eq 38) "Expected mcp_tools_count=38, got $($manifest.mcp_tools_count)"
     Assert-True ($manifest.schema_version -eq 1) "Expected schema_version=1, got $($manifest.schema_version)"
     Assert-True ($manifest.spec_revision -eq "1.2") "Expected spec_revision='1.2', got $($manifest.spec_revision)"
     Assert-True ($manifest.api_contract_version -eq "v1") "Expected api_contract_version='v1', got $($manifest.api_contract_version)"
     Assert-True ($manifest.mcp_schema_version -eq 1) "Expected mcp_schema_version=1, got $($manifest.mcp_schema_version)"
-    Assert-True ($manifest.eca_ruleset_version -eq "aws-wa-guardrails/1.0") "Expected eca_ruleset_version='aws-wa-guardrails/1.0', got $($manifest.eca_ruleset_version)"
+    Assert-True ($manifest.eca_ruleset_version -eq "aws-wa-guardrails/1.1") "Expected eca_ruleset_version='aws-wa-guardrails/1.1', got $($manifest.eca_ruleset_version)"
     Assert-True ($manifest.embedded_catalog_content_hash.StartsWith("sha256:")) "Expected sha256 embedded catalog hash"
     Assert-True (-not $manifest.embedded_catalog_content_hash.Contains("metadata-only")) "Embedded catalog hash must not be placeholder"
 
@@ -136,7 +136,10 @@ exit 0
     Assert-True ($releaseYml -notmatch 'db_migration_version\s*=\s*4') "release.yml must not hardcode db_migration_version = 4"
     Assert-True ($releaseYml -notmatch 'mcp_tools_count\s*=\s*26') "release.yml must not hardcode mcp_tools_count = 26"
     Assert-True ($releaseYml -match 'generate-release-manifest\.ps1') "release.yml must invoke scripts/generate-release-manifest.ps1"
-    Assert-True ($releaseYml -match 'apps/prompt2aws-desktop/src-tauri/Cargo\.toml') "release.yml SBOM must cover apps/prompt2aws-desktop/src-tauri/Cargo.toml"
+    Assert-True ($releaseYml -notmatch 'apps/prompt2aws-desktop|src-tauri|sbom-tauri|prompt2aws-tauri-app') "release.yml must not build or package retired Desktop/Tauri artifacts"
+    foreach ($sbomName in @('sbom-cli', 'sbom-server', 'sbom-mcp')) {
+        Assert-True ($releaseYml -match [regex]::Escape($sbomName)) "release.yml SBOM must cover $sbomName"
+    }
 
     Write-Output "PASS: generate-release-manifest.tests.ps1 (all contract, negative, and release.yml checks passed)"
 } finally {

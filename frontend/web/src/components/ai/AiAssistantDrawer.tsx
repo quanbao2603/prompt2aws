@@ -7,6 +7,8 @@ import type {
   AiProposalDto,
   ByokTestResult,
   ChatEntry,
+  DistillSpecRequest,
+  DistillSpecResponse,
   SaveSessionModelInput,
   SessionModelProfile,
   TestSessionModelInput
@@ -45,6 +47,7 @@ export interface AiAssistantDrawerProps {
   onSelectPreviewPage?: (pageId: string) => void;
   onToggleVisualPreview?: (show: boolean) => void;
   onRunProposal: (opts: RunAiProposalInput) => void;
+  onDistillSpec?: (req: DistillSpecRequest, signal?: AbortSignal) => Promise<DistillSpecResponse>;
   onCancelRequest?: () => void;
   onAppendChatEntry?: (entry: ChatEntry) => void;
   onClearHistory?: () => void;
@@ -77,6 +80,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   onSelectPreviewPage,
   onToggleVisualPreview,
   onRunProposal,
+  onDistillSpec,
   onCancelRequest,
   onAppendChatEntry,
   onClearHistory,
@@ -101,6 +105,9 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   const prevHasActiveDocRef = useRef<boolean | null>(null);
   const lastPrefillNonceRef = useRef(0);
   const pendingFocusRef = useRef(false);
+  const distillAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => distillAbortRef.current?.abort(), []);
 
   useEffect(() => {
     if (!prefillPrompt || prefillPrompt.nonce === lastPrefillNonceRef.current) return;
@@ -281,9 +288,46 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           {specEditorOpen ? (
             <Suspense fallback={null}>
               <SpecEditorModal
-                open={specEditorOpen} initialTitle={title} initialPrompt={prompt} busy={busy} hasModel={Boolean(resolvedModel)}
-                onClose={() => setSpecEditorOpen(false)} onCancel={onCancelRequest}
-                onSubmit={({ title: specTitle, prompt: specPrompt, specMode, maxPages }) => { setTitle(specTitle); dispatchAi("generate", specTitle, specPrompt, { specMode, maxPages }); }}
+                open={specEditorOpen}
+                initialTitle={title}
+                initialPrompt={prompt}
+                busy={busy}
+                hasModel={Boolean(resolvedModel)}
+                modelLabel={resolvedModel?.label}
+                onClose={() => {
+                  distillAbortRef.current?.abort();
+                  setSpecEditorOpen(false);
+                }}
+                onCancel={onCancelRequest}
+                onCancelDistill={() => distillAbortRef.current?.abort()}
+                onDistillSpec={
+                  onDistillSpec && resolvedModel
+                    ? async ({ prompt: rawPrompt }) => {
+                        distillAbortRef.current?.abort();
+                        const ctrl = new AbortController();
+                        distillAbortRef.current = ctrl;
+                        const requestId = `web-distill-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                        try {
+                          return await onDistillSpec(
+                            {
+                              prompt: rawPrompt,
+                              provider: resolvedModel.provider,
+                              model: resolvedModel.model,
+                              model_profile_id: resolvedModel.modelProfileId,
+                              request_id: requestId
+                            },
+                            ctrl.signal
+                          );
+                        } finally {
+                          if (distillAbortRef.current === ctrl) distillAbortRef.current = null;
+                        }
+                      }
+                    : undefined
+                }
+                onSubmit={({ title: specTitle, prompt: specPrompt, specMode, maxPages }) => {
+                  setTitle(specTitle);
+                  dispatchAi("generate", specTitle, specPrompt, { specMode, maxPages });
+                }}
               />
             </Suspense>
           ) : null}

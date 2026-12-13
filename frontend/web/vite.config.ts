@@ -39,6 +39,8 @@ export default defineConfig({
           if (
             norm.includes("PropertiesPanel") ||
             norm.includes("EdgePropertiesForm") ||
+            norm.includes("AnnotationPropertiesForm") ||
+            norm.includes("AnnotationAddMenu") ||
             norm.includes("CatalogSidebar") ||
             norm.includes("OutlinePanel") ||
             norm.includes("LeftPanelDrawer") ||
@@ -66,14 +68,17 @@ export default defineConfig({
             norm.includes("ShortcutsModal") ||
             norm.includes("ToastStack") ||
             norm.includes("CanvasPreviewBanner") ||
-            norm.includes("InlineRenameInput")
+            norm.includes("InlineRenameInput") ||
+            norm.includes("specTemplates")
           ) {
             return "workspace-overlays";
           }
           if (
             norm.includes("clipboardAlign") ||
+            norm.includes("alignDistribute") ||
             norm.includes("clipboardSnapshot") ||
             norm.includes("canvasMutationActions") ||
+            norm.includes("annotationActions") ||
             norm.includes("aiArchitectActions") ||
             norm.includes("mcpInboxActions") ||
             norm.includes("documentMutationActions") ||
@@ -98,12 +103,10 @@ export default defineConfig({
             norm.includes("/src/canvas/rustEdgePath") ||
             norm.includes("/src/canvas/containerPresentation") ||
             norm.includes("/src/canvas/edgeHandles") ||
-            norm.includes("/src/canvas/docHelpers")
+            norm.includes("/src/canvas/docHelpers") ||
+            norm.includes("AwsAnnotationNode")
           ) {
             return "canvas-adapter";
-          }
-          if (norm.includes("tauriTransport") || norm.includes("tauriRouteHandlers")) {
-            return "tauri-transport";
           }
           if (norm.includes("/src/api/governanceApi") || norm.includes("FindingsView") || norm.includes("DriftView") || norm.includes("autofixPreview")) {
             return "workbench-governance";
@@ -116,6 +119,14 @@ export default defineConfig({
             return "workbench-views";
           }
           if (norm.includes("/src/api/")) return "api-client";
+          if (
+            norm.includes("AiModelsSidebar") ||
+            norm.includes("AddModelForm") ||
+            norm.includes("ModelCard") ||
+            norm.includes("ProviderPresetPicker")
+          ) {
+            return "ai-models";
+          }
           if (norm.includes("/src/components/ai/")) return "ai-drawer";
           return undefined;
         }

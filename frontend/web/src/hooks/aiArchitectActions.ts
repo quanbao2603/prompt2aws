@@ -9,6 +9,8 @@ import type {
   AiProposalDto,
   ChatEntry,
   ChatMessageDto,
+  DistillSpecRequest,
+  DistillSpecResponse,
   SaveSessionModelInput,
   SessionModelProfile,
   WorkbenchTab
@@ -81,7 +83,9 @@ export async function execRunAiProposal({
       }
     }
     const selection =
-      (opts.mode === "patch" || opts.mode === "ask") && selected && selected.type !== "edge"
+      (opts.mode === "patch" || opts.mode === "ask") &&
+      selected &&
+      (selected.type === "node" || selected.type === "container")
         ? selected.type === "node"
           ? { selected_nodes: [selected.id] }
           : { selected_containers: [selected.id] }
@@ -222,6 +226,14 @@ export async function execDeleteSessionModel(
   syncModels(res.models);
   setSelectedModelKey((p) => (p === `profile:${id}` ? "builtin:mock" : p));
   showInfo("Removed custom AI model.");
+}
+
+export function execDistillSpec(
+  api: AiApiPort,
+  req: DistillSpecRequest,
+  signal?: AbortSignal
+): Promise<DistillSpecResponse> {
+  return api.distillSpec(req, signal);
 }
 
 export type { AiProgressEvent };

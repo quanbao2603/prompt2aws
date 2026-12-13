@@ -214,6 +214,8 @@ fn topology_patch_preserves_layout_overrides_and_layout_patch_does_not_mutate_to
                 waypoints: vec![Point2D { x: 350.0, y: 310.0 }],
                 label_offset: None,
                 color: None,
+                routing_style: None,
+                clear_routing_style: false,
             },
         ],
     };

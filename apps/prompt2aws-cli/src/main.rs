@@ -22,6 +22,7 @@ use crate::commands::iac_sim::{PriceArgs, SimulateArgs, TerraformArgs};
 use crate::commands::icons::IconsCommands;
 use crate::commands::import_export::{ExportJsonSchemaArgs, ImportCommands};
 use crate::commands::init::InitArgs;
+use crate::commands::mcp_config::McpConfigArgs;
 use crate::commands::models::ModelsCommands;
 use crate::commands::proposals::ProposalsCommands;
 use crate::commands::render::{LayoutArgs, RenderArgs};
@@ -120,6 +121,8 @@ enum Commands {
     },
     /// Pure read-only workspace, database, catalog, BYOK, AWS profile, and PATH tool diagnostics.
     Doctor(DoctorArgs),
+    /// Print ready-to-paste JSON MCP configuration for Claude, Cursor, Windsurf, or Antigravity (read-only).
+    McpConfig(McpConfigArgs),
     /// Internal benchmark scorer aggregating batch JSON outputs into suite JSON and Markdown reports.
     #[command(hide = true)]
     VisionScore(VisionScoreArgs),
@@ -156,6 +159,7 @@ fn run(cli: Cli, tokio_rt: &tokio::runtime::Runtime) -> Result<(), CliFailure> {
         Commands::Init(args) => commands::init::run_init(args, global),
         Commands::Docs { command } => commands::docs::run_docs(command, global),
         Commands::Doctor(args) => commands::doctor::run_doctor(args, global),
+        Commands::McpConfig(args) => commands::mcp_config::run_mcp_config(args, global),
         Commands::VisionScore(args) => commands::vision_score::run_vision_score(args, global),
     }
 }

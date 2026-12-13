@@ -145,7 +145,6 @@ try {
     $nodeVer = (node --version 2>$null | Out-String).Trim()
 
     $knownGaps = @()
-    $knownGaps += "Tauri .exe/.msi installer build and signing/notarization execute on GitHub Actions windows-latest (unsigned preview release until code-signing certificate is configured)."
     $knownGaps += "Manual AWS Sandbox ReadOnly live discovery acceptance requires an external AWS account profile (automated loopback wire tests run offline in CI)."
     if (-not $IncludeE2E) {
         $knownGaps += "Browser E2E skipped in this run (pass -IncludeE2E to run Playwright)."

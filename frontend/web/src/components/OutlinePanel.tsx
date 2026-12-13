@@ -2,7 +2,7 @@ import React from "react";
 
 import type { ArchitecturePage } from "../api/types";
 import type { SelectedElement } from "./canvas/ArchitectureCanvas";
-import { IcoChevron, IcoLayers } from "./SvgIcon";
+import { IcoChevron, IcoLayers, IcoNote } from "./SvgIcon";
 
 interface OutlinePanelProps {
   page: ArchitecturePage | null;
@@ -28,11 +28,13 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({ page, selected, onSe
   const containers = page.topology?.containers ?? [];
   const nodes = page.topology?.nodes ?? [];
   const edges = page.topology?.edges ?? [];
+  const annotations = page.topology?.annotations ?? [];
 
   const sections = [
     ["Containers", IcoLayers, containers.map((c) => [c.id, "container", c.label, c.kind, undefined] as const)],
     ["Services", IcoLayers, nodes.map((n) => [n.id, "node", n.label, n.catalog_ref?.slug ?? n.kind, undefined] as const)],
-    ["Edges", IcoChevron, edges.map((e) => [e.id, "edge", e.label || `${e.from} → ${e.to}`, e.relation ?? e.direction ?? "one_way", `outline-edge-${e.id}`] as const)]
+    ["Edges", IcoChevron, edges.map((e) => [e.id, "edge", e.label || `${e.from} → ${e.to}`, e.relation ?? e.direction ?? "one_way", `outline-edge-${e.id}`] as const)],
+    ["Annotations", IcoNote, annotations.map((a) => [a.id, "annotation", a.text.split("\n")[0] || a.id, a.kind, `outline-annotation-${a.id}`] as const)]
   ] as const;
 
   return (
@@ -50,7 +52,7 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({ page, selected, onSe
                   type="button"
                   data-testid={tid}
                   onClick={() => onSelect({ type, id })}
-                  className={rowCls(selected?.id === id && (type !== "edge" || selected?.type === "edge"))}
+                  className={rowCls(selected?.id === id && selected?.type === type)}
                 >
                   <span className="truncate">{label}</span>
                   <span className={`ml-1 shrink-0 p2a-xs p2a-muted ${type !== "container" ? "font-mono" : ""}`}>{meta}</span>

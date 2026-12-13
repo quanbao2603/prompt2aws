@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::ValidationReport;
-use crate::layout::{LabelPosition, Layer, LayoutTheme, Point2D, PortAnchor};
+use crate::layout::{EdgeRoutingStyle, LabelPosition, Layer, LayoutTheme, Point2D, PortAnchor};
 use crate::model::{
     Annotation, AnnotationKind, ArchitectureDocument, AwsResourceRef, BorderStyle, CatalogRef,
     Container, ContainerIacSlot, ContainerKind, Edge, EdgeDirection, EdgeRelation,
@@ -46,6 +46,10 @@ fn default_layout_patch_kind() -> String {
 
 fn default_patch_version() -> u32 {
     CURRENT_PATCH_VERSION
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Semantic-only atomic patch. Cannot express coordinates, waypoints, ports, or raw XML.
@@ -379,6 +383,10 @@ pub enum LayoutOperation {
         label_offset: Option<Point2D>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routing_style: Option<EdgeRoutingStyle>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        clear_routing_style: bool,
     },
     PinAnnotation {
         id: String,

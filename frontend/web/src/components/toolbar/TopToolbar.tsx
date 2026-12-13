@@ -9,6 +9,7 @@ import type {
   DocumentSummary,
   ExportBundleFormat,
   ExportFormat,
+  ExportThemePreset,
   NetworkState,
   SampleId,
   ThemePreset,
@@ -46,8 +47,17 @@ export interface TopToolbarProps {
   onRedo: () => void;
   onThemeChange: (theme: ThemePreset) => void;
   onTabChange: (tab: WorkbenchTab) => void;
-  onExport: (format: ExportFormat, scale?: number) => void;
-  onExportBundle?: (format: ExportBundleFormat, scale?: number) => void;
+  onExport: (
+    format: ExportFormat,
+    scale?: number,
+    filenameExt?: string,
+    themeOverride?: ExportThemePreset
+  ) => void;
+  onExportBundle?: (
+    format: ExportBundleFormat,
+    scale?: number,
+    themeOverride?: ExportThemePreset
+  ) => void;
   onOpenVersions: () => void;
   onToggleAiDrawer: () => void;
   onOpenShortcuts?: () => void;

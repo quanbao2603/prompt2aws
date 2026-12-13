@@ -6,6 +6,7 @@
 
 pub mod ai;
 pub mod ai_ask;
+pub mod ai_distill;
 pub mod ai_long_spec;
 pub mod bootstrap;
 pub mod canvas_commands;
@@ -268,6 +269,10 @@ fn build_api_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
         .route("/health", get(bootstrap::health_handler))
         .route("/session/refresh", post(bootstrap::session_refresh_handler))
         .route("/events", get(sse_events_handler))
+        .route(
+            "/ai/distill-spec",
+            post(ai_distill::ai_distill_spec_handler),
+        )
         .route(
             "/session/byok",
             get(get_byok_status_handler).post(set_byok_session_handler),

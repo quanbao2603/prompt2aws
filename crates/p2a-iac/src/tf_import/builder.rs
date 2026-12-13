@@ -4,6 +4,10 @@ use p2a_schema::model::{Container, Edge, EdgeDirection, EdgeRelation, Node};
 use p2a_security_core::Redactor;
 use serde_json::{json, Value};
 
+use super::edge::{
+    apply_edge_companion_wiring, enrich_edge_genai_tf_metadata, is_edge_genai_companion_type,
+};
+use super::genai_containers::apply_genai_containers_companion_wiring;
 use super::mapping::{map_terraform_resource_type, TfMapping};
 use super::serverless::{
     apply_companion_wiring, enrich_serverless_tf_metadata, is_companion_wiring_type,
@@ -49,11 +53,12 @@ impl TfImportBuilder {
     }
 
     pub(super) fn register_resource(&mut self, res: &ParsedTfResource, stable_id: String) {
-        if is_companion_wiring_type(&res.rtype) {
+        if is_companion_wiring_type(&res.rtype) || is_edge_genai_companion_type(&res.rtype) {
             return;
         }
         let mut metadata = build_tf_metadata(&res.addr, &res.rtype, &res.attrs, &self.redactor);
         enrich_serverless_tf_metadata(res, &mut metadata, &mut self.warnings, &self.redactor);
+        enrich_edge_genai_tf_metadata(res, &mut metadata, &self.redactor);
         match map_terraform_resource_type(&res.rtype, &res.body) {
             Some(TfMapping::Container(ckind)) => {
                 self.container_ids.insert(stable_id.clone());
@@ -110,10 +115,25 @@ impl TfImportBuilder {
             &mut edge_seen,
             &self.redactor,
         );
+        apply_edge_companion_wiring(
+            parsed_resources,
+            addr_to_id,
+            &mut self.nodes,
+            &mut self.edges,
+            &mut edge_seen,
+            &self.redactor,
+        );
+        apply_genai_containers_companion_wiring(
+            parsed_resources,
+            addr_to_id,
+            &self.containers,
+            &mut self.nodes,
+            &self.redactor,
+        );
 
         let node_ids: BTreeSet<String> = self.nodes.iter().map(|n| n.id.clone()).collect();
         for res in parsed_resources {
-            if is_companion_wiring_type(&res.rtype) {
+            if is_companion_wiring_type(&res.rtype) || is_edge_genai_companion_type(&res.rtype) {
                 continue;
             }
             let Some(src_id) = addr_to_id.get(&res.addr).cloned() else {
@@ -130,7 +150,7 @@ impl TfImportBuilder {
                     && edge_seen.insert((src_id.clone(), target_id.clone()))
                 {
                     self.edges.push(Edge {
-                        id: format!("e_{src_id}_{target_id}"),
+                        id: super::sanitize_stable_id("e_", &format!("{src_id}_{target_id}")),
                         from: src_id.clone(),
                         to: target_id.clone(),
                         label: None,

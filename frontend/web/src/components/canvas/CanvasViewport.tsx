@@ -12,7 +12,7 @@ import { findDropTargetContainer } from "../../canvas/containerPresentation";
 import type { PinElementTarget, QuickConnectDirection } from "../../canvas/pinPatchBuilder";
 import type { DeleteElementTarget } from "../../canvas/topologyPatchBuilder";
 import type { SelectedElement } from "../../hooks/useCanvasMutations";
-import { AwsContainerNode, AwsServiceNode, CanvasQuickConnectContext, OrthogonalRustEdge } from "./CanvasNodes";
+import { AwsAnnotationNode, AwsContainerNode, AwsServiceNode, CanvasQuickConnectContext, OrthogonalRustEdge } from "./CanvasNodes";
 import { CanvasEdgeSelectContext } from "./canvasContext";
 import type { CanvasPreviewOverlay } from "./CanvasPreviewBanner";
 import { CanvasEdgeRouteContext } from "./OrthogonalRustEdge";
@@ -26,16 +26,19 @@ const CanvasPreviewBanner = React.lazy(() =>
 
 export type { CanvasPreviewOverlay };
 
-const NODE_TYPES = { awsContainer: AwsContainerNode, awsService: AwsServiceNode };
+const NODE_TYPES = { awsContainer: AwsContainerNode, awsService: AwsServiceNode, awsAnnotation: AwsAnnotationNode };
 const EDGE_TYPES = { orthogonalRust: OrthogonalRustEdge };
 const FIT_VIEW_OPTIONS = { padding: { top: "48px", right: "56px", bottom: "56px", left: "92px" } } as const;
 const SNAP_GRID: [number, number] = [20, 20];
+
+const rfTypeToElementType = (t?: string): "container" | "node" | "annotation" =>
+  t === "awsContainer" ? "container" : t === "awsAnnotation" ? "annotation" : "node";
 
 function toNodeBox(n: RfNode) {
   return { x: n.position.x, y: n.position.y, w: Number(n.width ?? n.style?.width ?? 64), h: Number(n.height ?? n.style?.height ?? 64) };
 }
 const toPinTargets = (nodes: RfNode[]): PinElementTarget[] =>
-  nodes.map((n) => ({ type: n.type === "awsContainer" ? "container" : "node", id: n.id, x: n.position.x, y: n.position.y }));
+  nodes.map((n) => ({ type: rfTypeToElementType(n.type), id: n.id, x: n.position.x, y: n.position.y }));
 const ptrCap = (el: HTMLDivElement, id: number, on: boolean) => {
   try { if (on) el.setPointerCapture(id); else if (el.hasPointerCapture(id)) el.releasePointerCapture(id); } catch { /* ignore */ }
 };
@@ -229,7 +232,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     ({ nodes: sn, edges: se }: { nodes: RfNode[]; edges: RfEdge[] }) => {
       if (sn.length === 1 && se.length === 0 && lastExternalSelectedRef.current !== sn[0].id) {
         lastExternalSelectedRef.current = sn[0].id;
-        onSelect({ type: sn[0].type === "awsContainer" ? "container" : "node", id: sn[0].id });
+        onSelect({ type: rfTypeToElementType(sn[0].type), id: sn[0].id });
       } else if (se.length === 1 && sn.length === 0 && lastExternalSelectedRef.current !== se[0].id) {
         lastExternalSelectedRef.current = se[0].id;
         onSelect({ type: "edge", id: se[0].id });
@@ -273,12 +276,12 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           onDelete={({ nodes: dn, edges: de }) => {
             if (previewActive) return;
             const targets: DeleteElementTarget[] = [
-              ...dn.map((n) => ({ type: (n.type === "awsContainer" ? "container" : "node") as "container" | "node", id: n.id })),
+              ...dn.map((n) => ({ type: rfTypeToElementType(n.type), id: n.id })),
               ...de.map((e) => ({ type: "edge" as const, id: e.id }))
             ];
             if (targets.length) onDeleteElements(targets);
           }}
-          onNodeClick={(ev, n) => { if (!ev.shiftKey) { lastExternalSelectedRef.current = n.id; onSelect({ type: n.type === "awsContainer" ? "container" : "node", id: n.id }); } }}
+          onNodeClick={(ev, n) => { if (!ev.shiftKey) { lastExternalSelectedRef.current = n.id; onSelect({ type: rfTypeToElementType(n.type), id: n.id }); } }}
           onEdgeClick={(_ev, e) => { lastExternalSelectedRef.current = e.id; onSelect({ type: "edge", id: e.id }); }}
           onPaneClick={() => { lastExternalSelectedRef.current = null; setQuickConnectAnchor(null); onSelect(null); }}
           onNodeDrag={(_ev, n) => { if (!previewActive && n.type === "awsService") { const hit = findDropTargetContainer(toNodeBox(n), containerBoxes); setDropTargetId((p) => (p === hit ? p : hit)); } }}

@@ -11,7 +11,7 @@ export { makeLayoutPatch };
 export type QuickConnectDirection = "top" | "right" | "bottom" | "left";
 
 export interface PinElementTarget {
-  type: "node" | "container";
+  type: "node" | "container" | "annotation";
   id: string;
   x: number;
   y: number;
@@ -19,7 +19,7 @@ export interface PinElementTarget {
   h?: number;
 }
 
-/** Builds a pure `LayoutPatch` pinning ONLY the explicitly touched nodes/containers. */
+/** Builds a pure `LayoutPatch` pinning ONLY the explicitly touched nodes/containers/annotations. */
 export function buildBatchPinLayoutPatch(
   pageId: string,
   expectedRevision: number,
@@ -33,7 +33,7 @@ export function buildBatchPinLayoutPatch(
     baseFullFingerprint,
     requestId,
     items.map((item) => ({
-      op: item.type === "node" ? "pin_node" : "pin_container",
+      op: item.type === "node" ? "pin_node" : item.type === "container" ? "pin_container" : "pin_annotation",
       id: item.id,
       position: { x: Math.round(item.x), y: Math.round(item.y) },
       ...(item.w !== undefined && item.h !== undefined

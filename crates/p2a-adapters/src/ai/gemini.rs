@@ -7,7 +7,7 @@ use std::sync::Arc;
 use p2a_ports::{
     port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
     AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState, PortError,
-    PortErrorCategory, SecretKey, SecretStore, TokenUsage,
+    PortErrorCategory, ReasoningEffort, SecretKey, SecretStore, TokenUsage,
 };
 use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
@@ -96,15 +96,66 @@ impl GeminiAdapter {
     }
 }
 
-/// Pure wire request builder (unit-testable offline).
+/// Returns `true` when `model` belongs to the `gemini-2.5-*` family supporting `thinkingConfig`.
+pub fn model_supports_gemini_thinking(model: &str) -> bool {
+    let bare = model
+        .trim()
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    bare.starts_with("gemini-2.5")
+}
+
+fn gemini_thinking_budget(effort: ReasoningEffort, max_output_tokens: u32) -> u32 {
+    let raw = match effort {
+        ReasoningEffort::Auto | ReasoningEffort::None => 0,
+        ReasoningEffort::Low => 1024,
+        ReasoningEffort::Medium => 4096,
+        ReasoningEffort::High => 8192,
+    };
+    if raw == 0 {
+        return 0;
+    }
+    if max_output_tokens > 0 {
+        raw.min(max_output_tokens.saturating_sub(512))
+    } else {
+        raw
+    }
+}
+
+/// Pure wire request builder (unit-testable offline, defaulting model to `DEFAULT_GEMINI_MODEL`).
 /// Appends Gemini `inlineData` parts when `image_attachments` is non-empty.
 pub fn build_gemini_request_body(request: &AiCompletionRequest) -> Value {
+    build_gemini_request_body_for_model(request, DEFAULT_GEMINI_MODEL)
+}
+
+/// Model-aware Gemini wire request builder mapping `max_output_tokens` and `gemini-2.5-*`
+/// `thinkingConfig.thinkingBudget` safely (`Wave U8 / P1-4`).
+pub fn build_gemini_request_body_for_model(
+    request: &AiCompletionRequest,
+    default_model: &str,
+) -> Value {
     let mut gen_cfg = serde_json::json!({
         "temperature": f64::from(request.temperature_tenths) / 10.0,
-        "maxOutputTokens": request.max_output_tokens
     });
+    if request.max_output_tokens > 0 {
+        gen_cfg["maxOutputTokens"] = serde_json::json!(request.max_output_tokens);
+    }
     if request.expect_json {
         gen_cfg["responseMimeType"] = Value::String("application/json".to_string());
+    }
+    let model = request.model.as_deref().unwrap_or(default_model);
+    if model_supports_gemini_thinking(model) {
+        if let Some(effort) = request
+            .reasoning_effort
+            .filter(|e| *e != ReasoningEffort::Auto)
+        {
+            let budget = gemini_thinking_budget(effort, request.max_output_tokens);
+            gen_cfg["thinkingConfig"] = serde_json::json!({
+                "thinkingBudget": budget
+            });
+        }
     }
     let mut parts = Vec::with_capacity(1 + request.image_attachments.len());
     parts.push(serde_json::json!({ "text": request.user_prompt }));
@@ -253,7 +304,7 @@ impl AiProviderPort for GeminiAdapter {
             })?;
             headers.insert(HeaderName::from_static("x-goog-api-key"), key_val);
 
-            let body = build_gemini_request_body(&request);
+            let body = build_gemini_request_body_for_model(&request, model);
             let raw = post_json_bounded_with_observer(
                 BoundedJsonPost {
                     provider_id: "gemini",

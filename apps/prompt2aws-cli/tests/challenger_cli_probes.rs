@@ -580,6 +580,7 @@ fn challenger_mcp_protocol_batch_budget_leaks_and_zero_mutation_probes() {
                 "https://user:superSecretPass@api.example.com/v1?api_key=leakQuery#frag"
                     .to_string(),
             ),
+            ..Default::default()
         },
         now,
     );
@@ -596,6 +597,7 @@ fn challenger_mcp_protocol_batch_budget_leaks_and_zero_mutation_probes() {
                 api_key: None,
                 clear_api_key: false,
                 base_url: Some("http://127.0.0.1:11434".to_string()),
+                ..Default::default()
             },
             now,
         )

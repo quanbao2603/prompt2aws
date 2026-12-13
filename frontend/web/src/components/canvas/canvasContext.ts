@@ -49,6 +49,7 @@ export interface CanvasInlineRenameState {
   onRenameNode: (id: string, label: string) => void;
   onRenameContainer: (id: string, label: string) => void;
   onRenameEdge: (id: string, label: string) => void;
+  onUpdateAnnotationText?: (id: string, text: string) => void;
 }
 
 export const CanvasServiceMetadataContext = createContext<

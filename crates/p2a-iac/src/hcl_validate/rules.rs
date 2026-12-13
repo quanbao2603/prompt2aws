@@ -147,3 +147,85 @@ pub(super) fn validate_module_block(b: &ParsedHclBlock, diagnostics: &mut Vec<Hc
         });
     }
 }
+
+pub(super) fn validate_cross_resource_security(
+    blocks: &[ParsedHclBlock],
+    diagnostics: &mut Vec<HclDiagnostic>,
+) {
+    let mut stage_refs = Vec::new();
+    for b in blocks {
+        if b.block_type != "resource" {
+            continue;
+        }
+        let kind = b.labels.first().map(String::as_str).unwrap_or("");
+        if kind == "aws_apigatewayv2_stage" {
+            stage_refs.push(b.raw_body.as_str());
+            let rate = extract_body_number(&b.raw_body, "throttling_rate_limit");
+            let burst = extract_body_number(&b.raw_body, "throttling_burst_limit");
+            if !rate.is_some_and(|v| v > 0.0) || !burst.is_some_and(|v| v > 0.0) {
+                diagnostics.push(HclDiagnostic {
+                    code: "IAC_APIGW_STAGE_NO_THROTTLING".to_string(),
+                    severity: HclSeverity::Warning,
+                    file: b.file.clone(),
+                    line: b.line,
+                    message: "aws_apigatewayv2_stage lacks positive throttling_rate_limit and throttling_burst_limit".to_string(),
+                });
+            }
+        }
+    }
+
+    for b in blocks {
+        if b.block_type != "resource" {
+            continue;
+        }
+        let kind = b.labels.first().map(String::as_str).unwrap_or("");
+        if kind == "aws_cloudfront_distribution" {
+            let targets_s3 = b.raw_body.contains("aws_s3_bucket.")
+                || b.raw_body.contains("s3_origin_config")
+                || b.raw_body.contains(".s3.")
+                || b.raw_body.contains("bucket_regional_domain_name");
+            if targets_s3 && !b.raw_body.contains("origin_access_control_id") {
+                diagnostics.push(HclDiagnostic {
+                    code: "IAC_CLOUDFRONT_S3_NO_OAC".to_string(),
+                    severity: HclSeverity::Warning,
+                    file: b.file.clone(),
+                    line: b.line,
+                    message: "CloudFront distribution targeting S3 origin lacks origin_access_control_id (OAC)".to_string(),
+                });
+            }
+        } else if kind == "aws_apigatewayv2_api" {
+            if let Some(name) = b.labels.get(1) {
+                let api_ref = format!("aws_apigatewayv2_api.{name}");
+                if !stage_refs.iter().any(|s| s.contains(&api_ref)) {
+                    diagnostics.push(HclDiagnostic {
+                        code: "IAC_APIGW_STAGE_NO_THROTTLING".to_string(),
+                        severity: HclSeverity::Warning,
+                        file: b.file.clone(),
+                        line: b.line,
+                        message: format!(
+                            "API Gateway v2 '{name}' has no aws_apigatewayv2_stage with throttling configured"
+                        ),
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn extract_body_number(raw_body: &str, key: &str) -> Option<f64> {
+    for line in raw_body.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix(key) else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(rhs) = rest.strip_prefix('=') else {
+            continue;
+        };
+        let token = rhs.trim().trim_end_matches(',').trim();
+        if let Ok(val) = token.parse::<f64>() {
+            return Some(val);
+        }
+    }
+    None
+}

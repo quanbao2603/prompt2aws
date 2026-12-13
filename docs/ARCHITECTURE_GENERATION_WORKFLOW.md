@@ -7,7 +7,7 @@ For real cloud repositories, the highest-fidelity results come from pairing dete
 ## 1. Recommended Workflow: `Import -> Terraform` + `AI Patch`
 
 1. **Bootstrap the infrastructure skeleton from Terraform (`Import -> Terraform`):**
-   - Import your project's `.tf` directory or files (`prompt2aws import path/to/terraform --from terraform`, or **Import -> Terraform** in the Local Web Canvas / Desktop app).
+   - Import your project's `.tf` directory or files (`prompt2aws import path/to/terraform --from terraform`, or **Import -> Terraform** in the Local Web Canvas).
    - `p2a-iac` deterministically extracts real resources and wiring directly from code without hallucination:
      - Separate least-privilege IAM roles (e.g., per-function execution roles).
      - Distinct CloudWatch Log Groups per workload (including audit log groups with `correlation_id`).

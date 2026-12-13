@@ -1,8 +1,9 @@
 //! DTOs, provenance models, and ID hashing helpers for `AiArchitectureService`.
 
 use p2a_ai::{
-    ArchitectureBlueprint, HealRoundTrace, LongSpecMode, LongSpecProvenance, NormalizationReport,
-    SemanticHealConfig, SemanticHealStatus, SpecCoverageReport, TopologyDiffSummary,
+    ArchitectureBlueprint, DistillMode, HealRoundTrace, LongSpecMode, LongSpecProvenance,
+    NormalizationReport, SemanticHealConfig, SemanticHealStatus, SpecCoverageReport,
+    TopologyDiffSummary,
 };
 use p2a_layout::{LayoutOptions, LayoutResult};
 use p2a_ports::{
@@ -83,6 +84,32 @@ pub struct AskArchitectureResponse {
     pub answer_markdown: String,
     pub prompt_redactions: usize,
     pub usage: TokenUsage,
+}
+
+/// Request DTO for read-only `DistillSpec` (`Wave U8 / P1-5`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DistillSpecRequest {
+    pub prompt: String,
+    pub request_id: String,
+    pub actor: ApprovalActor,
+    pub model_profile_id: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub max_output_tokens: u32,
+}
+
+/// Read-only distilled Architecture Brief response (`Wave U8 / P1-5`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DistillSpecResponse {
+    pub request_id: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub brief_markdown: String,
+    pub input_chars: usize,
+    pub output_chars: usize,
+    pub detected_services: Vec<String>,
+    pub prompt_redactions: usize,
+    pub mode: DistillMode,
 }
 
 /// Provenance bound to every AI proposal (`AGENTS.md` §16.0 & phase-4 §0.1).

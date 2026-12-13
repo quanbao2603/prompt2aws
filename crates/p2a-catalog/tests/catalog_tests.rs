@@ -1036,21 +1036,47 @@ fn bedrock_curated_rule_and_external_actor_names_resolve_cleanly() -> TestResult
         other => return Err(format!("expected curated rule for bedrock, got {other:?}").into()),
     }
 
+    // P1-3B: the embedded (offline, metadata-only) catalog ships Amazon Bedrock
+    // directly, so aliases resolve without an icon sync.
+    assert_eq!(
+        embedded.resolve_alias("bedrock").map(|e| e.id.as_str()),
+        Some(bedrock_id)
+    );
+    assert_eq!(
+        embedded
+            .resolve_alias("amazon-bedrock")
+            .map(|e| e.id.as_str()),
+        Some(bedrock_id)
+    );
+    let embedded_entry = embedded
+        .get(bedrock_id)
+        .ok_or("embedded catalog must contain amazon-bedrock")?;
+    assert_eq!(
+        embedded_entry.asset,
+        "icons/services/artificial-intelligence/amazon-bedrock.svg"
+    );
+
     let mut synced_catalog = embedded.catalog().clone();
-    synced_catalog
+    if !synced_catalog
         .icons
-        .push(p2a_schema::catalog::CatalogIconEntry {
-            id: bedrock_id.to_string(),
-            kind: p2a_schema::CatalogEntryKind::Service,
-            name: "Bedrock".to_string(),
-            full_name: Some("Amazon Bedrock".to_string()),
-            slug: "amazon-bedrock".to_string(),
-            category: Some("artificial-intelligence".to_string()),
-            service_entry_id: None,
-            aka: None,
-            asset: "icons/services/artificial-intelligence/amazon-bedrock.svg".to_string(),
-            asset_dark: None,
-        });
+        .iter()
+        .any(|icon| icon.id == bedrock_id)
+    {
+        synced_catalog
+            .icons
+            .push(p2a_schema::catalog::CatalogIconEntry {
+                id: bedrock_id.to_string(),
+                kind: p2a_schema::CatalogEntryKind::Service,
+                name: "Bedrock".to_string(),
+                full_name: Some("Amazon Bedrock".to_string()),
+                slug: "amazon-bedrock".to_string(),
+                category: Some("artificial-intelligence".to_string()),
+                service_entry_id: None,
+                aka: None,
+                asset: "icons/services/artificial-intelligence/amazon-bedrock.svg".to_string(),
+                asset_dark: None,
+            });
+    }
     let rules =
         CatalogRegistry::parse_curated_rules_yaml(p2a_catalog::EMBEDDED_CURATED_RULES_YAML)?;
     let synced = CatalogRegistry::from_parts(synced_catalog, rules, CatalogAssetMode::WithAssets)?;

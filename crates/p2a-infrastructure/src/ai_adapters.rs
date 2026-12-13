@@ -6,12 +6,12 @@ use p2a_adapters::ai::probe::probe_ai_provider_with_policy;
 use p2a_adapters::ai::{normalize_anthropic_endpoint, normalize_openai_compatible_endpoint};
 use p2a_ports::{
     AiProbeRequest, AiProbeResponse, AiProviderBuildRequest, AiProviderFactoryPort, AiProviderPort,
-    AiProviderProbePort, BoxFuture, CancellationCheck, ModelProfileStore, PortError, SecretKey,
-    SecretStore, SecretString, SessionModelProfile,
+    AiProviderProbePort, BoxFuture, CancellationCheck, ModelProfileStore, PortError,
+    ReasoningEffort, SecretKey, SecretStore, SecretString, SessionModelProfile,
 };
 use p2a_security::{InMemorySecretStore, OutboundNetPolicy};
 
-use crate::wiring::build_ai_provider_extended_with_policy;
+use crate::wiring::{build_ai_provider_extended_with_policy, wrap_profile_tuned_provider};
 
 /// RAM-only `ModelProfileStore` backed by `InMemorySecretStore` (never written to SQLite/disk).
 #[derive(Debug)]
@@ -46,6 +46,9 @@ impl InMemoryModelProfileStore {
             .flatten()
             .is_some();
         profile.storage_mode = p2a_ports::ModelStorageMode::Memory;
+        profile.reasoning_effort = profile
+            .reasoning_effort
+            .filter(|e| *e != ReasoningEffort::Auto);
         profile
     }
 }
@@ -300,7 +303,11 @@ impl AiProviderFactoryPort for DefaultAiProviderFactory {
             store,
             self.active_policy_override(),
         )?;
-        Ok(Arc::from(boxed))
+        Ok(wrap_profile_tuned_provider(
+            Arc::from(boxed),
+            req.reasoning_effort,
+            req.max_output_tokens,
+        ))
     }
 
     fn normalize_and_validate_endpoint(

@@ -50,6 +50,7 @@ pub struct ParsedEdgeOverride {
     pub waypoints: Vec<IntPoint>,
     pub label_offset: Option<IntPoint>,
     pub color: Option<String>,
+    pub routing_style: Option<EdgeRoutingStyle>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -390,6 +391,7 @@ fn parse_edge_override(
         waypoints,
         label_offset,
         color: ov.color.clone(),
+        routing_style: ov.routing_style,
     }
 }
 

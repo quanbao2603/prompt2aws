@@ -5,6 +5,8 @@
 //! - Never mutates `ArchitectureDocument`; emits preview `TopologyPatch` with `requires_approval = true`.
 //! - Every `UpdateNode` operation clones and merges existing `node.metadata` so unrelated keys are preserved.
 
+mod edge_fixes;
+mod genai_container_fixes;
 mod iam_ssm_fixes;
 mod ops_fixes;
 mod reliability_fixes;
@@ -27,7 +29,7 @@ use crate::error::WellArchitectedError;
 use crate::model::{ArchitectureFinding, FindingStatus, ReviewOptions};
 use crate::rules::evaluate_document;
 
-const SUPPORTED_AUTOFIX_RULES: [&str; 13] = [
+const SUPPORTED_AUTOFIX_RULES: [&str; 18] = [
     "SEC-PUBLIC-DATABASE-001",
     "REL-MULTI-AZ-MISSING-001",
     "REL-BACKUP-MISSING-001",
@@ -41,6 +43,11 @@ const SUPPORTED_AUTOFIX_RULES: [&str; 13] = [
     "OPS-LOG-RETENTION-001",
     "SEC-SSM-SECURESTRING-KMS-001",
     "SEC-IAM-WILDCARD-001",
+    "SEC-BEDROCK-GUARDRAILS-001",
+    "OPS-BEDROCK-LOGGING-001",
+    "REL-APIGW-THROTTLING-001",
+    "SEC-CLOUDFRONT-OAC-001",
+    "SEC-CLOUDFRONT-WAF-001",
 ];
 
 /// Previewable remediation proposal for a single Well-Architected finding (requires user approval).
@@ -91,6 +98,19 @@ pub(crate) fn is_finding_autofix_available(
         }
         "SEC-IAM-WILDCARD-001" => {
             find_node().is_some_and(|n| iam_ssm_fixes::can_fix_iam_wildcard(finding, n))
+        }
+        "SEC-BEDROCK-GUARDRAILS-001" => find_node()
+            .is_some_and(|n| genai_container_fixes::can_fix_bedrock_guardrails(doc, finding, n)),
+        "OPS-BEDROCK-LOGGING-001" => find_node()
+            .is_some_and(|n| genai_container_fixes::can_fix_bedrock_logging(doc, finding, n)),
+        "REL-APIGW-THROTTLING-001" => {
+            find_node().is_some_and(|n| edge_fixes::can_fix_apigw_throttling(doc, finding, n))
+        }
+        "SEC-CLOUDFRONT-OAC-001" => {
+            find_node().is_some_and(|n| edge_fixes::can_fix_cloudfront_oac(doc, finding, n))
+        }
+        "SEC-CLOUDFRONT-WAF-001" => {
+            find_node().is_some_and(|n| edge_fixes::can_fix_cloudfront_waf(doc, finding, n))
         }
         _ => true,
     }
@@ -156,6 +176,11 @@ pub fn propose_finding_autofix(
         "REL-EVENTBRIDGE-DELIVERY-001" => serverless_fixes::fix_eventbridge_delivery_failure(&ctx),
         "OPS-AUDIT-LOGGING-MISSING-001" => ops_fixes::fix_audit_logging_missing(&ctx),
         "OPS-LOG-RETENTION-001" => ops_fixes::fix_log_retention(&ctx),
+        "SEC-BEDROCK-GUARDRAILS-001" => genai_container_fixes::fix_bedrock_guardrails(&ctx),
+        "OPS-BEDROCK-LOGGING-001" => genai_container_fixes::fix_bedrock_logging(&ctx),
+        "REL-APIGW-THROTTLING-001" => edge_fixes::fix_apigw_throttling(&ctx),
+        "SEC-CLOUDFRONT-OAC-001" => edge_fixes::fix_cloudfront_oac(&ctx),
+        "SEC-CLOUDFRONT-WAF-001" => edge_fixes::fix_cloudfront_waf(&ctx),
         other => Err(WellArchitectedError::InvalidInput {
             reason: format!("rule '{other}' does not support deterministic autofix"),
         }),

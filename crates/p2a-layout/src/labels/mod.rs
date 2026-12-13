@@ -5,7 +5,7 @@ mod spatial;
 
 use std::collections::BTreeMap;
 
-use p2a_schema::ValidationIssue;
+use p2a_schema::{AnnotationKind, ValidationIssue};
 
 use crate::codes;
 use crate::error::LayoutError;
@@ -59,16 +59,33 @@ pub fn place_annotations(
                 }
                 r
             } else {
-                place_annotation_auto(sa, containers, nodes, &occupied, &mut page_cursor_y, limits)?
+                place_annotation_auto(
+                    sa,
+                    scene,
+                    containers,
+                    nodes,
+                    &occupied,
+                    &mut page_cursor_y,
+                    limits,
+                )?
             }
         } else {
-            place_annotation_auto(sa, containers, nodes, &occupied, &mut page_cursor_y, limits)?
+            place_annotation_auto(
+                sa,
+                scene,
+                containers,
+                nodes,
+                &occupied,
+                &mut page_cursor_y,
+                limits,
+            )?
         };
         occupied.push(rect);
         annotations.insert(
             aid.clone(),
             AnnotationGeometry {
                 id: sa.id.clone(),
+                kind: sa.kind,
                 parent: sa.parent.clone(),
                 attach_to: sa.attach_to.clone(),
                 rect,
@@ -116,8 +133,53 @@ fn collect_initial_occupied(
     occupied
 }
 
+fn resolve_annotation_target_rect(
+    target_id: &str,
+    scene: &Scene,
+    containers: &BTreeMap<String, ContainerGeometry>,
+    nodes: &BTreeMap<String, NodeGeometry>,
+) -> Option<IntRect> {
+    if let Some(tr) = nodes
+        .get(target_id)
+        .map(|n| n.total_bounds())
+        .or_else(|| containers.get(target_id).map(|c| c.outer_rect))
+    {
+        return Some(tr);
+    }
+    let edge = scene.edges.get(target_id)?;
+    let from_rect = nodes
+        .get(&edge.effective_from)
+        .map(|n| n.body_rect)
+        .or_else(|| containers.get(&edge.effective_from).map(|c| c.outer_rect))?;
+    let to_rect = nodes
+        .get(&edge.effective_to)
+        .map(|n| n.body_rect)
+        .or_else(|| containers.get(&edge.effective_to).map(|c| c.outer_rect))?;
+    let fc = from_rect.center();
+    let tc = to_rect.center();
+    Some(IntRect::new(
+        fc.x.saturating_add(tc.x) / 2,
+        fc.y.saturating_add(tc.y) / 2,
+        1,
+        1,
+    ))
+}
+
+fn find_free_y_below(x: i32, start_y: i32, w: i32, h: i32, occupied: &[IntRect]) -> i32 {
+    let mut y = start_y;
+    for _ in 0..=occupied.len() {
+        let cand = IntRect::new(x, y, w, h);
+        let Some(hit) = occupied.iter().find(|r| r.intersects_strict(cand)) else {
+            return y;
+        };
+        y = hit.bottom().saturating_add(16).max(y.saturating_add(16));
+    }
+    y
+}
+
 fn place_annotation_auto(
     sa: &crate::scene::SceneAnnotation,
+    scene: &Scene,
     containers: &BTreeMap<String, ContainerGeometry>,
     nodes: &BTreeMap<String, NodeGeometry>,
     occupied: &[IntRect],
@@ -132,11 +194,7 @@ fn place_annotation_auto(
         .map(|cg| cg.content_rect);
 
     if let Some(target_id) = &sa.attach_to {
-        let target_rect = nodes
-            .get(target_id)
-            .map(|n| n.total_bounds())
-            .or_else(|| containers.get(target_id).map(|c| c.outer_rect));
-        if let Some(tr) = target_rect {
+        if let Some(tr) = resolve_annotation_target_rect(target_id, scene, containers, nodes) {
             let candidates = [
                 IntRect::new(tr.right() + gap, tr.y, sa.size.w, sa.size.h),
                 IntRect::new(tr.x, tr.y - sa.size.h - gap, sa.size.w, sa.size.h),
@@ -160,12 +218,57 @@ fn place_annotation_auto(
     }
 
     if let Some(pb) = parent_bounds {
-        let x = pb.x;
-        let y = pb.bottom().saturating_sub(sa.size.h).max(pb.y);
+        let right_x = pb.right().saturating_sub(sa.size.w).max(pb.x);
+        let bottom_y = pb.bottom().saturating_sub(sa.size.h).max(pb.y);
+        let candidates = if sa.kind == AnnotationKind::Legend {
+            [
+                IntRect::new(right_x, bottom_y, sa.size.w, sa.size.h),
+                IntRect::new(pb.x, bottom_y, sa.size.w, sa.size.h),
+                IntRect::new(right_x, pb.y, sa.size.w, sa.size.h),
+            ]
+        } else {
+            [
+                IntRect::new(pb.x, bottom_y, sa.size.w, sa.size.h),
+                IntRect::new(right_x, bottom_y, sa.size.w, sa.size.h),
+                IntRect::new(pb.x, pb.y, sa.size.w, sa.size.h),
+            ]
+        };
+        for cand in candidates {
+            if pb.contains_rect(cand) && !occupied.iter().any(|r| r.intersects_strict(cand)) {
+                return IntRect::new_checked(cand.x, cand.y, cand.w, cand.h, limits.coord_bound);
+            }
+        }
+        let fallback = candidates[0];
+        return IntRect::new_checked(
+            fallback.x,
+            fallback.y,
+            fallback.w,
+            fallback.h,
+            limits.coord_bound,
+        );
+    }
+
+    if sa.kind == AnnotationKind::Legend {
+        let min_x = containers
+            .values()
+            .map(|c| c.outer_rect.x)
+            .chain(nodes.values().map(|n| n.total_bounds().x))
+            .min()
+            .unwrap_or(scene.metrics.page_margin);
+        let max_right = containers
+            .values()
+            .map(|c| c.outer_rect.right())
+            .chain(nodes.values().map(|n| n.total_bounds().right()))
+            .max()
+            .unwrap_or(min_x);
+        let x = max_right.saturating_sub(sa.size.w).max(min_x);
+        let y = find_free_y_below(x, *page_cursor_y, sa.size.w, sa.size.h, occupied);
         return IntRect::new_checked(x, y, sa.size.w, sa.size.h, limits.coord_bound);
     }
 
-    let rect = IntRect::new_checked(24, *page_cursor_y, sa.size.w, sa.size.h, limits.coord_bound)?;
+    let x = scene.metrics.page_margin;
+    let y = find_free_y_below(x, *page_cursor_y, sa.size.w, sa.size.h, occupied);
+    let rect = IntRect::new_checked(x, y, sa.size.w, sa.size.h, limits.coord_bound)?;
     *page_cursor_y = rect.bottom().saturating_add(16);
     Ok(rect)
 }

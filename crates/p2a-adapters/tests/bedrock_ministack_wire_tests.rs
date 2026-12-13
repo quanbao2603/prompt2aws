@@ -169,6 +169,7 @@ async fn bedrock_converse_wire_signs_sigv4_sends_vision_blocks_and_classifies_40
                 base64_data: "UklGRg==".to_string(),
             },
         ],
+        reasoning_effort: None,
     };
     let resp = adapter
         .complete_structured(vision_req, &NeverCancelled)
@@ -203,6 +204,7 @@ async fn bedrock_converse_wire_signs_sigv4_sends_vision_blocks_and_classifies_40
                 temperature_tenths: 0,
                 expect_json: false,
                 image_attachments: Vec::new(),
+                reasoning_effort: None,
             },
             &NeverCancelled,
         )
@@ -225,6 +227,7 @@ async fn bedrock_converse_wire_signs_sigv4_sends_vision_blocks_and_classifies_40
                 temperature_tenths: 0,
                 expect_json: false,
                 image_attachments: Vec::new(),
+                reasoning_effort: None,
             },
             &NeverCancelled,
         )
@@ -252,6 +255,7 @@ async fn bedrock_converse_wire_signs_sigv4_sends_vision_blocks_and_classifies_40
                 temperature_tenths: 0,
                 expect_json: false,
                 image_attachments: Vec::new(),
+                reasoning_effort: None,
             },
             &NeverCancelled,
         )
@@ -271,6 +275,7 @@ async fn bedrock_converse_wire_signs_sigv4_sends_vision_blocks_and_classifies_40
                 temperature_tenths: 0,
                 expect_json: false,
                 image_attachments: Vec::new(),
+                reasoning_effort: None,
             },
             &NeverCancelled,
         )
@@ -376,6 +381,7 @@ async fn bedrock_retries_up_to_five_attempts_honors_retry_after_and_cancels_mid_
         temperature_tenths: 0,
         expect_json: false,
         image_attachments: Vec::new(),
+        reasoning_effort: None,
     };
 
     let ok_5 = adapter

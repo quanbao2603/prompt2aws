@@ -33,11 +33,25 @@ export interface NodeGeometry {
   pinned?: boolean;
 }
 
+export type EdgeRoutingStyleValue = "orthogonal" | "smooth_step" | "bezier" | "straight";
+
 export interface EdgeRoute {
   points: IntPoint[];
+  routing_style?: EdgeRoutingStyleValue | null;
   label_rect?: IntRect | null;
   label_lines?: string[];
   label_truncated?: boolean;
+  color?: string | null;
+}
+
+export interface AnnotationGeometry {
+  id: string;
+  kind?: "note" | "callout" | "legend";
+  parent?: string | null;
+  attach_to?: string | null;
+  rect: IntRect;
+  lines: string[];
+  pinned: boolean;
 }
 
 export interface LayoutResult {
@@ -48,6 +62,7 @@ export interface LayoutResult {
   containers: Record<string, ContainerGeometry>;
   nodes: Record<string, NodeGeometry>;
   edges: Record<string, EdgeRoute>;
+  annotations?: Record<string, AnnotationGeometry>;
 }
 
 export interface PortAnchor {
@@ -61,6 +76,7 @@ export interface EdgeLayoutOverride {
   waypoints?: IntPoint[];
   label_offset?: IntPoint | null;
   color?: string | null;
+  routing_style?: EdgeRoutingStyleValue | null;
 }
 
 export interface LayoutOverrides {
@@ -91,6 +107,17 @@ export interface LayoutOverrides {
     }
   >;
   edges?: Record<string, EdgeLayoutOverride>;
+  annotations?: Record<
+    string,
+    {
+      x?: number;
+      y?: number;
+      w?: number;
+      h?: number;
+      pinned?: boolean;
+      layer_id?: string | null;
+    }
+  >;
 }
 
 export type LayoutOperationPayload =
@@ -101,13 +128,22 @@ export type LayoutOperationPayload =
       size?: { w: number; h: number };
     }
   | {
+      op: "pin_annotation";
+      id: string;
+      position: { x: number; y: number };
+      size?: { w: number; h: number };
+      layer_id?: string;
+    }
+  | {
       op: "set_edge_route";
       id: string;
       source_port?: PortAnchor | null;
       target_port?: PortAnchor | null;
-      waypoints: Array<{ x: number; y: number }>;
+      waypoints?: Array<{ x: number; y: number }>;
       label_offset?: { x: number; y: number } | null;
       color?: string | null;
+      routing_style?: EdgeRoutingStyleValue | null;
+      clear_routing_style?: boolean;
     };
 
 export interface LayoutPatchRequestPayload {
@@ -248,6 +284,30 @@ export type TopologyOperationPayload =
     }
   | {
       op: "delete_edge";
+      id: string;
+    }
+  | {
+      op: "add_annotation";
+      annotation: {
+        id: string;
+        kind: "note" | "callout" | "legend";
+        text: string;
+        attach_to?: string | null;
+        parent?: string | null;
+      };
+    }
+  | {
+      op: "update_annotation";
+      id: string;
+      changes: {
+        kind?: "note" | "callout" | "legend";
+        text?: string;
+        attach_to?: string | null;
+        parent?: string | null;
+      };
+    }
+  | {
+      op: "delete_annotation";
       id: string;
     };
 

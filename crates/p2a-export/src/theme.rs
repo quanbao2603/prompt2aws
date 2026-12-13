@@ -1,6 +1,17 @@
 use p2a_schema::layout::ThemePreset;
-use p2a_schema::{BorderStyle, ContainerKind};
+use p2a_schema::{AnnotationKind, BorderStyle, ContainerKind};
 use serde::{Deserialize, Serialize};
+
+/// Theme colors for rendering a specific [`AnnotationKind`] in SVG export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnnotationKindColors {
+    pub fill: &'static str,
+    pub stroke: &'static str,
+    pub header_or_fold: &'static str,
+    pub accent: &'static str,
+    pub header_text: &'static str,
+    pub body_text: &'static str,
+}
 
 /// KindStyle carries a static-str reference into the owning Theme, so the helper
 /// borrows `&self` with an explicit lifetime tied to the returned struct.
@@ -177,6 +188,84 @@ impl Theme {
             dash,
             fill,
             text: self.node_label.as_str(),
+        }
+    }
+
+    /// Deterministic SVG colors for [`AnnotationKind`] across all supported [`ThemePreset`]s.
+    pub fn annotation_kind_colors(&self, kind: AnnotationKind) -> AnnotationKindColors {
+        match (self.preset, kind) {
+            (ThemePreset::AwsOfficial, AnnotationKind::Note) => AnnotationKindColors {
+                fill: "#FFF8E1",
+                stroke: "#D9A400",
+                header_or_fold: "#FDE68A",
+                accent: "#D9A400",
+                header_text: "#4A3600",
+                body_text: "#4A3600",
+            },
+            (ThemePreset::AwsOfficial, AnnotationKind::Callout) => AnnotationKindColors {
+                fill: "#EFF6FF",
+                stroke: "#93C5FD",
+                header_or_fold: "#DBEAFE",
+                accent: "#0972D3",
+                header_text: "#0972D3",
+                body_text: "#16191F",
+            },
+            (ThemePreset::AwsOfficial, AnnotationKind::Legend) => AnnotationKindColors {
+                fill: "#FFFFFF",
+                stroke: "#7D8998",
+                header_or_fold: "#F3F6FA",
+                accent: "#7D8998",
+                header_text: "#16191F",
+                body_text: "#16191F",
+            },
+            (ThemePreset::MinimalBw, AnnotationKind::Note) => AnnotationKindColors {
+                fill: "#F5F5F5",
+                stroke: "#555555",
+                header_or_fold: "#E0E0E0",
+                accent: "#555555",
+                header_text: "#000000",
+                body_text: "#000000",
+            },
+            (ThemePreset::MinimalBw, AnnotationKind::Callout) => AnnotationKindColors {
+                fill: "#FFFFFF",
+                stroke: "#000000",
+                header_or_fold: "#F0F0F0",
+                accent: "#000000",
+                header_text: "#000000",
+                body_text: "#000000",
+            },
+            (ThemePreset::MinimalBw, AnnotationKind::Legend) => AnnotationKindColors {
+                fill: "#FFFFFF",
+                stroke: "#000000",
+                header_or_fold: "#F0F0F0",
+                accent: "#000000",
+                header_text: "#000000",
+                body_text: "#000000",
+            },
+            (ThemePreset::Dark, AnnotationKind::Note) => AnnotationKindColors {
+                fill: "#2B2F36",
+                stroke: "#D9A400",
+                header_or_fold: "#3D3A26",
+                accent: "#D9A400",
+                header_text: "#F3E3AE",
+                body_text: "#F3E3AE",
+            },
+            (ThemePreset::Dark, AnnotationKind::Callout) => AnnotationKindColors {
+                fill: "#1E293B",
+                stroke: "#3B82F6",
+                header_or_fold: "#1E3A5F",
+                accent: "#F59E0B",
+                header_text: "#F59E0B",
+                body_text: "#F2F4F7",
+            },
+            (ThemePreset::Dark, AnnotationKind::Legend) => AnnotationKindColors {
+                fill: "#1F242D",
+                stroke: "#6B7683",
+                header_or_fold: "#28303D",
+                accent: "#6B7683",
+                header_text: "#F2F4F7",
+                body_text: "#E2E8F0",
+            },
         }
     }
 }

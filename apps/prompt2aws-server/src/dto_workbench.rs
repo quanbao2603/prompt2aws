@@ -1,6 +1,6 @@
 //! Workbench, simulation, cloud discovery, BYOK/models, MCP, and governance HTTP DTOs.
 
-use p2a_ports::{ApprovalToken, SessionModelProfile};
+use p2a_ports::{ApprovalToken, ReasoningEffort, SessionModelProfile};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
@@ -99,6 +99,10 @@ pub struct SessionModelProfileDto {
     pub base_url: Option<String>,
     pub has_api_key: bool,
     pub storage_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
 }
 
 impl From<SessionModelProfile> for SessionModelProfileDto {
@@ -111,6 +115,8 @@ impl From<SessionModelProfile> for SessionModelProfileDto {
             base_url: profile.base_url,
             has_api_key: profile.has_api_key,
             storage_mode: profile.storage_mode.as_str().to_string(),
+            reasoning_effort: profile.reasoning_effort,
+            max_output_tokens: profile.max_output_tokens,
         }
     }
 }
@@ -129,6 +135,10 @@ pub struct SaveSessionModelRequestDto {
     pub clear_api_key: Option<bool>,
     #[serde(default)]
     pub base_url: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
 }
 
 /// Request body for `POST /api/v1/session/models/test`.

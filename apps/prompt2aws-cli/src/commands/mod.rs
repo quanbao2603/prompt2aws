@@ -22,6 +22,7 @@ pub mod icons;
 pub mod import_export;
 pub mod init;
 pub mod input;
+pub mod mcp_config;
 pub mod models;
 pub mod output;
 pub mod progress;

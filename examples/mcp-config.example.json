@@ -7,7 +7,7 @@
           "--workspace",
           "./workspace",
           "--db",
-          "./workspace/.prompt2aws/state.sqlite"
+          "./workspace/.prompt2aws/prompt2aws.sqlite"
         ]
       }
     }
@@ -20,7 +20,33 @@
           "--workspace",
           "${workspaceFolder}",
           "--db",
-          "${workspaceFolder}/.prompt2aws/state.sqlite"
+          "${workspaceFolder}/.prompt2aws/prompt2aws.sqlite"
+        ]
+      }
+    }
+  },
+  "windsurf_mcp_config.json": {
+    "mcpServers": {
+      "prompt2aws": {
+        "command": "prompt2aws-mcp",
+        "args": [
+          "--workspace",
+          "${workspaceFolder}",
+          "--db",
+          "${workspaceFolder}/.prompt2aws/prompt2aws.sqlite"
+        ]
+      }
+    }
+  },
+  "antigravity_mcp_config.json": {
+    "mcpServers": {
+      "prompt2aws": {
+        "command": "prompt2aws-mcp",
+        "args": [
+          "--workspace",
+          "${workspaceFolder}",
+          "--db",
+          "${workspaceFolder}/.prompt2aws/prompt2aws.sqlite"
         ]
       }
     }
@@ -33,7 +59,7 @@
           "--workspace",
           "./",
           "--db",
-          "./.prompt2aws/state.sqlite"
+          "./.prompt2aws/prompt2aws.sqlite"
         ],
         "disabled": false,
         "alwaysAllow": [

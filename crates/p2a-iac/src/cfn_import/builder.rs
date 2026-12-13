@@ -4,6 +4,8 @@ use p2a_schema::model::{Container, Edge, EdgeDirection, EdgeRelation, Node, Node
 use p2a_security_core::Redactor;
 use serde_json::{json, Map, Value};
 
+use super::edge::{is_cfn_edge_genai_companion, wire_cfn_edge_relationships};
+use super::genai_containers::wire_cfn_containers_relationships;
 use super::mapping::{build_cfn_metadata, extract_depends_on, map_cfn_type, CfnMapping};
 use crate::mapping::{
     build_imported_container, build_imported_node, build_root_cloud_container, ImportedNodeSpec,
@@ -44,7 +46,10 @@ impl CfnImportBuilder {
             .get("Type")
             .and_then(Value::as_str)
             .unwrap_or("Unknown");
-        if rtype == "AWS::CDK::Metadata" || rtype == "AWS::Lambda::Permission" {
+        if rtype == "AWS::CDK::Metadata"
+            || rtype == "AWS::Lambda::Permission"
+            || is_cfn_edge_genai_companion(rtype)
+        {
             return;
         }
         let props = entry.get("Properties").cloned().unwrap_or(Value::Null);
@@ -84,9 +89,15 @@ impl CfnImportBuilder {
                     category,
                     kind,
                 };
-                self.nodes.push(build_imported_node(
-                    stable_id, spec, logical_id, rtype, metadata, None,
-                ));
+                let mut node =
+                    build_imported_node(stable_id, spec, logical_id, rtype, metadata, None);
+                if rtype == "AWS::Bedrock::Guardrail" {
+                    node.iac = None;
+                    if let Some(v) = node.metadata.remove("cfn_resource_type") {
+                        node.metadata.insert("cfn_guardrail_type".to_string(), v);
+                    }
+                }
+                self.nodes.push(node);
             }
             None => {
                 let (safe_raw, _) = self.redactor.redact_text(&entry.to_string());
@@ -159,6 +170,20 @@ impl CfnImportBuilder {
             }
             self.wire_container_parent(src_id, entry, logical_to_id);
         }
+        wire_cfn_edge_relationships(
+            resources_map,
+            logical_to_id,
+            &mut self.nodes,
+            &mut self.edges,
+            &mut edge_seen,
+            &self.redactor,
+        );
+        wire_cfn_containers_relationships(
+            resources_map,
+            logical_to_id,
+            &self.containers,
+            &mut self.nodes,
+        );
     }
 
     fn wire_event_rule_targets(

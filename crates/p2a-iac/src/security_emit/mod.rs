@@ -5,6 +5,7 @@
 //! emits zero `*` wildcards or `0.0.0.0/0` DB/cache rules.
 
 mod bedrock;
+mod bedrock_config;
 mod iam;
 mod security_groups;
 
@@ -69,6 +70,7 @@ pub(crate) fn emit_security_and_iam(
     ctx.emit_security_groups();
     ctx.emit_lambda_resource_permissions();
     ctx.emit_iam_least_privilege();
+    ctx.emit_bedrock_guardrails_and_logging();
     SecurityEmitOutput {
         security_tf: ctx.out,
         emitted_resources: ctx.emitted_resources,

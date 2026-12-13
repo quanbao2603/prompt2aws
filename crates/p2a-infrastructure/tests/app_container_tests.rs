@@ -180,6 +180,7 @@ async fn app_container_in_memory_executes_all_application_services_end_to_end() 
             api_key: Some("sk-test-secret".to_string()),
             clear_api_key: false,
             base_url: Some("http://169.254.169.254/latest/meta-data".to_string()),
+            ..Default::default()
         },
         1_700_000_020_000,
     );
@@ -197,6 +198,7 @@ async fn app_container_in_memory_executes_all_application_services_end_to_end() 
             api_key: Some("sk-or-v1-secret-value".to_string()),
             clear_api_key: false,
             base_url: Some("https://openrouter.ai/api/v1".to_string()),
+            ..Default::default()
         },
         1_700_000_021_000,
     )?;

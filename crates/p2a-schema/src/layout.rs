@@ -187,6 +187,20 @@ pub struct EdgeLayoutOverride {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_style: Option<EdgeRoutingStyle>,
+}
+
+impl EdgeLayoutOverride {
+    pub fn is_empty(&self) -> bool {
+        self.source_port.is_none()
+            && self.target_port.is_none()
+            && self.waypoints.is_empty()
+            && self.label_offset.is_none()
+            && self.color.is_none()
+            && self.routing_style.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -21,9 +21,7 @@ members = [
     "apps/prompt2aws-cli",
     "apps/prompt2aws-server",
     "apps/prompt2aws-mcp",
-    "apps/prompt2aws-desktop",
 ]
-exclude = ["apps/prompt2aws-desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

@@ -73,6 +73,7 @@ export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
           onSelectPreviewPage={ai.setActivePreviewPageId}
           onToggleVisualPreview={ai.setVisualPreviewActive}
           onRunProposal={(opts) => void ai.handleRunAiProposal(opts)}
+          onDistillSpec={ai.handleDistillSpec}
           onCancelRequest={ai.cancelActiveRequest}
           onAppendChatEntry={ai.appendChatEntry}
           onClearHistory={() => void ai.clearHistory()}

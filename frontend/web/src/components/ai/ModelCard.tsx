@@ -146,6 +146,22 @@ export const SessionModelCard: React.FC<SessionModelCardProps> = ({
               <IcoLock className="h-2.5 w-2.5" /> Key set
             </span>
           ) : null}
+          {profile.reasoning_effort && profile.reasoning_effort !== "auto" ? (
+            <span
+              data-testid={`model-effort-badge-${profile.id}`}
+              className="rounded border p2a-inf px-1.5 py-0.5 font-mono font-medium"
+            >
+              effort: {profile.reasoning_effort}
+            </span>
+          ) : null}
+          {profile.max_output_tokens != null && profile.max_output_tokens > 0 ? (
+            <span
+              data-testid={`model-max-tokens-badge-${profile.id}`}
+              className="rounded p2a-bg-ch px-1.5 py-0.5 font-mono font-medium p2a-sub"
+            >
+              max: {profile.max_output_tokens}
+            </span>
+          ) : null}
         </div>
         {profile.base_url ? (
           <div className="mt-1 truncate font-mono p2a-xs p2a-muted">

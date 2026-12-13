@@ -21,10 +21,10 @@ import {
 import type { IntPoint } from "../../api/types";
 import { computeEdgeHandles, type EdgeWaypointHandle } from "../../canvas/edgeHandles";
 import {
-  buildRoundedOrthogonalSvgPath,
-  computeArrowTransform,
+  buildStyledRustEdgeSvgPath,
   computeDragFallbackRoute,
   computeRustEdgeLabelCenter,
+  computeStyledEdgeArrows,
   normalizeOrthogonalPoints,
   type ArrowTransform,
   type EdgeSide
@@ -109,9 +109,8 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
   let startArrow: ArrowTransform;
 
   if (useRustRoute) {
-    edgePath = buildRoundedOrthogonalSvgPath(activePoints, { cornerRadius: 8, startPullback: showStartArrow ? 3 : 0, endPullback: showEndArrow ? 3 : 0 });
-    endArrow = computeArrowTransform(activePoints[activePoints.length - 2], activePoints[activePoints.length - 1]);
-    startArrow = computeArrowTransform(activePoints[1], activePoints[0]);
+    edgePath = buildStyledRustEdgeSvgPath(activePoints, d.routingStyle, { cornerRadius: 8, startPullback: showStartArrow ? 3 : 0, endPullback: showEndArrow ? 3 : 0 });
+    ({ startArrow, endArrow } = computeStyledEdgeArrows(activePoints, d.routingStyle));
     ({ x: labelX, y: labelY } = computeRustEdgeLabelCenter(activePoints, dragPreview ? null : d.labelRect));
   } else {
     const srcAbs = srcNode?.internals?.positionAbsolute;
@@ -134,7 +133,7 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
     [edgePath, labelX, labelY] = getSmoothStepPath({
       sourceX: pStart.x, sourceY: pStart.y, sourcePosition: SIDE_TO_POS[srcSide],
       targetX: pEnd.x, targetY: pEnd.y, targetPosition: SIDE_TO_POS[tgtSide],
-      borderRadius: 12, offset: 24
+      borderRadius: d.routingStyle === "orthogonal" ? 0 : 12, offset: 24
     });
     endArrow = { x: eTgtX, y: eTgtY, angleDeg: ENTRY_ANGLE[tgtSide] };
     startArrow = { x: eSrcX, y: eSrcY, angleDeg: ENTRY_ANGLE[srcSide] };
@@ -173,6 +172,7 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
   return (
     <g
       data-route-source={useRustRoute ? "rust" : "drag-fallback"}
+      data-routing-style={d.routingStyle ?? "default"}
       data-edge-direction={direction}
       data-edge-dashed={isDashed ? "true" : "false"}
       data-edge-animated={isAnimated ? "true" : "false"}

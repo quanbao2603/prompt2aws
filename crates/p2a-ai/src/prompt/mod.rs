@@ -1,5 +1,8 @@
 //! Structured prompt builder using `p2a_schema::build_ai_wire_request` + `Redactor`.
 
+mod distill;
+mod distill_extract;
+mod distill_render;
 mod summarizer;
 mod templates;
 
@@ -16,6 +19,11 @@ use templates::{
     build_heal_note, build_selection_focus_note, build_system_prompt, build_vision_note,
 };
 
+pub use distill::{
+    distill_spec_deterministic, distill_spec_with_progress, DistillMode, DistillSpecInput,
+    DistillSpecOutcome, DistillSpecResult, DISTILL_DEFAULT_MAX_OUTPUT_TOKENS,
+    DISTILL_SPEC_SYSTEM_PROMPT, MAX_DISTILL_BRIEF_BYTES, MAX_DISTILL_DETECTED_SERVICES,
+};
 pub use summarizer::LARGE_TOPOLOGY_NODE_THRESHOLD;
 pub use templates::{
     BLUEPRINT_DECOMPOSITION_PROMPT, FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE,
@@ -122,6 +130,7 @@ pub fn build_completion_request(
             temperature_tenths,
             expect_json,
             image_attachments: validated_images,
+            reasoning_effort: None,
         },
         redaction,
     ))

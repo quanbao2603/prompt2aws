@@ -1,6 +1,6 @@
 use crate::canonical::{fingerprint_full, fingerprint_topology};
 use crate::error::{error_codes, SchemaError};
-use crate::layout::{EdgeLayoutOverride, LabelPosition, Layer, Point2D, PortAnchor};
+use crate::layout::{EdgeRoutingStyle, LabelPosition, Layer, Point2D, PortAnchor};
 use crate::model::{ArchitectureDocument, ArchitecturePage};
 use crate::patch::types::{
     ConflictKind, LayoutOperation, LayoutPatch, PatchApplyOutcome, PatchConflict, Size2D,
@@ -112,6 +112,8 @@ fn apply_layout_operation(
             waypoints,
             label_offset,
             color,
+            routing_style,
+            clear_routing_style,
         } => apply_set_edge_route(
             page,
             id,
@@ -120,6 +122,8 @@ fn apply_layout_operation(
             waypoints,
             *label_offset,
             color,
+            *routing_style,
+            *clear_routing_style,
         ),
         LayoutOperation::PinAnnotation {
             id,
@@ -252,6 +256,7 @@ fn apply_unpin_node(page: &mut ArchitecturePage, id: &str) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_set_edge_route(
     page: &mut ArchitecturePage,
     id: &str,
@@ -260,6 +265,8 @@ fn apply_set_edge_route(
     waypoints: &[Point2D],
     label_offset: Option<Point2D>,
     color: &Option<String>,
+    routing_style: Option<EdgeRoutingStyle>,
+    clear_routing_style: bool,
 ) -> Result<(), SchemaError> {
     if !page.topology.edges.iter().any(|e| e.id == id) {
         return Err(SchemaError::PatchRejected {
@@ -267,16 +274,27 @@ fn apply_set_edge_route(
             message: format!("edge '{id}' does not exist in topology"),
         });
     }
-    page.layout_overrides.edges.insert(
-        id.to_string(),
-        EdgeLayoutOverride {
-            source_port,
-            target_port,
-            waypoints: waypoints.to_vec(),
-            label_offset,
-            color: color.clone(),
-        },
-    );
+    let is_empty = {
+        let entry = page
+            .layout_overrides
+            .edges
+            .entry(id.to_string())
+            .or_default();
+        entry.source_port = source_port;
+        entry.target_port = target_port;
+        entry.waypoints = waypoints.to_vec();
+        entry.label_offset = label_offset;
+        entry.color = color.clone();
+        if clear_routing_style {
+            entry.routing_style = None;
+        } else if let Some(style) = routing_style {
+            entry.routing_style = Some(style);
+        }
+        entry.is_empty()
+    };
+    if is_empty {
+        page.layout_overrides.edges.remove(id);
+    }
     Ok(())
 }
 

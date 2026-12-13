@@ -5,6 +5,7 @@
 
 mod ask;
 mod commit;
+mod distill;
 mod long_spec;
 mod long_spec_runs;
 mod types;
@@ -12,9 +13,9 @@ mod types;
 pub use types::{
     redact_chat_text, summarize_prompt_for_chat, AiProposalPreview, AskArchitectureRequest,
     AskArchitectureResponse, BoundedChatSummary, ChatHistoryTurn, CommitProposalRequest,
-    CommitProposalResult, GenerateTopologyRequest, PatchTopologyRequest, ProposalAuditEvent,
-    ProposalProvenance, LONG_SPEC_PREVIEW_RUN_KIND, MAX_ASK_CONTEXT_BYTES, MAX_ASK_PROMPT_BYTES,
-    MAX_BOUNDED_CHAT_EXCERPT_BYTES,
+    CommitProposalResult, DistillSpecRequest, DistillSpecResponse, GenerateTopologyRequest,
+    PatchTopologyRequest, ProposalAuditEvent, ProposalProvenance, LONG_SPEC_PREVIEW_RUN_KIND,
+    MAX_ASK_CONTEXT_BYTES, MAX_ASK_PROMPT_BYTES, MAX_BOUNDED_CHAT_EXCERPT_BYTES,
 };
 
 use std::collections::BTreeMap;

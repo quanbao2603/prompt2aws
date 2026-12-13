@@ -40,6 +40,14 @@
         "pricing:GetProducts"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "Prompt2AwsOptionalPreflightIdentity",
+      "Effect": "Allow",
+      "Action": [
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
     }
   ]
 }

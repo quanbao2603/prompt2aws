@@ -206,7 +206,19 @@ pub fn propose_source_to_diagram_patch(
         .map(|p| p.id.clone())
         .unwrap_or_else(|| "page_main".to_string());
 
-    let src_nodes: BTreeMap<&str, &p2a_schema::Node> = source_doc
+    let src_nodes_by_id: BTreeMap<&str, &p2a_schema::Node> = source_doc
+        .pages
+        .iter()
+        .flat_map(|p| p.topology.nodes.iter())
+        .map(|n| (n.id.as_str(), n))
+        .collect();
+    let src_nodes_by_identity: BTreeMap<String, &p2a_schema::Node> = source_doc
+        .pages
+        .iter()
+        .flat_map(|p| p.topology.nodes.iter())
+        .map(|n| (crate::normalize::extract_node_identity(n).0, n))
+        .collect();
+    let diag_nodes_by_id: BTreeMap<&str, &p2a_schema::Node> = diag_canon
         .pages
         .iter()
         .flat_map(|p| p.topology.nodes.iter())
@@ -217,21 +229,38 @@ pub fn propose_source_to_diagram_patch(
     let mut stale_candidates_preserved = Vec::new();
 
     for item in &drift.items {
+        let src_node = src_nodes_by_id
+            .get(item.element_id.as_str())
+            .copied()
+            .or_else(|| {
+                src_nodes_by_identity
+                    .get(item.identity_key.as_str())
+                    .copied()
+            });
         match item.kind {
             DriftKind::AddedInSource => {
-                if let Some(node) = src_nodes.get(item.element_id.as_str()) {
-                    ops.push(TopologyOperation::AddNode {
-                        node: (*node).clone(),
-                    });
+                if let Some(node) = src_node {
+                    ops.push(TopologyOperation::AddNode { node: node.clone() });
                 }
             }
             DriftKind::ChangedInSource | DriftKind::Conflict => {
-                if let Some(src_node) = src_nodes.get(item.element_id.as_str()) {
+                if let Some(src_node) = src_node {
+                    let mut merged_meta = diag_nodes_by_id
+                        .get(item.element_id.as_str())
+                        .map(|n| n.metadata.clone())
+                        .unwrap_or_default();
+                    for key in crate::normalize::TRACKED_SEMANTIC_FIELDS {
+                        merged_meta.remove(*key);
+                        for alias in crate::normalize::semantic_aliases_for(key) {
+                            merged_meta.remove(*alias);
+                        }
+                    }
+                    merged_meta.extend(crate::normalize::filter_semantic_props(&src_node.metadata));
                     ops.push(TopologyOperation::UpdateNode {
                         id: item.element_id.clone(),
                         changes: NodeChanges {
-                            label: Some(src_node.label.clone()),
-                            metadata: Some(src_node.metadata.clone()),
+                            label: None,
+                            metadata: Some(merged_meta),
                             ..Default::default()
                         },
                     });

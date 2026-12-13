@@ -216,7 +216,10 @@ fn generate_non_tf_bundle(
             (f, cfn_res.mapped_resources)
         }
         IacTargetFormat::CdkTypeScript => {
-            emit_cdk_typescript_bundle(&canonical, page, &topo_fp, &mapping)
+            let (f, mr, mut cdk_warnings) =
+                emit_cdk_typescript_bundle(&canonical, page, &topo_fp, &mapping);
+            mapping.warnings.append(&mut cdk_warnings);
+            (f, mr)
         }
         IacTargetFormat::Terraform => (BTreeMap::new(), Vec::new()),
     };

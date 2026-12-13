@@ -7,7 +7,7 @@
  * while an endpoint node is actively being dragged or when Rust points are absent.
  */
 
-import type { IntPoint, IntRect } from "../api/types";
+import type { EdgeRoutingStyleValue, IntPoint, IntRect } from "../api/types";
 
 export interface ArrowTransform {
   x: number;
@@ -83,24 +83,32 @@ function pullBackAlongSegment(
   };
 }
 
-/**
- * Renders an exact rounded orthogonal SVG `<path d="...">` directly from Rust `EdgeRoute.points`.
- */
-export function buildRoundedOrthogonalSvgPath(
-  rawPoints: readonly IntPoint[],
-  options?: OrthogonalPathOptions
+function buildOrthogonalOrBezierPath(
+  pts: readonly IntPoint[],
+  cornerRadius: number,
+  cubicBezier: boolean,
+  startPullback: number,
+  endPullback: number
 ): string {
-  const pts = normalizeOrthogonalPoints(rawPoints);
-  if (pts.length < 2) return "";
-
-  const cornerRadius = options?.cornerRadius ?? 8;
-  const startPullback = options?.startPullback ?? 0;
-  const endPullback = options?.endPullback ?? 0;
-
   const start = pullBackAlongSegment(pts[1], pts[0], startPullback);
   const end = pullBackAlongSegment(pts[pts.length - 2], pts[pts.length - 1], endPullback);
 
   if (pts.length === 2) {
+    if (cubicBezier) {
+      const dx = end.x - start.x;
+      const dy = end.y - start.y;
+      const [c1, c2] =
+        Math.abs(dx) >= Math.abs(dy)
+          ? [
+              { x: roundCoord(start.x + dx * 0.5), y: start.y },
+              { x: roundCoord(start.x + dx * 0.5), y: end.y }
+            ]
+          : [
+              { x: start.x, y: roundCoord(start.y + dy * 0.5) },
+              { x: end.x, y: roundCoord(start.y + dy * 0.5) }
+            ];
+      return `M ${start.x} ${start.y} C ${c1.x} ${c1.y} ${c2.x} ${c2.y} ${end.x} ${end.y}`;
+    }
     return `M ${start.x} ${start.y} L ${end.x} ${end.y}`;
   }
 
@@ -127,11 +135,95 @@ export function buildRoundedOrthogonalSvgPath(
     const entryY = roundCoord(curr.y - (v1y / len1) * r);
     const exitX = roundCoord(curr.x + (v2x / len2) * r);
     const exitY = roundCoord(curr.y + (v2y / len2) * r);
-    cmds.push(`L ${entryX} ${entryY} Q ${curr.x} ${curr.y} ${exitX} ${exitY}`);
+    if (cubicBezier) {
+      const cp1x = roundCoord(entryX + 0.6 * (curr.x - entryX));
+      const cp1y = roundCoord(entryY + 0.6 * (curr.y - entryY));
+      const cp2x = roundCoord(exitX + 0.6 * (curr.x - exitX));
+      const cp2y = roundCoord(exitY + 0.6 * (curr.y - exitY));
+      cmds.push(`L ${entryX} ${entryY} C ${cp1x} ${cp1y} ${cp2x} ${cp2y} ${exitX} ${exitY}`);
+    } else {
+      cmds.push(`L ${entryX} ${entryY} Q ${curr.x} ${curr.y} ${exitX} ${exitY}`);
+    }
   }
 
   cmds.push(`L ${end.x} ${end.y}`);
   return cmds.join(" ");
+}
+
+/**
+ * Renders an exact rounded orthogonal SVG `<path d="...">` directly from Rust `EdgeRoute.points`.
+ */
+export function buildRoundedOrthogonalSvgPath(
+  rawPoints: readonly IntPoint[],
+  options?: OrthogonalPathOptions
+): string {
+  const pts = normalizeOrthogonalPoints(rawPoints);
+  if (pts.length < 2) return "";
+  return buildOrthogonalOrBezierPath(
+    pts,
+    options?.cornerRadius ?? 8,
+    false,
+    options?.startPullback ?? 0,
+    options?.endPullback ?? 0
+  );
+}
+
+/**
+ * Renders an SVG `<path d="...">` from Rust `EdgeRoute.points` honoring `routing_style`.
+ * Matches Rust `p2a-export` Orthogonal (`R=0`), SmoothStep (`R=8`), Bezier (`R=40`, `0.6` cubic
+ * handles), and Straight paths.
+ */
+export function buildStyledRustEdgeSvgPath(
+  rawPoints: readonly IntPoint[],
+  routingStyle?: EdgeRoutingStyleValue | null,
+  options?: OrthogonalPathOptions
+): string {
+  const style = routingStyle ?? "smooth_step";
+  const pts = normalizeOrthogonalPoints(rawPoints);
+  if (pts.length < 2) return "";
+  const startPullback = options?.startPullback ?? 0;
+  const endPullback = options?.endPullback ?? 0;
+
+  if (style === "orthogonal") {
+    return buildOrthogonalOrBezierPath(pts, 0, false, startPullback, endPullback);
+  }
+  if (style === "smooth_step") {
+    return buildOrthogonalOrBezierPath(pts, options?.cornerRadius ?? 8, false, startPullback, endPullback);
+  }
+  if (style === "bezier") {
+    return buildOrthogonalOrBezierPath(pts, options?.cornerRadius ?? 40, true, startPullback, endPullback);
+  }
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  const start = pullBackAlongSegment(last, first, startPullback);
+  const end = pullBackAlongSegment(first, last, endPullback);
+  return `M ${start.x} ${start.y} L ${end.x} ${end.y}`;
+}
+
+/**
+ * Computes exact SVG start and end arrowhead transforms honoring `routing_style` tangents.
+ */
+export function computeStyledEdgeArrows(
+  rawPoints: readonly IntPoint[],
+  routingStyle?: EdgeRoutingStyleValue | null
+): { startArrow: ArrowTransform; endArrow: ArrowTransform } {
+  const pts = normalizeOrthogonalPoints(rawPoints);
+  if (pts.length < 2) {
+    return {
+      startArrow: { x: 0, y: 0, angleDeg: 0 },
+      endArrow: { x: 0, y: 0, angleDeg: 0 }
+    };
+  }
+  if (routingStyle === "straight") {
+    return {
+      startArrow: computeArrowTransform(pts[pts.length - 1], pts[0]),
+      endArrow: computeArrowTransform(pts[0], pts[pts.length - 1])
+    };
+  }
+  return {
+    startArrow: computeArrowTransform(pts[1], pts[0]),
+    endArrow: computeArrowTransform(pts[pts.length - 2], pts[pts.length - 1])
+  };
 }
 
 /**

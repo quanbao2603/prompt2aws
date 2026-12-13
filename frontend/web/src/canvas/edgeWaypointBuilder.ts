@@ -6,6 +6,7 @@
 
 import type {
   EdgeLayoutOverride,
+  EdgeRoutingStyleValue,
   IntPoint,
   LayoutOperationPayload,
   LayoutPatchRequestPayload
@@ -102,18 +103,27 @@ export function orthogonalizePreviewPoints(
 
 /**
  * Builds a single `LayoutOperation::SetEdgeRoute` operation preserving existing
- * `source_port`, `target_port`, `label_offset`, and `color` from `layout_overrides.edges[id]`.
+ * `source_port`, `target_port`, `label_offset`, `color`, and `routing_style` from `layout_overrides.edges[id]`.
  */
 export function buildSetEdgeRouteOp(
   edgeId: string,
   waypoints: readonly IntPoint[],
   existingOverride?: EdgeLayoutOverride | null,
-  grid = EDGE_WAYPOINT_GRID
+  grid = EDGE_WAYPOINT_GRID,
+  routingStyleUpdate?: EdgeRoutingStyleValue | null
 ): LayoutOperationPayload {
   const snappedWaypoints = waypoints.map((wp) => ({
     x: snapToGrid(wp.x, grid),
     y: snapToGrid(wp.y, grid)
   }));
+  const routingFields: { routing_style?: EdgeRoutingStyleValue; clear_routing_style?: boolean } =
+    routingStyleUpdate === null
+      ? { clear_routing_style: true }
+      : routingStyleUpdate !== undefined
+        ? { routing_style: routingStyleUpdate }
+        : existingOverride?.routing_style
+          ? { routing_style: existingOverride.routing_style }
+          : {};
   return {
     op: "set_edge_route",
     id: edgeId,
@@ -127,7 +137,8 @@ export function buildSetEdgeRouteOp(
     ...(existingOverride?.label_offset != null
       ? { label_offset: existingOverride.label_offset }
       : {}),
-    ...(existingOverride?.color != null ? { color: existingOverride.color } : {})
+    ...(existingOverride?.color != null ? { color: existingOverride.color } : {}),
+    ...routingFields
   };
 }
 
@@ -143,6 +154,21 @@ export function buildSetEdgeRouteLayoutPatch(
 ): LayoutPatchRequestPayload {
   return makeLayoutPatch(pageId, expectedRevision, baseFullFingerprint, requestId, [
     buildSetEdgeRouteOp(edgeId, waypoints, existingOverride)
+  ]);
+}
+
+/** Builds a pure `LayoutPatch` updating or clearing per-edge `routing_style` while preserving route overrides. */
+export function buildSetEdgeRoutingStyleLayoutPatch(
+  pageId: string,
+  expectedRevision: number,
+  baseFullFingerprint: string,
+  edgeId: string,
+  routingStyle: EdgeRoutingStyleValue | null,
+  existingOverride?: EdgeLayoutOverride | null,
+  requestId = `edge-style-${Date.now()}`
+): LayoutPatchRequestPayload {
+  return makeLayoutPatch(pageId, expectedRevision, baseFullFingerprint, requestId, [
+    buildSetEdgeRouteOp(edgeId, existingOverride?.waypoints ?? [], existingOverride, EDGE_WAYPOINT_GRID, routingStyle)
   ]);
 }
 

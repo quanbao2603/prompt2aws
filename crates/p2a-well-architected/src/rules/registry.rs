@@ -11,16 +11,21 @@ use crate::model::{
     PolicyWaiver, ReviewOptions, ReviewSummary, RuleDefinition,
 };
 use crate::rules::cost::{
-    BudgetExceededRule, IdleResourceRule, NatGatewayCountRule, UnknownPricingRule,
+    BedrockTokenBudgetRule, BudgetExceededRule, IdleResourceRule, NatGatewayCountRule,
+    UnknownPricingRule,
 };
 use crate::rules::helpers::make_finding_id;
-use crate::rules::operational_excellence::{AuditLoggingMissingRule, LogRetentionPolicyRule};
+use crate::rules::operational_excellence::{
+    AuditLoggingMissingRule, BedrockInvocationLoggingRule, LogRetentionPolicyRule,
+};
 use crate::rules::performance::SyncBottleneckRule;
 use crate::rules::reliability::{
-    DatabaseBackupRetentionRule, EventBridgeDeliveryRule, LambdaFailureHandlingRule,
-    MultiAzDatabaseRule, SingleAzNatGatewayRule, SingleInstanceComputeRule,
+    ApiGatewayThrottlingRule, DatabaseBackupRetentionRule, EcsMultiAzRule, EksMultiAzRule,
+    EventBridgeDeliveryRule, LambdaFailureHandlingRule, MultiAzDatabaseRule,
+    SingleAzNatGatewayRule, SingleInstanceComputeRule,
 };
 use crate::rules::security::{
+    ApiGatewayAuthRule, BedrockGuardrailsRule, CloudFrontOacRule, CloudFrontWafRule,
     EncryptionAtRestRule, IamWildcardRule, PublicDatabaseRule, S3PublicAccessRule,
     SecretsExposureRule, SecurityGroupPublicIngressRule, SsmRuntimeDecryptRule,
     SsmSecureStringKmsRule, TlsInTransitRule,
@@ -66,7 +71,7 @@ impl RuleRegistry {
         self
     }
 
-    /// Returns the default AWS Well-Architected 6-pillar & Guardrail ruleset (23 rules).
+    /// Returns the default AWS Well-Architected 6-pillar & Guardrail ruleset (32 rules).
     pub fn default_aws_rules() -> Self {
         Self::new()
             .with_rule(S3PublicAccessRule)
@@ -78,18 +83,27 @@ impl RuleRegistry {
             .with_rule(PublicDatabaseRule)
             .with_rule(SsmSecureStringKmsRule)
             .with_rule(SsmRuntimeDecryptRule)
+            .with_rule(BedrockGuardrailsRule)
+            .with_rule(ApiGatewayAuthRule)
+            .with_rule(CloudFrontOacRule)
+            .with_rule(CloudFrontWafRule)
             .with_rule(MultiAzDatabaseRule)
             .with_rule(DatabaseBackupRetentionRule)
             .with_rule(SingleAzNatGatewayRule)
             .with_rule(SingleInstanceComputeRule)
             .with_rule(LambdaFailureHandlingRule)
             .with_rule(EventBridgeDeliveryRule)
+            .with_rule(ApiGatewayThrottlingRule)
+            .with_rule(EcsMultiAzRule)
+            .with_rule(EksMultiAzRule)
             .with_rule(NatGatewayCountRule)
             .with_rule(IdleResourceRule)
             .with_rule(BudgetExceededRule)
             .with_rule(UnknownPricingRule)
+            .with_rule(BedrockTokenBudgetRule)
             .with_rule(AuditLoggingMissingRule)
             .with_rule(LogRetentionPolicyRule)
+            .with_rule(BedrockInvocationLoggingRule)
             .with_rule(SyncBottleneckRule)
             .with_rule(DataTransferEdgeCachingRule)
     }

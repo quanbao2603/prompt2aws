@@ -1,12 +1,13 @@
 //! P1 & P2: Scene construction, collapsed descendant hiding, and 2-rect footprint measurement.
 
+mod annotations;
 mod builder;
 mod header_layout;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use p2a_schema::layout::LabelPosition;
-use p2a_schema::FlowDirection;
+use p2a_schema::{AnnotationKind, FlowDirection};
 
 use crate::error::LayoutError;
 use crate::geometry::{snap_up_to_grid, IntRect, IntSize};
@@ -68,6 +69,7 @@ pub struct SceneEdge {
 #[derive(Debug, Clone)]
 pub struct SceneAnnotation {
     pub id: String,
+    pub kind: AnnotationKind,
     pub parent: Option<String>,
     pub attach_to: Option<String>,
     pub lines: Vec<String>,

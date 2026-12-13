@@ -207,6 +207,7 @@ async fn ai_http_and_ministack_block_ssrf_ips_and_never_follow_redirects_to_loop
                         temperature_tenths: 0,
                         expect_json: false,
                         image_attachments: Vec::new(),
+                        reasoning_effort: None,
                     },
                     &NeverCancelled,
                 )
@@ -392,6 +393,7 @@ async fn deny_all_policy_fails_closed_for_openai_gemini_probe_and_aws_live_witho
         temperature_tenths: 0,
         expect_json: false,
         image_attachments: Vec::new(),
+        reasoning_effort: None,
     };
 
     let oa_err = OpenAiAdapter::new(Arc::clone(&empty_store), None, cfg.clone())?

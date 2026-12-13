@@ -18,11 +18,11 @@ import type {
   VersionSummary
 } from "../api/types";
 import {
-  buildAlignLayoutPatch,
+  computeAlignLayoutResult,
   type AlignMode
 } from "../canvas/clipboardAlign";
 import { captureClipboardSnapshot, type CanvasClipboardSnapshot } from "../canvas/clipboardSnapshot";
-import { buildSetEdgeRouteLayoutPatch } from "../canvas/edgeWaypointBuilder";
+import { buildSetEdgeRouteLayoutPatch, makeLayoutPatch } from "../canvas/edgeWaypointBuilder";
 import { buildBatchPinLayoutPatch, computeDirectionalPosition, type PinElementTarget, type QuickConnectDirection } from "../canvas/pinPatchBuilder";
 import {
   buildBatchDeleteElementsTopologyPatch,
@@ -308,11 +308,18 @@ export async function execAlignSelected(
   mode: AlignMode
 ) {
   if (!cur.docId || !cur.layout) return;
-  const payload = buildAlignLayoutPatch(cur.pageId, cur.revision, cur.fullFp, selectedIds, cur.layout, mode);
-  if (!payload) return;
+  const page = pickPage(cur.doc, cur.pageId);
+  const res = computeAlignLayoutResult(selectedIds, cur.layout, mode, page);
+  if (res.operations.length < 2) {
+    if (res.blockedReason) ctx.showInfo(res.blockedReason);
+    return;
+  }
+  const payload = makeLayoutPatch(cur.pageId, cur.revision, cur.fullFp, `align-${mode}-${Date.now()}`, res.operations);
   await execLayoutMutation(ctx, cur, {
     payload,
-    successMsg: `Aligned ${payload.patch.operations.length} elements (${mode}).`
+    successMsg: mode.startsWith("distribute_")
+      ? `Distributed ${payload.patch.operations.length} elements (${mode === "distribute_h" ? "horizontal" : "vertical"}).`
+      : `Aligned ${payload.patch.operations.length} elements (${mode}).`
   });
 }
 
@@ -401,6 +408,12 @@ export async function execApplyEdgePatch(ctx: MutationExecCtx, cur: LatestDocSna
     successMsg: `${verb} edge "${edgeId}".`
   });
 }
+
+export {
+  execAddAnnotation,
+  execSetEdgeRoutingStyle,
+  execUpdateAnnotation
+} from "./annotationActions";
 
 export async function execDeleteEdge(ctx: MutationExecCtx, cur: LatestDocSnapshot, edgeId: string) {
   await execTopologyMutation(ctx, cur, {

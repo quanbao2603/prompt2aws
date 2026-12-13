@@ -438,9 +438,9 @@ pages:
         assert!(!svg.to_ascii_lowercase().contains("<foreignobject"));
 
         for (cid, label, expected_sub) in [
-            ("aws_cloud", "AWS Cloud", " (prod-acct)"),
-            ("vpc_main", "Core VPC", " (10.0.0.0/16)"),
-            ("app_group", "Compute Tier", " (Serverless)"),
+            ("aws_cloud", "AWS Cloud", "(prod-acct)"),
+            ("vpc_main", "Core VPC", "(10.0.0.0/16)"),
+            ("app_group", "Compute Tier", "(Serverless)"),
         ] {
             let cg = &layout.containers[cid];
             let group_svg = extract_group_by_id(svg, "container", cid)?;
@@ -475,9 +475,15 @@ pages:
                 "{run_name}: {cid} title_y ({title_y}) overflowed into content_rect.y ({})",
                 cg.content_rect.y
             );
+            // P1-1: spacing comes from `dx="4"`, never a collapsible leading space.
             assert!(
-                group_svg.contains("<tspan") && group_svg.contains(expected_sub),
-                "{run_name}: {cid} missing inline <tspan> subtitle '{expected_sub}'"
+                group_svg.contains("<tspan dx=\"4\" ")
+                    && group_svg.contains(&format!(">{expected_sub}</tspan>")),
+                "{run_name}: {cid} missing inline <tspan dx=\"4\"> subtitle '{expected_sub}'"
+            );
+            assert!(
+                !group_svg.contains("\"> ("),
+                "{run_name}: {cid} subtitle <tspan> must not start with whitespace"
             );
         }
     }

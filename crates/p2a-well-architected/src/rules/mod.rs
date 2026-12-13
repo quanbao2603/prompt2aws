@@ -1,5 +1,6 @@
 //! Open/Closed AWS Well-Architected + Security/Cost Guardrail rule engine.
 
+pub(crate) mod az_classifier;
 pub(crate) mod classifiers;
 pub mod cost;
 pub mod helpers;
@@ -24,7 +25,7 @@ pub use helpers::make_finding_id;
 pub use registry::RuleRegistry;
 
 pub const ENGINE_VERSION: &str = "p2a-well-architected/1";
-pub const RULESET_VERSION: &str = "aws-wa-guardrails/1.0";
+pub const RULESET_VERSION: &str = "aws-wa-guardrails/1.1";
 
 /// Alias for `WellArchitectedPillar` exposed on the `WellArchitectedRule` trait.
 pub type Pillar = WellArchitectedPillar;
@@ -126,7 +127,7 @@ pub trait WellArchitectedRule: Send + Sync {
     }
 }
 
-/// Returns the deterministic, versioned catalog of all 23 built-in AWS Well-Architected & Guardrail rules.
+/// Returns the deterministic, versioned catalog of all 32 built-in AWS Well-Architected & Guardrail rules.
 pub fn builtin_rule_catalog() -> Vec<RuleDefinition> {
     RuleRegistry::default_aws_rules().catalog()
 }
@@ -136,7 +137,7 @@ pub fn ruleset_hash() -> String {
     RuleRegistry::default_aws_rules().ruleset_hash()
 }
 
-/// Evaluates all 23 default AWS Well-Architected & Guardrails rules deterministically on a canonical document.
+/// Evaluates all 32 default AWS Well-Architected & Guardrails rules deterministically on a canonical document.
 pub fn evaluate_document(
     doc: &ArchitectureDocument,
     options: &ReviewOptions,

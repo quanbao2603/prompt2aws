@@ -39,9 +39,10 @@ pub mod workspace_service;
 pub use ai_service::{
     redact_chat_text, summarize_prompt_for_chat, AiArchitectureService, AiProposalPreview,
     AskArchitectureRequest, AskArchitectureResponse, BoundedChatSummary, ChatHistoryTurn,
-    CommitProposalRequest, CommitProposalResult, GenerateTopologyRequest, PatchTopologyRequest,
-    ProposalAuditEvent, ProposalProvenance, LONG_SPEC_PREVIEW_RUN_KIND, MAX_ASK_CONTEXT_BYTES,
-    MAX_ASK_PROMPT_BYTES, MAX_BOUNDED_CHAT_EXCERPT_BYTES,
+    CommitProposalRequest, CommitProposalResult, DistillSpecRequest, DistillSpecResponse,
+    GenerateTopologyRequest, PatchTopologyRequest, ProposalAuditEvent, ProposalProvenance,
+    LONG_SPEC_PREVIEW_RUN_KIND, MAX_ASK_CONTEXT_BYTES, MAX_ASK_PROMPT_BYTES,
+    MAX_BOUNDED_CHAT_EXCERPT_BYTES,
 };
 pub use app_services::{
     AppServicePortOverrides, AppServicePorts, AppServices, AuthDeleteOutcome, NewChatTurn,
@@ -71,10 +72,12 @@ pub use model_profile_service::{
     byok_provider_secret_key, is_supported_model_protocol, ByokProviderReadiness,
     ByokProviderSources, ByokStatus, ModelProfileService, ProbeModelRequest,
     ResolveAiProviderRequest, ResolvedAiProvider, SaveModelProfileRequest,
+    MAX_MODEL_MAX_OUTPUT_TOKENS, MIN_MODEL_MAX_OUTPUT_TOKENS,
 };
 pub use p2a_ai::{
-    AiProgressSink, ArchitectureBlueprint, HygieneChange, HygieneDiagnostic, HygieneRule,
-    LongSpecMode, LongSpecProvenance, NoopProgressSink, NormalizationReport, SpecCoverageReport,
+    AiProgressSink, ArchitectureBlueprint, DistillMode, HygieneChange, HygieneDiagnostic,
+    HygieneRule, LongSpecMode, LongSpecProvenance, NoopProgressSink, NormalizationReport,
+    SpecCoverageReport,
 };
 pub use p2a_export::{
     DrawioImportOptions, ExportOutput, IconAssetProvider, ImportOutput, NoIconAssets,

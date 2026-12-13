@@ -75,6 +75,8 @@ fn sample_profile(id: &str) -> SessionModelProfile {
         base_url: None,
         has_api_key: false,
         storage_mode: ModelStorageMode::Memory,
+        reasoning_effort: None,
+        max_output_tokens: None,
     }
 }
 

@@ -700,6 +700,7 @@ async fn denied_egress_blocks_online_ai_cloud_and_icon_sync_without_network_egre
             api_key: Some("sk-offline-dummy".to_string()),
             clear_api_key: false,
             base_url: Some("https://openrouter.ai/api/v1".to_string()),
+            ..Default::default()
         },
         1_733_670_000_000,
     );
@@ -734,6 +735,7 @@ async fn denied_egress_blocks_online_ai_cloud_and_icon_sync_without_network_egre
                     temperature_tenths: 0,
                     expect_json: false,
                     image_attachments: Vec::new(),
+                    reasoning_effort: None,
                 },
                 &NeverCancelled,
             )
@@ -791,6 +793,7 @@ async fn denied_egress_blocks_online_ai_cloud_and_icon_sync_without_network_egre
                 temperature_tenths: 0,
                 expect_json: false,
                 image_attachments: Vec::new(),
+                reasoning_effort: None,
             },
             &NeverCancelled,
         )

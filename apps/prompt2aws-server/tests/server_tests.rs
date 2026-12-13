@@ -5537,7 +5537,62 @@ async fn server_persistent_models_storage_mode_clear_api_key_and_restart_persist
         assert_eq!(save_json["model"]["has_api_key"], true);
         assert_eq!(save_json["model"]["storage_mode"], "memory");
 
-        // Update model_id without sending api_key -> preserves existing key
+        // Reject invalid reasoning_effort & out-of-range max_output_tokens with HTTP 400
+        let bad_eff_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/session/models")
+                    .header("host", "127.0.0.1:47831")
+                    .header("content-type", "application/json")
+                    .header("x-p2a-token", &token)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "id": "bad_eff_prof",
+                            "provider_preset": "OpenAI",
+                            "protocol": "openai",
+                            "model_id": "o3-mini",
+                            "reasoning_effort": "ultra"
+                        })
+                        .to_string(),
+                    ))
+                    .ok()
+                    .unwrap_or_else(|| unreachable!()),
+            )
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(bad_eff_resp.status(), StatusCode::BAD_REQUEST);
+
+        let bad_tok_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/session/models")
+                    .header("host", "127.0.0.1:47831")
+                    .header("content-type", "application/json")
+                    .header("x-p2a-token", &token)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "id": "bad_tok_prof",
+                            "provider_preset": "OpenAI",
+                            "protocol": "openai",
+                            "model_id": "o3-mini",
+                            "max_output_tokens": 128
+                        })
+                        .to_string(),
+                    ))
+                    .ok()
+                    .unwrap_or_else(|| unreachable!()),
+            )
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(bad_tok_resp.status(), StatusCode::BAD_REQUEST);
+
+        // Update model_id + reasoning_effort + max_output_tokens without sending api_key -> preserves existing key
         let upd_resp = app
             .clone()
             .oneshot(
@@ -5552,7 +5607,9 @@ async fn server_persistent_models_storage_mode_clear_api_key_and_restart_persist
                             "id": "persist_openai",
                             "provider_preset": "OpenAI",
                             "protocol": "openai",
-                            "model_id": "gpt-4.1"
+                            "model_id": "gpt-4.1",
+                            "reasoning_effort": "low",
+                            "max_output_tokens": 16384
                         })
                         .to_string(),
                     ))
@@ -5572,8 +5629,10 @@ async fn server_persistent_models_storage_mode_clear_api_key_and_restart_persist
             .unwrap_or_else(|| unreachable!());
         assert_eq!(upd_json["model"]["has_api_key"], true);
         assert_eq!(upd_json["model"]["model_id"], "gpt-4.1");
+        assert_eq!(upd_json["model"]["reasoning_effort"], "low");
+        assert_eq!(upd_json["model"]["max_output_tokens"], 16384);
 
-        // Clear API key -> has_api_key == false, metadata preserved
+        // Clear API key -> has_api_key == false, metadata & reasoning controls preserved
         let clr_resp = app
             .oneshot(
                 Request::builder()
@@ -5588,7 +5647,9 @@ async fn server_persistent_models_storage_mode_clear_api_key_and_restart_persist
                             "provider_preset": "OpenAI",
                             "protocol": "openai",
                             "model_id": "gpt-4.1",
-                            "clear_api_key": true
+                            "clear_api_key": true,
+                            "reasoning_effort": "low",
+                            "max_output_tokens": 16384
                         })
                         .to_string(),
                     ))
@@ -5607,6 +5668,8 @@ async fn server_persistent_models_storage_mode_clear_api_key_and_restart_persist
             .ok()
             .unwrap_or_else(|| unreachable!());
         assert_eq!(clr_json["model"]["has_api_key"], false);
+        assert_eq!(clr_json["model"]["reasoning_effort"], "low");
+        assert_eq!(clr_json["model"]["max_output_tokens"], 16384);
     }
 
     // Session 2: rebuild AppContainer against same SQLite DB -> metadata persists cleanly with zero secrets
@@ -5646,6 +5709,46 @@ async fn server_persistent_models_storage_mode_clear_api_key_and_restart_persist
         assert_eq!(list_json["models"][0]["model_id"], "gpt-4.1");
         assert_eq!(list_json["models"][0]["storage_mode"], "memory");
         assert_eq!(list_json["models"][0]["has_api_key"], false);
+        assert_eq!(list_json["models"][0]["reasoning_effort"], "low");
+        assert_eq!(list_json["models"][0]["max_output_tokens"], 16384);
+
+        // Reset reasoning_effort back to "auto" and max_output_tokens to null
+        let reset_resp = app2
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/session/models")
+                    .header("host", "127.0.0.1:47831")
+                    .header("content-type", "application/json")
+                    .header("x-p2a-token", &token2)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "id": "persist_openai",
+                            "provider_preset": "OpenAI",
+                            "protocol": "openai",
+                            "model_id": "gpt-4.1",
+                            "reasoning_effort": "auto",
+                            "max_output_tokens": null
+                        })
+                        .to_string(),
+                    ))
+                    .ok()
+                    .unwrap_or_else(|| unreachable!()),
+            )
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(reset_resp.status(), StatusCode::OK);
+        let reset_bytes = axum::body::to_bytes(reset_resp.into_body(), 64 * 1024)
+            .await
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        let reset_json: serde_json::Value = serde_json::from_slice(&reset_bytes)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert!(reset_json["model"].get("reasoning_effort").is_none());
+        assert!(reset_json["model"].get("max_output_tokens").is_none());
 
         let del_resp = app2
             .oneshot(

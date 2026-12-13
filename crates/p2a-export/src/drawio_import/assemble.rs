@@ -3,41 +3,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use p2a_schema::layout::{
-    ContainerLayoutOverride, EdgeLayoutOverride, LayoutOverrides, NodeLayoutOverride,
+    AnnotationLayoutOverride, ContainerLayoutOverride, EdgeLayoutOverride, NodeLayoutOverride,
 };
-use p2a_schema::projection::{
-    DrawioCompression, DrawioProjection, ExportFidelity, OpaqueCell, PageProjections,
-    ProjectionWarning,
-};
+use p2a_schema::projection::{DrawioCompression, ExportFidelity, OpaqueCell, ProjectionWarning};
 use p2a_schema::{
-    ArchitectureDocument, ArchitecturePage, BorderStyle, Container, ContainerKind, DocumentMeta,
-    Edge, EdgeDirection, EdgeSemanticStyle, FlowDirection, Node, Severity, Topology,
+    Annotation, AnnotationKind, BorderStyle, Container, Edge, EdgeDirection, EdgeSemanticStyle,
+    Node, Severity,
 };
 use sha2::{Digest, Sha256};
 
-use crate::error::export_error_codes;
-use crate::report::{ExportWarning, ImportOutput, ImportSummary};
+use crate::report::ImportOutput;
 
+use super::finalize::{build_import_document, build_import_warnings, AssemblyState};
 use super::style_infer::{
-    canonical_id, infer_catalog_ref, infer_container_kind, infer_node_kind, is_opaque_vertex_style,
+    canonical_id, infer_annotation_attach_to, infer_annotation_kind, infer_catalog_ref,
+    infer_container_kind, infer_edge_routing_style, infer_node_kind, is_opaque_vertex_style,
 };
-use super::xml_parser::{attr, RawCell};
+use super::xml_parser::RawCell;
 use super::DrawioImportOptions;
-
-#[derive(Default)]
-struct AssemblyState {
-    containers: Vec<Container>,
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    overrides: LayoutOverrides,
-    opaque_cells: Vec<OpaqueCell>,
-    projection_warnings: Vec<ProjectionWarning>,
-    summary: ImportSummary,
-    used_ids: BTreeSet<String>,
-    raw_to_canonical: BTreeMap<String, String>,
-    container_kind_by_raw: BTreeMap<String, ContainerKind>,
-    abs_origin: BTreeMap<String, (f64, f64)>,
-}
 
 pub(super) fn assemble_import_output(
     raw: &str,
@@ -52,6 +35,7 @@ pub(super) fn assemble_import_output(
     index_vertices(cells, &mut state);
     emit_vertices(cells, &mut state);
     emit_edges(cells, &mut state);
+    resolve_annotation_attachments(&mut state);
 
     state.summary.opaque_cells_preserved = state.opaque_cells.len();
     state.summary.opaque_pages_preserved = 0;
@@ -84,7 +68,7 @@ fn index_vertices(cells: &[RawCell], state: &mut AssemblyState) {
             continue;
         }
         cell_by_id.insert(cell.id.as_str(), cell);
-        if is_opaque_vertex_style(&cell.style) {
+        if is_opaque_vertex_style(&cell.style) || infer_annotation_kind(&cell.style).is_some() {
             continue;
         }
         if let Some(kind) = infer_container_kind(&cell.style, &cell.value) {
@@ -148,7 +132,11 @@ fn emit_vertices(cells: &[RawCell], state: &mut AssemblyState) {
             cell.value.clone()
         };
 
-        if let Some(kind) = state.container_kind_by_raw.get(&cell.id).cloned() {
+        if let Some(ann_kind) = infer_annotation_kind(&cell.style) {
+            emit_annotation(
+                cell, id, ann_kind, abs, positive_w, positive_h, parent, state,
+            );
+        } else if let Some(kind) = state.container_kind_by_raw.get(&cell.id).cloned() {
             state.containers.push(Container {
                 id: id.clone(),
                 kind,
@@ -236,6 +224,9 @@ fn emit_edges(cells: &[RawCell], state: &mut AssemblyState) {
         };
 
         let edge_id = alloc_unique_id(&cell.id, &mut state.used_ids);
+        state
+            .raw_to_canonical
+            .insert(cell.id.clone(), edge_id.clone());
         let direction = if cell.style.contains("startArrow=classic") {
             EdgeDirection::Bidirectional
         } else if cell.style.contains("endArrow=none") {
@@ -262,16 +253,67 @@ fn emit_edges(cells: &[RawCell], state: &mut AssemblyState) {
             iac_dependency: None,
             simulation_action: None,
         });
-        if !cell.waypoints.is_empty() {
+        let routing_style = infer_edge_routing_style(&cell.style);
+        if !cell.waypoints.is_empty() || routing_style.is_some() {
             state.overrides.edges.insert(
                 edge_id,
                 EdgeLayoutOverride {
                     waypoints: cell.waypoints.clone(),
+                    routing_style,
                     ..Default::default()
                 },
             );
         }
         state.summary.edges_mapped += 1;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_annotation(
+    cell: &RawCell,
+    id: String,
+    kind: AnnotationKind,
+    abs: (f64, f64),
+    positive_w: Option<f64>,
+    positive_h: Option<f64>,
+    parent: Option<String>,
+    state: &mut AssemblyState,
+) {
+    let ann_idx = state.annotations.len();
+    state.annotations.push(Annotation {
+        id: id.clone(),
+        kind,
+        text: cell.value.clone(),
+        attach_to: None,
+        parent,
+    });
+    if let Some(raw_target) = infer_annotation_attach_to(&cell.style) {
+        state.pending_ann_attach.push((ann_idx, raw_target));
+    }
+    state.overrides.annotations.insert(
+        id,
+        AnnotationLayoutOverride {
+            x: Some(abs.0),
+            y: Some(abs.1),
+            w: positive_w,
+            h: positive_h,
+            pinned: true,
+            layer_id: None,
+        },
+    );
+    state.summary.annotations_mapped += 1;
+}
+
+fn resolve_annotation_attachments(state: &mut AssemblyState) {
+    for (idx, raw_target) in std::mem::take(&mut state.pending_ann_attach) {
+        let resolved = state
+            .raw_to_canonical
+            .get(&raw_target)
+            .or_else(|| state.raw_to_canonical.get(&format!("c-{raw_target}")))
+            .cloned();
+        if let (Some(target), Some(ann)) = (resolved, state.annotations.get_mut(idx)) {
+            ann.attach_to = Some(target);
+        }
     }
 }
 
@@ -287,86 +329,6 @@ fn push_opaque_cell(state: &mut AssemblyState, cell: &RawCell, message: &str) {
         cell_id: Some(cell.id.clone()),
         message: message.to_string(),
     });
-}
-
-fn build_import_warnings(
-    opaque_cells: &[OpaqueCell],
-    projection_warnings: &[ProjectionWarning],
-) -> Vec<ExportWarning> {
-    let mut warnings = Vec::new();
-    if !opaque_cells.is_empty() {
-        warnings.push(ExportWarning::warning(
-            export_error_codes::UNSUPPORTED_CAPABILITY,
-            None,
-            format!(
-                "{} Draw.io cell(s) could not be mapped and were preserved as opaque",
-                opaque_cells.len()
-            ),
-        ));
-        for w in projection_warnings {
-            warnings.push(ExportWarning {
-                code: w.code.clone(),
-                severity: w.severity,
-                element_id: w.cell_id.clone(),
-                message: w.message.clone(),
-            });
-        }
-    }
-    warnings
-}
-
-fn build_import_document(
-    raw: &str,
-    source_fp: String,
-    compression: DrawioCompression,
-    fidelity: ExportFidelity,
-    options: &DrawioImportOptions,
-    state: AssemblyState,
-) -> ArchitectureDocument {
-    let page = ArchitecturePage {
-        id: "page_main".to_string(),
-        name: options.page_name.clone(),
-        direction: FlowDirection::Lr,
-        profiles: Vec::new(),
-        topology: Topology {
-            containers: state.containers,
-            nodes: state.nodes,
-            edges: state.edges,
-            annotations: Vec::new(),
-        },
-        layout_overrides: state.overrides,
-        projections: PageProjections {
-            drawio: Some(DrawioProjection {
-                format: "drawio-mxfile".to_string(),
-                source_version: attr(raw, "version").map(str::to_string),
-                projection_schema_version: 1,
-                source_fingerprint: Some(source_fp),
-                compression,
-                fidelity: Some(fidelity),
-                warnings: state.projection_warnings,
-                opaque_cells: state.opaque_cells,
-                opaque_pages: Vec::new(),
-            }),
-        },
-    };
-
-    ArchitectureDocument {
-        schema_version: p2a_schema::CURRENT_SCHEMA_VERSION,
-        spec_revision: p2a_schema::CURRENT_SPEC_REVISION.to_string(),
-        document_revision: 0,
-        meta: DocumentMeta {
-            id: options.document_id.clone(),
-            title: format!("Imported from Draw.io ({})", options.page_name),
-            description: None,
-            default_region: None,
-            aws_account_alias: None,
-            catalog_ref: None,
-            tags: vec!["imported".to_string(), "drawio".to_string()],
-        },
-        pages: vec![page],
-        profiles: Default::default(),
-        extensions: BTreeMap::new(),
-    }
 }
 
 fn is_mappable_vertex(cell: &RawCell) -> bool {

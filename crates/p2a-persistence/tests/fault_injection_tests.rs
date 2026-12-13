@@ -760,8 +760,8 @@ fn wal_checkpointed_backup_and_v6_to_v7_migration_under_concurrent_read_activity
         assert_eq!(bak_evt_count, 1);
     }
 
-    // 5. Verify migrated v7 DB integrity and backfilled cursors.
-    assert_eq!(repo.migration_version()?, 7);
+    // 5. Verify migrated v8 DB integrity and backfilled cursors.
+    assert_eq!(repo.migration_version()?, 8);
     repo.verify_integrity()?;
     let multi_cursor = repo
         .get_history_cursor("doc_wal_multi")?

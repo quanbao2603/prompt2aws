@@ -5,20 +5,16 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use p2a_ports::{port_error_codes, CancellationCheck, PortError, PortErrorCategory};
+use p2a_ports::{port_error_codes, PortError, PortErrorCategory};
 use p2a_security::{OutboundNetPolicy, Redactor};
-use serde_json::Value;
 
-use crate::ai::http_transport::{
-    build_http_client, read_bounded_response_bytes, validate_and_build_pinned_client, AiHttpConfig,
-};
-use crate::cloud::sigv4::{
-    resolve_aws_credentials_async, sign_aws_request, AwsCredentials, SigV4Request,
-};
+use crate::ai::http_transport::{build_http_client, AiHttpConfig};
+use crate::cloud::sigv4::{resolve_aws_credentials_async, AwsCredentials};
 
 pub(super) const PER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const TOTAL_SCAN_TIMEOUT: Duration = Duration::from_secs(120);
 pub(super) const MAX_THROTTLE_ATTEMPTS: usize = 3;
+pub(super) const AWS_MAX_RETRY_AFTER_SECS: u64 = 5;
 pub const MAX_HTTP_BODY_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
@@ -193,84 +189,6 @@ pub(super) fn build_sorted_query(params: &BTreeMap<&str, String>) -> String {
         .join("&")
 }
 
-/// Parameters for a signed AWS JSON-1.1 RPC POST call (CloudWatch Logs / Pricing).
-pub(super) struct AwsJsonPostSpec<'a> {
-    pub service: &'a str,
-    pub action: &'a str,
-    pub region: &'a str,
-    pub default_host: &'a str,
-    pub override_path: &'a str,
-    pub amz_target: &'a str,
-    pub invalid_json_label: &'a str,
-    pub payload: String,
-}
-
-/// Executes a DNS-checked, SigV4-signed, streaming-bounded AWS JSON-1.1 POST request.
-pub(super) async fn execute_aws_json_post(
-    config: &AwsLiveConfig,
-    client: &reqwest::Client,
-    creds: &AwsCredentials,
-    spec: AwsJsonPostSpec<'_>,
-    cancel: &dyn CancellationCheck,
-) -> Result<Value, PortError> {
-    let _ = client;
-    let (url, host, path) = config.resolve_target(spec.default_host, spec.override_path, None)?;
-    let (_endpoint, pinned_client) = validate_and_build_pinned_client(
-        &config.net_policy,
-        &url,
-        Duration::from_secs(5),
-        PER_REQUEST_TIMEOUT,
-    )
-    .await?;
-
-    let signed = sign_aws_request(
-        creds,
-        &SigV4Request {
-            service: spec.service,
-            region: spec.region,
-            method: "POST",
-            host: &host,
-            canonical_uri: &path,
-            canonical_query: "",
-            payload: spec.payload.as_bytes(),
-        },
-    );
-    let mut rb = pinned_client
-        .post(&url)
-        .header("Content-Type", "application/x-amz-json-1.1")
-        .header("X-Amz-Target", spec.amz_target)
-        .body(spec.payload);
-    for (k, v) in signed {
-        rb = rb.header(k, v);
-    }
-
-    let context = format!("AWS {}:{}", spec.service, spec.action);
-    let mut resp = rb
-        .send()
-        .await
-        .map_err(|e| redact_reqwest_error(&context, &e))?;
-    let status = resp.status().as_u16();
-    let bytes =
-        read_bounded_response_bytes(&context, &mut resp, config.max_body_bytes, cancel).await?;
-
-    if !(200..300).contains(&status) {
-        return Err(classify_aws_http_status(
-            spec.service,
-            spec.action,
-            status,
-            &bytes,
-        ));
-    }
-    serde_json::from_slice(&bytes).map_err(|e| {
-        PortError::new(
-            port_error_codes::INVALID_RESPONSE,
-            PortErrorCategory::InvalidResponse,
-            format!("{} returned invalid JSON: {e}", spec.invalid_json_label),
-            false,
-        )
-    })
-}
-
 /// RFC-3986 / AWS SigV4 percent-encoding for query parameter values (e.g. `NextToken`).
 pub fn aws_percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -326,9 +244,43 @@ pub(super) fn redact_reqwest_error(context: &str, err: &reqwest::Error) -> PortE
     }
 }
 
+pub(super) fn scrub_port_error_credentials(
+    mut err: PortError,
+    creds: &AwsCredentials,
+) -> PortError {
+    let (mut msg, _) = Redactor::new().redact_text(&err.message);
+    for secret in [
+        Some(creds.access_key_id.trim()),
+        Some(creds.secret_access_key.expose_secret().trim()),
+        creds
+            .session_token
+            .as_ref()
+            .map(|s| s.expose_secret().trim()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !secret.is_empty() && msg.contains(secret) {
+            msg = msg.replace(secret, "[REDACTED]");
+        }
+    }
+    err.message = msg;
+    err
+}
+
+fn is_aws_throttling_body(snippet: &str) -> bool {
+    let lower = snippet.to_ascii_lowercase();
+    lower.contains("throttlingexception")
+        || lower.contains("toomanyrequestsexception")
+        || lower.contains("requestlimitexceeded")
+        || lower.contains("provisionedthroughputexceededexception")
+        || lower.contains("<code>throttling</code>")
+        || lower.contains("\"throttling\"")
+}
+
 /// Classifies non-2xx AWS HTTP responses consistently with redacted body snippets:
 /// - `401 | 403` -> non-retryable `Auth` (`PORT_AUTH_FAILED`)
-/// - `429` -> retryable `RateLimited` (`PORT_RATE_LIMITED`)
+/// - `429` (or AWS `400` throttling payloads) -> retryable `RateLimited` (`PORT_RATE_LIMITED`)
 /// - `500..=599` -> retryable `Network` (`PORT_NETWORK_ERROR`, service unavailable)
 /// - Other `4xx` / unexpected non-2xx -> non-retryable `InvalidResponse` (`PORT_INVALID_RESPONSE`)
 pub fn classify_aws_http_status(
@@ -344,19 +296,22 @@ pub fn classify_aws_http_status(
     let redactor = Redactor::new();
     let (safe_snippet, _) = redactor.redact_text(&raw_snippet);
 
+    if status == 429 || (status == 400 && is_aws_throttling_body(&safe_snippet)) {
+        return PortError::new(
+            port_error_codes::RATE_LIMITED,
+            PortErrorCategory::RateLimited,
+            format!("ThrottlingException on {service}:{action} (HTTP {status}): {safe_snippet}"),
+            true,
+        )
+        .with_status(status);
+    }
+
     match status {
         401 | 403 => PortError::new(
             port_error_codes::AUTH_FAILED,
             PortErrorCategory::Auth,
             format!("AccessDenied on {service}:{action} (HTTP {status}): {safe_snippet}"),
             false,
-        )
-        .with_status(status),
-        429 => PortError::new(
-            port_error_codes::RATE_LIMITED,
-            PortErrorCategory::RateLimited,
-            format!("ThrottlingException on {service}:{action} (HTTP 429): {safe_snippet}"),
-            true,
         )
         .with_status(status),
         500..=599 => PortError::new(

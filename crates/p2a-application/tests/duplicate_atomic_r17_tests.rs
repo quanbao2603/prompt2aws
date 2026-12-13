@@ -422,6 +422,7 @@ fn rich_doc() -> Result<ArchitectureDocument, Box<dyn std::error::Error>> {
             waypoints: vec![Point2D { x: 200.0, y: 200.0 }],
             label_offset: None,
             color: Some("#2563eb".to_string()),
+            routing_style: None,
         },
     );
 

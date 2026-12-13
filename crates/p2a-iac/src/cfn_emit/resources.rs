@@ -316,6 +316,7 @@ pub(super) fn tf_to_cfn_type(tf_type: &str) -> &'static str {
         "aws_glue_catalog_database" => "AWS::Glue::Database",
         "aws_docdb_cluster" => "AWS::DocDB::DBCluster",
         "aws_vpc_endpoint" => "AWS::EC2::VPCEndpoint",
+        "aws_bedrock_guardrail" => "AWS::Bedrock::Guardrail",
         _ => "AWS::CloudFormation::CustomResource",
     }
 }

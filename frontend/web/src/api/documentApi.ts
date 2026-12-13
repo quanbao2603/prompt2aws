@@ -21,6 +21,7 @@ import type {
   ExportArtifactResponse,
   ExportBundleFormat,
   ExportFormat,
+  ExportThemePreset,
   HealthResponse,
   HistoryCursorDto,
   LayoutPatchRequestPayload,
@@ -136,7 +137,7 @@ export interface DocumentApiPort {
     docId: string,
     format: ExportFormat,
     options?: {
-      theme?: ThemePreset | ResolvedTheme;
+      theme?: ExportThemePreset | ThemePreset | ResolvedTheme;
       scale?: number;
       strictAws?: boolean;
       pageId?: string;
@@ -146,7 +147,7 @@ export interface DocumentApiPort {
     docId: string,
     options?: {
       format?: ExportBundleFormat;
-      theme?: ThemePreset | ResolvedTheme;
+      theme?: ExportThemePreset | ThemePreset | ResolvedTheme;
       scale?: number;
       strictAws?: boolean;
     }

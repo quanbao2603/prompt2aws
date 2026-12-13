@@ -264,6 +264,7 @@ async fn app_container_propagates_deny_all_policy_to_catalog_sync_ai_and_cloud_p
                     temperature_tenths: 0,
                     expect_json: false,
                     image_attachments: Vec::new(),
+                    reasoning_effort: None,
                 },
                 &NeverCancelled,
             )

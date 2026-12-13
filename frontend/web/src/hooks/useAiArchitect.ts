@@ -11,6 +11,8 @@ import type {
   AiProgressEvent,
   AiProposalDto,
   ChatEntry,
+  DistillSpecRequest,
+  DistillSpecResponse,
   LongSpecMode,
   SessionModelProfile,
   WorkbenchTab
@@ -133,6 +135,12 @@ export function useAiArchitect({
     abortRef.current?.abort();
   }, []);
 
+  const handleDistillSpec = useCallback(
+    async (req: DistillSpecRequest, signal?: AbortSignal): Promise<DistillSpecResponse> =>
+      (aiActionsCache ?? (await loadAiActions())).execDistillSpec(api, req, signal),
+    [api]
+  );
+
   const handleSseAiProgress = useCallback((ev: AiProgressEvent) => {
     const activeReq = aiRequestIdRef.current;
     if (!activeReq || !ev.request_id || ev.request_id === activeReq) {
@@ -209,7 +217,7 @@ export function useAiArchitect({
     aiMode, setAiMode, proposal, activePreviewPageId, setActivePreviewPageId,
     visualPreviewActive, setVisualPreviewActive, aiProgressEvents, chatHistory,
     appendChatEntry, clearHistory, handleSseAiProgress, clearProposal, cancelActiveRequest,
-    handleRunAiProposal, handleApproveCommit, previewLayout, isVisualPreview,
+    handleRunAiProposal, handleDistillSpec, handleApproveCommit, previewLayout, isVisualPreview,
     canCommitProposal, previewDiff, prefillPrompt, prefillPatchPrompt, clearPrefillPrompt
   };
 }

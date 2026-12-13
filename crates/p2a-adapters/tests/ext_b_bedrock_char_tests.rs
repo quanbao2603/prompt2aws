@@ -33,6 +33,7 @@ fn base_req() -> AiCompletionRequest {
         temperature_tenths: 2,
         expect_json: true,
         image_attachments: Vec::new(),
+        reasoning_effort: None,
     }
 }
 

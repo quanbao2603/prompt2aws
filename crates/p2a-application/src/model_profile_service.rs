@@ -8,15 +8,16 @@ use std::sync::Arc;
 
 use p2a_ports::{
     AiProbeRequest, AiProbeResponse, AiProviderBuildRequest, AiProviderFactoryPort,
-    AiProviderProbePort, CancellationCheck, ModelProfileStore, PortErrorCategory, SecretStore,
-    SecretString, SessionModelProfile, WorkspaceLeaseGuard, WorkspaceLeasePort,
+    AiProviderProbePort, CancellationCheck, ModelProfileStore, PortErrorCategory, ReasoningEffort,
+    SecretStore, SecretString, SessionModelProfile, WorkspaceLeaseGuard, WorkspaceLeasePort,
     DEFAULT_WORKSPACE_LEASE_TTL_SECS,
 };
 
 pub use crate::model_profile_types::{
     byok_provider_secret_key, is_supported_model_protocol, ByokProviderReadiness,
     ByokProviderSources, ByokStatus, ProbeModelRequest, ResolveAiProviderRequest,
-    ResolvedAiProvider, SaveModelProfileRequest,
+    ResolvedAiProvider, SaveModelProfileRequest, MAX_MODEL_MAX_OUTPUT_TOKENS,
+    MIN_MODEL_MAX_OUTPUT_TOKENS,
 };
 use crate::ApplicationError;
 
@@ -165,6 +166,33 @@ impl ModelProfileService {
             ),
         };
 
+        let reasoning_effort = match trim_opt(req.reasoning_effort.as_deref()) {
+            Some(raw) => match ReasoningEffort::parse(raw) {
+                Some(ReasoningEffort::Auto) => None,
+                Some(effort) => Some(effort),
+                None => {
+                    return Err(ApplicationError::InvalidInput {
+                        code: "MODEL_INVALID_REASONING_EFFORT",
+                        message: format!(
+                            "unsupported reasoning_effort '{raw}'; expected auto | none | low | medium | high"
+                        ),
+                    });
+                }
+            },
+            None => None,
+        };
+
+        if let Some(tokens) = req.max_output_tokens {
+            if !(MIN_MODEL_MAX_OUTPUT_TOKENS..=MAX_MODEL_MAX_OUTPUT_TOKENS).contains(&tokens) {
+                return Err(ApplicationError::InvalidInput {
+                    code: "MODEL_INVALID_MAX_TOKENS",
+                    message: format!(
+                        "max_output_tokens must be between {MIN_MODEL_MAX_OUTPUT_TOKENS} and {MAX_MODEL_MAX_OUTPUT_TOKENS}"
+                    ),
+                });
+            }
+        }
+
         let secret = if req.clear_api_key {
             None
         } else {
@@ -179,6 +207,8 @@ impl ModelProfileService {
             base_url: normalized_url,
             has_api_key: secret.is_some(),
             storage_mode: self.store.persistent_storage_mode(),
+            reasoning_effort,
+            max_output_tokens: req.max_output_tokens,
         };
         let saved = self
             .store
@@ -309,6 +339,10 @@ impl ModelProfileService {
             } else {
                 (None, profile.base_url.or(req.custom_base_url))
             };
+            let reasoning_effort = profile
+                .reasoning_effort
+                .filter(|effort| *effort != ReasoningEffort::Auto);
+            let max_output_tokens = profile.max_output_tokens;
             let provider = self.factory.build_provider(&AiProviderBuildRequest {
                 provider: profile.protocol,
                 model: effective_model.clone(),
@@ -317,10 +351,14 @@ impl ModelProfileService {
                 aws_region: req.aws_region,
                 api_key_override: secret,
                 allow_default_secret_store: true,
+                reasoning_effort,
+                max_output_tokens,
             })?;
             return Ok(ResolvedAiProvider {
                 provider,
                 effective_model,
+                reasoning_effort,
+                max_output_tokens,
             });
         }
 
@@ -344,10 +382,14 @@ impl ModelProfileService {
             aws_region: req.aws_region,
             api_key_override: session_secret,
             allow_default_secret_store: true,
+            reasoning_effort: None,
+            max_output_tokens: None,
         })?;
         Ok(ResolvedAiProvider {
             provider,
             effective_model: req.model,
+            reasoning_effort: None,
+            max_output_tokens: None,
         })
     }
 }

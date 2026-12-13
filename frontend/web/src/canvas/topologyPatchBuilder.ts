@@ -5,7 +5,9 @@
  */
 
 import type {
+  AnnotationKind,
   EdgeChangesPayload,
+  TopologyAnnotation,
   TopologyContainer,
   TopologyEdge,
   TopologyNode,
@@ -45,7 +47,7 @@ export function hasAncestorInSet(
 }
 
 export interface DeleteElementTarget {
-  type: "node" | "container" | "edge";
+  type: "node" | "container" | "edge" | "annotation";
   id: string;
 }
 
@@ -151,6 +153,8 @@ export function buildBatchDeleteElementsTopologyPatch(
     if (item.type === "edge") {
       const e = edgeById.get(item.id);
       if (!e || (!rm.has(e.from) && !rm.has(e.to))) ops.push({ op: "delete_edge", id: item.id });
+    } else if (item.type === "annotation") {
+      ops.push({ op: "delete_annotation", id: item.id });
     } else if (!hasAncestorInSet((item.type === "container" ? cParent : nParent).get(item.id), delC, cParent)) {
       ops.push({ op: item.type === "container" ? "delete_container" : "delete_node", id: item.id, cascade });
     }
@@ -163,12 +167,12 @@ export function buildBatchDeleteElementsTopologyPatch(
   );
 }
 
-/** Builds a semantic `TopologyPatch` deleting a single node or container. */
+/** Builds a semantic `TopologyPatch` deleting a single node, container, edge, or annotation. */
 export function buildDeleteElementTopologyPatch(
   pageId: string,
   expectedRevision: number,
   baseTopologyFingerprint: string,
-  elementType: "node" | "container" | "edge",
+  elementType: "node" | "container" | "edge" | "annotation",
   id: string,
   cascade = true,
   requestId = `web-del-${Date.now()}`
@@ -184,7 +188,9 @@ export function buildDeleteElementTopologyPatch(
         ? { op: "delete_node", id, cascade }
         : elementType === "container"
           ? { op: "delete_container", id, cascade }
-          : { op: "delete_edge", id }
+          : elementType === "annotation"
+            ? { op: "delete_annotation", id }
+            : { op: "delete_edge", id }
     ]
   );
 }
@@ -265,5 +271,34 @@ export function buildReverseEdgeTopologyPatch(
   return buildUpdateEdgeTopologyPatch(
     pageId, expectedRevision, baseTopologyFingerprint, edge.id,
     { from: edge.to, to: edge.from }, requestId, `Reverse edge ${edge.id}`
+  );
+}
+
+export function buildAddAnnotationTopologyPatch(
+  pageId: string,
+  expectedRevision: number,
+  baseTopologyFingerprint: string,
+  annotation: TopologyAnnotation,
+  requestId = `web-add-ann-${Date.now()}`
+): TopologyPatchRequestPayload {
+  return makeTopologyPatch(
+    pageId, expectedRevision, baseTopologyFingerprint,
+    `Add ${annotation.kind} ${annotation.id}`, requestId,
+    [{ op: "add_annotation", annotation }]
+  );
+}
+
+export function buildUpdateAnnotationTopologyPatch(
+  pageId: string,
+  expectedRevision: number,
+  baseTopologyFingerprint: string,
+  annotationId: string,
+  changes: { kind?: AnnotationKind; text?: string; attach_to?: string | null; parent?: string | null },
+  requestId = `web-upd-ann-${Date.now()}`
+): TopologyPatchRequestPayload {
+  return makeTopologyPatch(
+    pageId, expectedRevision, baseTopologyFingerprint,
+    `Update annotation ${annotationId}`, requestId,
+    [{ op: "update_annotation", id: annotationId, changes }]
   );
 }

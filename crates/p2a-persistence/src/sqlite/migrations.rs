@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{persistence_error_codes, PersistenceError};
 
-pub const CURRENT_DB_MIGRATION_VERSION: i64 = 7;
+pub const CURRENT_DB_MIGRATION_VERSION: i64 = 8;
 const MIGRATION_0001_SQL: &str = include_str!("../../migrations/0001_init.sql");
 const MIGRATION_0002_SQL: &str = include_str!("../../migrations/0002_runtime_runs_updated_at.sql");
 const MIGRATION_0003_SQL: &str = include_str!("../../migrations/0003_ai_chat_history.sql");
@@ -17,6 +17,8 @@ const MIGRATION_0005_SQL: &str = include_str!("../../migrations/0005_runtime_run
 const MIGRATION_0006_SQL: &str =
     include_str!("../../migrations/0006_unified_proposals_and_delete_receipts.sql");
 const MIGRATION_0007_SQL: &str = include_str!("../../migrations/0007_document_history_cursor.sql");
+const MIGRATION_0008_SQL: &str =
+    include_str!("../../migrations/0008_model_profile_reasoning_controls.sql");
 
 pub(super) fn configure_pragmas(conn: &Connection) -> Result<(), PersistenceError> {
     conn.execute_batch(
@@ -91,6 +93,7 @@ fn apply_pending_migrations(conn: &Connection, current_ver: i64) -> Result<(), P
     let checksum_v5 = hex::encode(Sha256::digest(MIGRATION_0005_SQL.as_bytes()));
     let checksum_v6 = hex::encode(Sha256::digest(MIGRATION_0006_SQL.as_bytes()));
     let checksum_v7 = hex::encode(Sha256::digest(MIGRATION_0007_SQL.as_bytes()));
+    let checksum_v8 = hex::encode(Sha256::digest(MIGRATION_0008_SQL.as_bytes()));
 
     // SQLite ignores `PRAGMA foreign_keys = OFF` inside a transaction; toggle it before BEGIN IMMEDIATE
     // when rebuilding `runtime_runs` in v5/v6, then verify `PRAGMA foreign_key_check` BEFORE COMMIT.
@@ -159,6 +162,28 @@ fn apply_pending_migrations(conn: &Connection, current_ver: i64) -> Result<(), P
                 params![7i64, checksum_v7, 0i64],
             )?;
             verify_foreign_keys_before_commit(conn)?;
+        }
+        if current_ver < 8 {
+            let has_reasoning = table_has_column(conn, "model_profiles", "reasoning_effort")?;
+            let has_max_tokens = table_has_column(conn, "model_profiles", "max_output_tokens")?;
+            if !has_reasoning && !has_max_tokens {
+                conn.execute_batch(MIGRATION_0008_SQL)?;
+            } else {
+                if !has_reasoning {
+                    conn.execute_batch(
+                        "ALTER TABLE model_profiles ADD COLUMN reasoning_effort TEXT NULL;",
+                    )?;
+                }
+                if !has_max_tokens {
+                    conn.execute_batch(
+                        "ALTER TABLE model_profiles ADD COLUMN max_output_tokens INTEGER NULL;",
+                    )?;
+                }
+            }
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, checksum, applied_at) VALUES (?1, ?2, ?3)",
+                params![8i64, checksum_v8, 0i64],
+            )?;
         }
         Ok(())
     })();

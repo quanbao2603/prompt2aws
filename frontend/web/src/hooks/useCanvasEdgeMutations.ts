@@ -1,11 +1,11 @@
 import { useCallback } from "react";
 
-import type { EdgeChangesPayload, IntPoint, TopologyEdge } from "../api/types";
+import type { EdgeChangesPayload, EdgeRoutingStyleValue, IntPoint, TopologyEdge } from "../api/types";
 import type { MutationExecCtx } from "./canvasMutationActions";
 import type { LatestDocSnapshot } from "./useWorkspaceDocs";
 
 export interface SelectedElement {
-  type: "node" | "container" | "edge";
+  type: "node" | "container" | "edge" | "annotation";
   id: string;
 }
 
@@ -37,6 +37,11 @@ export function useCanvasEdgeMutations({ latestDocRef, getCtx, withBusy }: UseCa
     (edgeId: string, waypoints: IntPoint[]) => runEdge((m, c, s) => m.execSetEdgeWaypoints(c, s, edgeId, waypoints))(),
     [runEdge]
   );
+  const handleUpdateEdgeRouting = useCallback(
+    (edgeId: string, routingStyle: EdgeRoutingStyleValue | null) =>
+      void runEdge((m, c, s) => m.execSetEdgeRoutingStyle(c, s, edgeId, routingStyle))(),
+    [runEdge]
+  );
   const handleUpdateEdge = useCallback(
     (edgeId: string, changes: EdgeChangesPayload) =>
       void runEdge((m, c, s) => m.execApplyEdgePatch(c, s, edgeId, () => changes, "Updated"))(),
@@ -52,5 +57,5 @@ export function useCanvasEdgeMutations({ latestDocRef, getCtx, withBusy }: UseCa
     [runEdge]
   );
 
-  return { handleConnectNodes, handleSetEdgeWaypoints, handleUpdateEdge, handleReverseEdge, handleDeleteEdge };
+  return { handleConnectNodes, handleSetEdgeWaypoints, handleUpdateEdgeRouting, handleUpdateEdge, handleReverseEdge, handleDeleteEdge };
 }

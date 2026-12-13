@@ -7,7 +7,6 @@ import type {
   ArchitecturePage,
   LayoutOperationPayload,
   LayoutPatchRequestPayload,
-  LayoutResult,
   TopologyContainer,
   TopologyOperationPayload,
   TopologyPatchRequestPayload
@@ -17,21 +16,17 @@ import { makeLayoutPatch } from "./pinPatchBuilder";
 import { makeTopologyPatch } from "./topologyPatchBuilder";
 
 export {
+  buildAlignLayoutPatch,
+  computeAlignLayoutOps,
+  computeAlignLayoutResult,
+  type AlignComputationResult,
+  type AlignMode
+} from "./alignDistribute";
+export {
   captureClipboardSnapshot,
   dispatchCanvasClipboardShortcut,
   type CanvasClipboardSnapshot
 } from "./clipboardSnapshot";
-
-export type AlignMode = "left" | "center_h" | "right" | "top" | "middle_v" | "bottom";
-
-interface RectElement {
-  type: "node" | "container";
-  id: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
 
 export interface DuplicateOpsPlan {
   topologyOperations: TopologyOperationPayload[];
@@ -46,65 +41,6 @@ export interface CrossPagePastePlan extends DuplicateOpsPlan {
 }
 
 export type CrossPageNextIds = Record<string, string> | readonly string[];
-
-/**
- * Computes pure `PinNode`/`PinContainer` layout operations aligning `selectedIds`
- * along the combined bounding box edge or centerline. Never mutates topology.
- */
-export function computeAlignLayoutOps(
-  selectedIds: readonly string[],
-  layout: LayoutResult | null,
-  mode: AlignMode
-): LayoutOperationPayload[] {
-  if (!layout || selectedIds.length < 2) return [];
-
-  const seen = new Set<string>();
-  const items: RectElement[] = [];
-  for (const id of selectedIds) {
-    if (seen.has(id)) continue;
-    seen.add(id);
-    const nodeGeom = layout.nodes?.[id];
-    if (nodeGeom) {
-      const r = nodeGeom.body_rect;
-      items.push({ type: "node", id, x: r.x, y: r.y, w: r.w, h: r.h });
-      continue;
-    }
-    const contGeom = layout.containers?.[id];
-    if (contGeom) {
-      const r = contGeom.outer_rect;
-      items.push({ type: "container", id, x: r.x, y: r.y, w: r.w, h: r.h });
-    }
-  }
-  if (items.length < 2) return [];
-
-  const minX = Math.min(...items.map((i) => i.x));
-  const maxRight = Math.max(...items.map((i) => i.x + i.w));
-  const centerX = (minX + maxRight) / 2;
-  const minY = Math.min(...items.map((i) => i.y));
-  const maxBottom = Math.max(...items.map((i) => i.y + i.h));
-  const middleY = (minY + maxBottom) / 2;
-
-  return items.map((item) => {
-    const nx = mode === "left" ? minX : mode === "center_h" ? Math.round(centerX - item.w / 2) : mode === "right" ? maxRight - item.w : item.x;
-    const ny = mode === "top" ? minY : mode === "middle_v" ? Math.round(middleY - item.h / 2) : mode === "bottom" ? maxBottom - item.h : item.y;
-    return { op: item.type === "node" ? "pin_node" : "pin_container", id: item.id, position: { x: Math.round(nx), y: Math.round(ny) } };
-  });
-}
-
-/** Builds a pure `LayoutPatch` aligning selected elements with zero topology change. */
-export function buildAlignLayoutPatch(
-  pageId: string,
-  expectedRevision: number,
-  baseFullFingerprint: string,
-  selectedIds: readonly string[],
-  layout: LayoutResult | null,
-  mode: AlignMode,
-  requestId = `align-${mode}-${Date.now()}`
-): LayoutPatchRequestPayload | null {
-  const operations = computeAlignLayoutOps(selectedIds, layout, mode);
-  if (operations.length < 2) return null;
-  return makeLayoutPatch(pageId, expectedRevision, baseFullFingerprint, requestId, operations);
-}
 
 /** Captures selected containers, nodes, and internal connecting edges into a RAM-only snapshot. */
 function allocateUniqueId(baseId: string, usedIds: Set<string>): string {

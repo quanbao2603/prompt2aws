@@ -12,6 +12,7 @@ import type {
   DeleteDocumentResponseDto,
   DuplicateElementsResponse,
   ExportArtifactResponse,
+  ExportThemePreset,
   PageMutationResponse,
   UndoRedoResponse,
   VersionDiffResponseDto,
@@ -62,13 +63,23 @@ export function createDocumentWriteApi(transport: TransportPort): DocumentWriteA
     undoDocument: (docId, rev) => postDoc<UndoRedoResponse>(docId, "/undo", { expected_document_revision: rev }),
     redoDocument: (docId, rev) => postDoc<UndoRedoResponse>(docId, "/redo", { expected_document_revision: rev }),
     exportArtifact: (docId, format, o) => postDoc<ExportArtifactResponse>(docId, "/export", {
-      format, theme: o?.theme === "light" ? "aws_official" : "dark", scale: o?.scale ?? 1, strict_aws: o?.strictAws ?? false, ...(o?.pageId ? { page_id: o.pageId } : {})
+      format,
+      theme: o?.theme === "aws_official" || o?.theme === "minimal_bw" || o?.theme === "dark" ? o.theme : o?.theme === "light" ? "aws_official" : "dark",
+      scale: o?.scale ?? 1,
+      strict_aws: o?.strictAws ?? false,
+      ...(o?.pageId ? { page_id: o.pageId } : {})
     }),
     async exportBundle(docId, o): Promise<Blob> {
       if (!transport.requestArrayBuffer) throw new ApiClientError(501, "TRANSPORT_BINARY_UNSUPPORTED", "Binary export unsupported");
+      const theme: ExportThemePreset =
+        o?.theme === "aws_official" || o?.theme === "minimal_bw" || o?.theme === "dark"
+          ? o.theme
+          : o?.theme === "light"
+            ? "aws_official"
+            : "dark";
       const buffer = await transport.requestArrayBuffer(docUrl(docId, "/export-bundle"), {
         method: "POST",
-        body: JSON.stringify({ format: o?.format ?? "svg_zip", theme: o?.theme === "light" ? "aws_official" : "dark", scale: o?.scale ?? 1, strict_aws: o?.strictAws ?? false })
+        body: JSON.stringify({ format: o?.format ?? "svg_zip", theme, scale: o?.scale ?? 1, strict_aws: o?.strictAws ?? false })
       });
       return new Blob([buffer], { type: "application/zip" });
     }

@@ -19,5 +19,5 @@ pub use model::{
     IacPatchOperation, NormalizedRelation, NormalizedResource, SourceGraph, SourceOfTruthPolicy,
     SourceProvenance, SourceToDiagramProposal,
 };
-pub use normalize::normalize_document_to_source_graph;
+pub use normalize::{normalize_document_to_source_graph, TRACKED_SEMANTIC_FIELDS};
 pub use sync::{propose_diagram_to_iac_patch, propose_source_to_diagram_patch};

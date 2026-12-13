@@ -597,3 +597,111 @@ async fn server_export_bundle_sanitizes_traversal_names_clamps_scale_and_enforce
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn server_export_and_bundle_forward_aws_official_minimal_bw_and_dark_themes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use base64::Engine as _;
+
+    let (app, token, dir) = setup_server("export_themes_u9")?;
+    seed_multipage_doc(&app, &token, "u9_theme_doc", 2).await?;
+
+    // 1. Single-page SVG export across all 3 theme presets.
+    for (theme, expect_a, expect_b) in [
+        ("aws_official", "fill=\"#FFFFFF\"", "stroke=\"#5A6572\""),
+        ("minimal_bw", "fill=\"#FFFFFF\"", "stroke=\"#000000\""),
+        ("dark", "fill=\"#16191F\"", "fill=\"#F2F4F7\""),
+    ] {
+        let (st, body) = post_json(
+            &app,
+            &token,
+            "/api/v1/documents/u9_theme_doc/export",
+            json!({ "format": "svg", "theme": theme }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "svg export failed for {theme}: {body}");
+        let svg = body["content"]["data"].as_str().ok_or("missing svg data")?;
+        assert!(!svg.to_ascii_lowercase().contains("<foreignobject"));
+        assert!(
+            svg.contains(expect_a) && svg.contains(expect_b),
+            "svg for theme '{theme}' missing '{expect_a}' / '{expect_b}'"
+        );
+    }
+
+    // 2. Single-page PNG export across all 3 theme presets produces distinct valid PNGs.
+    let mut png_by_theme = std::collections::BTreeMap::new();
+    for theme in ["aws_official", "minimal_bw", "dark"] {
+        let (st, body) = post_json(
+            &app,
+            &token,
+            "/api/v1/documents/u9_theme_doc/export",
+            json!({ "format": "png", "theme": theme }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "png export failed for {theme}: {body}");
+        assert_eq!(body["content"]["encoding"], "base64");
+        let b64 = body["content"]["data"]
+            .as_str()
+            .ok_or("missing png base64")?;
+        let png_bytes = base64::engine::general_purpose::STANDARD.decode(b64)?;
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        png_by_theme.insert(theme, png_bytes);
+    }
+    assert_ne!(png_by_theme["aws_official"], png_by_theme["dark"]);
+    assert_ne!(png_by_theme["minimal_bw"], png_by_theme["dark"]);
+    assert_ne!(png_by_theme["aws_official"], png_by_theme["minimal_bw"]);
+
+    // 3. Multi-page SVG ZIP & PNG ZIP bundles honor minimal_bw and dark themes.
+    let mut png_zip_entries = std::collections::BTreeMap::new();
+    for (theme, expect_a, expect_b) in [
+        ("minimal_bw", "fill=\"#FFFFFF\"", "stroke=\"#000000\""),
+        ("dark", "fill=\"#16191F\"", "fill=\"#F2F4F7\""),
+    ] {
+        let svg_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/documents/u9_theme_doc/export-bundle")
+                    .header("host", "127.0.0.1:47831")
+                    .header("content-type", "application/json")
+                    .header("x-p2a-token", &token)
+                    .body(Body::from(
+                        json!({ "format": "svg_zip", "theme": theme }).to_string(),
+                    ))?,
+            )
+            .await?;
+        assert_eq!(svg_resp.status(), StatusCode::OK);
+        let svg_zip_bytes = axum::body::to_bytes(svg_resp.into_body(), 16 * 1024 * 1024).await?;
+        let mut svg_arch = ZipArchive::new(Cursor::new(svg_zip_bytes.to_vec()))?;
+        let mut page1_svg = String::new();
+        svg_arch.by_index(0)?.read_to_string(&mut page1_svg)?;
+        assert!(page1_svg.contains(expect_a) && page1_svg.contains(expect_b));
+
+        let png_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/documents/u9_theme_doc/export-bundle")
+                    .header("host", "127.0.0.1:47831")
+                    .header("content-type", "application/json")
+                    .header("x-p2a-token", &token)
+                    .body(Body::from(
+                        json!({ "format": "png_zip", "theme": theme }).to_string(),
+                    ))?,
+            )
+            .await?;
+        assert_eq!(png_resp.status(), StatusCode::OK);
+        let png_zip_bytes = axum::body::to_bytes(png_resp.into_body(), 16 * 1024 * 1024).await?;
+        let mut png_arch = ZipArchive::new(Cursor::new(png_zip_bytes.to_vec()))?;
+        let mut page1_png = Vec::new();
+        png_arch.by_index(0)?.read_to_end(&mut page1_png)?;
+        assert!(page1_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        png_zip_entries.insert(theme, page1_png);
+    }
+    assert_ne!(png_zip_entries["minimal_bw"], png_zip_entries["dark"]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

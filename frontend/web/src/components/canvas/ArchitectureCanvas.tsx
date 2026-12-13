@@ -77,6 +77,7 @@ export interface ArchitectureCanvasProps {
   onRenameNode?: (nodeId: string, label: string) => void;
   onRenameContainer?: (containerId: string, label: string) => void;
   onRenameEdge?: (edgeId: string, label: string) => void;
+  onUpdateAnnotationText?: (annotationId: string, text: string) => void;
   onLoadSample: () => void;
   onImportFile: () => void;
   onOpenAiGenerate: () => void;
@@ -117,6 +118,7 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   onRenameNode,
   onRenameContainer,
   onRenameEdge,
+  onUpdateAnnotationText,
   onLoadSample,
   onImportFile,
   onOpenAiGenerate
@@ -155,15 +157,16 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   );
 
   const inlineRenameCtxValue = useMemo<CanvasInlineRenameState | null>(() => {
-    if (!onRenameNode && !onRenameContainer && !onRenameEdge) return null;
+    if (!onRenameNode && !onRenameContainer && !onRenameEdge && !onUpdateAnnotationText) return null;
     return {
       busy,
       disabled: previewActive || busy,
       onRenameNode: onRenameNode ?? (() => undefined),
       onRenameContainer: onRenameContainer ?? (() => undefined),
-      onRenameEdge: onRenameEdge ?? (() => undefined)
+      onRenameEdge: onRenameEdge ?? (() => undefined),
+      onUpdateAnnotationText
     };
-  }, [busy, previewActive, onRenameNode, onRenameContainer, onRenameEdge]);
+  }, [busy, previewActive, onRenameNode, onRenameContainer, onRenameEdge, onUpdateAnnotationText]);
 
   if (!document || !layout) {
     return (

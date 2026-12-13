@@ -6,12 +6,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use p2a_adapters::ai::gemini::{
-    build_gemini_request_body, parse_gemini_response_body, validate_gemini_model_id,
-    GEMINI_INVALID_MODEL_ERROR_CODE,
+    build_gemini_request_body, build_gemini_request_body_for_model, model_supports_gemini_thinking,
+    parse_gemini_response_body, validate_gemini_model_id, GEMINI_INVALID_MODEL_ERROR_CODE,
 };
 use p2a_adapters::ai::ollama::{build_ollama_request_body, parse_ollama_response_body};
 use p2a_adapters::ai::openai::{
-    build_openai_request_body, parse_openai_response_body, parse_openai_response_body_with_provider,
+    build_openai_request_body, model_forbids_temperature, model_uses_max_completion_tokens,
+    parse_openai_response_body, parse_openai_response_body_with_provider,
 };
 use p2a_adapters::ai::probe::probe_ai_provider_with_policy;
 use p2a_adapters::ai::{
@@ -25,7 +26,8 @@ use p2a_adapters::{
 };
 use p2a_ports::{
     AiCompletionRequest, AiImageAttachment, AiProviderPort, AtomicCancelFlag, CloudDiscoveryPort,
-    DiscoveryRequest, NeverCancelled, PortErrorCategory, SecretKey, SecretStore, SecretString,
+    DiscoveryRequest, NeverCancelled, PortErrorCategory, ReasoningEffort, SecretKey, SecretStore,
+    SecretString,
 };
 use p2a_security::{InMemorySecretStore, OutboundNetPolicy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -41,6 +43,7 @@ fn sample_req() -> AiCompletionRequest {
         temperature_tenths: 1,
         expect_json: true,
         image_attachments: Vec::new(),
+        reasoning_effort: None,
     }
 }
 
@@ -1466,6 +1469,7 @@ async fn live_preflight_ping_15_png() -> Result<(), String> {
             mime_type: "image/png".to_string(),
             base64_data: b64,
         }],
+        reasoning_effort: None,
     };
     let resp = match adapter.complete_structured(req, &NeverCancelled).await {
         Ok(r) => r,
@@ -1634,4 +1638,154 @@ fn openai_parser_fails_fast_with_clear_error_on_empty_content_and_reasoning_exha
     .ok()
     .unwrap_or_else(|| unreachable!());
     assert_eq!(ok_resp.content, "{\"ok\":true}");
+}
+
+#[test]
+fn openai_request_builder_handles_reasoning_effort_max_completion_tokens_and_temperature() {
+    assert!(model_uses_max_completion_tokens("o1"));
+    assert!(model_uses_max_completion_tokens("o3-mini"));
+    assert!(model_uses_max_completion_tokens("openai/o4-mini"));
+    assert!(model_uses_max_completion_tokens("gpt-5"));
+    assert!(model_uses_max_completion_tokens("openai/gpt-5-mini"));
+    assert!(!model_uses_max_completion_tokens("gpt-4.1-mini"));
+    assert!(!model_uses_max_completion_tokens("deepseek-v4.1-flash-req"));
+
+    assert!(model_forbids_temperature("o1-preview"));
+    assert!(model_forbids_temperature("o3"));
+    assert!(model_forbids_temperature("openai/o4-mini"));
+    assert!(!model_forbids_temperature("gpt-5"));
+    assert!(!model_forbids_temperature("gpt-4.1-mini"));
+
+    // 1. Standard gpt-4.1-mini with Auto effort -> max_tokens, temperature, no reasoning_effort
+    let mut std_req = sample_req();
+    std_req.reasoning_effort = Some(ReasoningEffort::Auto);
+    let std_body = build_openai_request_body(&std_req, "gpt-4.1-mini");
+    assert_eq!(std_body["max_tokens"], 1024);
+    assert!(std_body.get("max_completion_tokens").is_none());
+    assert!(std_body.get("temperature").is_some());
+    assert!(std_body.get("reasoning_effort").is_none());
+
+    // 2. o3-mini / openai/o4-mini -> max_completion_tokens, omits temperature, emits reasoning_effort
+    let mut o3_req = sample_req();
+    o3_req.model = Some("openai/o4-mini".to_string());
+    o3_req.max_output_tokens = 12_000;
+    o3_req.reasoning_effort = Some(ReasoningEffort::Medium);
+    let o3_body = build_openai_request_body(&o3_req, "gpt-4.1-mini");
+    assert_eq!(o3_body["max_completion_tokens"], 12_000);
+    assert!(o3_body.get("max_tokens").is_none());
+    assert!(o3_body.get("temperature").is_none());
+    assert_eq!(o3_body["reasoning_effort"], "medium");
+
+    // 3. gpt-5 -> max_completion_tokens, keeps temperature, emits reasoning_effort
+    let mut gpt5_req = sample_req();
+    gpt5_req.model = Some("gpt-5".to_string());
+    gpt5_req.max_output_tokens = 8192;
+    gpt5_req.reasoning_effort = Some(ReasoningEffort::Low);
+    let gpt5_body = build_openai_request_body(&gpt5_req, "gpt-4.1-mini");
+    assert_eq!(gpt5_body["max_completion_tokens"], 8192);
+    assert!(gpt5_body.get("max_tokens").is_none());
+    assert!(gpt5_body.get("temperature").is_some());
+    assert_eq!(gpt5_body["reasoning_effort"], "low");
+
+    // 4. deepseek-v4.1-flash-req with reasoning_effort=None -> max_tokens, reasoning_effort="none", no response_format
+    let mut ds_req = sample_req();
+    ds_req.model = Some("deepseek-v4.1-flash-req".to_string());
+    ds_req.reasoning_effort = Some(ReasoningEffort::None);
+    let ds_body = build_openai_request_body(&ds_req, "gpt-4.1-mini");
+    assert_eq!(ds_body["max_tokens"], 1024);
+    assert_eq!(ds_body["reasoning_effort"], "none");
+    assert!(ds_body.get("response_format").is_none());
+
+    // 5. Exhaustion error suggests Model Profile controls
+    let length_exhausted = serde_json::json!({
+        "model": "deepseek-v4.1-flash-req",
+        "choices": [{
+            "finish_reason": "length",
+            "message": { "content": "", "reasoning_content": "thinking..." }
+        }],
+        "usage": { "completion_tokens": 4096 }
+    })
+    .to_string();
+    let err = parse_openai_response_body_with_provider(
+        "openai_compatible",
+        &length_exhausted,
+        "req-ds",
+        "deepseek-v4.1-flash-req",
+    )
+    .err()
+    .unwrap_or_else(|| unreachable!());
+    assert!(err.message.contains("reasoning_effort"), "{}", err.message);
+    assert!(err.message.contains("max_output_tokens"), "{}", err.message);
+    assert!(err.message.contains("Model Profile"), "{}", err.message);
+}
+
+#[test]
+fn gemini_request_builder_maps_max_output_tokens_and_clamped_thinking_budget() {
+    assert!(model_supports_gemini_thinking("gemini-2.5-flash"));
+    assert!(model_supports_gemini_thinking("gemini-2.5-pro"));
+    assert!(!model_supports_gemini_thinking("gemini-2.0-flash"));
+
+    // 1. gemini-2.5-flash + max_output_tokens=8192 + High -> thinkingBudget clamped to 8192 - 512 = 7680
+    let mut g25_high = sample_req();
+    g25_high.model = Some("gemini-2.5-flash".to_string());
+    g25_high.max_output_tokens = 8192;
+    g25_high.reasoning_effort = Some(ReasoningEffort::High);
+    let body_high = build_gemini_request_body_for_model(&g25_high, "gemini-2.5-flash");
+    assert_eq!(body_high["generationConfig"]["maxOutputTokens"], 8192);
+    assert_eq!(
+        body_high["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+        7680
+    );
+
+    // 2. gemini-2.5-flash + max_output_tokens=16384 + High -> un-clamped 8192
+    g25_high.max_output_tokens = 16_384;
+    let body_large = build_gemini_request_body_for_model(&g25_high, "gemini-2.5-flash");
+    assert_eq!(body_large["generationConfig"]["maxOutputTokens"], 16_384);
+    assert_eq!(
+        body_large["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+        8192
+    );
+
+    // 3. gemini-2.5-flash + None -> thinkingBudget: 0
+    let mut g25_none = sample_req();
+    g25_none.model = None;
+    g25_none.max_output_tokens = 4096;
+    g25_none.reasoning_effort = Some(ReasoningEffort::None);
+    let body_none = build_gemini_request_body_for_model(&g25_none, "gemini-2.5-flash");
+    assert_eq!(body_none["generationConfig"]["maxOutputTokens"], 4096);
+    assert_eq!(
+        body_none["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+        0
+    );
+
+    // 4. gemini-2.5-flash + small max_output_tokens=512 + Low -> clamped safely to 0
+    let mut g25_small = sample_req();
+    g25_small.model = Some("gemini-2.5-flash".to_string());
+    g25_small.max_output_tokens = 512;
+    g25_small.reasoning_effort = Some(ReasoningEffort::Low);
+    let body_small = build_gemini_request_body_for_model(&g25_small, "gemini-2.5-flash");
+    assert_eq!(body_small["generationConfig"]["maxOutputTokens"], 512);
+    assert_eq!(
+        body_small["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+        0
+    );
+
+    // 5. gemini-2.5-flash + Auto -> omits thinkingConfig, preserves maxOutputTokens
+    let mut g25_auto = sample_req();
+    g25_auto.max_output_tokens = 4096;
+    g25_auto.reasoning_effort = Some(ReasoningEffort::Auto);
+    let body_auto = build_gemini_request_body_for_model(&g25_auto, "gemini-2.5-flash");
+    assert_eq!(body_auto["generationConfig"]["maxOutputTokens"], 4096);
+    assert!(body_auto["generationConfig"]
+        .get("thinkingConfig")
+        .is_none());
+
+    // 6. gemini-2.0-flash + High -> omits thinkingConfig, still sends maxOutputTokens
+    let mut g20 = sample_req();
+    g20.model = Some("gemini-2.0-flash".to_string());
+    g20.max_output_tokens = 4096;
+    g20.reasoning_effort = Some(ReasoningEffort::High);
+    let body_g20 = build_gemini_request_body_for_model(&g20, "gemini-2.0-flash");
+    assert_eq!(body_g20["generationConfig"]["maxOutputTokens"], 4096);
+    assert!(body_g20["generationConfig"].get("thinkingConfig").is_none());
 }

@@ -177,6 +177,16 @@ export interface TopologyEdge {
   simulation_action?: EdgeSimActionPayload | null;
 }
 
+export type AnnotationKind = "note" | "callout" | "legend";
+
+export interface TopologyAnnotation {
+  id: string;
+  kind: AnnotationKind;
+  text: string;
+  attach_to?: string | null;
+  parent?: string | null;
+}
+
 export interface ArchitecturePage {
   id: string;
   name: string;
@@ -186,7 +196,7 @@ export interface ArchitecturePage {
     containers: TopologyContainer[];
     nodes: TopologyNode[];
     edges: TopologyEdge[];
-    annotations?: Array<{ id: string; text: string }>;
+    annotations?: TopologyAnnotation[];
   };
   layout_overrides?: LayoutOverrides;
 }

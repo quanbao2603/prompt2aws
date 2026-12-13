@@ -5,7 +5,7 @@ use std::sync::Arc;
 use p2a_ports::{
     port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
     AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState, PortError,
-    PortErrorCategory, SecretKey, SecretStore, TokenUsage,
+    PortErrorCategory, ReasoningEffort, SecretKey, SecretStore, TokenUsage,
 };
 use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
@@ -183,6 +183,42 @@ fn model_avoids_json_object_mode(model: &str) -> bool {
     model.to_ascii_lowercase().contains("deepseek")
 }
 
+/// Extracts the bare model identifier after any gateway provider prefix (e.g. `openai/o3-mini`).
+fn bare_model_name(model: &str) -> String {
+    model
+        .trim()
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase()
+}
+
+/// Returns `true` for OpenAI reasoning / newer model families (`o1`, `o3`, `o4-mini`, `gpt-5`)
+/// that expect `max_completion_tokens` instead of `max_tokens` (`Wave U8 / P1-4`).
+pub fn model_uses_max_completion_tokens(model: &str) -> bool {
+    let bare = bare_model_name(model);
+    bare == "o1"
+        || bare.starts_with("o1-")
+        || bare == "o3"
+        || bare.starts_with("o3-")
+        || bare == "o4-mini"
+        || bare.starts_with("o4-mini-")
+        || bare == "gpt-5"
+        || bare.starts_with("gpt-5-")
+        || bare.starts_with("gpt-5.")
+}
+
+/// Returns `true` for OpenAI `o1`/`o3`/`o4-mini` models that reject `temperature` (`Wave U8 / P1-4`).
+pub fn model_forbids_temperature(model: &str) -> bool {
+    let bare = bare_model_name(model);
+    bare == "o1"
+        || bare.starts_with("o1-")
+        || bare == "o3"
+        || bare.starts_with("o3-")
+        || bare == "o4-mini"
+        || bare.starts_with("o4-mini-")
+}
+
 /// Pure wire request builder (unit-testable offline).
 /// Emits OpenAI multimodal `content` array when `image_attachments` is non-empty.
 pub fn build_openai_request_body(request: &AiCompletionRequest, default_model: &str) -> Value {
@@ -208,13 +244,25 @@ pub fn build_openai_request_body(request: &AiCompletionRequest, default_model: &
     };
     let mut body = serde_json::json!({
         "model": model,
-        "temperature": f64::from(request.temperature_tenths) / 10.0,
-        "max_tokens": request.max_output_tokens,
         "messages": [
             { "role": "system", "content": request.system_prompt },
             { "role": "user", "content": user_content }
         ]
     });
+    if !model_forbids_temperature(model) {
+        body["temperature"] = serde_json::json!(f64::from(request.temperature_tenths) / 10.0);
+    }
+    if model_uses_max_completion_tokens(model) {
+        body["max_completion_tokens"] = serde_json::json!(request.max_output_tokens);
+    } else {
+        body["max_tokens"] = serde_json::json!(request.max_output_tokens);
+    }
+    if let Some(effort) = request
+        .reasoning_effort
+        .filter(|e| *e != ReasoningEffort::Auto)
+    {
+        body["reasoning_effort"] = serde_json::json!(effort.as_str());
+    }
     if request.expect_json && !model_avoids_json_object_mode(model) {
         body["response_format"] = serde_json::json!({ "type": "json_object" });
     }
@@ -292,11 +340,11 @@ pub fn parse_openai_response_body_with_provider(
                 .map_or_else(|| "unknown".to_string(), |n| n.to_string());
             let err_msg = if has_reasoning && finish_reason == Some("length") {
                 format!(
-                    "{provider_id} model '{model_id}' exhausted max_tokens (output_tokens={out_str}, finish_reason=length) inside reasoning_content before emitting any message.content; switch to a non-thinking chat model or reduce prompt size"
+                    "{provider_id} model '{model_id}' exhausted max_tokens (output_tokens={out_str}, finish_reason=length) inside reasoning_content before emitting any message.content; lower reasoning_effort to none/low or raise max_output_tokens in Model Profile, or switch to a non-thinking chat model"
                 )
             } else if has_reasoning {
                 format!(
-                    "{provider_id} model '{model_id}' returned empty message.content with non-empty reasoning_content (finish_reason={fr}, output_tokens={out_str}); switch to a non-thinking chat model or check gateway response format"
+                    "{provider_id} model '{model_id}' returned empty message.content with non-empty reasoning_content (finish_reason={fr}, output_tokens={out_str}); lower reasoning_effort to none/low or raise max_output_tokens in Model Profile, or switch to a non-thinking chat model or check gateway response format"
                 )
             } else if other_opt.is_some() {
                 format!(

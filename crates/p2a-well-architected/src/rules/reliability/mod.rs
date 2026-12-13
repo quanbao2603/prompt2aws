@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::rules::helpers::{is_sns, is_sqs, meta_bool};
 
 pub mod compute_db;
+pub mod edge_containers;
 pub mod eventbridge;
 pub mod lambda;
 
@@ -15,6 +16,7 @@ pub use compute_db::{
     DatabaseBackupRetentionRule, MultiAzDatabaseRule, SingleAzNatGatewayRule,
     SingleInstanceComputeRule,
 };
+pub use edge_containers::{ApiGatewayThrottlingRule, EcsMultiAzRule, EksMultiAzRule};
 pub use eventbridge::EventBridgeDeliveryRule;
 pub use lambda::LambdaFailureHandlingRule;
 

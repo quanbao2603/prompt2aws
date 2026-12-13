@@ -6,8 +6,10 @@
 import { MarkerType, type Edge as RfEdge, type Node as RfNode } from "@xyflow/react";
 
 import type {
+  AnnotationKind,
   ArchitectureDocument,
   BuiltinContainerMeta,
+  EdgeRoutingStyleValue,
   EdgeSemanticStylePayload,
   IntPoint,
   IntRect,
@@ -68,6 +70,7 @@ export interface AwsServiceNodeData extends Record<string, unknown> {
 
 export interface OrthogonalRustEdgeData extends Record<string, unknown> {
   points: IntPoint[];
+  routingStyle?: EdgeRoutingStyleValue | null;
   label?: string | null;
   labelLines: string[];
   labelTruncated?: boolean;
@@ -77,6 +80,17 @@ export interface OrthogonalRustEdgeData extends Record<string, unknown> {
   style?: EdgeSemanticStylePayload | string | null;
   direction?: string;
   previewStatus?: PreviewDiffStatus;
+}
+
+export interface AwsAnnotationNodeData extends Record<string, unknown> {
+  kind: AnnotationKind;
+  text: string;
+  lines: string[];
+  attach_to?: string | null;
+  parent?: string | null;
+  pinned: boolean;
+  width: number;
+  height: number;
 }
 
 export interface LayoutToFlowOptions {
@@ -118,8 +132,10 @@ export function layoutResultToReactFlow(
   const containerMap = toMap(page?.topology.containers);
   const nodeMap = toMap(page?.topology.nodes);
   const edgeMap = toMap(page?.topology.edges);
+  const annotationMap = toMap(page?.topology.annotations);
   const pinnedContainers = toPinned(page?.layout_overrides?.containers);
   const pinnedNodes = toPinned(page?.layout_overrides?.nodes);
+  const pinnedAnnotations = toPinned(page?.layout_overrides?.annotations);
   const bottlenecks = options?.bottleneckNodeIds ?? new Set<string>();
   const diff = options?.previewDiff;
   const builtins = options?.builtinContainers;
@@ -184,7 +200,9 @@ export function layoutResultToReactFlow(
           ? [m.label.trim()]
           : [];
     const data: OrthogonalRustEdgeData = {
-      points: route.points, label: m.label ?? null, labelLines,
+      points: route.points,
+      routingStyle: route.routing_style ?? page?.layout_overrides?.edges?.[id]?.routing_style ?? null,
+      label: m.label ?? null, labelLines,
       labelTruncated: Boolean(route.label_truncated), labelRect: route.label_rect ?? null,
       description: m.description ?? null, relation: m.relation ?? null,
       style: m.style ?? null, direction, previewStatus
@@ -194,6 +212,35 @@ export function layoutResultToReactFlow(
       animated: previewStatus === "added" || (typeof m.style === "object" && m.style !== null && m.style.animated === true),
       ...(direction !== "none" ? { markerEnd: { type: MarkerType.ArrowClosed } } : {}),
       ...(direction === "bidirectional" ? { markerStart: { type: MarkerType.ArrowClosed } } : {}),
+      data
+    });
+  }
+
+  for (const [id, geom] of Object.entries(layout.annotations ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+    const m = annotationMap.get(id);
+    const r = geom.rect;
+    const kind: AnnotationKind = m?.kind ?? geom.kind ?? "note";
+    const lines = Array.isArray(geom.lines) && geom.lines.length > 0 ? geom.lines : m?.text ? m.text.split("\n") : [id];
+    const data: AwsAnnotationNodeData = {
+      kind,
+      text: m?.text ?? lines.join("\n"),
+      lines,
+      attach_to: m?.attach_to ?? geom.attach_to ?? null,
+      parent: m?.parent ?? geom.parent ?? null,
+      pinned: Boolean(geom.pinned) || pinnedAnnotations.has(id),
+      width: r.w,
+      height: r.h
+    };
+    rfNodes.push({
+      id,
+      type: "awsAnnotation",
+      position: { x: r.x, y: r.y },
+      width: r.w,
+      height: r.h,
+      zIndex: 150,
+      draggable: true,
+      selectable: true,
+      style: { width: r.w, height: r.h },
       data
     });
   }

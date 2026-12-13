@@ -81,7 +81,9 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
     runCardAction(p.id, async () => {
       await onSaveModel({
         id: p.id, provider_preset: p.provider_preset, protocol: p.protocol,
-        model_id: p.model_id, base_url: p.base_url ?? null, clear_api_key: true
+        model_id: p.model_id, base_url: p.base_url ?? null, clear_api_key: true,
+        ...(p.reasoning_effort !== undefined ? { reasoning_effort: p.reasoning_effort } : {}),
+        ...(p.max_output_tokens !== undefined ? { max_output_tokens: p.max_output_tokens } : {})
       });
       return `Deleted stored key for "${p.model_id}".`;
     });

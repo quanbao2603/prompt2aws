@@ -130,6 +130,15 @@ pub(crate) fn apply_delete_container(
                 .as_ref()
                 .is_some_and(|t| descendants.contains(t))
     });
+    let live_ann_ids: BTreeSet<String> = page
+        .topology
+        .annotations
+        .iter()
+        .map(|a| a.id.clone())
+        .collect();
+    page.layout_overrides
+        .annotations
+        .retain(|aid, _| live_ann_ids.contains(aid));
     page.layout_overrides
         .containers
         .retain(|cid, _| !descendants.contains(cid));
@@ -243,6 +252,15 @@ pub(crate) fn apply_delete_node(
     page.topology
         .annotations
         .retain(|a| a.attach_to.as_deref() != Some(id));
+    let live_ann_ids: BTreeSet<String> = page
+        .topology
+        .annotations
+        .iter()
+        .map(|a| a.id.clone())
+        .collect();
+    page.layout_overrides
+        .annotations
+        .retain(|aid, _| live_ann_ids.contains(aid));
     page.layout_overrides.nodes.remove(id);
     page.layout_overrides
         .edges
@@ -405,6 +423,7 @@ pub(crate) fn apply_delete_annotation(
             message: format!("annotation '{id}' not found"),
         });
     }
+    page.layout_overrides.annotations.remove(id);
     Ok(())
 }
 

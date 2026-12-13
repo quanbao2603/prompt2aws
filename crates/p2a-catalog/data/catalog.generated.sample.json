@@ -7,10 +7,10 @@
     "release_date": "2026-07-31",
     "retrieved_at": "2026-12-02T00:00:00Z"
   },
-  "content_hash": "sha256:f80f7fc32a4071c3e24364da313cbf701482c3e8fb382811f7bfb3bf9a564a6d",
+  "content_hash": "sha256:b31a5790e8bba2cf5eb2b9b0367e5b60677c5f27247323f26f844e160eb87495",
   "counts": {
     "categories": 18,
-    "services": 69,
+    "services": 71,
     "resources": 9,
     "groups": 2
   },
@@ -49,6 +49,7 @@
     { "id": "service:application-integration:amazon-simple-queue-service", "kind": "service", "name": "Amazon Simple Queue Service", "slug": "amazon-simple-queue-service", "category": "application-integration", "aka": "SQS", "asset": "icons/services/application-integration/amazon-simple-queue-service.svg" },
     { "id": "service:application-integration:aws-appsync", "kind": "service", "name": "AWS AppSync", "slug": "aws-appsync", "category": "application-integration", "asset": "icons/services/application-integration/aws-appsync.svg" },
     { "id": "service:application-integration:aws-step-functions", "kind": "service", "name": "AWS Step Functions", "slug": "aws-step-functions", "category": "application-integration", "asset": "icons/services/application-integration/aws-step-functions.svg" },
+    { "id": "service:artificial-intelligence:amazon-bedrock", "kind": "service", "name": "Amazon Bedrock", "slug": "amazon-bedrock", "category": "artificial-intelligence", "aka": "Bedrock", "asset": "icons/services/artificial-intelligence/amazon-bedrock.svg" },
     { "id": "service:artificial-intelligence:amazon-sagemaker", "kind": "service", "name": "Amazon SageMaker", "slug": "amazon-sagemaker", "category": "artificial-intelligence", "asset": "icons/services/artificial-intelligence/amazon-sagemaker.svg" },
     { "id": "service:business-applications:amazon-quick", "kind": "service", "name": "Amazon Quick", "slug": "amazon-quick", "category": "business-applications", "aka": "QuickSight", "asset": "icons/services/business-applications/amazon-quick.svg" },
     { "id": "service:business-applications:amazon-simple-email-service", "kind": "service", "name": "Amazon Simple Email Service", "slug": "amazon-simple-email-service", "category": "business-applications", "aka": "SES", "asset": "icons/services/business-applications/amazon-simple-email-service.svg" },
@@ -62,6 +63,7 @@
     { "id": "service:containers:amazon-elastic-kubernetes-service", "kind": "service", "name": "Amazon Elastic Kubernetes Service", "slug": "amazon-elastic-kubernetes-service", "category": "containers", "aka": "EKS", "asset": "icons/services/containers/amazon-elastic-kubernetes-service.svg" },
     { "id": "service:containers:aws-fargate", "kind": "service", "name": "AWS Fargate", "slug": "aws-fargate", "category": "containers", "asset": "icons/services/containers/aws-fargate.svg" },
     { "id": "service:databases:amazon-aurora", "kind": "service", "name": "Amazon Aurora", "slug": "amazon-aurora", "category": "databases", "asset": "icons/services/databases/amazon-aurora.svg" },
+    { "id": "service:databases:amazon-documentdb", "kind": "service", "name": "Amazon DocumentDB", "slug": "amazon-documentdb", "category": "databases", "aka": "DocumentDB", "asset": "icons/services/databases/amazon-documentdb.svg" },
     { "id": "service:databases:amazon-dynamodb", "kind": "service", "name": "Amazon DynamoDB", "slug": "amazon-dynamodb", "category": "databases", "asset": "icons/services/databases/amazon-dynamodb.svg" },
     { "id": "service:databases:amazon-elasticache", "kind": "service", "name": "Amazon ElastiCache", "slug": "amazon-elasticache", "category": "databases", "asset": "icons/services/databases/amazon-elasticache.svg" },
     { "id": "service:databases:amazon-neptune", "kind": "service", "name": "Amazon Neptune", "slug": "amazon-neptune", "category": "databases", "asset": "icons/services/databases/amazon-neptune.svg" },

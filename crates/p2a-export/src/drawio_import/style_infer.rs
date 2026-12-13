@@ -1,6 +1,7 @@
 //! Style-string parsing and canonical kind / catalog / ID inference for Draw.io cells.
 
-use p2a_schema::{ContainerKind, NodeKind};
+use p2a_schema::layout::EdgeRoutingStyle;
+use p2a_schema::{AnnotationKind, ContainerKind, NodeKind};
 
 /// Control-flow markers embedded in an mxCell, used when mapping to canonical kinds.
 const KIND_MARKERS: &[(&str, &str)] = &[
@@ -35,6 +36,51 @@ fn style_kv<'a>(style: &'a str, key: &str) -> Option<&'a str> {
 pub(super) fn is_opaque_vertex_style(style: &str) -> bool {
     let lower = style.to_ascii_lowercase();
     lower.contains("shape=image") || lower.contains("shape=stencil")
+}
+
+pub(super) fn infer_edge_routing_style(style: &str) -> Option<EdgeRoutingStyle> {
+    if let Some(explicit) = style_kv(style, "p2a_routing_style") {
+        return match explicit.to_ascii_lowercase().as_str() {
+            "orthogonal" => Some(EdgeRoutingStyle::Orthogonal),
+            "smooth_step" => Some(EdgeRoutingStyle::SmoothStep),
+            "bezier" => Some(EdgeRoutingStyle::Bezier),
+            "straight" => Some(EdgeRoutingStyle::Straight),
+            _ => None,
+        };
+    }
+    if style_kv(style, "curved") == Some("1") {
+        Some(EdgeRoutingStyle::Bezier)
+    } else if style_kv(style, "edgeStyle").is_some_and(|v| v.eq_ignore_ascii_case("none")) {
+        Some(EdgeRoutingStyle::Straight)
+    } else if style_kv(style, "rounded") == Some("1") {
+        Some(EdgeRoutingStyle::SmoothStep)
+    } else {
+        None
+    }
+}
+
+pub(super) fn infer_annotation_kind(style: &str) -> Option<AnnotationKind> {
+    if let Some(explicit) = style_kv(style, "p2a_annotation_kind") {
+        return match explicit.to_ascii_lowercase().as_str() {
+            "note" => Some(AnnotationKind::Note),
+            "callout" => Some(AnnotationKind::Callout),
+            "legend" => Some(AnnotationKind::Legend),
+            _ => None,
+        };
+    }
+    if style_kv(style, "p2a_kind").is_none()
+        && style_kv(style, "p2a_entry_id").is_none()
+        && style_kv(style, "p2a_node_kind").is_none()
+        && style_kv(style, "container") != Some("1")
+        && style_kv(style, "shape").is_some_and(|s| s.eq_ignore_ascii_case("note"))
+    {
+        return Some(AnnotationKind::Note);
+    }
+    None
+}
+
+pub(super) fn infer_annotation_attach_to(style: &str) -> Option<String> {
+    style_kv(style, "p2a_attach_to").map(str::to_string)
 }
 
 /// Infers a `ContainerKind` from a Draw.io style string, if it looks like a group frame.

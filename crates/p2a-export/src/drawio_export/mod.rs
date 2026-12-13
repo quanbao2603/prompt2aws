@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use p2a_catalog::CatalogRegistry;
 use p2a_layout::LayoutResult;
 use p2a_schema::projection::{DrawioCompression, ExportFidelity};
-use p2a_schema::{ArchitectureDocument, Container, Edge, Node};
+use p2a_schema::{Annotation, ArchitectureDocument, Container, Edge, Node};
 
 use crate::error::ExportError;
 use crate::report::{verify_layout_matches_document, AssetProvenance, ExportOutput};
@@ -75,12 +75,19 @@ pub fn export_drawio(
         .iter()
         .map(|e| (e.id.clone(), e))
         .collect();
+    let annotations: BTreeMap<String, &Annotation> = page
+        .topology
+        .annotations
+        .iter()
+        .map(|a| (a.id.clone(), a))
+        .collect();
 
     let mut b = Builder {
         registry,
         containers: &containers,
         nodes: &nodes,
         edges: &edges,
+        annotations: &annotations,
         cells: String::new(),
         warnings: Vec::new(),
     };

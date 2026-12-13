@@ -3,22 +3,18 @@
 //! and multi-step ECS / ELBv2 discovery orchestration.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use p2a_ports::{port_error_codes, CancellationCheck, PortError, PortErrorCategory};
 use reqwest::Method;
 use serde_json::{json, Value};
 
-use crate::ai::http_transport::{read_bounded_response_bytes, validate_and_build_pinned_client};
-use crate::cloud::sigv4::{sign_aws_request, AwsCredentials, SigV4Request};
+use crate::cloud::sigv4::AwsCredentials;
 
 use super::actions::{DiscoveryAction, WireProtocol};
-use super::client::{
-    build_sorted_query, classify_aws_http_status, redact_reqwest_error, AwsLiveConfig,
-    MAX_THROTTLE_ATTEMPTS, PER_REQUEST_TIMEOUT,
-};
+use super::client::{build_sorted_query, scrub_port_error_credentials, AwsLiveConfig};
 use super::discovery::handle_action_error;
 use super::discovery_extract::ExtractionAccumulator;
+use super::transport::{execute_signed_aws_http, SignedAwsHttpCall};
 use super::xml::parse_aws_xml;
 
 const MAX_PAGES: usize = 50;
@@ -28,20 +24,6 @@ pub(super) struct WireContext<'a> {
     pub client: &'a reqwest::Client,
     pub creds: &'a AwsCredentials,
     pub region: &'a str,
-}
-
-struct SignedCall<'a> {
-    service: &'a str,
-    sigv4_service: &'a str,
-    sigv4_region: &'a str,
-    action: &'a str,
-    method: Method,
-    url: String,
-    host: String,
-    canonical_uri: String,
-    canonical_query: String,
-    extra_headers: &'a [(&'a str, &'a str)],
-    payload: Vec<u8>,
 }
 
 struct JsonRpcCall<'a> {
@@ -55,79 +37,11 @@ struct JsonRpcCall<'a> {
 
 async fn execute_signed_bytes(
     ctx: &WireContext<'_>,
-    call: &SignedCall<'_>,
+    call: &SignedAwsHttpCall<'_>,
     cancel: &dyn CancellationCheck,
 ) -> Result<Vec<u8>, PortError> {
     let _ = ctx.client;
-    let (_endpoint, pinned_client) = validate_and_build_pinned_client(
-        &ctx.config.net_policy,
-        &call.url,
-        Duration::from_secs(5),
-        PER_REQUEST_TIMEOUT,
-    )
-    .await?;
-    let context = format!("AWS {}:{}", call.service, call.action);
-    let mut last_err = PortError::new(
-        port_error_codes::NETWORK_ERROR,
-        PortErrorCategory::Network,
-        "request failed",
-        true,
-    );
-
-    for attempt in 0..MAX_THROTTLE_ATTEMPTS {
-        if cancel.is_cancelled() {
-            return Err(PortError::cancelled());
-        }
-        let signed = sign_aws_request(
-            ctx.creds,
-            &SigV4Request {
-                service: call.sigv4_service,
-                region: call.sigv4_region,
-                method: call.method.as_str(),
-                host: &call.host,
-                canonical_uri: &call.canonical_uri,
-                canonical_query: &call.canonical_query,
-                payload: &call.payload,
-            },
-        );
-        let mut rb = pinned_client
-            .request(call.method.clone(), &call.url)
-            .body(call.payload.clone());
-        for &(k, v) in call.extra_headers {
-            rb = rb.header(k, v);
-        }
-        for (k, v) in signed {
-            rb = rb.header(k, v);
-        }
-
-        let mut resp = match rb.send().await {
-            Ok(r) => r,
-            Err(e) => {
-                last_err = redact_reqwest_error(&context, &e);
-                if attempt + 1 < MAX_THROTTLE_ATTEMPTS {
-                    tokio::time::sleep(Duration::from_millis(25 * (1u64 << attempt))).await;
-                    continue;
-                }
-                return Err(last_err);
-            }
-        };
-
-        let status = resp.status().as_u16();
-        let bytes =
-            read_bounded_response_bytes(&context, &mut resp, ctx.config.max_body_bytes, cancel)
-                .await?;
-        if !(200..300).contains(&status) {
-            let err = classify_aws_http_status(call.service, call.action, status, &bytes);
-            if err.is_retryable() && attempt + 1 < MAX_THROTTLE_ATTEMPTS {
-                last_err = err;
-                tokio::time::sleep(Duration::from_millis(30 * (1u64 << attempt))).await;
-                continue;
-            }
-            return Err(err);
-        }
-        return Ok(bytes);
-    }
-    Err(last_err)
+    execute_signed_aws_http(ctx.config, ctx.creds, call, cancel).await
 }
 
 fn parse_json_bytes(service: &str, action: &str, bytes: &[u8]) -> Result<Value, PortError> {
@@ -164,7 +78,7 @@ pub(super) async fn call_query_xml_raw(
             .resolve_target(&default_host, &override_path, Some(&canonical_query))?;
     let bytes = execute_signed_bytes(
         ctx,
-        &SignedCall {
+        &SignedAwsHttpCall {
             service,
             sigv4_service: service,
             sigv4_region: ctx.region,
@@ -181,6 +95,7 @@ pub(super) async fn call_query_xml_raw(
     )
     .await?;
     parse_xml_or_json_bytes(service, action, &bytes)
+        .map_err(|e| scrub_port_error_credentials(e, ctx.creds))
 }
 
 async fn call_rest_raw(
@@ -212,7 +127,7 @@ async fn call_rest_raw(
     };
     let bytes = execute_signed_bytes(
         ctx,
-        &SignedCall {
+        &SignedAwsHttpCall {
             service,
             sigv4_service: action_kind.sigv4_service(),
             sigv4_region: action_kind.sigv4_region(ctx.region),
@@ -233,6 +148,7 @@ async fn call_rest_raw(
     } else {
         parse_json_bytes(service, action, &bytes)
     }
+    .map_err(|e| scrub_port_error_credentials(e, ctx.creds))
 }
 
 async fn call_json_rpc_raw(
@@ -247,7 +163,7 @@ async fn call_json_rpc_raw(
             .resolve_target(&default_host, &override_path, None)?;
     let bytes = execute_signed_bytes(
         ctx,
-        &SignedCall {
+        &SignedAwsHttpCall {
             service: rpc.service,
             sigv4_service: rpc.sigv4_service,
             sigv4_region: ctx.region,
@@ -267,6 +183,7 @@ async fn call_json_rpc_raw(
     )
     .await?;
     parse_json_bytes(rpc.service, rpc.action, &bytes)
+        .map_err(|e| scrub_port_error_credentials(e, ctx.creds))
 }
 
 pub(super) async fn call_action_page(

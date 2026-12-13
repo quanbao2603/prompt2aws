@@ -1,9 +1,11 @@
 //! Read-only & options-aware `AppServices` helper facades (split from `app_services.rs`
 //! to obey Gate 9 LOC limits).
 
-use p2a_ports::{CancellationCheck, CloudPricingPort};
+use p2a_ai::AiProgressSink;
+use p2a_ports::{AiProviderPort, CancellationCheck, CloudPricingPort};
 use p2a_schema::ArchitectureDocument;
 
+use crate::ai_service::{AiArchitectureService, DistillSpecRequest, DistillSpecResponse};
 use crate::app_services::AppServices;
 use crate::pricing_service::{CostDeltaReport, OnlinePricingOutcome, PricingEstimateOptions};
 use crate::{
@@ -66,6 +68,20 @@ impl AppServices {
     ) -> Result<OnlinePricingOutcome, ApplicationError> {
         self.pricing
             .estimate_online_cost_with_options(doc, options, pricing_port, cancel)
+            .await
+    }
+
+    /// Distills a raw specification into a concise Markdown Architecture Brief read-only (`Wave U8 / P1-5`).
+    pub async fn distill_spec_with_progress(
+        &self,
+        provider: &dyn AiProviderPort,
+        req: &DistillSpecRequest,
+        cancel: &dyn CancellationCheck,
+        progress: &dyn AiProgressSink,
+    ) -> Result<DistillSpecResponse, ApplicationError> {
+        let snap = self.catalog.snapshot();
+        AiArchitectureService::new(&snap, self.policy.as_ref())
+            .distill_spec_with_progress(provider, req, cancel, progress)
             .await
     }
 }

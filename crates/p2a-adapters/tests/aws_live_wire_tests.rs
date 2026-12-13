@@ -965,3 +965,381 @@ async fn aws_live_enforces_streaming_byte_caps_url_encoding_and_http_error_class
         .unwrap_or_else(|| unreachable!());
     assert_eq!(price_err.category, PortErrorCategory::SizeLimit);
 }
+
+#[tokio::test]
+async fn aws_live_session_token_signs_all_four_wire_protocols_retries_429_and_redacts_secrets() {
+    const SESSION_TOK: &str = "FwoGZXIvYXdzEBYaDExampleSessionToken999";
+    const TEMP_AK: &str = "ASIAIOSFODNN7EXAMPLE";
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr = listener.local_addr().ok().unwrap_or_else(|| unreachable!());
+
+    let observed = Arc::new(tokio::sync::Mutex::new(Vec::<(String, bool, bool)>::new()));
+    let observed_srv = Arc::clone(&observed);
+    let apigw_attempts = Arc::new(AtomicUsize::new(0));
+    let apigw_srv = Arc::clone(&apigw_attempts);
+    let logs_attempts = Arc::new(AtomicUsize::new(0));
+    let logs_srv = Arc::clone(&logs_attempts);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let obs = Arc::clone(&observed_srv);
+            let apigw_c = Arc::clone(&apigw_srv);
+            let logs_c = Arc::clone(&logs_srv);
+            tokio::spawn(async move {
+                let (_method, target, headers, _body) = read_http_request(&mut sock).await;
+                let auth = header_value(&headers, "Authorization");
+                let sec_tok = header_value(&headers, "x-amz-security-token");
+                let signed_ok = auth.starts_with("AWS4-HMAC-SHA256 ")
+                    && auth.contains(&format!("Credential={TEMP_AK}/"))
+                    && auth.contains(
+                        "SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-security-token",
+                    );
+                let token_ok = sec_tok == SESSION_TOK;
+                let proto = if target.starts_with("/aws/ec2") || target.starts_with("/aws/sqs") {
+                    "QueryXml"
+                } else if target.starts_with("/aws/s3") {
+                    "RestXml"
+                } else if target.starts_with("/aws/apigateway") || target.starts_with("/aws/lambda")
+                {
+                    "RestJson"
+                } else if target.starts_with("/aws/dynamodb")
+                    || target.starts_with("/aws/ecs")
+                    || target.starts_with("/aws/logs")
+                {
+                    "JsonRpc"
+                } else {
+                    "Other"
+                };
+                obs.lock()
+                    .await
+                    .push((proto.to_string(), signed_ok, token_ok));
+
+                let (status, ctype, body) = if target.starts_with("/aws/ec2") {
+                    if target.contains("Action=DescribeVpcs") {
+                        (
+                            "200 OK",
+                            "text/xml",
+                            "<DescribeVpcsResponse><vpcSet><item><vpcId>vpc-st1</vpcId></item></vpcSet></DescribeVpcsResponse>".to_string(),
+                        )
+                    } else {
+                        ("200 OK", "text/xml", "<DescribeEmptyResponse/>".to_string())
+                    }
+                } else if target.starts_with("/aws/sqs") {
+                    (
+                        "200 OK",
+                        "text/xml",
+                        "<ListQueuesResponse><ListQueuesResult><QueueUrl>https://sqs.us-east-1.amazonaws.com/123/st-q</QueueUrl></ListQueuesResult></ListQueuesResponse>".to_string(),
+                    )
+                } else if target.starts_with("/aws/s3/") {
+                    (
+                        "200 OK",
+                        "application/xml",
+                        "<ListAllMyBucketsResult><Buckets><Bucket><Name>st-bucket</Name></Bucket></Buckets></ListAllMyBucketsResult>".to_string(),
+                    )
+                } else if target.starts_with("/aws/apigateway/v2/apis") {
+                    let n = apigw_c.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        (
+                            "429 Too Many Requests",
+                            "application/json",
+                            json!({ "message": format!("TooManyRequests x-amz-security-token: {SESSION_TOK}") }).to_string(),
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            "application/json",
+                            json!({ "items": [{ "apiId": "st-api", "name": "st-http-api" }] })
+                                .to_string(),
+                        )
+                    }
+                } else if target.starts_with("/aws/lambda/2015-03-31/functions") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        json!({ "Functions": [{ "FunctionName": "st-fn", "FunctionArn": "arn:aws:lambda:us-east-1:123:function:st-fn" }] }).to_string(),
+                    )
+                } else if target.starts_with("/aws/dynamodb") {
+                    (
+                        "200 OK",
+                        "application/x-amz-json-1.0",
+                        json!({ "TableNames": ["st-table"] }).to_string(),
+                    )
+                } else if target.starts_with("/aws/ecs") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        json!({ "clusterArns": [] }).to_string(),
+                    )
+                } else if target.starts_with("/aws/sns") {
+                    (
+                        "403 Forbidden",
+                        "text/xml",
+                        format!("<ErrorResponse><Error><Message>Denied {TEMP_AK} AWS_SESSION_TOKEN={SESSION_TOK} raw={SESSION_TOK}</Message></Error></ErrorResponse>"),
+                    )
+                } else if target.starts_with("/aws/logs") {
+                    let n = logs_c.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        (
+                            "429 Too Many Requests",
+                            "application/json",
+                            json!({ "message": format!("Throttled {SESSION_TOK}") }).to_string(),
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            "application/json",
+                            json!({
+                                "events": [{
+                                    "timestamp": 1700000002000u64,
+                                    "logStreamName": "st/1",
+                                    "message": format!("Caller {TEMP_AK} AWS_SESSION_TOKEN={SESSION_TOK} x-amz-security-token: {SESSION_TOK}")
+                                }]
+                            })
+                            .to_string(),
+                        )
+                    }
+                } else {
+                    ("200 OK", "application/json", "{}".to_string())
+                };
+                write_http_response(&mut sock, status, ctype, &body).await;
+            });
+        }
+    });
+
+    let creds = AwsCredentials {
+        access_key_id: TEMP_AK.to_string(),
+        secret_access_key: SecretString::new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+        session_token: Some(SecretString::new(SESSION_TOK)),
+    };
+    let cfg = AwsLiveConfig::new("us-east-1", None)
+        .with_endpoint_override(format!("http://{addr}"))
+        .with_net_policy(OutboundNetPolicy::for_loopback_test(addr.port()))
+        .with_test_credentials(creds);
+
+    let graph = AwsLiveDiscoveryAdapter::new(cfg.clone())
+        .discover(
+            DiscoveryRequest {
+                region: "us-east-1".to_string(),
+                requested_services: vec![
+                    "ec2".to_string(),
+                    "sqs".to_string(),
+                    "s3".to_string(),
+                    "apigateway".to_string(),
+                    "lambda".to_string(),
+                    "dynamodb".to_string(),
+                    "ecs".to_string(),
+                    "sns".to_string(),
+                ],
+                ..Default::default()
+            },
+            &NeverCancelled,
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    assert!(apigw_attempts.load(Ordering::SeqCst) >= 2);
+    assert!(graph
+        .resources
+        .iter()
+        .any(|r| r.resource_id == "apigw:st-api"));
+    assert!(graph
+        .resources
+        .iter()
+        .any(|r| r.resource_id == "s3:st-bucket"));
+    assert!(graph
+        .resources
+        .iter()
+        .any(|r| r.resource_id == "ddb:st-table"));
+    assert!(!graph.partial_failures.is_empty());
+    for pf in &graph.partial_failures {
+        assert!(!pf.contains(TEMP_AK));
+        assert!(!pf.contains(SESSION_TOK));
+    }
+
+    let log_res = AwsLiveLogsAdapter::new(cfg)
+        .query_logs(
+            LogQueryRequest {
+                region: "us-east-1".to_string(),
+                log_group: "/aws/sandbox/echo".to_string(),
+                filter_pattern: None,
+                max_events: 10,
+            },
+            &NeverCancelled,
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(logs_attempts.load(Ordering::SeqCst) >= 2);
+    assert_eq!(log_res.events.len(), 1);
+    assert!(!log_res.events[0].message.contains(TEMP_AK));
+    assert!(!log_res.events[0].message.contains(SESSION_TOK));
+    assert!(log_res.redactions_applied >= 3);
+
+    let obs = observed.lock().await;
+    for expected_proto in ["QueryXml", "RestXml", "RestJson", "JsonRpc"] {
+        assert!(
+            obs.iter().any(|(p, _, _)| p == expected_proto),
+            "expected protocol {expected_proto} to be exercised"
+        );
+    }
+    for (proto, signed_ok, token_ok) in obs.iter() {
+        assert!(
+            *signed_ok && *token_ok,
+            "protocol {proto} missing signed x-amz-security-token header"
+        );
+    }
+}
+
+#[tokio::test]
+async fn aws_live_empty_ecs_cloudfront_apigw_appsync_and_multi_vs_single_xml_lists() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let addr = listener.local_addr().ok().unwrap_or_else(|| unreachable!());
+    let ecs_list_services_calls = Arc::new(AtomicUsize::new(0));
+    let ecs_describe_services_calls = Arc::new(AtomicUsize::new(0));
+    let ecs_list_c = Arc::clone(&ecs_list_services_calls);
+    let ecs_desc_c = Arc::clone(&ecs_describe_services_calls);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let list_c = Arc::clone(&ecs_list_c);
+            let desc_c = Arc::clone(&ecs_desc_c);
+            tokio::spawn(async move {
+                let (_, target, headers, _) = read_http_request(&mut sock).await;
+                let amz_target = header_value(&headers, "X-Amz-Target");
+                let (status, ctype, body) = if target.starts_with("/aws/ecs") {
+                    if amz_target == "AmazonEC2ContainerServiceV20141113.ListServices" {
+                        list_c.fetch_add(1, Ordering::SeqCst);
+                    } else if amz_target == "AmazonEC2ContainerServiceV20141113.DescribeServices" {
+                        desc_c.fetch_add(1, Ordering::SeqCst);
+                    }
+                    (
+                        "200 OK",
+                        "application/json",
+                        json!({ "clusterArns": [] }).to_string(),
+                    )
+                } else if target.starts_with("/aws/cloudfront/2020-05-31/distribution") {
+                    (
+                        "200 OK",
+                        "text/xml",
+                        "<DistributionList><Marker/><MaxItems>100</MaxItems><IsTruncated>false</IsTruncated><Quantity>0</Quantity></DistributionList>".to_string(),
+                    )
+                } else if target.starts_with("/aws/apigateway/v2/apis") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        json!({ "items": [] }).to_string(),
+                    )
+                } else if target.starts_with("/aws/appsync/v1/apis") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        json!({ "graphqlApis": [] }).to_string(),
+                    )
+                } else if target.starts_with("/aws/ec2") {
+                    if target.contains("Action=DescribeVpcs") {
+                        (
+                            "200 OK",
+                            "text/xml",
+                            "<DescribeVpcsResponse><vpcSet><item><vpcId>vpc-a</vpcId></item><item><vpcId>vpc-b</vpcId></item></vpcSet></DescribeVpcsResponse>".to_string(),
+                        )
+                    } else if target.contains("Action=DescribeSubnets") {
+                        (
+                            "200 OK",
+                            "text/xml",
+                            "<DescribeSubnetsResponse><subnetSet><item><subnetId>subnet-single</subnetId><vpcId>vpc-a</vpcId></item></subnetSet></DescribeSubnetsResponse>".to_string(),
+                        )
+                    } else if target.contains("Action=DescribeRouteTables") {
+                        (
+                            "200 OK",
+                            "text/xml",
+                            "<DescribeRouteTablesResponse><routeTableSet><item><routeSet><item><destinationCidrBlock>10.0.0.0/16</destinationCidrBlock><gatewayId>local</gatewayId></item><item><destinationCidrBlock>0.0.0.0/0</destinationCidrBlock><gatewayId>igw-1</gatewayId></item></routeSet><associationSet><item><subnetId>subnet-single</subnetId></item></associationSet></item></routeTableSet></DescribeRouteTablesResponse>".to_string(),
+                        )
+                    } else {
+                        ("200 OK", "text/xml", "<DescribeEmptyResponse/>".to_string())
+                    }
+                } else if target.starts_with("/aws/sqs") {
+                    (
+                        "200 OK",
+                        "text/xml",
+                        "<ListQueuesResponse><ListQueuesResult><QueueUrl>https://sqs.us-east-1.amazonaws.com/123/q1</QueueUrl><QueueUrl>https://sqs.us-east-1.amazonaws.com/123/q2</QueueUrl></ListQueuesResult></ListQueuesResponse>".to_string(),
+                    )
+                } else if target.starts_with("/aws/sns") {
+                    (
+                        "200 OK",
+                        "text/xml",
+                        "<ListTopicsResponse><ListTopicsResult><Topics><member><TopicArn>arn:aws:sns:us-east-1:123:only-topic</TopicArn></member></Topics></ListTopicsResult></ListTopicsResponse>".to_string(),
+                    )
+                } else {
+                    ("200 OK", "application/json", "{}".to_string())
+                };
+                write_http_response(&mut sock, status, ctype, &body).await;
+            });
+        }
+    });
+
+    let cfg = AwsLiveConfig::new("us-east-1", None)
+        .with_endpoint_override(format!("http://{addr}"))
+        .with_net_policy(OutboundNetPolicy::for_loopback_test(addr.port()))
+        .with_test_credentials(test_creds());
+    let graph = AwsLiveDiscoveryAdapter::new(cfg)
+        .discover(
+            DiscoveryRequest {
+                region: "us-east-1".to_string(),
+                requested_services: vec![
+                    "ecs".to_string(),
+                    "cloudfront".to_string(),
+                    "apigateway".to_string(),
+                    "appsync".to_string(),
+                    "ec2".to_string(),
+                    "sqs".to_string(),
+                    "sns".to_string(),
+                ],
+                ..Default::default()
+            },
+            &NeverCancelled,
+        )
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    assert!(graph.partial_failures.is_empty());
+    assert_eq!(ecs_list_services_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(ecs_describe_services_calls.load(Ordering::SeqCst), 0);
+
+    assert!(graph.resources.iter().any(|r| r.resource_id == "vpc-a"));
+    assert!(graph.resources.iter().any(|r| r.resource_id == "vpc-b"));
+    assert!(graph
+        .resources
+        .iter()
+        .any(|r| r.resource_id == "subnet-single" && r.is_public_subnet == Some(true)));
+    assert_eq!(
+        graph
+            .resources
+            .iter()
+            .filter(|r| r.resource_kind == "sqs")
+            .count(),
+        2
+    );
+    assert_eq!(
+        graph
+            .resources
+            .iter()
+            .filter(|r| r.resource_kind == "sns")
+            .count(),
+        1
+    );
+}

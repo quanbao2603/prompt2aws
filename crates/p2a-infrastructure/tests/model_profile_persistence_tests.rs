@@ -86,12 +86,19 @@ fn persistent_model_profiles_survive_sqlite_reopen_with_shared_secret_store() ->
                 api_key: Some("sk-or-v1-restart-secret-9999".to_string()),
                 clear_api_key: false,
                 base_url: Some("https://openrouter.ai/api/v1".to_string()),
+                reasoning_effort: Some("none".to_string()),
+                max_output_tokens: Some(12_288),
             },
             1_700_000_000_000,
         )?;
         assert_eq!(all.len(), 1);
         assert!(saved.has_api_key);
         assert_eq!(saved.storage_mode, ModelStorageMode::Keyring);
+        assert_eq!(
+            saved.reasoning_effort,
+            Some(p2a_ports::ReasoningEffort::None)
+        );
+        assert_eq!(saved.max_output_tokens, Some(12_288));
     }
 
     // Boot 2: reopen same SQLite file + same SecretStore -> profile + key + provider resolution survive!
@@ -108,12 +115,23 @@ fn persistent_model_profiles_survive_sqlite_reopen_with_shared_secret_store() ->
         assert_eq!(listed[0].id, "openrouter_prod");
         assert!(listed[0].has_api_key);
         assert_eq!(listed[0].storage_mode, ModelStorageMode::Keyring);
+        assert_eq!(
+            listed[0].reasoning_effort,
+            Some(p2a_ports::ReasoningEffort::None)
+        );
+        assert_eq!(listed[0].max_output_tokens, Some(12_288));
 
         let resolved = svc.resolve_provider_for_request(ResolveAiProviderRequest {
             model_profile_id: Some("openrouter_prod".to_string()),
             ..Default::default()
         })?;
         assert_eq!(resolved.provider.provider_id(), "openai_compatible");
+        assert_eq!(
+            resolved.reasoning_effort,
+            Some(p2a_ports::ReasoningEffort::None)
+        );
+        assert_eq!(resolved.max_output_tokens, Some(12_288));
+        assert_eq!(resolved.provider.capabilities().max_output_tokens, 12_288);
 
         // Update model_id WITHOUT passing api_key -> existing secret MUST be preserved!
         let (updated, _) = svc.save_profile(
@@ -125,11 +143,15 @@ fn persistent_model_profiles_survive_sqlite_reopen_with_shared_secret_store() ->
                 api_key: None,
                 clear_api_key: false,
                 base_url: Some("https://openrouter.ai/api/v1".to_string()),
+                reasoning_effort: Some("auto".to_string()),
+                max_output_tokens: None,
             },
             1_700_000_010_000,
         )?;
         assert!(updated.has_api_key);
         assert_eq!(updated.model_id, "openai/gpt-4.1");
+        assert_eq!(updated.reasoning_effort, None);
+        assert_eq!(updated.max_output_tokens, None);
 
         // Clear API key explicitly -> metadata kept, key removed from SecretStore
         let (cleared, _) = svc.save_profile(
@@ -141,6 +163,7 @@ fn persistent_model_profiles_survive_sqlite_reopen_with_shared_secret_store() ->
                 api_key: None,
                 clear_api_key: true,
                 base_url: Some("https://openrouter.ai/api/v1".to_string()),
+                ..Default::default()
             },
             1_700_000_020_000,
         )?;
@@ -181,6 +204,7 @@ fn persistent_model_profile_store_rolls_back_sqlite_when_secret_store_fails() ->
             api_key: Some("sk-secret-must-not-persist".to_string()),
             clear_api_key: false,
             base_url: None,
+            ..Default::default()
         },
         1_700_000_000_000,
     );
@@ -197,6 +221,7 @@ fn persistent_model_profile_store_rolls_back_sqlite_when_secret_store_fails() ->
             api_key: None,
             clear_api_key: false,
             base_url: None,
+            ..Default::default()
         },
         1_700_000_001_000,
     )?;
@@ -211,6 +236,7 @@ fn persistent_model_profile_store_rolls_back_sqlite_when_secret_store_fails() ->
             api_key: Some("sk-fail-update".to_string()),
             clear_api_key: false,
             base_url: None,
+            ..Default::default()
         },
         1_700_000_002_000,
     );
@@ -234,6 +260,7 @@ fn persistent_model_profile_store_rolls_back_sqlite_when_secret_store_fails() ->
                 api_key: Some("sk-bad".to_string()),
                 clear_api_key: false,
                 base_url: None,
+                ..Default::default()
             },
             1_700_000_003_000,
         );
@@ -258,12 +285,19 @@ fn in_memory_container_disable_os_keyring_supports_memory_save_clear_delete() ->
             api_key: Some("sk-mem-secret-123".to_string()),
             clear_api_key: false,
             base_url: None,
+            reasoning_effort: Some("medium".to_string()),
+            max_output_tokens: Some(4096),
         },
         1_700_000_100_000,
     )?;
     assert_eq!(all.len(), 1);
     assert!(saved.has_api_key);
     assert_eq!(saved.storage_mode, ModelStorageMode::Memory);
+    assert_eq!(
+        saved.reasoning_effort,
+        Some(p2a_ports::ReasoningEffort::Medium)
+    );
+    assert_eq!(saved.max_output_tokens, Some(4096));
 
     let (cleared, _) = services.models.save_profile(
         SaveModelProfileRequest {
@@ -274,6 +308,7 @@ fn in_memory_container_disable_os_keyring_supports_memory_save_clear_delete() ->
             api_key: None,
             clear_api_key: true,
             base_url: None,
+            ..Default::default()
         },
         1_700_000_101_000,
     )?;
@@ -413,6 +448,7 @@ fn volatile_session_byok_never_touches_mock_keyring_and_reports_truthful_storage
             api_key: Some("sk-prof-keyring-999".to_string()),
             clear_api_key: false,
             base_url: None,
+            ..Default::default()
         },
         1_700_000_200_000,
     )?;
@@ -430,6 +466,7 @@ fn volatile_session_byok_never_touches_mock_keyring_and_reports_truthful_storage
             api_key: None,
             clear_api_key: true,
             base_url: None,
+            ..Default::default()
         },
         1_700_000_201_000,
     )?;
@@ -446,6 +483,7 @@ fn volatile_session_byok_never_touches_mock_keyring_and_reports_truthful_storage
             api_key: Some("sk-prof-keyring-888".to_string()),
             clear_api_key: false,
             base_url: None,
+            ..Default::default()
         },
         1_700_000_202_000,
     )?;
@@ -455,5 +493,138 @@ fn volatile_session_byok_never_touches_mock_keyring_and_reports_truthful_storage
     assert!(mock_keyring.get_secret(&prof_key)?.is_none());
 
     let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn profile_tuned_ai_provider_injects_reasoning_effort_and_max_output_tokens_on_wire(
+) -> TestResult {
+    use p2a_ports::{AiCompletionRequest, NeverCancelled, ReasoningEffort};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let captured_body = Arc::new(std::sync::Mutex::new(String::new()));
+    let captured_srv = Arc::clone(&captured_body);
+
+    tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                let n = sock.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let hdr = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdr.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        header_end = Some(pos + 4);
+                    }
+                }
+                if let Some(he) = header_end {
+                    if buf.len() >= he + content_len {
+                        let body = String::from_utf8_lossy(&buf[he..he + content_len]).to_string();
+                        *captured_srv.lock().unwrap_or_else(|p| p.into_inner()) = body;
+                        break;
+                    }
+                }
+            }
+            let reply_json = serde_json::json!({
+                "model": "deepseek-v4.1-flash-req",
+                "choices": [{ "finish_reason": "stop", "message": { "content": "{\"ok\":true}" } }],
+                "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
+            })
+            .to_string();
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                reply_json.len(),
+                reply_json
+            );
+            let _ = sock.write_all(http.as_bytes()).await;
+        }
+    });
+
+    let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+    let policy = Arc::new(RwLock::new(Some(OutboundNetPolicy::for_loopback_test(
+        addr.port(),
+    ))));
+    let repo = Arc::new(SqliteRepository::open_in_memory()?);
+    let store: Arc<dyn ModelProfileStore> = Arc::new(PersistentModelProfileStore::new(
+        repo as Arc<dyn ModelProfileMetadataRepository>,
+        Arc::clone(&secrets),
+        ModelStorageMode::Memory,
+    ));
+    let factory = Arc::new(DefaultAiProviderFactory::new(
+        Arc::clone(&secrets),
+        Arc::clone(&policy),
+    ));
+    let probe = Arc::new(DefaultAiProviderProbe::new(Arc::clone(&secrets), policy));
+    let svc = ModelProfileService::new(store, factory, probe, secrets);
+
+    let (saved, _) = svc.save_profile(
+        SaveModelProfileRequest {
+            id: Some("ds_tuned".to_string()),
+            provider_preset: "Custom".to_string(),
+            protocol: "openai_compatible".to_string(),
+            model_id: "deepseek-v4.1-flash-req".to_string(),
+            api_key: Some("sk-loopback-test-key".to_string()),
+            clear_api_key: false,
+            base_url: Some(format!("http://127.0.0.1:{}/v1", addr.port())),
+            reasoning_effort: Some("none".to_string()),
+            max_output_tokens: Some(12_288),
+        },
+        1_700_000_300_000,
+    )?;
+    assert_eq!(saved.reasoning_effort, Some(ReasoningEffort::None));
+    assert_eq!(saved.max_output_tokens, Some(12_288));
+
+    let resolved = svc.resolve_provider_for_request(ResolveAiProviderRequest {
+        model_profile_id: Some("ds_tuned".to_string()),
+        ..Default::default()
+    })?;
+    assert_eq!(resolved.provider.capabilities().max_output_tokens, 12_288);
+
+    let resp = resolved
+        .provider
+        .complete_structured_with_observer(
+            AiCompletionRequest {
+                request_id: "req-tuned-1".to_string(),
+                model: None,
+                system_prompt: "Return JSON".to_string(),
+                user_prompt: "Draw VPC".to_string(),
+                max_output_tokens: 4096,
+                temperature_tenths: 1,
+                expect_json: true,
+                image_attachments: Vec::new(),
+                reasoning_effort: None,
+            },
+            &NeverCancelled,
+            None,
+        )
+        .await?;
+    assert_eq!(resp.content, "{\"ok\":true}");
+
+    let wire_json: serde_json::Value = {
+        let raw = captured_body
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        serde_json::from_str(&raw)?
+    };
+    assert_eq!(wire_json["model"], "deepseek-v4.1-flash-req");
+    assert_eq!(wire_json["max_tokens"], 12_288);
+    assert_eq!(wire_json["reasoning_effort"], "none");
     Ok(())
 }

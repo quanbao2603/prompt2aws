@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::ai::ReasoningEffort;
 use crate::error::PortError;
 use crate::secret::SecretString;
 
@@ -27,7 +28,7 @@ impl ModelStorageMode {
 }
 
 /// Custom AI model profile metadata (never contains or serializes raw secrets).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionModelProfile {
     pub id: String,
     pub provider_preset: String,
@@ -38,10 +39,14 @@ pub struct SessionModelProfile {
     pub has_api_key: bool,
     #[serde(default)]
     pub storage_mode: ModelStorageMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
 }
 
 /// Non-secret persisted SQLite row for a custom AI model profile (`WL-2`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelProfileMetadataRecord {
     pub id: String,
     pub provider_preset: String,
@@ -49,6 +54,10 @@ pub struct ModelProfileMetadataRecord {
     pub model_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
     pub sort_order: i64,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,

@@ -2,11 +2,12 @@ import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
 
 import { IcoCheck, IcoTrash, IcoX } from "./SvgIcon";
 
-import type { ArchitectureDocument, EdgeChangesPayload } from "../api/types";
+import type { AnnotationKind, ArchitectureDocument, EdgeChangesPayload, EdgeRoutingStyleValue } from "../api/types";
 import { collectDescendantContainerIds, findReverseDuplicateEdge } from "../canvas/topologyPatchBuilder";
 import type { SelectedElement } from "./canvas/ArchitectureCanvas";
 
 const EdgePropertiesForm = lazy(() => import("./EdgePropertiesForm"));
+const AnnotationPropertiesForm = lazy(() => import("./AnnotationPropertiesForm"));
 
 interface PropertiesPanelProps {
   document: ArchitectureDocument | null;
@@ -19,14 +20,16 @@ interface PropertiesPanelProps {
   onUpdateNode: (nodeId: string, changes: { label?: string; subtitle?: string | null; parent?: string | null }) => void;
   onUpdateContainer: (containerId: string, changes: { label?: string; subtitle?: string | null; parent?: string | null }) => void;
   onUpdateEdge?: (edgeId: string, changes: EdgeChangesPayload) => void;
+  onUpdateEdgeRouting?: (edgeId: string, routingStyle: EdgeRoutingStyleValue | null) => void;
   onReverseEdge?: (edgeId: string) => void;
   onResetEdgeWaypoints?: (edgeId: string) => void;
-  onDelete: (type: "node" | "container" | "edge", id: string) => void;
+  onUpdateAnnotation?: (annotationId: string, changes: { kind?: AnnotationKind; text?: string; attach_to?: string | null; parent?: string | null }) => void;
+  onDelete: (type: "node" | "container" | "edge" | "annotation", id: string) => void;
 }
 
 export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   document, activePageId, selected, busy, edgeDescriptionSupported = true, maxEdgeDescriptionBytes = 16384, onClose,
-  onUpdateNode, onUpdateContainer, onUpdateEdge, onReverseEdge, onResetEdgeWaypoints, onDelete
+  onUpdateNode, onUpdateContainer, onUpdateEdge, onUpdateEdgeRouting, onReverseEdge, onResetEdgeWaypoints, onUpdateAnnotation, onDelete
 }) => {
   const page =
     document?.pages?.find((p) => p.id === activePageId) ??
@@ -35,9 +38,11 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   const pageContainers = page?.topology?.containers ?? [];
   const pageNodes = page?.topology?.nodes ?? [];
   const pageEdges = page?.topology?.edges ?? [];
+  const pageAnnotations = page?.topology?.annotations ?? [];
   const node = selected?.type === "node" ? pageNodes.find((n) => n.id === selected.id) ?? null : null;
   const ctr = selected?.type === "container" ? pageContainers.find((c) => c.id === selected.id) ?? null : null;
   const edge = selected?.type === "edge" ? pageEdges.find((e) => e.id === selected.id) ?? null : null;
+  const ann = selected?.type === "annotation" ? pageAnnotations.find((a) => a.id === selected.id) ?? null : null;
 
   const [label, setLabel] = useState("");
   const [subtitle, setSubtitle] = useState("");
@@ -72,7 +77,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
     );
   }
 
-  if (!selected || (!node && !ctr && !edge) || !page) return null;
+  if (!selected || (!node && !ctr && !edge && !ann) || !page) return null;
 
   const commitIfDirty = (nextLabel: string, nextSubtitle: string, nextParent: string) => {
     const trimmedLabel = nextLabel.trim();
@@ -106,7 +111,31 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           </div>
           {edge ? (
             <Suspense fallback={null}>
-              <EdgePropertiesForm edge={edge} reverseConflictId={findReverseDuplicateEdge(pageEdges, edge)?.id ?? null} busy={busy} edgeDescriptionSupported={edgeDescriptionSupported} maxEdgeDescriptionBytes={maxEdgeDescriptionBytes} onUpdateEdge={onUpdateEdge ?? (() => undefined)} onReverseEdge={onReverseEdge ?? (() => undefined)} onResetWaypoints={onResetEdgeWaypoints ?? (() => undefined)} onDeleteEdge={(id) => onDelete("edge", id)} />
+              <EdgePropertiesForm
+                edge={edge}
+                routingStyle={page.layout_overrides?.edges?.[edge.id]?.routing_style ?? null}
+                reverseConflictId={findReverseDuplicateEdge(pageEdges, edge)?.id ?? null}
+                busy={busy}
+                edgeDescriptionSupported={edgeDescriptionSupported}
+                maxEdgeDescriptionBytes={maxEdgeDescriptionBytes}
+                onUpdateEdge={onUpdateEdge ?? (() => undefined)}
+                onUpdateEdgeRouting={onUpdateEdgeRouting}
+                onReverseEdge={onReverseEdge ?? (() => undefined)}
+                onResetWaypoints={onResetEdgeWaypoints ?? (() => undefined)}
+                onDeleteEdge={(id) => onDelete("edge", id)}
+              />
+            </Suspense>
+          ) : ann ? (
+            <Suspense fallback={null}>
+              <AnnotationPropertiesForm
+                annotation={ann}
+                containers={pageContainers}
+                nodes={pageNodes}
+                edges={pageEdges}
+                busy={busy}
+                onUpdateAnnotation={onUpdateAnnotation ?? (() => undefined)}
+                onDeleteAnnotation={(id) => onDelete("annotation", id)}
+              />
             </Suspense>
           ) : (
             <form onSubmit={(e) => { e.preventDefault(); commitIfDirty(label, subtitle, parent); }} className="p2a-s2">

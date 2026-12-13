@@ -7,7 +7,7 @@ use p2a_catalog::CatalogRegistry;
 use p2a_layout::LayoutResult;
 use p2a_schema::catalog::CatalogIconEntry;
 use p2a_schema::layout::ThemePreset;
-use p2a_schema::{Container, ContainerKind};
+use p2a_schema::{AnnotationKind, Container, ContainerKind};
 
 use crate::svg_sanitize::{escape_attr, escape_text};
 use crate::theme::Theme;
@@ -220,7 +220,7 @@ pub(super) fn render_containers(
             {
                 let _ = write!(
                     out,
-                    "<tspan font-size=\"10\" font-weight=\"400\" fill=\"{}\"> ({})</tspan>",
+                    "<tspan dx=\"4\" font-size=\"10\" font-weight=\"400\" fill=\"{}\">({})</tspan>",
                     ctx.theme.node_subtitle,
                     escape_text(subtitle)
                 );
@@ -232,7 +232,7 @@ pub(super) fn render_containers(
     out
 }
 
-/// Renders all annotations.
+/// Renders all annotations (`Note`, `Callout`, `Legend`) purely with SVG shapes/text.
 pub(super) fn render_annotations(
     layout: &LayoutResult,
     theme: &Theme,
@@ -240,37 +240,121 @@ pub(super) fn render_annotations(
 ) -> String {
     let mut out = String::new();
     for (aid, ag) in &layout.annotations {
+        let kind_slug = match ag.kind {
+            AnnotationKind::Note => "note",
+            AnnotationKind::Callout => "callout",
+            AnnotationKind::Legend => "legend",
+        };
         let trace = if options.include_trace_attributes {
             format!(
-                " data-p2a-id=\"{}\" data-p2a-kind=\"annotation\"",
+                " data-p2a-id=\"{}\" data-p2a-kind=\"annotation\" data-p2a-annotation-kind=\"{kind_slug}\"",
                 escape_attr(aid)
             )
         } else {
             String::new()
         };
-        let _ = write!(
-            out,
-            "<g{trace}><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"4\" fill=\"{}\" \
-             stroke=\"{}\" stroke-width=\"1\"/>",
-            ag.rect.x,
-            ag.rect.y,
-            ag.rect.w,
-            ag.rect.h,
-            theme.annotation_fill,
-            theme.annotation_stroke
-        );
-        out.push_str(&render_lines(
-            &ag.lines,
-            &TextBlock {
-                x: ag.rect.x + ag.rect.w / 2,
-                start_y: ag.rect.y + 14,
-                line_height: 13,
-                font_size: 10,
-                fill: &theme.annotation_text,
-                weight: "400",
-                centered: true,
-            },
-        ));
+        let colors = theme.annotation_kind_colors(ag.kind);
+        let (x, y, w, h) = (ag.rect.x, ag.rect.y, ag.rect.w, ag.rect.h);
+        let _ = write!(out, "<g{trace}>");
+        match ag.kind {
+            AnnotationKind::Note => {
+                let fold = 10.min(w / 4).min(h / 4).max(4);
+                let rx = x.saturating_add(w);
+                let by = y.saturating_add(h);
+                let _ = write!(
+                    out,
+                    "<path d=\"M {x} {y} H {} L {rx} {} V {by} H {x} Z\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>\
+                     <path d=\"M {} {y} V {} H {rx} Z\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\" stroke-linejoin=\"round\"/>",
+                    rx - fold,
+                    y + fold,
+                    colors.fill,
+                    colors.stroke,
+                    rx - fold,
+                    y + fold,
+                    colors.header_or_fold,
+                    colors.stroke
+                );
+                out.push_str(&render_lines(
+                    &ag.lines,
+                    &TextBlock {
+                        x: x + w / 2,
+                        start_y: y + 16,
+                        line_height: 13,
+                        font_size: 10,
+                        fill: colors.body_text,
+                        weight: "400",
+                        centered: true,
+                    },
+                ));
+            }
+            AnnotationKind::Callout => {
+                let _ = write!(
+                    out,
+                    "<rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" rx=\"4\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>\
+                     <rect x=\"{x}\" y=\"{y}\" width=\"4\" height=\"{h}\" rx=\"2\" fill=\"{}\"/>\
+                     <text x=\"{}\" y=\"{}\" font-family=\"sans-serif\" font-size=\"9\" font-weight=\"700\" letter-spacing=\"0.5\" fill=\"{}\">CALLOUT</text>",
+                    colors.fill,
+                    colors.stroke,
+                    colors.accent,
+                    x + 12,
+                    y + 14,
+                    colors.header_text
+                );
+                out.push_str(&render_lines(
+                    &ag.lines,
+                    &TextBlock {
+                        x: x + 12,
+                        start_y: y + 29,
+                        line_height: 14,
+                        font_size: 10,
+                        fill: colors.body_text,
+                        weight: "400",
+                        centered: false,
+                    },
+                ));
+            }
+            AnnotationKind::Legend => {
+                let r_corner = 4.min(w / 4).min(h / 4).max(1);
+                let header_h = 22.min(h);
+                let rx = x.saturating_add(w);
+                let _ = write!(
+                    out,
+                    "<rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" rx=\"{r_corner}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>\
+                     <path d=\"M {} {y} H {} Q {rx} {y} {rx} {} V {} H {x} V {} Q {x} {y} {} {y} Z\" fill=\"{}\"/>\
+                     <line x1=\"{x}\" y1=\"{}\" x2=\"{rx}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"0.75\"/>\
+                     <rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" rx=\"{r_corner}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1\"/>\
+                     <text x=\"{}\" y=\"{}\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"700\" letter-spacing=\"0.6\" fill=\"{}\">LEGEND</text>",
+                    colors.fill,
+                    colors.stroke,
+                    x + r_corner,
+                    rx - r_corner,
+                    y + r_corner,
+                    y + header_h,
+                    y + r_corner,
+                    x + r_corner,
+                    colors.header_or_fold,
+                    y + header_h,
+                    y + header_h,
+                    colors.stroke,
+                    colors.stroke,
+                    x + 10,
+                    y + 15,
+                    colors.header_text
+                );
+                out.push_str(&render_lines(
+                    &ag.lines,
+                    &TextBlock {
+                        x: x + 10,
+                        start_y: y + header_h + 15,
+                        line_height: 14,
+                        font_size: 10,
+                        fill: colors.body_text,
+                        weight: "400",
+                        centered: false,
+                    },
+                ));
+            }
+        }
         out.push_str("</g>");
     }
     out

@@ -7,10 +7,13 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use p2a_ports::{PortErrorCategory, SecretString};
+use p2a_security::hmac_sha256;
+use sha2::{Digest, Sha256};
 
 use super::{
     is_valid_aws_profile_name, list_aws_credential_profile_names_from_ini, map_cred_io_error,
-    parse_ini_profile, resolve_aws_credentials, AwsCredentials,
+    parse_ini_profile, resolve_aws_credentials, sign_aws_request_with_timestamps, AwsCredentials,
+    SigV4Request,
 };
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -220,4 +223,93 @@ fn resolve_credentials_handles_dir_missing_invalid_ini_permission_and_windows_us
     }
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn resolve_credentials_trims_aws_session_token_from_env() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _guard = EnvGuard::clear_aws_env();
+
+    std::env::set_var("AWS_ACCESS_KEY_ID", "  ASIAIOSFODNN7EXAMPLE ");
+    std::env::set_var("AWS_SECRET_ACCESS_KEY", format!(" {DUMMY_SK}\n"));
+    std::env::set_var("AWS_SESSION_TOKEN", format!("  {DUMMY_ST}\r\n"));
+
+    let resolved = resolve_aws_credentials(None);
+    assert!(resolved.is_ok());
+    if let Ok(c) = resolved {
+        assert_eq!(c.access_key_id, "ASIAIOSFODNN7EXAMPLE");
+        assert_eq!(c.secret_access_key.expose_secret(), DUMMY_SK);
+        assert_eq!(
+            c.session_token.as_ref().map(|s| s.expose_secret()),
+            Some(DUMMY_ST)
+        );
+    }
+}
+
+#[test]
+fn sign_aws_request_includes_session_token_in_canonical_and_signed_headers() {
+    let req = SigV4Request {
+        service: "ec2",
+        region: "us-east-1",
+        method: "GET",
+        host: "ec2.us-east-1.amazonaws.com",
+        canonical_uri: "/",
+        canonical_query: "Action=DescribeVpcs&Version=2016-11-15",
+        payload: b"",
+    };
+    let amz_date = "20261213T051011Z";
+    let date_stamp = "20261213";
+
+    let static_creds = AwsCredentials {
+        access_key_id: DUMMY_AK.to_string(),
+        secret_access_key: SecretString::new(DUMMY_SK),
+        session_token: None,
+    };
+    let static_headers =
+        sign_aws_request_with_timestamps(&static_creds, &req, amz_date, date_stamp);
+    let static_auth = static_headers
+        .iter()
+        .find(|(k, _)| k == "Authorization")
+        .map(|(_, v)| v.as_str())
+        .unwrap_or_default();
+    assert!(static_auth.contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date,"));
+    assert!(!static_headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("x-amz-security-token")));
+
+    let temp_creds = AwsCredentials {
+        access_key_id: "ASIAIOSFODNN7EXAMPLE".to_string(),
+        secret_access_key: SecretString::new(DUMMY_SK),
+        session_token: Some(SecretString::new(format!("  {DUMMY_ST}  "))),
+    };
+    let temp_headers = sign_aws_request_with_timestamps(&temp_creds, &req, amz_date, date_stamp);
+    let st_hdr = temp_headers
+        .iter()
+        .find(|(k, _)| k == "x-amz-security-token")
+        .map(|(_, v)| v.as_str());
+    assert_eq!(st_hdr, Some(DUMMY_ST));
+
+    let temp_auth = temp_headers
+        .iter()
+        .find(|(k, _)| k == "Authorization")
+        .map(|(_, v)| v.as_str())
+        .unwrap_or_default();
+    assert!(temp_auth.contains(
+        "Credential=ASIAIOSFODNN7EXAMPLE/20261213/us-east-1/ec2/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-security-token, Signature="
+    ));
+
+    let payload_hash = hex::encode(Sha256::digest(b""));
+    let expected_canonical = format!(
+        "GET\n/\nAction=DescribeVpcs&Version=2016-11-15\nhost:ec2.us-east-1.amazonaws.com\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\nx-amz-security-token:{DUMMY_ST}\n\nhost;x-amz-content-sha256;x-amz-date;x-amz-security-token\n{payload_hash}"
+    );
+    let expected_sts = format!(
+        "AWS4-HMAC-SHA256\n{amz_date}\n20261213/us-east-1/ec2/aws4_request\n{}",
+        hex::encode(Sha256::digest(expected_canonical.as_bytes()))
+    );
+    let k_date = hmac_sha256(format!("AWS4{DUMMY_SK}").as_bytes(), date_stamp.as_bytes());
+    let k_region = hmac_sha256(&k_date, b"us-east-1");
+    let k_service = hmac_sha256(&k_region, b"ec2");
+    let k_signing = hmac_sha256(&k_service, b"aws4_request");
+    let expected_sig = hex::encode(hmac_sha256(&k_signing, expected_sts.as_bytes()));
+    assert!(temp_auth.ends_with(&format!("Signature={expected_sig}")));
 }

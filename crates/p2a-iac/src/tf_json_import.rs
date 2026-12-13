@@ -104,6 +104,16 @@ impl TfJsonImportBuilder {
                 category,
                 kind,
             }) => {
+                let is_bedrock_sub = matches!(
+                    rtype,
+                    "aws_bedrock_guardrail" | "aws_bedrock_model_invocation_logging_configuration"
+                );
+                let mut clean_meta = metadata;
+                if is_bedrock_sub {
+                    if let Some(v) = clean_meta.remove("terraform_type") {
+                        clean_meta.insert("terraform_guardrail_type".to_string(), v);
+                    }
+                }
                 self.nodes.push(Node {
                     id: stable_id,
                     kind,
@@ -122,12 +132,16 @@ impl TfJsonImportBuilder {
                         catalog_content_hash: None,
                     }),
                     icon_ref: None,
-                    metadata,
-                    iac: Some(NodeIacSlot {
-                        resource_type: Some(rtype.to_string()),
-                        resource_name: Some(rname.to_string()),
-                        custom_args: BTreeMap::new(),
-                    }),
+                    metadata: clean_meta,
+                    iac: if is_bedrock_sub {
+                        None
+                    } else {
+                        Some(NodeIacSlot {
+                            resource_type: Some(rtype.to_string()),
+                            resource_name: Some(rname.to_string()),
+                            custom_args: BTreeMap::new(),
+                        })
+                    },
                     pricing: None,
                     simulation: None,
                     aws_ref,
@@ -245,14 +259,40 @@ fn extract_tf_json_metadata(
                 "id" | "arn"
                     | "vpc_id"
                     | "subnet_id"
+                    | "availability_zone"
                     | "storage_encrypted"
                     | "multi_az"
                     | "publicly_accessible"
                     | "backup_retention_period"
                     | "bucket"
                     | "function_name"
+                    | "desired_count"
+                    | "az_count"
+                    | "subnet_ids"
+                    | "subnets"
+                    | "authorizer_type"
+                    | "throttling_rate_limit"
+                    | "throttling_burst_limit"
+                    | "guardrail_id"
+                    | "guardrails_enabled"
+                    | "invocation_logging_enabled"
+                    | "waf_web_acl_id"
+                    | "origin_access_control"
             ) {
                 metadata.insert(k.clone(), cloned);
+            } else if k == "web_acl_id" {
+                metadata.insert("waf_web_acl_id".to_string(), cloned);
+            } else if k == "origin_access_control_id" {
+                metadata.insert("origin_access_control".to_string(), cloned);
+                metadata.insert("oac_enabled".to_string(), json!(true));
+            } else if k == "block_public_acls" && cloned.as_bool() == Some(true) {
+                let b_pol = vals
+                    .get("block_public_policy")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if b_pol {
+                    metadata.insert("public_access_block".to_string(), json!(true));
+                }
             }
         }
     }

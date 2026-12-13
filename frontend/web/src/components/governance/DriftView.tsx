@@ -179,12 +179,25 @@ export const DriftWorkbenchView: React.FC<DriftViewProps> = ({
                   <div key={`${item.identity_key}-${item.kind}`} className="rounded border p2a-bdr p-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono p2a-xs text-white">{item.kind}</span>
+                      <span className={`p2a-tag uppercase ${item.severity === "high" || item.severity === "critical" ? "p2a-badge-danger" : "p2a-btn-accent"}`}>{item.severity}</span>
                       <span className="font-mono p2a-sm font-semibold">{item.identity_key}</span>
                       <span className="p2a-xs p2a-muted">({item.resource_type})</span>
                       {item.stale_candidate ? (
                         <span className="p2a-btn-accent inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 p2a-xs font-semibold"><IcoAlert className="h-3 w-3" /> stale_candidate</span>
                       ) : null}
                     </div>
+                    {item.field_diffs.length > 0 ? (
+                      <ul className="mt-1.5 space-y-1 border-t p2a-bdr pt-1.5">
+                        {item.field_diffs.map((d) => (
+                          <li key={d.field} className="flex flex-wrap items-center gap-1.5 font-mono p2a-xs">
+                            <span className="font-semibold p2a-txt">{d.field}:</span>
+                            <span className="p2a-muted">{d.diagram_value ?? "unset"}</span>
+                            <span className="p2a-muted">-&gt;</span>
+                            <span className="p2a-tinf">{d.source_value ?? "unset"}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
                     <p className="mt-1 p2a-sm p2a-sub">{item.recommended_action}</p>
                   </div>
                 ))}

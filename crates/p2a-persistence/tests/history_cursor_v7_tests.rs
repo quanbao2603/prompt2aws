@@ -81,9 +81,9 @@ fn migration_v6_to_v7_backfills_multi_version_and_zero_version_documents_safely(
     let repo = SqliteRepository::open(&db_path)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 7);
-    assert_eq!(repo.migration_version().ok(), Some(7));
-    assert!(db_path.with_extension("sqlite.bak-pre-v7").is_file());
+    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 8);
+    assert_eq!(repo.migration_version().ok(), Some(8));
+    assert!(db_path.with_extension("sqlite.bak-pre-v8").is_file());
 
     let multi_cursor = repo
         .get_history_cursor("doc_multi")

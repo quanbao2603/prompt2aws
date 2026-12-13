@@ -163,6 +163,7 @@ pub async fn decompose_spec_to_blueprint(
             temperature_tenths,
             expect_json,
             image_attachments: Vec::new(),
+            reasoning_effort: None,
         };
 
         let resp = match complete_structured_with_progress(

@@ -635,3 +635,78 @@ fn container_allowed_parent_kinds_and_resolution_match_validator_rules() -> Test
     );
     Ok(())
 }
+
+#[test]
+fn annotations_note_callout_legend_pass_under_strict_aws_without_catalog_errors() -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
+    let validator = ArchitectureValidator::new(&registry);
+
+    let doc = parse_yaml(
+        r#"
+schema_version: 1
+meta:
+  id: "strict_aws_with_annotations"
+  title: "Strict AWS with Annotations"
+pages:
+  - id: "page_main"
+    name: "Main"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - { id: "cloud", kind: "aws_cloud", label: "AWS Cloud" }
+        - { id: "reg", kind: "region", label: "us-east-1", parent: "cloud" }
+        - { id: "vpc", kind: "vpc", label: "Main VPC", parent: "reg" }
+        - { id: "priv", kind: "private_subnet", label: "Private Subnet", parent: "vpc" }
+      nodes:
+        - id: "fn_api"
+          kind: "service"
+          label: "AWS Lambda"
+          parent: "priv"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:compute:aws-lambda"
+            kind: "service"
+            category: "compute"
+            slug: "aws-lambda"
+        - id: "db_main"
+          kind: "database"
+          label: "Amazon DynamoDB"
+          parent: "reg"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:databases:amazon-dynamodb"
+            kind: "service"
+            category: "databases"
+            slug: "amazon-dynamodb"
+      edges:
+        - { id: "e_fn_db", from: "fn_api", to: "db_main", relation: "data_write" }
+      annotations:
+        - { id: "note_1", kind: "note", text: "Sticky note", attach_to: "fn_api", parent: "vpc" }
+        - { id: "callout_1", kind: "callout", text: "SLI target < 100ms", attach_to: "e_fn_db", parent: "vpc" }
+        - { id: "legend_1", kind: "legend", text: "Purple = VPC\nGreen = Subnet" }
+"#,
+    )?;
+
+    let report = validator.validate(
+        &doc,
+        ValidatorOptions {
+            strict_aws: true,
+            include_best_practices: true,
+        },
+    );
+    assert!(
+        !report.has_errors(),
+        "strict_aws=true must allow Note/Callout/Legend annotations without errors: {:?}",
+        report.issues
+    );
+    assert!(
+        !report
+            .issues
+            .iter()
+            .any(|i| i.code == validator_codes::MISSING_CATALOG_REF
+                || i.code == validator_codes::UNKNOWN_CATALOG_ENTRY),
+        "annotations must not trigger catalog warnings/errors: {:?}",
+        report.issues
+    );
+    Ok(())
+}

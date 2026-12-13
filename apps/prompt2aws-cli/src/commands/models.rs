@@ -185,6 +185,8 @@ pub fn run_models(
                         api_key,
                         clear_api_key: false,
                         base_url: args.base_url,
+                        reasoning_effort: None,
+                        max_output_tokens: None,
                     },
                     now.saturating_mul(1000),
                 )

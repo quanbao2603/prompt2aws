@@ -179,8 +179,13 @@ fn route_single_edge(
     req: &RouteRequest<'_>,
     acc: &mut RouteAccum<'_>,
 ) -> Result<EdgeRoute, LayoutError> {
-    // 1) Straight routing mode
-    if matches!(req.edge_routing_style, EdgeRoutingStyle::Straight) && se.ov.waypoints.is_empty() {
+    // 1) Straight routing mode (keep A* orthogonal if edge explicitly overrides to a non-straight style)
+    let allow_auto_straight = matches!(req.edge_routing_style, EdgeRoutingStyle::Straight)
+        && se
+            .ov
+            .routing_style
+            .is_none_or(|s| s == EdgeRoutingStyle::Straight);
+    if allow_auto_straight && se.ov.waypoints.is_empty() {
         return Ok(make_edge_route(
             se,
             ep,
@@ -412,5 +417,6 @@ fn make_edge_route(
         label_lines: se.label_lines.clone(),
         label_truncated: se.label_truncated,
         color: se.ov.color.clone(),
+        routing_style: se.ov.routing_style,
     }
 }

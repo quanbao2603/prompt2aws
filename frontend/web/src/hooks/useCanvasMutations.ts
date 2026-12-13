@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, type MutableRefObject } from "react";
 
 import type { DocumentApiPort } from "../api/client";
-import type { CatalogIconEntry, DocumentSummary, LayoutResult, VersionSummary } from "../api/types";
+import type { AnnotationKind, CatalogIconEntry, DocumentSummary, LayoutResult, VersionSummary } from "../api/types";
 import type { AlignMode } from "../canvas/clipboardAlign";
 import type { CanvasClipboardSnapshot } from "../canvas/clipboardSnapshot";
 import type { PinElementTarget, QuickConnectDirection } from "../canvas/pinPatchBuilder";
@@ -97,7 +97,9 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
   const handleUpdateContainer = useCallback((id: string, ch: { label?: string; subtitle?: string | null; parent?: string | null }) => void runMut((m, c, s) => m.execUpdateElementMeta(c, s, "container", id, ch))(), [runMut]);
   const handleMoveNodeParent = useCallback((nid: string, pid: string | null, pos?: { x: number; y: number }) => void runMut((m, c, s) => m.execMoveNodeParent(c, s, nid, pid, pos))(), [runMut]);
   const handleDeleteElements = useCallback((items: DeleteElementTarget[]) => { if (items.length) void runMut((m, c, s) => m.execDeleteElements(c, s, items))(); }, [runMut]);
-  const handleDeleteElement = useCallback((type: "node" | "container" | "edge", id: string) => handleDeleteElements([{ type, id }]), [handleDeleteElements]);
+  const handleDeleteElement = useCallback((type: "node" | "container" | "edge" | "annotation", id: string) => handleDeleteElements([{ type, id }]), [handleDeleteElements]);
+  const handleAddAnnotation = useCallback((kind: AnnotationKind, text?: string) => void runMut((m, c, s) => m.execAddAnnotation(c, s, kind, text))(), [runMut]);
+  const handleUpdateAnnotation = useCallback((id: string, ch: { kind?: AnnotationKind; text?: string; attach_to?: string | null; parent?: string | null }) => void runMut((m, c, s) => m.execUpdateAnnotation(c, s, id, ch))(), [runMut]);
   const handleAlignSelected = useCallback((ids: string[], mode: AlignMode) => runMut((m, c, s) => m.execAlignSelected(c, s, ids, mode))(), [runMut]);
 
   const handleCopySelected = useCallback((ids: string[]) => {
@@ -137,7 +139,8 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
   return {
     handlePinElements, handleAddCatalogService, handleQuickConnectService, handleAutoLayout,
     handleClearPinsAutoLayout, handleUpdateNode, handleUpdateContainer, handleMoveNodeParent,
-    handleDeleteElement, handleDeleteElements, handleAlignSelected, handleCopySelected,
+    handleDeleteElement, handleDeleteElements, handleAddAnnotation, handleUpdateAnnotation,
+    handleAlignSelected, handleCopySelected,
     handlePasteClipboard, handleDuplicateSelected,
     ...edgeMutations
   };

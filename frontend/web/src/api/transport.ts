@@ -1,6 +1,5 @@
 /**
- * Pure transport abstraction (`TransportPort`) decoupled from HTTP/Tauri specifics,
- * plus shared error/timeout primitives and runtime detection (`AGENTS.md` §3, §10).
+ * Pure HTTP transport abstraction (`TransportPort`) plus shared error/timeout primitives.
  */
 
 import type { AiProgressEvent, SseEnvelope } from "./types";
@@ -73,13 +72,6 @@ export interface TransportPort {
     onEvent: (envelope: SseEnvelope) => void,
     options?: SseSubscriptionOptions
   ): () => void;
-}
-
-export function isTauriRuntime(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    Boolean((window as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke)
-  );
 }
 
 export const docUrl = (docId: string, sub = "") =>

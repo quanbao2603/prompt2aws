@@ -6,10 +6,8 @@ use p2a_ports::{
 };
 use serde_json::{json, Value};
 
-use super::client::{
-    build_aws_http_client, execute_aws_json_post, unwrap_pooled_client, AwsJsonPostSpec,
-    AwsLiveConfig,
-};
+use super::client::{build_aws_http_client, unwrap_pooled_client, AwsLiveConfig};
+use super::transport::{execute_aws_json_post, AwsJsonPostSpec};
 
 /// Online AWS Price List API adapter (`us-east-1`, `GetProducts`, `T4.2`).
 #[derive(Debug, Clone)]

@@ -7,7 +7,7 @@ use p2a_schema::{ArchitecturePage, ValidationIssue};
 
 use crate::codes;
 use crate::error::LayoutError;
-use crate::geometry::{snap_up_to_grid, IntSize};
+use crate::geometry::IntSize;
 use crate::limits::LayoutLimits;
 use crate::metrics::{container_has_header_icon, LayoutMetrics};
 use crate::overrides::ParsedOverrides;
@@ -17,10 +17,11 @@ use crate::text::{
     EDGE_LABEL_MAX_LINES,
 };
 
+use super::annotations::{build_annotations, AnnotationBuildCtx};
 use super::header_layout::compute_container_header_layout;
 use super::{
     compute_container_depth, compute_node_footprint, highest_collapsed_ancestor, Scene,
-    SceneAnnotation, SceneContainer, SceneEdge, SceneNode,
+    SceneContainer, SceneEdge, SceneNode,
 };
 
 struct BuildCtx<'a> {
@@ -80,7 +81,19 @@ pub fn build_scene(
     let containers = build_containers(&ctx, &mut hidden_ids, &mut visible_ancestor_of)?;
     let nodes = build_nodes(&ctx, &mut hidden_ids, &mut visible_ancestor_of, diagnostics);
     let edges = build_edges(&ctx, &mut hidden_ids, &visible_ancestor_of, diagnostics);
-    let annotations = build_annotations(&ctx, &mut hidden_ids);
+    let annotations = build_annotations(
+        &AnnotationBuildCtx {
+            page,
+            overrides,
+            metrics: ctx.metrics,
+            grid,
+            limits,
+            measurer,
+            container_parent_map: &ctx.container_parent_map,
+            collapsed_containers: &ctx.collapsed_containers,
+        },
+        &mut hidden_ids,
+    );
 
     Ok(Scene {
         page_id: page.id.clone(),
@@ -345,62 +358,4 @@ fn build_edges(
         );
     }
     edges
-}
-
-fn build_annotations(
-    ctx: &BuildCtx<'_>,
-    hidden_ids: &mut BTreeSet<String>,
-) -> BTreeMap<String, SceneAnnotation> {
-    let mut annotations: BTreeMap<String, SceneAnnotation> = BTreeMap::new();
-    for a in &ctx.page.topology.annotations {
-        if highest_collapsed_ancestor(
-            a.parent.as_deref(),
-            &ctx.collapsed_containers,
-            &ctx.container_parent_map,
-            ctx.limits.max_nesting_depth,
-        )
-        .is_some()
-        {
-            hidden_ids.insert(a.id.clone());
-            continue;
-        }
-        let ov = ctx
-            .overrides
-            .annotations
-            .get(&a.id)
-            .cloned()
-            .unwrap_or_default();
-        let wrapped = wrap_text(
-            &a.text,
-            ov.w.unwrap_or(ctx.metrics.annotation_default_w),
-            ctx.metrics.label_font_size,
-            ctx.metrics.label_line_height,
-            ctx.limits.max_label_lines,
-            ctx.measurer,
-        );
-        let w = ov.w.unwrap_or_else(|| {
-            snap_up_to_grid(
-                (wrapped.width + 16).max(ctx.metrics.annotation_default_w),
-                ctx.grid,
-            )
-        });
-        let h = ov.h.unwrap_or_else(|| {
-            snap_up_to_grid(
-                (wrapped.height + 12).max(ctx.metrics.annotation_default_h),
-                ctx.grid,
-            )
-        });
-        annotations.insert(
-            a.id.clone(),
-            SceneAnnotation {
-                id: a.id.clone(),
-                parent: a.parent.clone(),
-                attach_to: a.attach_to.clone(),
-                lines: wrapped.lines,
-                size: IntSize::new(w, h),
-                ov,
-            },
-        );
-    }
-    annotations
 }

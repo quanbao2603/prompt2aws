@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use p2a_persistence::{
     persistence_error_codes, PersistenceError, SqliteRepository, CURRENT_DB_MIGRATION_VERSION,
 };
-use p2a_ports::{ModelProfileMetadataRecord, ModelProfileMetadataRepository};
+use p2a_ports::{ModelProfileMetadataRecord, ModelProfileMetadataRepository, ReasoningEffort};
 
 fn temp_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("p2a_wl2_mig_{label}_{}", std::process::id()));
@@ -57,7 +57,7 @@ fn migration_v3_to_v4_creates_backup_zero_secret_columns_and_rejects_future_vers
     let repo = SqliteRepository::open(&db_path)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 7);
+    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 8);
     assert_eq!(
         repo.migration_version().ok(),
         Some(CURRENT_DB_MIGRATION_VERSION)
@@ -120,14 +120,16 @@ fn migration_v3_to_v4_creates_backup_zero_secret_columns_and_rejects_future_vers
                 "base_url",
                 "sort_order",
                 "created_at_ms",
-                "updated_at_ms"
+                "updated_at_ms",
+                "reasoning_effort",
+                "max_output_tokens"
             ]
         );
         for col in &cols {
             let lower = col.to_ascii_lowercase();
             assert!(!lower.contains("api_key"));
             assert!(!lower.contains("secret"));
-            assert!(!lower.contains("token"));
+            assert!(lower == "max_output_tokens" || !lower.contains("token"));
         }
     }
 
@@ -138,6 +140,8 @@ fn migration_v3_to_v4_creates_backup_zero_secret_columns_and_rejects_future_vers
         protocol: "openai_compatible".to_string(),
         model_id: "anthropic/claude-3.7-sonnet".to_string(),
         base_url: Some("https://openrouter.ai/api/v1/chat/completions".to_string()),
+        reasoning_effort: Some(ReasoningEffort::None),
+        max_output_tokens: Some(16_384),
         sort_order: 2,
         created_at_ms: 1000,
         updated_at_ms: 1000,
@@ -148,6 +152,8 @@ fn migration_v3_to_v4_creates_backup_zero_secret_columns_and_rejects_future_vers
         protocol: "openai".to_string(),
         model_id: "gpt-4o".to_string(),
         base_url: None,
+        reasoning_effort: None,
+        max_output_tokens: None,
         sort_order: 1,
         created_at_ms: 1500,
         updated_at_ms: 1500,
@@ -255,6 +261,108 @@ fn migration_v3_to_v4_rolls_back_when_v4_target_table_conflicts() {
         !has_mp,
         "failed v4 migration must roll back model_profiles table"
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migration_v7_to_v8_preserves_legacy_profiles_as_null_and_roundtrips_reasoning_controls() {
+    let dir = temp_dir("v7_to_v8");
+    let db_path = dir.join("prompt2aws.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&db_path)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert!(conn
+            .execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
+            .is_ok());
+        for sql in [
+            include_str!("../migrations/0001_init.sql"),
+            include_str!("../migrations/0002_runtime_runs_updated_at.sql"),
+            include_str!("../migrations/0003_ai_chat_history.sql"),
+            include_str!("../migrations/0004_model_profiles.sql"),
+            include_str!("../migrations/0005_runtime_runs_document_fk.sql"),
+            include_str!("../migrations/0006_unified_proposals_and_delete_receipts.sql"),
+            include_str!("../migrations/0007_document_history_cursor.sql"),
+        ] {
+            assert!(conn.execute_batch(sql).is_ok());
+        }
+        assert!(conn
+            .execute(
+                "INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (7, 'v7-seed', 1700000000)",
+                [],
+            )
+            .is_ok());
+        assert!(conn
+            .execute(
+                "INSERT INTO model_profiles (id, provider_preset, protocol, model_id, base_url, sort_order, created_at_ms, updated_at_ms)
+                 VALUES ('legacy_p1', 'OpenAI', 'openai', 'gpt-4.1-mini', NULL, 0, 1000, 1000)",
+                [],
+            )
+            .is_ok());
+    }
+
+    let repo = SqliteRepository::open(&db_path)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(repo.migration_version().ok(), Some(8));
+    assert!(db_path.with_extension("sqlite.bak-pre-v8").is_file());
+
+    let legacy = repo
+        .get_metadata("legacy_p1")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(legacy.reasoning_effort, None);
+    assert_eq!(legacy.max_output_tokens, None);
+
+    let updated = ModelProfileMetadataRecord {
+        reasoning_effort: Some(ReasoningEffort::Low),
+        max_output_tokens: Some(8_192),
+        updated_at_ms: 2000,
+        ..legacy.clone()
+    };
+    assert!(repo.upsert_metadata(&updated).is_ok());
+    let fetched = repo
+        .get_metadata("legacy_p1")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(fetched.reasoning_effort, Some(ReasoningEffort::Low));
+    assert_eq!(fetched.max_output_tokens, Some(8_192));
+
+    let reset = ModelProfileMetadataRecord {
+        reasoning_effort: Some(ReasoningEffort::Auto),
+        max_output_tokens: None,
+        updated_at_ms: 3000,
+        ..fetched
+    };
+    assert!(repo.upsert_metadata(&reset).is_ok());
+    let after_reset = repo
+        .get_metadata("legacy_p1")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(after_reset.reasoning_effort, None);
+    assert_eq!(after_reset.max_output_tokens, None);
+
+    drop(repo);
+    {
+        let conn = rusqlite::Connection::open(&db_path)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert!(conn
+            .execute(
+                "INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (?1, 'future-v9', 9999)",
+                rusqlite::params![CURRENT_DB_MIGRATION_VERSION + 1],
+            )
+            .is_ok());
+    }
+    let future_err = SqliteRepository::open(&db_path);
+    assert!(matches!(
+        future_err,
+        Err(PersistenceError::Coded { code, .. }) if code == persistence_error_codes::FUTURE_MIGRATION
+    ));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

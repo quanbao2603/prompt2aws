@@ -10,7 +10,11 @@ use p2a_adapters::{
     MockCloudDiscoveryAdapter, OllamaAdapter, OpenAiAdapter,
 };
 use p2a_persistence::PersistenceError;
-use p2a_ports::{AiProviderPort, CloudDiscoveryPort, PortError, SecretStore};
+use p2a_ports::{
+    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
+    AiRetryObserver, BoxFuture, CancellationCheck, CloudDiscoveryPort, PortError, ReasoningEffort,
+    SecretStore,
+};
 use p2a_security::{
     EnvSecretStore, KeyringSecretStore, LayeredSecretStore, OutboundNetPolicy, SecurityError,
 };
@@ -167,6 +171,78 @@ pub(crate) fn build_cloud_discovery_by_target_with_profile(
             "unsupported discovery target '{other}'; expected aws | mock | ministack | ministack-live"
         ))),
     }
+}
+
+/// Thin `AiProviderPort` wrapper injecting per-profile `reasoning_effort` and `max_output_tokens`
+/// across all AI pipelines without modifying `SemanticHealConfig` or `PromptBuildInput` (`Wave U8 / P1-4`).
+struct ProfileTunedAiProvider {
+    inner: Arc<dyn AiProviderPort>,
+    reasoning_effort: Option<ReasoningEffort>,
+    max_output_tokens: Option<u32>,
+}
+
+impl ProfileTunedAiProvider {
+    fn apply_profile_controls(&self, mut req: AiCompletionRequest) -> AiCompletionRequest {
+        if req.reasoning_effort.is_none() {
+            req.reasoning_effort = self.reasoning_effort;
+        }
+        if let Some(max_tok) = self.max_output_tokens {
+            req.max_output_tokens = max_tok.clamp(512, 65_536);
+        }
+        req
+    }
+}
+
+impl AiProviderPort for ProfileTunedAiProvider {
+    fn provider_id(&self) -> &str {
+        self.inner.provider_id()
+    }
+
+    fn capabilities(&self) -> AiProviderCapabilities {
+        let mut caps = self.inner.capabilities();
+        if let Some(max_tok) = self.max_output_tokens {
+            caps.max_output_tokens = max_tok.clamp(512, 65_536);
+        }
+        caps
+    }
+
+    fn complete_structured<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        self.inner
+            .complete_structured(self.apply_profile_controls(request), cancel)
+    }
+
+    fn complete_structured_with_observer<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        self.inner.complete_structured_with_observer(
+            self.apply_profile_controls(request),
+            cancel,
+            observer,
+        )
+    }
+}
+
+pub(crate) fn wrap_profile_tuned_provider(
+    inner: Arc<dyn AiProviderPort>,
+    reasoning_effort: Option<ReasoningEffort>,
+    max_output_tokens: Option<u32>,
+) -> Arc<dyn AiProviderPort> {
+    let effort = reasoning_effort.filter(|e| *e != ReasoningEffort::Auto);
+    if effort.is_none() && max_output_tokens.is_none() {
+        return inner;
+    }
+    Arc::new(ProfileTunedAiProvider {
+        inner,
+        reasoning_effort: effort,
+        max_output_tokens,
+    })
 }
 
 /// Internal composition factory for optional sandboxed `terraform validate -json` CLI validator (`ECA-3`).

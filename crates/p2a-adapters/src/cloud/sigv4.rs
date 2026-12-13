@@ -90,7 +90,8 @@ pub fn resolve_aws_credentials(profile: Option<&str>) -> Result<AwsCredentials, 
             if !ak.trim().is_empty() && !sk.trim().is_empty() {
                 let st = std::env::var("AWS_SESSION_TOKEN")
                     .ok()
-                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
                     .map(SecretString::new);
                 return Ok(AwsCredentials {
                     access_key_id: ak.trim().to_string(),
@@ -251,18 +252,33 @@ pub fn parse_ini_profile(raw: &str, profile: &str) -> Option<AwsCredentials> {
     }
 }
 
-/// Computes AWS SigV4 `Authorization`, `x-amz-date`, and `x-amz-content-sha256` headers.
+/// Computes AWS SigV4 `Authorization`, `x-amz-date`, `x-amz-content-sha256`,
+/// and (when `session_token` is present) `x-amz-security-token` headers.
 pub fn sign_aws_request(creds: &AwsCredentials, req: &SigV4Request<'_>) -> Vec<(String, String)> {
     let (amz_date, date_stamp) = utc_amz_timestamps();
+    sign_aws_request_with_timestamps(creds, req, &amz_date, &date_stamp)
+}
+
+pub(crate) fn sign_aws_request_with_timestamps(
+    creds: &AwsCredentials,
+    req: &SigV4Request<'_>,
+    amz_date: &str,
+    date_stamp: &str,
+) -> Vec<(String, String)> {
     let payload_hash = sha256_hex(req.payload);
+    let session_token = creds
+        .session_token
+        .as_ref()
+        .map(|s| s.expose_secret().trim())
+        .filter(|s| !s.is_empty());
 
     let mut signed_headers_list = vec!["host", "x-amz-content-sha256", "x-amz-date"];
     let mut canonical_headers = format!(
         "host:{}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n",
         req.host
     );
-    if let Some(ref st) = creds.session_token {
-        canonical_headers.push_str(&format!("x-amz-security-token:{}\n", st.expose_secret()));
+    if let Some(st) = session_token {
+        canonical_headers.push_str(&format!("x-amz-security-token:{st}\n"));
         signed_headers_list.push("x-amz-security-token");
     }
     let signed_headers = signed_headers_list.join(";");
@@ -293,14 +309,11 @@ pub fn sign_aws_request(creds: &AwsCredentials, req: &SigV4Request<'_>) -> Vec<(
 
     let mut headers = vec![
         ("Authorization".to_string(), auth),
-        ("x-amz-date".to_string(), amz_date),
+        ("x-amz-date".to_string(), amz_date.to_string()),
         ("x-amz-content-sha256".to_string(), payload_hash),
     ];
-    if let Some(ref st) = creds.session_token {
-        headers.push((
-            "x-amz-security-token".to_string(),
-            st.expose_secret().to_string(),
-        ));
+    if let Some(st) = session_token {
+        headers.push(("x-amz-security-token".to_string(), st.to_string()));
     }
     headers
 }

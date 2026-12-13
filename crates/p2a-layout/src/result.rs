@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use p2a_schema::layout::{LabelPosition, PortSide};
-use p2a_schema::ValidationIssue;
+use p2a_schema::layout::{EdgeRoutingStyle, LabelPosition, PortSide};
+use p2a_schema::{AnnotationKind, ValidationIssue};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -191,12 +191,20 @@ pub struct EdgeRoute {
     #[serde(default)]
     pub label_truncated: bool,
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_style: Option<EdgeRoutingStyle>,
+}
+
+fn default_note_kind() -> AnnotationKind {
+    AnnotationKind::Note
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct AnnotationGeometry {
     pub id: String,
+    #[serde(default = "default_note_kind")]
+    pub kind: AnnotationKind,
     pub parent: Option<String>,
     pub attach_to: Option<String>,
     pub rect: IntRect,

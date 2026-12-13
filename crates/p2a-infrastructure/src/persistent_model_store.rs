@@ -8,8 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use p2a_ports::{
     ModelProfileMetadataRecord, ModelProfileMetadataRepository, ModelProfileStore,
-    ModelStorageMode, PortError, PortErrorCategory, SecretKey, SecretStore, SecretString,
-    SessionModelProfile,
+    ModelStorageMode, PortError, PortErrorCategory, ReasoningEffort, SecretKey, SecretStore,
+    SecretString, SessionModelProfile,
 };
 use p2a_security::InMemorySecretStore;
 
@@ -106,6 +106,10 @@ impl ModelProfileStore for PersistentModelProfileStore {
             protocol: profile.protocol.clone(),
             model_id: profile.model_id.clone(),
             base_url: profile.base_url.clone(),
+            reasoning_effort: profile
+                .reasoning_effort
+                .filter(|e| *e != ReasoningEffort::Auto),
+            max_output_tokens: profile.max_output_tokens,
             sort_order: prior.as_ref().map_or(0, |r| r.sort_order),
             created_at_ms: prior.as_ref().map_or(now_ms, |r| r.created_at_ms),
             updated_at_ms: now_ms,
@@ -289,6 +293,8 @@ fn row_to_profile(
         base_url: row.base_url,
         has_api_key,
         storage_mode,
+        reasoning_effort: row.reasoning_effort.filter(|e| *e != ReasoningEffort::Auto),
+        max_output_tokens: row.max_output_tokens,
     }
 }
 

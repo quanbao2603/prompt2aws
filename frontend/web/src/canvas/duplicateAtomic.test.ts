@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ApiClientError, LocalCanvasApiClient } from "../api/client";
 import type { ArchitectureDocument, ArchitecturePage, LayoutResult } from "../api/types";
@@ -95,11 +95,6 @@ const RICH_DOC: ArchitectureDocument = {
   meta: { id: "doc_b1", title: "B1" },
   pages: [RICH_PAGE, { id: "page_2", name: "Page 2", topology: { containers: [], nodes: [], edges: [] } }]
 };
-
-afterEach(() => {
-  delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
-  vi.restoreAllMocks();
-});
 
 describe("F-R17-05 Atomic Duplicate/Paste & Semantic Fidelity", () => {
   it("captureClipboardSnapshot deep-clones all canonical node/container/edge slots", () => {
@@ -222,38 +217,4 @@ describe("F-R17-05 Atomic Duplicate/Paste & Semantic Fidelity", () => {
     expect(applyTopologyPatch).toHaveBeenCalledTimes(1);
   });
 
-  it("TauriTransport dispatches POST /commands/duplicate to cmd_duplicate_elements_atomic", async () => {
-    const invokeMock = vi.fn(async () => ({
-      ipc_version: "v1",
-      ok: true,
-      network_state: "local-only",
-      data: {
-        api_version: "v1",
-        document: RICH_DOC,
-        summary: { id: "doc_b1", title: "B1", document_revision: 2, topology_fingerprint: "t2", full_fingerprint: "f2" },
-        version: { version_id: "v2", document_revision: 2, actor: "canvas-user", summary: "Dup", created_at_epoch_secs: 1 },
-        validation: { issues: [] },
-        topology_fingerprint: "t2",
-        full_fingerprint: "f2",
-        layouts: [],
-        duplicated_ids: [{ type: "node", id: "api_gw_copy" }],
-        duplicated_edge_ids: [],
-        id_map: { api_gw: "api_gw_copy" },
-        fidelity_warnings: []
-      }
-    }));
-    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke: invokeMock };
-
-    const client = new LocalCanvasApiClient();
-    const res = await client.duplicateElementsAtomic("doc_b1", {
-      expected_document_revision: 1,
-      target_page_id: "page_main",
-      selected_node_ids: ["api_gw"]
-    });
-    expect(res.summary.document_revision).toBe(2);
-    expect(invokeMock).toHaveBeenCalledWith("cmd_duplicate_elements_atomic", {
-      documentId: "doc_b1",
-      request: expect.objectContaining({ expected_document_revision: 1, target_page_id: "page_main" })
-    });
-  });
 });

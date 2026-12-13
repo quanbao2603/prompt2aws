@@ -10,7 +10,8 @@ use crate::model::{
     ArchitectureSourceKind, NormalizedRelation, NormalizedResource, SourceGraph, SourceProvenance,
 };
 
-const TRACKED_SEMANTIC_FIELDS: &[&str] = &[
+/// Canonical semantic metadata keys tracked across diagram, IaC, and AWS sources.
+pub const TRACKED_SEMANTIC_FIELDS: &[&str] = &[
     "storage_encrypted",
     "encrypted",
     "multi_az",
@@ -20,7 +21,40 @@ const TRACKED_SEMANTIC_FIELDS: &[&str] = &[
     "ingress_cidr",
     "desired_count",
     "https_only",
+    "guardrail_id",
+    "guardrails_enabled",
+    "invocation_logging_enabled",
+    "logging_destination",
+    "max_tokens_budget",
+    "authorizer_type",
+    "throttling_rate_limit",
+    "throttling_burst_limit",
+    "throttling_enabled",
+    "origin_access_control",
+    "oac_enabled",
+    "oac_bucket_policy",
+    "waf_web_acl_id",
+    "waf_enabled",
+    "az_count",
+    "availability_zones",
+    "subnet_ids",
+    "availability_zone",
 ];
+
+pub(crate) fn semantic_aliases_for(canonical_key: &str) -> &'static [&'static str] {
+    match canonical_key {
+        "origin_access_control" => &["origin_access_control_id", "oac_id"],
+        "waf_web_acl_id" => &["web_acl_id"],
+        "subnet_ids" => &["subnets"],
+        "logging_destination" => &[
+            "log_group_name",
+            "log_destination_arn",
+            "logging_s3_bucket",
+            "s3_bucket",
+        ],
+        _ => &[],
+    }
+}
 
 fn extract_identity(
     element_id: &str,
@@ -44,11 +78,47 @@ fn extract_identity(
     (format!("id:{element_id}"), "fallback_stable_id".to_string())
 }
 
-fn filter_semantic_props(meta: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+pub(crate) fn extract_node_identity(n: &p2a_schema::Node) -> (String, String) {
+    let arn = n
+        .aws_ref
+        .as_ref()
+        .and_then(|r| r.arn.as_deref())
+        .or_else(|| n.metadata.get("arn").and_then(Value::as_str));
+    let tf_addr_owned = n
+        .iac
+        .as_ref()
+        .and_then(|s| match (&s.resource_type, &s.resource_name) {
+            (Some(t), Some(n)) => Some(format!("{t}.{n}")),
+            _ => None,
+        })
+        .or_else(|| {
+            n.metadata
+                .get("terraform_address")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+    let cfn_logical = n.metadata.get("cfn_logical_id").and_then(Value::as_str);
+    let cdk_path = n.metadata.get("cdk_construct_path").and_then(Value::as_str);
+    extract_identity(&n.id, arn, tf_addr_owned.as_deref(), cfn_logical, cdk_path)
+}
+
+pub(crate) fn filter_semantic_props(meta: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
     let mut out = BTreeMap::new();
     for key in TRACKED_SEMANTIC_FIELDS {
-        if let Some(v) = meta.get(*key) {
-            out.insert((*key).to_string(), v.clone());
+        let val = meta.get(*key).or_else(|| {
+            semantic_aliases_for(key)
+                .iter()
+                .find_map(|alias| meta.get(*alias))
+        });
+        if let Some(v) = val {
+            let normalized = if *key == "authorizer_type" {
+                v.as_str()
+                    .map(|s| Value::String(s.trim().to_ascii_uppercase()))
+                    .unwrap_or_else(|| v.clone())
+            } else {
+                v.clone()
+            };
+            out.insert((*key).to_string(), normalized);
         }
     }
     out

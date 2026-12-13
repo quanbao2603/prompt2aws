@@ -5,6 +5,8 @@
 //! resource types, and opaque preservation (`IAC_UNKNOWN_RESOURCE`) for unrecognized types.
 
 mod builder;
+mod edge;
+mod genai_containers;
 mod mapping;
 mod serverless;
 
@@ -20,6 +22,7 @@ use p2a_schema::projection::PageProjections;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::hcl_validate::{parse_hcl_blocks, validate_hcl_files, HclValidationReport};
 use crate::IacWarning;
@@ -57,7 +60,16 @@ pub(crate) fn sanitize_stable_id(prefix: &str, raw: &str) -> String {
             out.push('_');
         }
     }
-    out
+    if out.len() <= 64 {
+        return out;
+    }
+    let mut h = Sha256::new();
+    h.update(prefix.as_bytes());
+    h.update(b":");
+    h.update(raw.as_bytes());
+    let digest = hex::encode(h.finalize());
+    let head: String = out.chars().take(55).collect();
+    format!("{head}_{}", &digest[..8])
 }
 
 /// Imports one or more Terraform `.tf` source files offline into a preview `ArchitectureDocument`.
@@ -132,7 +144,7 @@ fn build_tf_document(
     let mut extensions: BTreeMap<String, Value> = BTreeMap::new();
     if !unknown_resources.is_empty() {
         extensions.insert(
-            "opaque_iac_resources".to_string(),
+            "x-iac-opaque-resources".to_string(),
             serde_json::to_value(unknown_resources).unwrap_or_else(|_| json!([])),
         );
     }

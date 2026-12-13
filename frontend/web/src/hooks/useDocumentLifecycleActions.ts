@@ -6,7 +6,16 @@
 import { useCallback, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
 import type { LocalCanvasApiPort } from "../api/client";
-import type { ArchitectureDocument, DocumentSummary, ExportBundleFormat, ExportFormat, LayoutResult, ResolvedTheme, WorkbenchTab } from "../api/types";
+import type {
+  ArchitectureDocument,
+  DocumentSummary,
+  ExportBundleFormat,
+  ExportFormat,
+  ExportThemePreset,
+  LayoutResult,
+  ResolvedTheme,
+  WorkbenchTab
+} from "../api/types";
 import type { IacImportPreviewState } from "../components/IacImportPreviewModal";
 import type { DocMutationCtx } from "./documentMutationActions";
 import type { ConflictSource } from "./useConflictRecovery";
@@ -83,13 +92,24 @@ export function useDocumentLifecycleActions(opts: UseDocumentLifecycleActionsOpt
     [activeDocId, runBusy, showInfo]
   );
   const handleExport = useCallback(
-    (format: ExportFormat, scale = 1.0) =>
-      runExport((m) => m.execExportArtifact(api, activeDocId, format, resolvedTheme, scale, getCtx().latestDocRef.current.pageId)),
+    (format: ExportFormat, scale = 1.0, filenameExt?: string, themeOverride?: ExportThemePreset) =>
+      runExport((m) =>
+        m.execExportArtifact(
+          api,
+          activeDocId,
+          format,
+          resolvedTheme,
+          scale,
+          getCtx().latestDocRef.current.pageId,
+          filenameExt,
+          themeOverride
+        )
+      ),
     [api, activeDocId, getCtx, resolvedTheme, runExport]
   );
   const handleExportBundle = useCallback(
-    (format: ExportBundleFormat, scale = 1.0) =>
-      runExport((m) => m.execExportBundle(api, activeDocId, format, resolvedTheme, scale)),
+    (format: ExportBundleFormat, scale = 1.0, themeOverride?: ExportThemePreset) =>
+      runExport((m) => m.execExportBundle(api, activeDocId, format, resolvedTheme, scale, themeOverride)),
     [api, activeDocId, resolvedTheme, runExport]
   );
 

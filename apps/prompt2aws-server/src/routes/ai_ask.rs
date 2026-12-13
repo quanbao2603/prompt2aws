@@ -107,7 +107,7 @@ pub async fn ai_ask_handler(
                 model_profile_id: None,
                 provider: None,
                 model: resolved.effective_model,
-                max_output_tokens: 2048,
+                max_output_tokens: resolved.max_output_tokens.unwrap_or(2048),
                 max_context_bytes: MAX_ASK_CONTEXT_BYTES,
             },
             cancel_guard.flag(),

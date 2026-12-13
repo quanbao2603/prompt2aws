@@ -95,11 +95,48 @@ impl AiImageAttachment {
     }
 }
 
+/// Optional thinking / reasoning effort override configured per model profile (`Wave U8 / P1-4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    #[default]
+    Auto,
+    None,
+    Low,
+    Medium,
+    High,
+}
+
+impl ReasoningEffort {
+    /// Canonical lowercase wire/persistence representation.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::None => "none",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    /// Parses user/API/SQLite text (`"off"` is accepted as an alias for `None`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "none" | "off" => Some(Self::None),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            _ => None,
+        }
+    }
+}
+
 /// Redacted, bounded structured completion request sent to an AI provider adapter.
 ///
 /// Providers NEVER receive raw `ArchitectureDocument`, `layout_overrides`, Draw.io XML,
 /// or unredacted secrets (`AGENTS.md` §5 & §7).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiCompletionRequest {
     pub request_id: String,
     pub model: Option<String>,
@@ -110,6 +147,8 @@ pub struct AiCompletionRequest {
     pub expect_json: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub image_attachments: Vec<AiImageAttachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +255,8 @@ pub struct AiProviderBuildRequest {
     pub api_key_override: Option<SecretString>,
     /// When `true`, falls back to the wired `SecretStore` if `api_key_override` is `None`.
     pub allow_default_secret_store: bool,
+    pub reasoning_effort: Option<ReasoningEffort>,
+    pub max_output_tokens: Option<u32>,
 }
 
 /// Single-purpose factory port building `Arc<dyn AiProviderPort>` without exposing concrete

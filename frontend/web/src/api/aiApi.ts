@@ -11,6 +11,8 @@ import type {
   AskAiResponse,
   ByokTestResult,
   ChatMessageDto,
+  DistillSpecRequest,
+  DistillSpecResponse,
   LongSpecMode,
   ModelProtocol,
   SaveSessionModelInput,
@@ -68,6 +70,7 @@ export interface AiApiPort {
     question: string,
     opts?: AskAiQuestionOptions
   ): Promise<AskAiResponse>;
+  distillSpec(req: DistillSpecRequest, signal?: AbortSignal): Promise<DistillSpecResponse>;
   commitAiProposal(
     docId: string,
     proposal: AiProposalDto
@@ -142,6 +145,19 @@ export function createAiApi(transport: TransportPort): AiApiPort {
         ...(opts?.requestId?.trim() ? { request_id: opts.requestId.trim() } : {})
       }, opts?.signal),
 
+    distillSpec: (req, signal) =>
+      postAi<DistillSpecResponse>(
+        "/api/v1/ai/distill-spec",
+        {
+          prompt: req.prompt,
+          ...(req.provider?.trim() ? { provider: req.provider.trim() } : {}),
+          ...(req.model?.trim() ? { model: req.model.trim() } : {}),
+          ...(req.model_profile_id?.trim() ? { model_profile_id: req.model_profile_id.trim() } : {}),
+          ...(req.request_id?.trim() ? { request_id: req.request_id.trim() } : {})
+        },
+        signal
+      ),
+
     commitAiProposal: (docId, proposal) =>
       postAi<{ document: ArchitectureDocument; version: VersionSummary }>(
         docUrl(proposal.document_id ?? proposal.provenance.document_id ?? docId, "/ai/commit"),
@@ -163,7 +179,9 @@ export function createAiApi(transport: TransportPort): AiApiPort {
         model_id: input.model_id,
         ...(input.api_key !== undefined ? { api_key: input.api_key } : {}),
         ...(input.clear_api_key !== undefined ? { clear_api_key: input.clear_api_key } : {}),
-        ...(input.base_url !== undefined ? { base_url: input.base_url } : {})
+        ...(input.base_url !== undefined ? { base_url: input.base_url } : {}),
+        ...(input.reasoning_effort !== undefined ? { reasoning_effort: input.reasoning_effort } : {}),
+        ...(input.max_output_tokens !== undefined ? { max_output_tokens: input.max_output_tokens } : {})
       }),
 
     deleteSessionModel: (id) => transport.requestJson(`/api/v1/session/models/${encodeURIComponent(id)}`, { method: "DELETE" }),

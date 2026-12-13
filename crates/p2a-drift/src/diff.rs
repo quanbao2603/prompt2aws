@@ -140,6 +140,18 @@ pub fn compare_diagram_with_source(
                                 | "public_access_block"
                                 | "publicly_accessible"
                                 | "multi_az"
+                                | "guardrail_id"
+                                | "guardrails_enabled"
+                                | "invocation_logging_enabled"
+                                | "authorizer_type"
+                                | "throttling_rate_limit"
+                                | "throttling_burst_limit"
+                                | "origin_access_control"
+                                | "oac_enabled"
+                                | "oac_bucket_policy"
+                                | "waf_web_acl_id"
+                                | "waf_enabled"
+                                | "az_count"
                         )
                     }) {
                         "high".to_string()

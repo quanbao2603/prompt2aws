@@ -4,6 +4,8 @@
 //! using standard YAML `{ Ref: ... }` intrinsics so `import_cloudformation_template`
 //! round-trips cleanly offline.
 
+mod edge;
+mod genai_containers;
 mod resources;
 mod serverless_events;
 mod serverless_observability;
@@ -19,6 +21,8 @@ use crate::mapping::{find_ancestor_vpc, resolve_ssm_param_type, NodeMappingResul
 use crate::network_emit::CidrAllocator;
 use crate::types::IacWarning;
 use crate::IAC_GENERATOR_VERSION;
+use edge::CfnExtraCtx;
+use genai_containers::{emit_cfn_bedrock_nodes, emit_cfn_edge_genai_container_node};
 use resources::{build_node_resource, emit_cfn_security_starters, tf_to_cfn_type};
 use serverless_observability::emit_cfn_serverless_resource;
 
@@ -100,6 +104,11 @@ pub(crate) fn emit_cloudformation_yaml(
                     "MapPublicIpOnLaunch".to_string(),
                     json!(c.kind == ContainerKind::PublicSubnet),
                 );
+                if let Some(az) =
+                    crate::hcl_emit::resolve_subnet_az_key(c, &page.topology.containers)
+                {
+                    props.insert("AvailabilityZone".to_string(), json!(az));
+                }
                 props.insert(
                     "Tags".to_string(),
                     json!([{ "Key": "Name", "Value": safe_label }, { "Key": "ManagedBy", "Value": "prompt2aws" }]),
@@ -208,7 +217,27 @@ pub(crate) fn emit_cloudformation_yaml(
             .and_then(|vid| elem_to_logical.get(vid))
             .cloned();
 
-        let entry = if let Some(serverless_res) = emit_cfn_serverless_resource(
+        let edge_res = {
+            let mut extra_ctx = CfnExtraCtx {
+                page,
+                node_tf_type: &mapping.node_tf_type,
+                elem_to_logical: &elem_to_logical,
+                used_ids: &mut used_ids,
+                resources: &mut resources,
+                mapped_resources: &mut mapped_resources,
+                warnings: &mut warnings,
+            };
+            emit_cfn_edge_genai_container_node(
+                &mut extra_ctx,
+                node,
+                &lid,
+                cfn_type,
+                deps_by_node.get(&node.id),
+            )
+        };
+        let entry = if let Some(edge_res) = edge_res {
+            edge_res
+        } else if let Some(serverless_res) = emit_cfn_serverless_resource(
             page,
             node,
             &lid,
@@ -243,6 +272,18 @@ pub(crate) fn emit_cloudformation_yaml(
         &mut mapped_resources,
         &mut warnings,
     );
+    {
+        let mut extra_ctx = CfnExtraCtx {
+            page,
+            node_tf_type: &mapping.node_tf_type,
+            elem_to_logical: &elem_to_logical,
+            used_ids: &mut used_ids,
+            resources: &mut resources,
+            mapped_resources: &mut mapped_resources,
+            warnings: &mut warnings,
+        };
+        emit_cfn_bedrock_nodes(&mut extra_ctx, &mapping.bedrock_targets);
+    }
 
     let default_region = canonical
         .meta

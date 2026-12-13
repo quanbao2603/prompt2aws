@@ -1,14 +1,23 @@
 import React, { useEffect, useRef, useState } from "react";
 
-import type { EdgeChangesPayload, EdgeDirectionValue, EdgeRelationValue, EdgeSemanticStylePayload, TopologyEdge } from "../api/types";
+import type {
+  EdgeChangesPayload,
+  EdgeDirectionValue,
+  EdgeRelationValue,
+  EdgeRoutingStyleValue,
+  EdgeSemanticStylePayload,
+  TopologyEdge
+} from "../api/types";
 
 export interface EdgePropertiesFormProps {
   edge: TopologyEdge;
+  routingStyle?: EdgeRoutingStyleValue | null;
   reverseConflictId?: string | null;
   busy: boolean;
   edgeDescriptionSupported?: boolean;
   maxEdgeDescriptionBytes?: number;
   onUpdateEdge: (edgeId: string, changes: EdgeChangesPayload) => void;
+  onUpdateEdgeRouting?: (edgeId: string, routingStyle: EdgeRoutingStyleValue | null) => void;
   onReverseEdge: (edgeId: string) => void;
   onResetWaypoints: (edgeId: string) => void;
   onDeleteEdge: (edgeId: string) => void;
@@ -24,8 +33,8 @@ const readStyle = (style: TopologyEdge["style"]): EdgeSemanticStylePayload =>
     : { dashed: style === "dashed", animated: false };
 
 export const EdgePropertiesForm: React.FC<EdgePropertiesFormProps> = ({
-  edge, reverseConflictId = null, busy, edgeDescriptionSupported = true, maxEdgeDescriptionBytes = 16384,
-  onUpdateEdge, onReverseEdge, onResetWaypoints, onDeleteEdge
+  edge, routingStyle = null, reverseConflictId = null, busy, edgeDescriptionSupported = true, maxEdgeDescriptionBytes = 16384,
+  onUpdateEdge, onUpdateEdgeRouting, onReverseEdge, onResetWaypoints, onDeleteEdge
 }) => {
   const [label, setLabel] = useState(edge.label ?? "");
   const [description, setDescription] = useState(edge.description ?? "");
@@ -137,6 +146,26 @@ export const EdgePropertiesForm: React.FC<EdgePropertiesFormProps> = ({
             {RELATIONS.map((r) => <option key={r} value={r} className="p2a-option">{r}</option>)}
           </select>
         </div>
+      </div>
+      <div>
+        <label className={lblCls}>Route Style</label>
+        <select
+          aria-label="Route Style"
+          data-testid="edge-routing-style-select"
+          value={routingStyle ?? ""}
+          disabled={busy || !onUpdateEdgeRouting}
+          onChange={(e) => {
+            const v = e.target.value;
+            onUpdateEdgeRouting?.(edge.id, v ? (v as EdgeRoutingStyleValue) : null);
+          }}
+          className={inpCls}
+        >
+          <option value="" className="p2a-option">Page Default</option>
+          <option value="orthogonal" className="p2a-option">Orthogonal</option>
+          <option value="smooth_step" className="p2a-option">Smooth Step</option>
+          <option value="bezier" className="p2a-option">Curved (Bezier)</option>
+          <option value="straight" className="p2a-option">Straight</option>
+        </select>
       </div>
       <div className="flex items-center gap-4 p2a-sm">
         {([

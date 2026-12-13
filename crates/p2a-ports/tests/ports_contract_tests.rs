@@ -6,8 +6,8 @@ use std::sync::Arc;
 use p2a_ports::{
     AiProbeRequest, AiProviderBuildRequest, AiProviderFactoryPort, AiProviderProbePort,
     CatalogSyncPort, CloudDiscoveryFactoryPort, CloudDiscoveryTargetRequest, IacCliValidatorPort,
-    IconAssetResolverPort, ModelProfileStore, PortError, PortErrorCategory, SecretString,
-    SessionModelProfile,
+    IconAssetResolverPort, ModelProfileStore, PortError, PortErrorCategory, ReasoningEffort,
+    SecretString, SessionModelProfile,
 };
 
 struct StubProfileStore;
@@ -87,6 +87,8 @@ fn model_profile_store_defaults_and_port_object_safety_compile() {
         base_url: None,
         has_api_key: false,
         storage_mode: p2a_ports::ModelStorageMode::Memory,
+        reasoning_effort: None,
+        max_output_tokens: None,
     };
     let with_key = store
         .save_profile(
@@ -139,4 +141,40 @@ fn model_profile_store_defaults_and_port_object_safety_compile() {
     let req = CloudDiscoveryTargetRequest::new("mock", "us-east-1");
     assert_eq!(req.target, "mock");
     assert_eq!(req.region, "us-east-1");
+}
+
+#[test]
+fn reasoning_effort_parsing_and_serde_backward_compatibility() {
+    assert_eq!(ReasoningEffort::default(), ReasoningEffort::Auto);
+    assert_eq!(ReasoningEffort::Auto.as_str(), "auto");
+    assert_eq!(ReasoningEffort::None.as_str(), "none");
+    assert_eq!(ReasoningEffort::Low.as_str(), "low");
+    assert_eq!(ReasoningEffort::Medium.as_str(), "medium");
+    assert_eq!(ReasoningEffort::High.as_str(), "high");
+
+    assert_eq!(ReasoningEffort::parse("auto"), Some(ReasoningEffort::Auto));
+    assert_eq!(ReasoningEffort::parse("none"), Some(ReasoningEffort::None));
+    assert_eq!(ReasoningEffort::parse("OFF"), Some(ReasoningEffort::None));
+    assert_eq!(ReasoningEffort::parse(" low "), Some(ReasoningEffort::Low));
+    assert_eq!(
+        ReasoningEffort::parse("Medium"),
+        Some(ReasoningEffort::Medium)
+    );
+    assert_eq!(ReasoningEffort::parse("HIGH"), Some(ReasoningEffort::High));
+    assert_eq!(ReasoningEffort::parse("ultra"), None);
+    assert_eq!(ReasoningEffort::parse(""), None);
+
+    let legacy_json = r#"{
+        "id":"p1",
+        "provider_preset":"OpenAI",
+        "protocol":"openai",
+        "model_id":"gpt-4o",
+        "has_api_key":false,
+        "storage_mode":"memory"
+    }"#;
+    let decoded: SessionModelProfile = serde_json::from_str(legacy_json)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(decoded.reasoning_effort, None);
+    assert_eq!(decoded.max_output_tokens, None);
 }

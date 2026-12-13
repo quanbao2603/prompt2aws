@@ -262,17 +262,12 @@ function Test-InboundAppBoundary {
     )
     $violations = New-Object System.Collections.Generic.List[string]
     $isRoot = $CompositionRootAllowlist -contains $RelPath
-    $isDesktopLib = ($RelPath -eq "apps/prompt2aws-desktop/src/lib.rs")
 
     foreach ($pl in $ProdLines) {
         if ($pl.Text -match 'wiring\.repo\.|\bRuntimeWiring\b|\bSqliteRepository\b') {
             $violations.Add("${RelPath}:$($pl.LineNumber): forbidden legacy/concrete persistence symbol: $($pl.Text.Trim())")
         }
-        if ($isDesktopLib) {
-            if (($pl.Text -match 'p2a_infrastructure::') -and ($pl.Text -notmatch '^\s*use\s+p2a_infrastructure::AppContainer\s*;\s*$')) {
-                $violations.Add("${RelPath}:$($pl.LineNumber): only 'use p2a_infrastructure::AppContainer;' is permitted in desktop lib.rs: $($pl.Text.Trim())")
-            }
-        } elseif ((-not $isRoot) -and ($pl.Text -match 'p2a_infrastructure::')) {
+        if ((-not $isRoot) -and ($pl.Text -match 'p2a_infrastructure::')) {
             $violations.Add("${RelPath}:$($pl.LineNumber): p2a_infrastructure:: outside composition root allowlist: $($pl.Text.Trim())")
         }
     }
@@ -461,25 +456,11 @@ function Test-InboundMutationEntrypoint {
         }
     }
 
-    $isMutatingEntrypointDir = $RelPath -match '^(?:apps/prompt2aws-server/src/routes/|apps/prompt2aws-desktop/src/|apps/prompt2aws-mcp/src/handlers/|apps/prompt2aws-cli/src/commands/)'
+    $isMutatingEntrypointDir = $RelPath -match '^(?:apps/prompt2aws-server/src/routes/|apps/prompt2aws-mcp/src/handlers/|apps/prompt2aws-cli/src/commands/)'
     if ($isMutatingEntrypointDir) {
-        if ($RelPath -eq "apps/prompt2aws-desktop/src/workspace_fs.rs") {
-            # Strictly confined export-to-workspace writer: must never touch sqlite or .prompt2aws internals.
-            if ($RawSource -match '\.sqlite\b|\.prompt2aws\b') {
-                $violations.Add("${RelPath}: confined export writer must never reference .sqlite or .prompt2aws state")
-            }
-        } else {
-            foreach ($pl in $ProdLines) {
-                if ($script:DirectFsMutationRegex.IsMatch($pl.Text)) {
-                    $violations.Add("${RelPath}:$($pl.LineNumber): direct filesystem mutation outside application/persistence boundary: $($pl.Text.Trim())")
-                }
-            }
-        }
-        if ($RelPath -match '^apps/prompt2aws-desktop/src-tauri/src/commands') {
-            foreach ($pl in $ProdLines) {
-                if ($pl.Text -match '\bp2a_infrastructure\b|\bp2a_persistence\b|\bp2a_adapters\b|\bAppServices\b') {
-                    $violations.Add("${RelPath}:$($pl.LineNumber): Tauri command must route through DesktopIpcBridge, not '$($pl.Text.Trim())'")
-                }
+        foreach ($pl in $ProdLines) {
+            if ($script:DirectFsMutationRegex.IsMatch($pl.Text)) {
+                $violations.Add("${RelPath}:$($pl.LineNumber): direct filesystem mutation outside application/persistence boundary: $($pl.Text.Trim())")
             }
         }
     }
@@ -562,11 +543,13 @@ function Test-ReleaseWorkflowTruth {
             $violations.Add("Gate 11 FAILED (RELEASE TRUTH): scripts/generate-release-manifest.ps1 contains stale $($pat.Name)")
         }
     }
-    if ($ReleaseYmlContent -notmatch 'apps/prompt2aws-desktop/src-tauri/Cargo\.toml' -or $ReleaseYmlContent -notmatch 'cargo\s+cyclonedx[^\r\n]*src-tauri/Cargo\.toml') {
-        $violations.Add("Gate 11 FAILED (RELEASE TRUTH): .github/workflows/release.yml must run cargo cyclonedx for apps/prompt2aws-desktop/src-tauri/Cargo.toml")
+    if ($ReleaseYmlContent -match 'prompt2aws-desktop|src-tauri|build-desktop-tauri|sbom-tauri|prompt2aws-tauri-app|Tauri desktop installer') {
+        $violations.Add("Gate 11 FAILED (RELEASE TRUTH): .github/workflows/release.yml still references retired Desktop/Tauri packaging")
     }
-    if ($ReleaseYmlContent -notmatch 'prompt2aws-tauri-app') {
-        $violations.Add("Gate 11 FAILED (RELEASE TRUTH): .github/workflows/release.yml SBOM merge/validation must include prompt2aws-tauri-app")
+    foreach ($supportedSbom in @('sbom-cli', 'sbom-server', 'sbom-mcp')) {
+        if ($ReleaseYmlContent -notmatch [regex]::Escape($supportedSbom)) {
+            $violations.Add("Gate 11 FAILED (RELEASE TRUTH): .github/workflows/release.yml SBOM aggregation is missing '$supportedSbom'")
+        }
     }
     if ($ReleaseYmlContent -notmatch 'generate-release-manifest\.ps1') {
         $violations.Add("Gate 11 FAILED (RELEASE TRUTH): .github/workflows/release.yml must invoke scripts/generate-release-manifest.ps1")
@@ -594,45 +577,62 @@ function Test-EmbeddedCatalogDigest {
     return $violations.ToArray()
 }
 
-function Test-TauriCommandParity {
+function Test-DesktopRetired {
     param(
-        [string]$TauriRouteHandlersTs,
-        [string]$TauriTransportTs,
-        [string]$TauriMainRs
+        [string[]]$WorkspacePackageNames,
+        [bool]$DesktopAppPresent,
+        [bool]$TauriTransportPresent,
+        [bool]$TauriRouteHandlersPresent,
+        [bool]$TauriParityTestPresent,
+        [string]$ClientSource,
+        [string]$ViteConfigSource,
+        [string]$CiYmlContent,
+        [string]$ReleaseYmlContent,
+        [string]$ReadmeContent,
+        [string]$ContributingContent,
+        [string]$ReleaseGuideContent
     )
     $violations = New-Object System.Collections.Generic.List[string]
-    $invokedCmds = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
-
-    $handlersClean = Strip-JsComments $TauriRouteHandlersTs
-    foreach ($m in [regex]::Matches($handlersClean, '\binv\s*(?:<[^>]+>)?\s*\(\s*"(cmd_[A-Za-z0-9_]+)"')) {
-        [void]$invokedCmds.Add($m.Groups[1].Value)
+    $expectedInbound = @("prompt2aws-cli", "prompt2aws-server", "prompt2aws-mcp")
+    foreach ($required in $expectedInbound) {
+        if ($WorkspacePackageNames -notcontains $required) {
+            $violations.Add("Gate 11 FAILED (ENTRYPOINT SET): required inbound app '$required' is missing")
+        }
     }
-
-    $transportClean = Strip-JsComments $TauriTransportTs
-    foreach ($m in [regex]::Matches($transportClean, '(?:this\.invokeCmd|\binv)\s*(?:<[^>]+>)?\s*\(\s*"(cmd_[A-Za-z0-9_]+)"')) {
-        [void]$invokedCmds.Add($m.Groups[1].Value)
+    $actualInbound = @($WorkspacePackageNames | Where-Object { $_ -like "prompt2aws-*" } | Sort-Object)
+    $expectedInboundSorted = @($expectedInbound | Sort-Object)
+    if (($actualInbound -join ",") -ne ($expectedInboundSorted -join ",")) {
+        $violations.Add("Gate 11 FAILED (ENTRYPOINT SET): expected exactly CLI/server/MCP inbound apps; found [$($actualInbound -join ',')]")
     }
-
-    if ($invokedCmds.Count -eq 0) {
-        $violations.Add("Gate 11 FAILED (TAURI PARITY): found 0 invoked cmd_* calls in tauriRouteHandlers.ts / tauriTransport.ts")
-        return $violations.ToArray()
+    if ($WorkspacePackageNames -contains "prompt2aws-desktop") {
+        $violations.Add("Gate 11 FAILED (DESKTOP RETIREMENT): prompt2aws-desktop remains in the Cargo workspace")
     }
-
-    $mainClean = Strip-RustNonCode $TauriMainRs
-    $handlerMatch = [regex]::Match($mainClean, '(?s)generate_handler!\s*\[(.*?)\]')
-    if (-not $handlerMatch.Success) {
-        $violations.Add("Gate 11 FAILED (TAURI PARITY): could not locate tauri::generate_handler![...] in src-tauri/src/main.rs")
-        return $violations.ToArray()
+    if ($DesktopAppPresent) {
+        $violations.Add("Gate 11 FAILED (DESKTOP RETIREMENT): apps/prompt2aws-desktop still exists")
     }
-
-    $registeredCmds = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
-    foreach ($m in [regex]::Matches($handlerMatch.Groups[1].Value, '\b(cmd_[A-Za-z0-9_]+)\b')) {
-        [void]$registeredCmds.Add($m.Groups[1].Value)
+    if ($TauriTransportPresent -or $TauriRouteHandlersPresent -or $TauriParityTestPresent) {
+        $violations.Add("Gate 11 FAILED (DESKTOP RETIREMENT): Tauri transport, route handlers, or parity test remains in frontend/web/src/api")
     }
-
-    $missing = @($invokedCmds | Where-Object { -not $registeredCmds.Contains($_) } | Sort-Object)
-    if ($missing.Count -gt 0) {
-        $violations.Add("Gate 11 FAILED (TAURI PARITY): frontend invokes unregistered Tauri command(s) missing from src-tauri generate_handler!: [$($missing -join ', ')]")
+    if ($ClientSource -match 'isTauriRuntime|__TAURI_INTERNALS__|TauriTransport|DESKTOP_IPC_UNSUPPORTED') {
+        $violations.Add("Gate 11 FAILED (DESKTOP RETIREMENT): frontend API client still auto-detects or dispatches Tauri IPC")
+    }
+    if ($ViteConfigSource -match 'tauri-transport|tauriTransport|tauriRouteHandlers') {
+        $violations.Add("Gate 11 FAILED (DESKTOP RETIREMENT): Vite still declares a Tauri transport chunk")
+    }
+    if (($CiYmlContent + $ReleaseYmlContent) -match 'prompt2aws-desktop|src-tauri|build-desktop-tauri|sbom-tauri|prompt2aws-tauri-app|Tauri desktop installer') {
+        $violations.Add("Gate 11 FAILED (DESKTOP RETIREMENT): CI or release workflow still builds or packages Desktop/Tauri")
+    }
+    if ($ReadmeContent -match 'prompt2aws-desktop|Tauri v2 Desktop|four thin entrypoints') {
+        $violations.Add("Gate 11 FAILED (DOCS TRUTH): README still describes Desktop as a supported entrypoint")
+    }
+    if ($ReadmeContent -notmatch '(?s)exactly three supported entrypoints.*Local Web Canvas.*CLI.*MCP Server') {
+        $violations.Add("Gate 11 FAILED (DOCS TRUTH): README must identify exactly CLI, Local Web Canvas, and MCP Server as supported entrypoints")
+    }
+    if ($ContributingContent -match 'prompt2aws-desktop|src-tauri|tauriParity|Tauri Desktop') {
+        $violations.Add("Gate 11 FAILED (DOCS TRUTH): CONTRIBUTING.md still requires Desktop/Tauri-specific development checks")
+    }
+    if ($ReleaseGuideContent -match 'apps/prompt2aws-desktop|src-tauri/Cargo.toml|sbom-tauri|TAURI_SIGNING_PRIVATE_KEY') {
+        $violations.Add("Gate 11 FAILED (DOCS TRUTH): release guide still documents Desktop/Tauri artifacts or updater secrets")
     }
     return $violations.ToArray()
 }
@@ -646,37 +646,91 @@ function Test-CiWorkflowParity {
     if ($CiYmlContent -notmatch 'cargo test --workspace --all-features') {
         $violations.Add("Gate 11 FAILED (CI TRUTH): .github/workflows/ci.yml must execute 'cargo test --workspace --all-features' (covering offline/local-first tests)")
     }
+    if ($CiYmlContent -notmatch 'npm run test:e2e') {
+        $violations.Add("Gate 11 FAILED (CI TRUTH): .github/workflows/ci.yml must execute the Local Web Canvas browser E2E suite")
+    }
+    if ($CiYmlContent -match 'prompt2aws-desktop|src-tauri|Tauri v2|WebKitGTK') {
+        $violations.Add("Gate 11 FAILED (CI TRUTH): .github/workflows/ci.yml still contains retired Desktop/Tauri build steps")
+    }
+    if ($CiYmlContent -notmatch 'cargo test -p prompt2aws-cli -p prompt2aws-mcp -p p2a-adapters') {
+        $violations.Add("Gate 11 FAILED (CI TRUTH): windows-cross-check must cover CLI, MCP, and outbound adapters")
+    }
+    return $violations.ToArray()
+}
 
-    # Verify both Linux (ubuntu-latest) and Windows (windows-latest) run npm run build before src-tauri check/clippy/test.
-    $linuxMatch = [regex]::Match($CiYmlContent, '(?s)runs-on:\s*ubuntu-latest.*?(?=\r?\n  [a-z0-9_-]+:\s*\r?\n|\z)')
-    $winMatch = [regex]::Match($CiYmlContent, '(?s)runs-on:\s*windows-latest.*?(?=\r?\n  [a-z0-9_-]+:\s*\r?\n|\z)')
+function Test-DependencyRiskRegisterParity {
+    param(
+        [string]$RiskRegisterContent,
+        [string]$DenyTomlContent,
+        [string]$CargoLockContent
+    )
+    $violations = New-Object System.Collections.Generic.List[string]
 
-    $linuxTauriSection = [regex]::Match($CiYmlContent, '(?s)frontend-web:.*?(?=\r?\n  windows-cross-check:|\z)')
-    if (-not $linuxTauriSection.Success) {
-        $violations.Add("Gate 11 FAILED (CI TRUTH): .github/workflows/ci.yml missing Linux frontend-web / src-tauri job")
-    } else {
-        $blk = $linuxTauriSection.Value
-        $buildIdx = $blk.IndexOf("npm run build")
-        $checkIdx = $blk.IndexOf("cargo check --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml")
-        $clippyIdx = $blk.IndexOf("cargo clippy --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml")
-        $testIdx = $blk.IndexOf("cargo test --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml")
-        if ($buildIdx -lt 0 -or $checkIdx -lt 0 -or $clippyIdx -lt 0 -or $testIdx -lt 0 -or ($checkIdx -lt $buildIdx) -or ($clippyIdx -lt $buildIdx) -or ($testIdx -lt $buildIdx)) {
-            $violations.Add("Gate 11 FAILED (CI TRUTH): Linux CI job must run 'npm run build' BEFORE src-tauri cargo check, clippy, and test")
+    if ($RiskRegisterContent -match '(?i)src-tauri|prompt2aws-desktop|tauri-only|\btauri\b') {
+        $violations.Add("Gate 11 FAILED (DEPENDENCY REGISTER): docs/DEPENDENCY_RISK_REGISTER.md still references retired Desktop/Tauri crates")
+    }
+
+    $lockPackages = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    foreach ($pm in [regex]::Matches($CargoLockContent, '(?m)^\[\[package\]\]\r?\nname\s*=\s*"([^"]+)"\r?\nversion\s*=\s*"([^"]+)"')) {
+        [void]$lockPackages.Add("$($pm.Groups[1].Value)@$($pm.Groups[2].Value)")
+    }
+    if ($lockPackages.Count -eq 0) {
+        $violations.Add("Gate 11 FAILED (DEPENDENCY REGISTER): could not parse any [[package]] entries from Cargo.lock")
+        return $violations.ToArray()
+    }
+
+    $trackedAdvisories = @(
+        @{ Id = "RUSTSEC-2024-0449"; Crate = "unsafe-libyaml"; Version = "0.2.11" },
+        @{ Id = "RUSTSEC-2026-0206"; Crate = "rustybuzz"; Version = "0.20.1" },
+        @{ Id = "RUSTSEC-2026-0192"; Crate = "ttf-parser"; Version = "0.25.1" }
+    )
+    foreach ($adv in $trackedAdvisories) {
+        if ($RiskRegisterContent -notmatch [regex]::Escape($adv.Id)) {
+            $violations.Add("Gate 11 FAILED (DEPENDENCY REGISTER): docs/DEPENDENCY_RISK_REGISTER.md is missing tracked advisory '$($adv.Id)'")
+        }
+        $crateVerPattern = "$([regex]::Escape($adv.Crate))\s+$([regex]::Escape($adv.Version))"
+        if ($RiskRegisterContent -notmatch $crateVerPattern) {
+            $violations.Add("Gate 11 FAILED (DEPENDENCY REGISTER): docs/DEPENDENCY_RISK_REGISTER.md does not document '$($adv.Crate) $($adv.Version)' for '$($adv.Id)'")
+        }
+        $pkgKey = "$($adv.Crate)@$($adv.Version)"
+        if (-not $lockPackages.Contains($pkgKey)) {
+            $violations.Add("Gate 11 FAILED (DEPENDENCY REGISTER): tracked advisory '$($adv.Id)' references '$pkgKey' which no longer matches Cargo.lock; update register and verify")
         }
     }
 
-    if (-not $winMatch.Success) {
-        $violations.Add("Gate 11 FAILED (CI TRUTH): .github/workflows/ci.yml missing windows-latest cross-check job")
-    } else {
-        $blk = $winMatch.Value
-        $buildIdx = $blk.IndexOf("npm run build")
-        $checkIdx = $blk.IndexOf("cargo check --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml")
-        $clippyIdx = $blk.IndexOf("cargo clippy --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml")
-        $testIdx = $blk.IndexOf("cargo test --manifest-path apps/prompt2aws-desktop/src-tauri/Cargo.toml")
-        if ($buildIdx -lt 0 -or $checkIdx -lt 0 -or $clippyIdx -lt 0 -or $testIdx -lt 0 -or ($checkIdx -lt $buildIdx) -or ($clippyIdx -lt $buildIdx) -or ($testIdx -lt $buildIdx)) {
-            $violations.Add("Gate 11 FAILED (CI TRUTH): Windows CI job must run 'npm run build' BEFORE src-tauri cargo check, clippy, and test")
+    foreach ($reqKeyword in @('Milestones', 'Exit Criteria', 'Quarterly', 'cargo audit', 'cargo deny check', 'p2a-export --no-default-features')) {
+        if ($RiskRegisterContent -notmatch [regex]::Escape($reqKeyword)) {
+            $violations.Add("Gate 11 FAILED (DEPENDENCY REGISTER): docs/DEPENDENCY_RISK_REGISTER.md missing required roadmap governance detail '$reqKeyword'")
         }
     }
+
+    $ignoreMatch = [regex]::Match($DenyTomlContent, '(?ms)^\s*ignore\s*=\s*\[(.*?)\]')
+    if (-not $ignoreMatch.Success) {
+        $violations.Add("Gate 11 FAILED (DEPENDENCY REGISTER): deny.toml must explicitly declare '[advisories] ignore = []'")
+    } else {
+        $ignoreBody = ([regex]::Replace($ignoreMatch.Groups[1].Value, '#[^\r\n]*', '')).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($ignoreBody)) {
+            $violations.Add("Gate 11 FAILED (DEPENDENCY REGISTER): deny.toml [advisories].ignore must be empty; found [$ignoreBody]")
+        }
+    }
+
+    $skipMatch = [regex]::Match($DenyTomlContent, '(?ms)^\s*skip\s*=\s*\[(.*?)^\s*\]')
+    if ($skipMatch.Success) {
+        $skipBody = [regex]::Replace($skipMatch.Groups[1].Value, '#[^\r\n]*', '')
+        foreach ($sm in [regex]::Matches($skipBody, 'crate\s*=\s*"([^"@]+)@([^"]+)"')) {
+            $skipCrate = $sm.Groups[1].Value.Trim()
+            $skipVer = $sm.Groups[2].Value.Trim()
+            $skipKey = "$skipCrate@$skipVer"
+            if (-not $lockPackages.Contains($skipKey)) {
+                $violations.Add("Gate 11 FAILED (DEPENDENCY REGISTER): deny.toml skip entry '$skipKey' is stale (not present in Cargo.lock)")
+            }
+            $docCratePattern = if ($skipCrate -like 'windows_*') { 'windows_\*' } else { [regex]::Escape($skipCrate) }
+            if ($RiskRegisterContent -notmatch $docCratePattern -or $RiskRegisterContent -notmatch [regex]::Escape($skipVer)) {
+                $violations.Add("Gate 11 FAILED (DEPENDENCY REGISTER): deny.toml skip entry '$skipKey' is not documented in docs/DEPENDENCY_RISK_REGISTER.md")
+            }
+        }
+    }
+
     return $violations.ToArray()
 }
 
@@ -686,7 +740,7 @@ if ($FunctionsOnly) {
 
 Push-Location $repoRoot
 try {
-    # Discover Rust production source files once (includes crates/*/src, apps/*/src, apps/prompt2aws-desktop/src-tauri/src).
+    # Discover Rust production source files once (includes crates/*/src and the three supported apps/*/src).
     $allRustSrcFiles = @(Get-ChildItem -Path crates, apps -Recurse -Filter *.rs | Where-Object {
         $rel = Get-RelPath $repoRoot $_.FullName
         ($rel -match '(^|/)src/') -and ($rel -notmatch '(^|/)target/') -and ($_.Name -notmatch '_test\.rs$')
@@ -724,9 +778,9 @@ try {
     }
 
     # =========================================================================
-    # GATE 1/11 — Resolved Dependency & Feature Allowlist (incl. src-tauri)
+    # GATE 1/11 — Resolved Dependency & Feature Allowlist (13 pure core crates + 3 inbound apps)
     # =========================================================================
-    Write-Output "=== [Gate 1/11] Resolved Dependency & Feature Allowlist (incl. src-tauri) ==="
+    Write-Output "=== [Gate 1/11] Resolved Dependency & Feature Allowlist (three inbound apps) ==="
     $metaRaw = cargo metadata --format-version 1 --no-deps
     if ($LASTEXITCODE -ne 0) {
         throw "Gate 1 FAILED: cargo metadata exited with code $LASTEXITCODE"
@@ -845,9 +899,9 @@ try {
         throw "Gate 1 FAILED (COMPOSITION ROOT): p2a-infrastructure MUST depend on p2a-application"
     }
 
-    # Inbound apps + src-tauri MUST NOT depend on outer/domain-bypass crates
+    # The three supported inbound apps MUST NOT depend on outer/domain-bypass crates
     $forbiddenInInbound = @("p2a-adapters", "p2a-persistence", "p2a-security", "ureq", "p2a-simulation", "p2a-iac")
-    $inboundApps = @("prompt2aws-server", "prompt2aws-cli", "prompt2aws-mcp", "prompt2aws-desktop")
+    $inboundApps = @("prompt2aws-server", "prompt2aws-cli", "prompt2aws-mcp")
     foreach ($appName in $inboundApps) {
         $pkg = $pkgMap[$appName]
         if (-not $pkg) {
@@ -861,42 +915,11 @@ try {
         }
     }
 
-    # Check excluded Tauri manifest (apps/prompt2aws-desktop/src-tauri/Cargo.toml)
-    $tauriManifest = Join-Path (Join-Path (Join-Path "apps" "prompt2aws-desktop") "src-tauri") "Cargo.toml"
-    if (-not (Test-Path $tauriManifest)) {
-        throw "Gate 1 FAILED: Expected Tauri manifest at '$tauriManifest'"
+    $retiredDesktopPkg = $pkgMap["prompt2aws-desktop"]
+    if ($retiredDesktopPkg) {
+        throw "Gate 1 FAILED (DESKTOP RETIREMENT): prompt2aws-desktop must not remain in the Cargo workspace"
     }
-    $tauriMetaRaw = cargo metadata --format-version 1 --no-deps --manifest-path $tauriManifest
-    if ($LASTEXITCODE -ne 0) {
-        throw "Gate 1 FAILED: cargo metadata for src-tauri exited with code $LASTEXITCODE"
-    }
-    $tauriMeta = ($tauriMetaRaw -join "`n") | ConvertFrom-Json
-    $tauriPkg = $tauriMeta.packages | Where-Object { $_.name -eq "prompt2aws-tauri-app" } | Select-Object -First 1
-    if (-not $tauriPkg) {
-        throw "Gate 1 FAILED: Package 'prompt2aws-tauri-app' not found in $tauriManifest"
-    }
-    foreach ($dep in $tauriPkg.dependencies) {
-        if ($dep.kind -eq "dev") { continue }
-        if ($forbiddenInInbound -contains $dep.name) {
-            throw "Gate 1 FAILED (TAURI BOUNDARY): 'prompt2aws-tauri-app' depends on forbidden crate '$($dep.name)'"
-        }
-    }
-    $tauriToml = Get-Content -Path $tauriManifest -Raw
-    $hasWorkspaceLints = $tauriToml -match '(?m)^\[lints\]\s*\r?\n\s*workspace\s*=\s*true'
-    if (-not $hasWorkspaceLints) {
-        $requiredTauriLints = @(
-            'unsafe_code\s*=\s*"forbid"',
-            'unwrap_used\s*=\s*"deny"',
-            'expect_used\s*=\s*"deny"',
-            'panic\s*=\s*"deny"'
-        )
-        foreach ($lintPat in $requiredTauriLints) {
-            if ($tauriToml -notmatch $lintPat) {
-                throw "Gate 1 FAILED (TAURI LINTS): '$tauriManifest' is missing required lint matching '$lintPat'"
-            }
-        }
-    }
-    Write-Output "PASS [Gate 1/11]: 13 pure core crates ($($pureResolvedAllowlist.Count)-pkg allowlist), p2a-layout isolation, p2a-adapters/infrastructure direction, 4 inbound crates + src-tauri lints verified."
+    Write-Output "PASS [Gate 1/11]: 13 pure core crates ($($pureResolvedAllowlist.Count)-pkg allowlist), p2a-layout isolation, p2a-adapters/infrastructure direction, and exactly 3 inbound apps verified."
 
     # =========================================================================
     # GATE 2/11 — Single Composition Root & Narrow AppServices Boundary Guard
@@ -905,9 +928,7 @@ try {
     $compositionRootAllowlist = @(
         "apps/prompt2aws-server/src/main.rs",
         "apps/prompt2aws-cli/src/composition.rs",
-        "apps/prompt2aws-mcp/src/main.rs",
-        "apps/prompt2aws-desktop/src/main.rs",
-        "apps/prompt2aws-desktop/src-tauri/src/main.rs"
+        "apps/prompt2aws-mcp/src/main.rs"
     )
     $g2Violations = New-Object System.Collections.Generic.List[string]
     foreach ($f in $appRustSrcFiles) {
@@ -948,7 +969,7 @@ try {
     Write-Output "PASS [Gate 2/11]: Single Composition Root & narrow AppServices boundary (zero raw port accesses) enforced across $($appRustSrcFiles.Count) app files and $($infraSrcFiles.Count) infrastructure files."
 
     # =========================================================================
-    # GATE 3/11 — Production Panic/Unsafe Hygiene (Brace-Tracked, incl. src-tauri)
+    # GATE 3/11 — Production Panic/Unsafe Hygiene (Brace-Tracked across workspace apps)
     # =========================================================================
     Write-Output "=== [Gate 3/11] Production Panic/Unsafe Hygiene (Brace-Tracked) ==="
     $g3Pattern = '\.unwrap\s*\(|\.expect\s*\(|\bpanic!\s*\(|\btodo!\s*\(|\bunimplemented!\s*\(|\bunreachable!\s*\(|\bunsafe\b'
@@ -1138,8 +1159,6 @@ try {
     foreach ($toml in (Get-ChildItem -Path crates, apps -Recurse -Filter Cargo.toml | Where-Object { (Get-RelPath $repoRoot $_.FullName) -notmatch '(^|/)target/' })) {
         $g7Files.Add($toml.FullName)
     }
-    $tauriConf = Join-Path (Join-Path (Join-Path "apps" "prompt2aws-desktop") "src-tauri") "tauri.conf.json"
-    if (Test-Path $tauriConf) { $g7Files.Add((Join-Path $repoRoot $tauriConf)) }
     foreach ($rs in $allRustSrcFiles) {
         $g7Files.Add($rs.FullName)
     }
@@ -1326,23 +1345,49 @@ try {
         }
     }
 
-    # 11D. Frontend Tauri IPC commands match src-tauri generate_handler![...].
-    $tauriRouteHandlersPath = "frontend/web/src/api/tauriRouteHandlers.ts"
-    $tauriTransportPath = "frontend/web/src/api/tauriTransport.ts"
-    $tauriMainRsPath = "apps/prompt2aws-desktop/src-tauri/src/main.rs"
-    if ((Test-Path $tauriRouteHandlersPath) -and (Test-Path $tauriTransportPath) -and (Test-Path $tauriMainRsPath)) {
-        foreach ($v in (Test-TauriCommandParity `
-            -TauriRouteHandlersTs (Get-Content -Path $tauriRouteHandlersPath -Raw) `
-            -TauriTransportTs (Get-Content -Path $tauriTransportPath -Raw) `
-            -TauriMainRs (Get-Content -Path $tauriMainRsPath -Raw))) {
+    # 11D. Retired Desktop/Tauri surface stays absent; exactly three inbound apps remain.
+    $ciYmlPath = ".github/workflows/ci.yml"
+    $workspacePackageNames = @($metaJson.packages | ForEach-Object { $_.name })
+    $desktopPaths = @(
+        "apps/prompt2aws-desktop",
+        "frontend/web/src/api/tauriTransport.ts",
+        "frontend/web/src/api/tauriRouteHandlers.ts",
+        "frontend/web/src/api/tauriParity.test.ts",
+        "frontend/web/src/api/tauriTransport.test.ts"
+    )
+    $desktopAppPresent = Test-Path $desktopPaths[0]
+    $tauriTransportPresent = Test-Path $desktopPaths[1]
+    $tauriRouteHandlersPresent = Test-Path $desktopPaths[2]
+    $tauriParityTestPresent = (Test-Path $desktopPaths[3]) -or (Test-Path $desktopPaths[4])
+    $clientPath = "frontend/web/src/api/client.ts"
+    $vitePath = "frontend/web/vite.config.ts"
+    $readmePath = "README.md"
+    $contributingPath = "CONTRIBUTING.md"
+    $releaseGuidePath = "docs/RELEASE_SECURITY_AND_RECOVERY.md"
+    foreach ($requiredPath in @($clientPath, $vitePath, $readmePath, $contributingPath, $releaseGuidePath)) {
+        if (-not (Test-Path $requiredPath)) {
+            $g11Violations.Add("Gate 11 FAILED (DESKTOP RETIREMENT): required current-state file missing '$requiredPath'")
+        }
+    }
+    if ((Test-Path $clientPath) -and (Test-Path $vitePath) -and (Test-Path $readmePath) -and (Test-Path $contributingPath) -and (Test-Path $releaseGuidePath) -and (Test-Path $ciYmlPath) -and (Test-Path $releaseYmlPath)) {
+        foreach ($v in (Test-DesktopRetired `
+            -WorkspacePackageNames $workspacePackageNames `
+            -DesktopAppPresent $desktopAppPresent `
+            -TauriTransportPresent $tauriTransportPresent `
+            -TauriRouteHandlersPresent $tauriRouteHandlersPresent `
+            -TauriParityTestPresent $tauriParityTestPresent `
+            -ClientSource (Get-Content -Path $clientPath -Raw) `
+            -ViteConfigSource (Get-Content -Path $vitePath -Raw) `
+            -CiYmlContent (Get-Content -Path $ciYmlPath -Raw) `
+            -ReleaseYmlContent (Get-Content -Path $releaseYmlPath -Raw) `
+            -ReadmeContent (Get-Content -Path $readmePath -Raw) `
+            -ContributingContent (Get-Content -Path $contributingPath -Raw) `
+            -ReleaseGuideContent (Get-Content -Path $releaseGuidePath -Raw))) {
             $g11Violations.Add($v)
         }
-    } else {
-        $g11Violations.Add("Gate 11 FAILED (TAURI PARITY): missing tauriRouteHandlers.ts, tauriTransport.ts, or src-tauri/src/main.rs")
     }
 
-    # 11E. CI workflow lint, Linux + Windows src-tauri native checks after build, and offline/local-first tests.
-    $ciYmlPath = ".github/workflows/ci.yml"
+    # 11E. CI workflow lint, browser E2E, Windows CLI/MCP/adapter checks, and offline/local-first tests.
     if (-not (Test-Path $ciYmlPath)) {
         $g11Violations.Add("Gate 11 FAILED (CI TRUTH): missing '$ciYmlPath'")
     } else {
@@ -1359,10 +1404,28 @@ try {
         }
     }
 
+    # 11F. Dependency risk register advisory roadmap & deny.toml skip <-> Cargo.lock parity.
+    $riskRegisterPath = "docs/DEPENDENCY_RISK_REGISTER.md"
+    $denyTomlPath = "deny.toml"
+    $cargoLockPath = "Cargo.lock"
+    foreach ($depDocPath in @($riskRegisterPath, $denyTomlPath, $cargoLockPath)) {
+        if (-not (Test-Path $depDocPath)) {
+            $g11Violations.Add("Gate 11 FAILED (DEPENDENCY REGISTER): missing required file '$depDocPath'")
+        }
+    }
+    if ((Test-Path $riskRegisterPath) -and (Test-Path $denyTomlPath) -and (Test-Path $cargoLockPath)) {
+        foreach ($v in (Test-DependencyRiskRegisterParity `
+            -RiskRegisterContent (Get-Content -Path $riskRegisterPath -Raw) `
+            -DenyTomlContent (Get-Content -Path $denyTomlPath -Raw) `
+            -CargoLockContent (Get-Content -Path $cargoLockPath -Raw))) {
+            $g11Violations.Add($v)
+        }
+    }
+
     if ($g11Violations.Count -gt 0) {
         throw ("Gate 11 FAILED (CROSS-ENTRYPOINT PARITY / RELEASE TRUTH):`n" + ($g11Violations -join "`n"))
     }
-    Write-Output "PASS [Gate 11/11]: SampleId/SampleDropdown parity, release manifest & SBOM truth, catalog SHA-256, Tauri IPC command registry, and CI native/lint/offline checks verified."
+    Write-Output "PASS [Gate 11/11]: SampleId/SampleDropdown parity, release manifest & SBOM truth, catalog SHA-256, three-entrypoint Desktop retirement, CI lint/browser E2E/offline checks, and dependency risk register parity verified."
 
     Write-Output "ALL_ARCHITECTURE_GATES_PASSED (11/11)"
 } finally {

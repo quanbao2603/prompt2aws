@@ -154,6 +154,8 @@ pub async fn save_session_model_handler(
                 api_key: req.api_key,
                 clear_api_key: req.clear_api_key.unwrap_or(false),
                 base_url: req.base_url,
+                reasoning_effort: req.reasoning_effort,
+                max_output_tokens: req.max_output_tokens,
             },
             now_ms,
         )

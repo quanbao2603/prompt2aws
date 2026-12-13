@@ -2,11 +2,15 @@
 
 pub mod access;
 pub mod data;
+pub mod edge;
+pub mod genai;
 pub mod iam;
 pub mod iam_policy;
 pub mod ssm;
 
 pub use access::{PublicDatabaseRule, S3PublicAccessRule, SecurityGroupPublicIngressRule};
 pub use data::{EncryptionAtRestRule, SecretsExposureRule, TlsInTransitRule};
+pub use edge::{ApiGatewayAuthRule, CloudFrontOacRule, CloudFrontWafRule};
+pub use genai::BedrockGuardrailsRule;
 pub use iam::IamWildcardRule;
 pub use ssm::{SsmRuntimeDecryptRule, SsmSecureStringKmsRule};

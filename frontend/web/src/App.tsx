@@ -89,8 +89,8 @@ export const App: React.FC<AppProps> = ({ client }) => {
         onOpenAiGenerate={openAiGenerate} onUndo={history.handleUndo} onRedo={history.handleRedo}
         onThemeChange={setTheme}
         onTabChange={(tab) => { setActiveTab(tab); if (tab !== "canvas") setLeftPanel(null); }}
-        onExport={(fmt, scale) => void ws.handleExport(fmt, scale)}
-        onExportBundle={(fmt, scale) => void ws.handleExportBundle(fmt, scale)}
+        onExport={(fmt, scale, ext, themeOv) => void ws.handleExport(fmt, scale, ext, themeOv)}
+        onExportBundle={(fmt, scale, themeOv) => void ws.handleExportBundle(fmt, scale, themeOv)}
         onOpenVersions={() => history.setVersionsOpen(true)} onToggleAiDrawer={toggleAiDrawer}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         mcpPendingCount={mcpInbox.pendingCount} onOpenMcpInbox={() => mcpInbox.setInboxOpen(true)}
@@ -137,6 +137,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
                   onRenameNode={(nid, label) => void mutations.handleUpdateNode(nid, { label })}
                   onRenameContainer={(cid, label) => void mutations.handleUpdateContainer(cid, { label })}
                   onRenameEdge={(eid, label) => void mutations.handleUpdateEdge(eid, { label })}
+                  onUpdateAnnotationText={(aid, text) => void mutations.handleUpdateAnnotation(aid, { text })}
                   onLoadSample={() => void ws.handleCreateSample("aws_workload_discovery")}
                   onImportFile={() => fileInputRef.current?.click()} onOpenAiGenerate={openAiGenerate}
                 />
@@ -146,6 +147,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
                   hasSelection={Boolean(selected)} hasActiveDoc={Boolean(ws.activeDocId)}
                   canUndo={history.canUndo} canRedo={history.canRedo} busy={ws.busy}
                   onToggleLeftPanel={(p) => setLeftPanel((prev) => (prev === p ? null : p))}
+                  onAddAnnotation={mutations.handleAddAnnotation}
                   onUndo={history.handleUndo} onRedo={history.handleRedo}
                   onDeleteSelected={() => selected && mutations.handleDeleteElement(selected.type, selected.id)}
                   onAutoLayout={mutations.handleAutoLayout} onClearPinsAutoLayout={mutations.handleClearPinsAutoLayout}
@@ -204,8 +206,10 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 maxEdgeDescriptionBytes={ws.capabilities?.max_edge_description_bytes}
                 onClose={clearSelection}
                 onUpdateNode={mutations.handleUpdateNode} onUpdateContainer={mutations.handleUpdateContainer}
-                onUpdateEdge={mutations.handleUpdateEdge} onReverseEdge={mutations.handleReverseEdge}
+                onUpdateEdge={mutations.handleUpdateEdge} onUpdateEdgeRouting={mutations.handleUpdateEdgeRouting}
+                onReverseEdge={mutations.handleReverseEdge}
                 onResetEdgeWaypoints={(eid) => void mutations.handleSetEdgeWaypoints(eid, [])}
+                onUpdateAnnotation={mutations.handleUpdateAnnotation}
                 onDelete={mutations.handleDeleteElement}
               />
             </Suspense>

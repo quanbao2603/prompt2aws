@@ -2,8 +2,13 @@
 
 use std::sync::Arc;
 
-use p2a_ports::{AiProviderPort, SecretKey};
+use p2a_ports::{AiProviderPort, ReasoningEffort, SecretKey};
 use serde::{Deserialize, Serialize};
+
+/// Minimum allowed explicit profile `max_output_tokens` budget (`Wave U8 / P1-4`).
+pub const MIN_MODEL_MAX_OUTPUT_TOKENS: u32 = 512;
+/// Maximum allowed explicit profile `max_output_tokens` budget (`Wave U8 / P1-4`).
+pub const MAX_MODEL_MAX_OUTPUT_TOKENS: u32 = 65_536;
 
 /// Returns `true` for AI protocols allowed in user-configured custom model profiles.
 pub fn is_supported_model_protocol(protocol: &str) -> bool {
@@ -35,6 +40,8 @@ pub struct SaveModelProfileRequest {
     pub api_key: Option<String>,
     pub clear_api_key: bool,
     pub base_url: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub max_output_tokens: Option<u32>,
 }
 
 /// Boolean-only BYOK readiness snapshot (NEVER contains secret material).
@@ -95,10 +102,12 @@ pub struct ResolveAiProviderRequest {
     pub aws_region: Option<String>,
 }
 
-/// Resolved `AiProviderPort` paired with the effective model identifier.
+/// Resolved `AiProviderPort` paired with the effective model identifier and profile controls.
 pub struct ResolvedAiProvider {
     pub provider: Arc<dyn AiProviderPort>,
     pub effective_model: Option<String>,
+    pub reasoning_effort: Option<ReasoningEffort>,
+    pub max_output_tokens: Option<u32>,
 }
 
 impl std::fmt::Debug for ResolvedAiProvider {
@@ -106,6 +115,8 @@ impl std::fmt::Debug for ResolvedAiProvider {
         f.debug_struct("ResolvedAiProvider")
             .field("provider_id", &self.provider.provider_id())
             .field("effective_model", &self.effective_model)
+            .field("reasoning_effort", &self.reasoning_effort)
+            .field("max_output_tokens", &self.max_output_tokens)
             .finish()
     }
 }

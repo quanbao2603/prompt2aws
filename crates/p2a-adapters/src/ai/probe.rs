@@ -144,6 +144,7 @@ fn build_tiny_probe_request(provider: &str, model: Option<String>) -> AiCompleti
         temperature_tenths: 0,
         expect_json: false,
         image_attachments: Vec::new(),
+        reasoning_effort: None,
     }
 }
 
