@@ -143,7 +143,13 @@ fn inject_bootstrap_script(raw: &str, bootstrap_script: &str) -> String {
     }
 }
 
-pub async fn index_bootstrap_handler(State(state): State<Arc<ServerState>>) -> Response {
+pub async fn index_bootstrap_handler(
+    State(state): State<Arc<ServerState>>,
+    req_headers: HeaderMap,
+) -> Response {
+    if let Err(err) = crate::mcp_auth::reject_mcp_token_on_web_root(&state, &req_headers) {
+        return err.into_response();
+    }
     // Inject ephemeral per-process session token ONLY into volatile JS memory (never localStorage),
     // guarded by a fresh CSPRNG CSP nonce (`P3-4`) and strict anti-framing/anti-caching headers.
     let nonce = match generate_random_nonce() {

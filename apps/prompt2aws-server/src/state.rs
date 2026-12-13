@@ -1,5 +1,6 @@
 //! Shared server state holding injected `Arc<AppServices>`, in-memory AI proposal cache,
-//! session token rotation state, and bounded SSE broadcaster (`AGENTS.md` §10, §15 & §16.0).
+//! isolated session/MCP token states, optional `McpHttpBridge`, and bounded SSE broadcaster
+//! (`AGENTS.md` §10, §15 & §16.0).
 //!
 //! Zero `p2a-infrastructure` or outbound adapter imports: all persistence, live catalog,
 //! SVG icon resolution, BYOK/model profile management, and AI provider construction live
@@ -9,96 +10,24 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use p2a_ai::SemanticHealStatus;
 use p2a_application::{AiProposalPreview, AppServices};
 use p2a_ports::{ApprovalActor, ApprovalToken};
 use tokio::sync::{broadcast, Notify};
 
-use crate::middleware::constant_time_eq;
+pub use crate::token_state::{
+    unix_now_secs, McpHttpTokenState, SessionTokenCheck, SessionTokenState,
+    DEFAULT_MCP_HTTP_TOKEN_TTL_SECS, DEFAULT_SESSION_TOKEN_TTL_SECS, ROTATED_TOKEN_GRACE_SECS,
+    ROTATE_WINDOW_SECS,
+};
 
 pub const MAX_CONCURRENT_SSE_STREAMS: usize = 16;
-pub const DEFAULT_SESSION_TOKEN_TTL_SECS: u64 = 12 * 3600;
-/// Window before token expiry during which an authenticated request triggers CSPRNG rotation (`F-R17-10`).
-pub const ROTATE_WINDOW_SECS: u64 = 1800;
-/// Grace window (5 minutes) during which a rotated `previous_token` remains accepted (`P0-4`).
-pub const ROTATED_TOKEN_GRACE_SECS: u64 = 300;
 const MAX_CACHED_PROPOSALS: usize = 64;
 const MAX_COMMITTED_PROPOSAL_IDS: usize = 256;
 const MAX_INTERNAL_DOC_REVISIONS: usize = 512;
 const INTERNAL_REVISION_SUPPRESS_TTL: Duration = Duration::from_secs(10);
-
-/// Result of verifying a client-supplied `X-P2A-Token` against `SessionTokenState`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionTokenCheck {
-    Invalid,
-    Active { near_expiry: bool },
-    Grace { active_token: String },
-}
-
-/// Process/session-scoped bearer token state supporting expiry and bounded 5-minute rotation (`P0-4`).
-#[derive(Debug, Clone)]
-pub struct SessionTokenState {
-    pub active_token: String,
-    pub previous_token: Option<String>,
-    pub previous_token_expires_at_epoch_secs: Option<u64>,
-    pub expires_at_epoch_secs: u64,
-}
-
-impl SessionTokenState {
-    pub fn new(token: String, ttl_secs: u64) -> Self {
-        let now = unix_now_secs();
-        Self {
-            active_token: token,
-            previous_token: None,
-            previous_token_expires_at_epoch_secs: None,
-            expires_at_epoch_secs: now.saturating_add(ttl_secs.max(60)),
-        }
-    }
-
-    pub fn check(&self, provided: &str, now_epoch_secs: u64) -> SessionTokenCheck {
-        if provided.is_empty() || now_epoch_secs >= self.expires_at_epoch_secs {
-            return SessionTokenCheck::Invalid;
-        }
-        if constant_time_eq(provided.as_bytes(), self.active_token.as_bytes()) {
-            let near_expiry = now_epoch_secs
-                >= self
-                    .expires_at_epoch_secs
-                    .saturating_sub(ROTATE_WINDOW_SECS);
-            return SessionTokenCheck::Active { near_expiry };
-        }
-        match (
-            self.previous_token.as_deref(),
-            self.previous_token_expires_at_epoch_secs,
-        ) {
-            (Some(prev), Some(prev_exp)) if now_epoch_secs < prev_exp => {
-                if constant_time_eq(provided.as_bytes(), prev.as_bytes()) {
-                    SessionTokenCheck::Grace {
-                        active_token: self.active_token.clone(),
-                    }
-                } else {
-                    SessionTokenCheck::Invalid
-                }
-            }
-            _ => SessionTokenCheck::Invalid,
-        }
-    }
-
-    pub fn verify(&self, provided: &str, now_epoch_secs: u64) -> bool {
-        !matches!(
-            self.check(provided, now_epoch_secs),
-            SessionTokenCheck::Invalid
-        )
-    }
-}
-
-fn unix_now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
 
 #[derive(Debug, Clone)]
 pub struct PendingChatMetadata {
@@ -122,6 +51,9 @@ pub struct ServerState {
     pub services: Arc<AppServices>,
     pub session_token: String,
     pub token_state: RwLock<SessionTokenState>,
+    pub(crate) mcp_token_state: RwLock<Option<McpHttpTokenState>>,
+    #[cfg(feature = "mcp-http")]
+    mcp_bridge: RwLock<Option<Arc<prompt2aws_mcp::McpHttpBridge>>>,
     proposal_seq_counter: AtomicU64,
     pub static_web_dir: Option<PathBuf>,
     pub proposals: RwLock<BTreeMap<String, CachedProposal>>,
@@ -137,6 +69,7 @@ impl std::fmt::Debug for ServerState {
         f.debug_struct("ServerState")
             .field("services", &self.services)
             .field("static_web_dir", &self.static_web_dir)
+            .field("mcp_http_enabled", &self.is_mcp_http_enabled())
             .field(
                 "active_sse",
                 &self.active_sse_streams.load(Ordering::Relaxed),
@@ -158,6 +91,9 @@ impl ServerState {
             services,
             session_token,
             token_state: RwLock::new(token_state),
+            mcp_token_state: RwLock::new(None),
+            #[cfg(feature = "mcp-http")]
+            mcp_bridge: RwLock::new(None),
             proposal_seq_counter: AtomicU64::new(0),
             static_web_dir,
             proposals: RwLock::new(BTreeMap::new()),
@@ -167,6 +103,78 @@ impl ServerState {
             sse_notify: Notify::new(),
             internal_doc_revisions: RwLock::new(BTreeMap::new()),
         })
+    }
+
+    /// Enables the opt-in Streamable HTTP `/mcp` bridge and binds its dedicated `mcp_http_token`.
+    #[cfg(feature = "mcp-http")]
+    pub fn enable_mcp_http(
+        &self,
+        bridge: Arc<prompt2aws_mcp::McpHttpBridge>,
+        mcp_http_token: String,
+    ) {
+        if let Ok(mut guard) = self.mcp_bridge.write() {
+            *guard = Some(bridge);
+        }
+        self.set_mcp_http_token(mcp_http_token);
+    }
+
+    /// Configures an isolated `mcp_http_token` in state (audience `mcp-http`).
+    pub fn set_mcp_http_token(&self, mcp_http_token: String) {
+        if let Ok(mut guard) = self.mcp_token_state.write() {
+            *guard = Some(McpHttpTokenState::new(
+                mcp_http_token,
+                DEFAULT_MCP_HTTP_TOKEN_TTL_SECS,
+            ));
+        }
+    }
+
+    #[cfg(feature = "mcp-http")]
+    pub fn mcp_bridge(&self) -> Option<Arc<prompt2aws_mcp::McpHttpBridge>> {
+        self.mcp_bridge.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Returns `true` only when `mcp-http` feature is compiled AND both bridge + token are configured.
+    pub fn is_mcp_http_enabled(&self) -> bool {
+        #[cfg(feature = "mcp-http")]
+        {
+            self.mcp_bridge().is_some()
+                && self
+                    .mcp_token_state
+                    .read()
+                    .ok()
+                    .is_some_and(|g| g.is_some())
+        }
+        #[cfg(not(feature = "mcp-http"))]
+        {
+            false
+        }
+    }
+
+    /// Verifies an incoming `mcp_http_token` in constant time against expiry/grace state.
+    pub fn verify_mcp_http_token(&self, provided: &str, now_epoch_secs: u64) -> bool {
+        self.mcp_token_state
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|st| st.verify(provided, now_epoch_secs)))
+            .unwrap_or(false)
+    }
+
+    /// Rotates `mcp_http_token` independently with a 300s grace window (`ADR-020` §1.3).
+    pub fn rotate_mcp_http_token_at(&self, new_token: String, ttl_secs: u64, now_epoch_secs: u64) {
+        if let Ok(mut guard) = self.mcp_token_state.write() {
+            if let Some(st) = guard.as_mut() {
+                st.rotate_at(new_token, ttl_secs, now_epoch_secs);
+            }
+        }
+    }
+
+    /// Expires the active `mcp_http_token` (and grace window) immediately.
+    pub fn expire_mcp_http_token_now(&self) {
+        if let Ok(mut guard) = self.mcp_token_state.write() {
+            if let Some(st) = guard.as_mut() {
+                st.expire_now();
+            }
+        }
     }
 
     /// Inserts a proposal into the bounded in-memory cache using FIFO eviction ordered by
@@ -282,14 +290,7 @@ impl ServerState {
     /// Deterministic rotation helper accepting an explicit `now_epoch_secs` timestamp.
     pub fn rotate_session_token_at(&self, new_token: String, ttl_secs: u64, now_epoch_secs: u64) {
         if let Ok(mut guard) = self.token_state.write() {
-            let new_exp = now_epoch_secs.saturating_add(ttl_secs.max(60));
-            let grace_exp = now_epoch_secs
-                .saturating_add(ROTATED_TOKEN_GRACE_SECS)
-                .min(new_exp);
-            guard.previous_token = Some(guard.active_token.clone());
-            guard.previous_token_expires_at_epoch_secs = Some(grace_exp);
-            guard.active_token = new_token;
-            guard.expires_at_epoch_secs = new_exp;
+            guard.rotate_at(new_token, ttl_secs, now_epoch_secs);
         }
     }
 
@@ -325,13 +326,11 @@ impl ServerState {
             .token_state
             .write()
             .map_err(|_| "session token state lock poisoned".to_string())?;
-        let grace_exp = now_epoch_secs
-            .saturating_add(ROTATED_TOKEN_GRACE_SECS)
-            .min(new_exp);
-        guard.previous_token = Some(guard.active_token.clone());
-        guard.previous_token_expires_at_epoch_secs = Some(grace_exp);
-        guard.active_token = new_token.clone();
-        guard.expires_at_epoch_secs = new_exp;
+        guard.rotate_at(
+            new_token.clone(),
+            DEFAULT_SESSION_TOKEN_TTL_SECS,
+            now_epoch_secs,
+        );
         Ok((new_token, new_exp))
     }
 
@@ -346,29 +345,7 @@ impl ServerState {
             .token_state
             .write()
             .map_err(|_| "session token state lock poisoned".to_string())?;
-        if now_epoch_secs >= guard.expires_at_epoch_secs {
-            return Ok(None);
-        }
-        if now_epoch_secs
-            >= guard
-                .expires_at_epoch_secs
-                .saturating_sub(ROTATE_WINDOW_SECS)
-        {
-            let new_token = crate::middleware::generate_session_token()?;
-            let new_exp = now_epoch_secs.saturating_add(DEFAULT_SESSION_TOKEN_TTL_SECS);
-            let grace_exp = now_epoch_secs
-                .saturating_add(ROTATED_TOKEN_GRACE_SECS)
-                .min(new_exp);
-            guard.previous_token = Some(guard.active_token.clone());
-            guard.previous_token_expires_at_epoch_secs = Some(grace_exp);
-            guard.active_token = new_token.clone();
-            guard.expires_at_epoch_secs = new_exp;
-            return Ok(Some(new_token));
-        }
-        if !constant_time_eq(provided.as_bytes(), guard.active_token.as_bytes()) {
-            return Ok(Some(guard.active_token.clone()));
-        }
-        Ok(None)
+        guard.maybe_rotate_near_expiry(provided, now_epoch_secs)
     }
 
     /// Returns the active session token for HTML bootstrap injection, rotating via CSPRNG if the
@@ -387,36 +364,13 @@ impl ServerState {
             .token_state
             .write()
             .map_err(|_| "session token state lock poisoned".to_string())?;
-        if now_epoch_secs
-            < guard
-                .expires_at_epoch_secs
-                .saturating_sub(ROTATE_WINDOW_SECS)
-        {
-            return Ok(guard.active_token.clone());
-        }
-        let new_token = crate::middleware::generate_session_token()?;
-        let new_exp = now_epoch_secs.saturating_add(DEFAULT_SESSION_TOKEN_TTL_SECS);
-        if now_epoch_secs < guard.expires_at_epoch_secs {
-            let grace_exp = now_epoch_secs
-                .saturating_add(ROTATED_TOKEN_GRACE_SECS)
-                .min(new_exp);
-            guard.previous_token = Some(guard.active_token.clone());
-            guard.previous_token_expires_at_epoch_secs = Some(grace_exp);
-        } else {
-            guard.previous_token = None;
-            guard.previous_token_expires_at_epoch_secs = None;
-        }
-        guard.active_token = new_token.clone();
-        guard.expires_at_epoch_secs = new_exp;
-        Ok(new_token)
+        guard.ensure_bootstrap(now_epoch_secs)
     }
 
     /// Expires the current session token (and any rotated grace token) immediately.
     pub fn expire_session_token_now(&self) {
         if let Ok(mut guard) = self.token_state.write() {
-            guard.expires_at_epoch_secs = 0;
-            guard.previous_token = None;
-            guard.previous_token_expires_at_epoch_secs = Some(0);
+            guard.expire_now();
         }
     }
 

@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-YUyma7UTCilNjRg65cesYT2unAFpCJ7lHZbUAVKqpnE='; style-src 'self' 'sha256-1DpK12zijHbi7Fu5bjcl2UEEPv4qOygmOD9K78b+I8o='; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>prompt2aws Diagram Viewer (Read-Only)</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;flex-direction:column;height:100vh;overflow:hidden}
+header{display:flex;align-items:center;gap:8px;padding:8px 12px;background:#1e293b;border-bottom:1px solid #334155;font-size:13px;flex-wrap:wrap}
+.badge{background:#0ea5e9;color:#082f49;font-weight:700;padding:2px 8px;border-radius:999px;font-size:11px;text-transform:uppercase}
+.spacer{flex:1}
+button,select{background:#334155;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:4px 9px;font-size:12px;cursor:pointer}
+button:hover{background:#475569}
+main{display:flex;flex:1;min-height:0}
+#viewport{flex:1;position:relative;overflow:hidden;background:#020617;cursor:grab}
+#viewport.dragging{cursor:grabbing}
+#stage{position:absolute;top:0;left:0;transform-origin:0 0;padding:16px}
+#stage img{max-width:none;display:block;border-radius:6px}
+aside{width:280px;background:#111827;border-left:1px solid #334155;padding:10px 12px;overflow-y:auto;font-size:12px}
+h2{margin:8px 0 6px;font-size:12px;color:#94a3b8;text-transform:uppercase;letter-spacing:.04em}
+.item{padding:6px 8px;margin-bottom:6px;background:#1e293b;border:1px solid #334155;border-radius:6px;cursor:pointer}
+.item.active{border-color:#38bdf8}
+.meta{color:#94a3b8;font-size:11px;margin-top:2px;word-break:break-word}
+#status{font-size:11px;color:#94a3b8}
+.empty{color:#64748b;font-style:italic;padding:12px 0}
+</style>
+</head>
+<body>
+<header>
+  <span class="badge">Read-Only</span>
+  <strong id="docTitle">AWS Diagram Viewer</strong>
+  <span id="status">Waiting for diagram payload</span>
+  <span class="spacer"></span>
+  <label for="pageSelect">Page:</label>
+  <select id="pageSelect" aria-label="Diagram page"></select>
+  <button id="zoomOutBtn" type="button" title="Zoom out">-</button>
+  <button id="zoomResetBtn" type="button" title="Reset zoom">100%</button>
+  <button id="zoomInBtn" type="button" title="Zoom in">+</button>
+</header>
+<main>
+  <section id="viewport" aria-label="Diagram canvas">
+    <div id="stage"><p class="empty">No diagram loaded.</p></div>
+  </section>
+  <aside aria-label="Element inspector">
+    <h2>Inspector</h2>
+    <div id="inspector"><p class="empty">Select an element or load a diagram.</p></div>
+    <h2>Elements</h2>
+    <div id="elementList"></div>
+  </aside>
+</main>
+<script>
+(() => {
+  const ALLOWED_TAGS = new Set([
+    "svg","g","rect","circle","ellipse","line","polyline","polygon","path","text","tspan","defs","marker","title","desc"
+  ]);
+  const ALLOWED_ATTRS = new Set([
+    "viewbox","width","height","x","y","x1","y1","x2","y2","cx","cy","r","rx","ry","d","points",
+    "fill","stroke","stroke-width","stroke-dasharray","stroke-linecap","stroke-linejoin","opacity",
+    "transform","font-size","font-family","font-weight","text-anchor","dominant-baseline","dx","dy",
+    "class","id","data-node-id","marker-end","marker-start","orient","refx","refy","markerwidth","markerheight"
+  ]);
+  const state = { scale: 1, tx: 0, ty: 0, dragging: false, sx: 0, sy: 0, pages: [], selectedId: null };
+  const elTitle = document.getElementById("docTitle");
+  const elStatus = document.getElementById("status");
+  const elSelect = document.getElementById("pageSelect");
+  const elViewport = document.getElementById("viewport");
+  const elStage = document.getElementById("stage");
+  const elInspector = document.getElementById("inspector");
+  const elList = document.getElementById("elementList");
+
+  function applyTransform() {
+    elStage.style.transform = "translate(" + state.tx + "px," + state.ty + "px) scale(" + state.scale + ")";
+    document.getElementById("zoomResetBtn").textContent = Math.round(state.scale * 100) + "%";
+  }
+
+  function clearNode(node) {
+    while (node.firstChild) { node.removeChild(node.firstChild); }
+  }
+
+  function sanitizeSvgNode(src) {
+    if (src.nodeType === 3) { return document.createTextNode(src.nodeValue || ""); }
+    if (src.nodeType !== 1) { return null; }
+    const tag = src.localName ? src.localName.toLowerCase() : "";
+    if (!ALLOWED_TAGS.has(tag)) { return null; }
+    const out = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const attr of Array.from(src.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith("on") || name === "style" || name === "href" || name === "xlink:href") { continue; }
+      if (!ALLOWED_ATTRS.has(name)) { continue; }
+      const val = String(attr.value || "");
+      if (/javascript:|data:text\/html|url\(/i.test(val)) { continue; }
+      out.setAttribute(attr.name, val);
+    }
+    for (const child of Array.from(src.childNodes)) {
+      const clean = sanitizeSvgNode(child);
+      if (clean) { out.appendChild(clean); }
+    }
+    return out;
+  }
+
+  function renderCanvas(page) {
+    clearNode(elStage);
+    if (typeof page.svg === "string" && page.svg.trim().length > 0) {
+      const parsed = new DOMParser().parseFromString(page.svg, "image/svg+xml");
+      const root = parsed.documentElement;
+      if (root && root.localName && root.localName.toLowerCase() === "svg") {
+        const clean = sanitizeSvgNode(root);
+        if (clean) { elStage.appendChild(clean); return; }
+      }
+    }
+    if (typeof page.png_base64 === "string" && /^[A-Za-z0-9+/=]+$/.test(page.png_base64)) {
+      const img = document.createElement("img");
+      img.alt = String(page.name || page.id || "Architecture preview");
+      img.src = "data:image/png;base64," + page.png_base64;
+      elStage.appendChild(img);
+      return;
+    }
+    const p = document.createElement("p");
+    p.className = "empty";
+    p.textContent = "Topology metadata loaded (no raster/SVG image attached).";
+    elStage.appendChild(p);
+  }
+
+  function showInspector(item) {
+    clearNode(elInspector);
+    const box = document.createElement("div");
+    box.className = "item active";
+    const title = document.createElement("strong");
+    title.textContent = String(item.label || item.id || "Element");
+    box.appendChild(title);
+    for (const key of ["kind", "id", "service", "scope", "parent", "from", "to"]) {
+      if (item[key] !== undefined && item[key] !== null && String(item[key]) !== "") {
+        const line = document.createElement("div");
+        line.className = "meta";
+        line.textContent = key + ": " + String(item[key]);
+        box.appendChild(line);
+      }
+    }
+    elInspector.appendChild(box);
+  }
+
+  function renderPage(idx) {
+    const page = state.pages[idx];
+    if (!page) { return; }
+    renderCanvas(page);
+    clearNode(elList);
+    const items = [];
+    for (const c of (Array.isArray(page.containers) ? page.containers : [])) { items.push(Object.assign({ kind: "container" }, c)); }
+    for (const n of (Array.isArray(page.nodes) ? page.nodes : [])) { items.push(Object.assign({ kind: "node" }, n)); }
+    for (const e of (Array.isArray(page.edges) ? page.edges : [])) { items.push(Object.assign({ kind: "edge" }, e)); }
+    if (items.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "empty";
+      empty.textContent = "No elements on this page.";
+      elList.appendChild(empty);
+      return;
+    }
+    for (const item of items.slice(0, 200)) {
+      const row = document.createElement("div");
+      row.className = "item";
+      const lbl = document.createElement("div");
+      lbl.textContent = String(item.label || item.id || "unnamed");
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = String(item.kind) + " | " + String(item.id || "");
+      row.appendChild(lbl);
+      row.appendChild(meta);
+      row.addEventListener("click", () => showInspector(item));
+      elList.appendChild(row);
+    }
+  }
+
+  function loadPayload(payload) {
+    if (!payload || typeof payload !== "object") { return; }
+    elTitle.textContent = String(payload.title || payload.document_id || "AWS Diagram Viewer");
+    elStatus.textContent = payload.document_revision !== undefined ? ("rev " + String(payload.document_revision)) : "loaded";
+    const pages = Array.isArray(payload.pages) && payload.pages.length > 0 ? payload.pages : [payload];
+    state.pages = pages;
+    clearNode(elSelect);
+    pages.forEach((pg, i) => {
+      const opt = document.createElement("option");
+      opt.value = String(i);
+      opt.textContent = String(pg.name || pg.id || pg.page_id || ("Page " + (i + 1)));
+      elSelect.appendChild(opt);
+    });
+    state.scale = 1;
+    state.tx = 0;
+    state.ty = 0;
+    applyTransform();
+    renderPage(0);
+  }
+
+  elSelect.addEventListener("change", () => renderPage(Number(elSelect.value) || 0));
+  document.getElementById("zoomInBtn").addEventListener("click", () => { state.scale = Math.min(3, +(state.scale + 0.2).toFixed(2)); applyTransform(); });
+  document.getElementById("zoomOutBtn").addEventListener("click", () => { state.scale = Math.max(0.25, +(state.scale - 0.2).toFixed(2)); applyTransform(); });
+  document.getElementById("zoomResetBtn").addEventListener("click", () => { state.scale = 1; state.tx = 0; state.ty = 0; applyTransform(); });
+  elViewport.addEventListener("mousedown", (e) => { state.dragging = true; state.sx = e.clientX - state.tx; state.sy = e.clientY - state.ty; elViewport.classList.add("dragging"); });
+  window.addEventListener("mousemove", (e) => { if (!state.dragging) { return; } state.tx = e.clientX - state.sx; state.ty = e.clientY - state.sy; applyTransform(); });
+  window.addEventListener("mouseup", () => { state.dragging = false; elViewport.classList.remove("dragging"); });
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent && event.source !== window) { return; }
+    if (window.location.origin !== "null" && event.origin !== window.location.origin) { return; }
+    const msg = event.data;
+    if (!msg || typeof msg !== "object" || Array.isArray(msg)) { return; }
+    if (msg.type === "p2a:diagram_data" && msg.payload) {
+      loadPayload(msg.payload);
+    } else if (msg.jsonrpc === "2.0" && msg.method === "ui/notifications/tool-result" && msg.params && msg.params.structuredContent) {
+      loadPayload(msg.params.structuredContent);
+    }
+  });
+})();
+</script>
+</body>
+</html>

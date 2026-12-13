@@ -210,6 +210,19 @@ pub(crate) fn json_rpc_error_value(id: Value, code: i32, message: &str) -> Value
     })
 }
 
+pub(crate) fn json_rpc_error_with_data(id: Value, code: i32, message: &str, data: Value) -> Value {
+    let (safe_msg, _) = Redactor::new().redact_text(message);
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": code,
+            "message": safe_msg,
+            "data": data
+        }
+    })
+}
+
 pub(crate) fn json_rpc_error(id: Value, code: i32, message: &str) -> String {
     json_rpc_error_value(id, code, message).to_string()
 }

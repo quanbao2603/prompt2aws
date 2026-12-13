@@ -33,7 +33,12 @@ pub use drawio_multipage::export_drawio_multipage;
 pub use error::{export_error_codes, ExportError};
 pub use mermaid::{export_mermaid, MermaidExportOptions};
 #[cfg(feature = "png")]
-pub use png::{export_png, export_png_output, PngExportOptions, DEFAULT_MAX_PNG_SVG_BYTES};
+pub use png::{
+    export_png, export_png_output, export_png_preview, export_png_preview_from_svg,
+    export_png_preview_output, PngExportOptions, PngPreviewOptions, PngPreviewOutput,
+    DEFAULT_MAX_PNG_SVG_BYTES, DEFAULT_PREVIEW_MAX_PNG_PIXELS, DEFAULT_PREVIEW_MAX_SVG_BYTES,
+    MAX_PREVIEW_PNG_SCALE, MIN_PREVIEW_PNG_SCALE,
+};
 pub use report::{
     finalize_png_export_output, AssetProvenance, ExportOutput, ExportWarning, ImportOutput,
     ImportSummary, WarningSeverity, EXPORT_FIDELITY_EDGE_DESCRIPTION_OMITTED,

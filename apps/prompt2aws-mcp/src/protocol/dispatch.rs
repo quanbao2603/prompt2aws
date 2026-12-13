@@ -1,4 +1,4 @@
-//! Shared JSON-RPC 2.0 request/batch classifier, MCP `2025-03-26` state machine, and tool router (`MCP-2`).
+//! Shared JSON-RPC 2.0 request/batch classifier, dual-era MCP state machine, and tool router (`MCP-2` / `M2-3`).
 
 use std::sync::Arc;
 
@@ -6,13 +6,14 @@ use p2a_ai::NoopProgressSink;
 use p2a_ports::AtomicCancelFlag;
 use serde_json::{json, Value};
 
-use crate::protocol::budget::{format_rpc_reply_value, MAX_RESPONSE_BYTES};
+use crate::protocol::budget::MAX_RESPONSE_BYTES;
+use crate::protocol::era::{
+    handle_legacy_initialize, handle_server_discover, resolve_request_era, ProtocolEra,
+};
 use crate::protocol::logging::apply_logging_set_level;
 use crate::protocol::rpc_framing::{is_valid_request_id, json_rpc_error, json_rpc_error_value};
 use crate::protocol::tool_router::{execute_work_async, execute_work_sync, wrap_tool_reply};
-use crate::protocol::{
-    McpExecutionContext, McpSession, McpSharedState, SessionLifecycleState, MCP_PROTOCOL_VERSION,
-};
+use crate::protocol::{McpExecutionContext, McpSession, McpSharedState, SessionLifecycleState};
 
 /// Maximum JSON-RPC 2.0 request objects accepted in a single batch array.
 pub const MAX_BATCH_ITEMS: usize = 16;
@@ -23,6 +24,7 @@ pub(crate) struct QueuedWorkItem {
     pub req_key: String,
     pub method: String,
     pub params: Value,
+    pub protocol_era: ProtocolEra,
     pub cancel_flag: Arc<AtomicCancelFlag>,
     pub progress_token: Option<Value>,
     pub ctx: McpExecutionContext,
@@ -54,6 +56,7 @@ pub(crate) fn is_async_work(item: &QueuedWorkItem) -> bool {
                 | "p2a_discover_preview"
                 | "p2a_ask_architecture"
                 | "p2a_propose_ai_edit"
+                | "p2a_distill_spec"
         )
     )
 }
@@ -105,11 +108,11 @@ pub(crate) fn classify_rpc_item(
             "JSON-RPC 'method' must not be empty",
         ));
     }
-    if in_batch && method == "initialize" {
+    if in_batch && matches!(method, "initialize" | "subscriptions/listen") {
         return ClassifiedRpcItem::ImmediateReply(json_rpc_error_value(
             reply_id,
             -32600,
-            "initialize is not allowed inside a JSON-RPC batch",
+            &format!("{method} is not allowed inside a JSON-RPC batch"),
         ));
     }
 
@@ -142,9 +145,10 @@ pub(crate) fn classify_rpc_item(
     }
     let req_id = id_val.clone();
 
-    if let Some(imm) = handle_control_method(shared, &req_id, method, &params) {
-        return ClassifiedRpcItem::ImmediateReply(imm);
-    }
+    let protocol_era = match handle_control_or_era(shared, &req_id, method, &params) {
+        Ok(era) => era,
+        Err(imm) => return ClassifiedRpcItem::ImmediateReply(imm),
+    };
 
     let req_key = crate::protocol::rpc_framing::request_id_key(&req_id);
     let cancel_flag = Arc::new(AtomicCancelFlag::new());
@@ -175,6 +179,7 @@ pub(crate) fn classify_rpc_item(
         req_key,
         method: method.to_string(),
         params,
+        protocol_era,
         cancel_flag,
         progress_token,
         ctx: shared.exec_ctx(),
@@ -199,21 +204,21 @@ fn handle_notification(shared: &McpSharedState, method: &str, params: &Value) {
     }
 }
 
-fn handle_control_method(
+fn handle_control_or_era(
     shared: &McpSharedState,
     req_id: &Value,
     method: &str,
     params: &Value,
-) -> Option<Value> {
+) -> Result<ProtocolEra, Value> {
     let Ok(mut ctrl) = shared.control.lock() else {
-        return Some(json_rpc_error_value(
+        return Err(json_rpc_error_value(
             req_id.clone(),
             -32603,
             "internal session control lock error",
         ));
     };
     if ctrl.lifecycle == SessionLifecycleState::Closing {
-        return Some(json_rpc_error_value(
+        return Err(json_rpc_error_value(
             req_id.clone(),
             -32600,
             "MCP session has already shut down",
@@ -221,88 +226,32 @@ fn handle_control_method(
     }
 
     match method {
-        "initialize" => {
-            if ctrl.lifecycle != SessionLifecycleState::Uninitialized {
-                return Some(json_rpc_error_value(
-                    req_id.clone(),
-                    -32600,
-                    "invalid request: MCP session already initialized",
-                ));
-            }
-            if let Some(client_ver) = params.get("protocolVersion").and_then(Value::as_str) {
-                if client_ver.is_empty()
-                    || client_ver.len() > 32
-                    || !client_ver
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
-                {
-                    return Some(json_rpc_error_value(
-                        req_id.clone(),
-                        -32602,
-                        "invalid MCP protocolVersion format during initialize negotiation",
-                    ));
-                }
-            }
-            if let Some(name) = params
-                .get("clientInfo")
-                .and_then(|c| c.get("name"))
-                .and_then(Value::as_str)
-            {
-                let sanitized: String = name
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                    .take(48)
-                    .collect();
-                if !sanitized.is_empty() {
-                    ctrl.client_name = sanitized;
-                }
-            }
-            ctrl.lifecycle = SessionLifecycleState::Initializing;
-            let val = json!({
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "serverInfo": {
-                    "name": "prompt2aws-mcp",
-                    "version": env!("CARGO_PKG_VERSION")
-                },
-                "capabilities": {
-                    "tools": { "listChanged": false },
-                    "resources": { "subscribe": false, "listChanged": false },
-                    "prompts": { "listChanged": false },
-                    "logging": {},
-                    "experimental": {
-                        "edge_description": true,
-                        "max_edge_description_bytes": p2a_schema::MAX_EDGE_DESCRIPTION_BYTES
-                    }
-                }
-            });
-            Some(match format_rpc_reply_value(req_id, val) {
-                Ok(v) => v,
-                Err((code, msg)) => json_rpc_error_value(req_id.clone(), code, &msg),
-            })
-        }
-        "ping" => Some(json!({
+        "server/discover" => Err(handle_server_discover(&mut ctrl, req_id, params)),
+        "initialize" => Err(handle_legacy_initialize(&mut ctrl, req_id, params)),
+        "ping" => Err(json!({
             "jsonrpc": "2.0",
             "id": req_id,
             "result": { "status": "ok" }
         })),
         "shutdown" => {
             ctrl.lifecycle = SessionLifecycleState::Closing;
-            Some(json!({
+            drop(ctrl);
+            shared.cancel_all_active();
+            shared.subscriptions.begin_shutdown();
+            Err(json!({
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": { "status": "shutdown" }
             }))
         }
-        _ if ctrl.lifecycle != SessionLifecycleState::Ready => Some(json_rpc_error_value(
-            req_id.clone(),
-            -32600,
-            "invalid request: session not initialized (send initialize + notifications/initialized)",
-        )),
-        "logging/setLevel" => match apply_logging_set_level(&mut ctrl, params) {
-            Ok(val) => Some(json!({ "jsonrpc": "2.0", "id": req_id, "result": val })),
-            Err((code, msg)) => Some(json_rpc_error_value(req_id.clone(), code, &msg)),
-        },
-        _ => None,
+        "logging/setLevel" => {
+            let _era = resolve_request_era(&ctrl, req_id, params)?;
+            Err(match apply_logging_set_level(&mut ctrl, params) {
+                Ok(val) => json!({ "jsonrpc": "2.0", "id": req_id, "result": val }),
+                Err((code, msg)) => json_rpc_error_value(req_id.clone(), code, &msg),
+            })
+        }
+        _ => resolve_request_era(&ctrl, req_id, params),
     }
 }
 

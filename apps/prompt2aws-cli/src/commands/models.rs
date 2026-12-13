@@ -1,14 +1,37 @@
-//! `models` (`list`, `add`, `test`, `delete`) CLI subcommands (`CLI-3`).
+//! `models` (`list`, `add`, `update`, `test`, `delete`) CLI subcommands (`CLI-3`, `Wave U8`).
 
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use p2a_application::{is_supported_model_protocol, ProbeModelRequest, SaveModelProfileRequest};
-use p2a_ports::CancellationCheck;
+use p2a_ports::{CancellationCheck, SessionModelProfile};
 
+use super::models_update::run_update;
+pub use super::models_update::UpdateModelArgs;
 use crate::commands::input::read_bounded_secret;
 use crate::commands::output::confirm_or_require_yes;
 use crate::commands::progress::run_cancellable_async;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliDbState, CliRuntimeOptions};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ReasoningEffortArg {
+    Auto,
+    None,
+    Low,
+    Medium,
+    High,
+}
+
+impl ReasoningEffortArg {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::None => "none",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
 
 #[derive(Debug, Subcommand)]
 pub enum ModelsCommands {
@@ -20,6 +43,8 @@ pub enum ModelsCommands {
     },
     /// Save or update a persistent custom model profile (never accepts --api-key on CLI).
     Add(AddModelArgs),
+    /// Partially update an existing persistent custom model profile (`--clear-*` resets fields/keys).
+    Update(UpdateModelArgs),
     /// Run a bounded network connectivity probe for a saved model profile.
     Test(TestModelArgs),
     /// Delete a saved model profile and wipe any associated stored secret.
@@ -43,6 +68,12 @@ pub struct AddModelArgs {
     /// Optional custom endpoint URL (validated against SSRF policy).
     #[arg(long)]
     pub base_url: Option<String>,
+    /// Optional reasoning effort (`auto | none | low | medium | high`).
+    #[arg(long, value_enum)]
+    pub reasoning_effort: Option<ReasoningEffortArg>,
+    /// Optional maximum output token budget (`512..=65536`).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(512..=65536))]
+    pub max_output_tokens: Option<u32>,
     /// Prompt for masked API key (or read single bounded line from piped stdin).
     #[arg(long)]
     pub with_api_key: bool,
@@ -88,6 +119,32 @@ fn sanitize_url_for_display(raw: Option<&str>) -> Option<String> {
     })
 }
 
+pub(super) fn profile_json_view(p: &SessionModelProfile) -> serde_json::Value {
+    serde_json::json!({
+        "id": p.id,
+        "provider_preset": p.provider_preset,
+        "protocol": p.protocol,
+        "model_id": p.model_id,
+        "base_url": sanitize_url_for_display(p.base_url.as_deref()),
+        "has_api_key": p.has_api_key,
+        "storage_mode": p.storage_mode,
+        "reasoning_effort": p.reasoning_effort,
+        "max_output_tokens": p.max_output_tokens,
+    })
+}
+
+pub(super) fn read_optional_api_key(with_api_key: bool) -> Result<Option<String>, CliFailure> {
+    if !with_api_key {
+        return Ok(None);
+    }
+    let secret = read_bounded_secret("Enter model profile API key (input hidden): ")?;
+    let trimmed = secret.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(CliFailure::runtime("API key must not be empty"));
+    }
+    Ok(Some(trimmed))
+}
+
 pub fn run_models(
     cmd: ModelsCommands,
     global: &GlobalCliArgs,
@@ -114,20 +171,7 @@ pub fn run_models(
                     )));
                 }
             };
-            let safe: Vec<_> = profiles
-                .iter()
-                .map(|p| {
-                    serde_json::json!({
-                        "id": p.id,
-                        "provider_preset": p.provider_preset,
-                        "protocol": p.protocol,
-                        "model_id": p.model_id,
-                        "base_url": sanitize_url_for_display(p.base_url.as_deref()),
-                        "has_api_key": p.has_api_key,
-                        "storage_mode": p.storage_mode,
-                    })
-                })
-                .collect();
+            let safe: Vec<_> = profiles.iter().map(profile_json_view).collect();
             if json {
                 let pretty = serde_json::to_string_pretty(&serde_json::json!({
                     "profiles": safe,
@@ -140,11 +184,14 @@ pub fn run_models(
             } else {
                 for p in &profiles {
                     println!(
-                        "{} | protocol={} | model={} | key={} | url={}",
+                        "{} | protocol={} | model={} | key={} | reasoning={} | max_tokens={} | url={}",
                         p.id,
                         p.protocol,
                         p.model_id,
                         if p.has_api_key { "set" } else { "none" },
+                        p.reasoning_effort.map_or("auto", |e| e.as_str()),
+                        p.max_output_tokens
+                            .map_or_else(|| "-".to_string(), |n| n.to_string()),
                         sanitize_url_for_display(p.base_url.as_deref())
                             .unwrap_or_else(|| "-".to_string())
                     );
@@ -160,16 +207,7 @@ pub fn run_models(
                     args.protocol
                 )));
             }
-            let api_key = if args.with_api_key {
-                let secret = read_bounded_secret("Enter model profile API key (input hidden): ")?;
-                let trimmed = secret.trim().to_string();
-                if trimmed.is_empty() {
-                    return Err(CliFailure::runtime("API key must not be empty"));
-                }
-                Some(trimmed)
-            } else {
-                None
-            };
+            let api_key = read_optional_api_key(args.with_api_key)?;
             let now = unix_now_secs();
             let runtime =
                 composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
@@ -185,21 +223,14 @@ pub fn run_models(
                         api_key,
                         clear_api_key: false,
                         base_url: args.base_url,
-                        reasoning_effort: None,
-                        max_output_tokens: None,
+                        reasoning_effort: args.reasoning_effort.map(|e| e.as_str().to_string()),
+                        max_output_tokens: args.max_output_tokens,
                     },
                     now.saturating_mul(1000),
                 )
                 .map_err(|err| CliFailure::from_application_error(&err))?;
 
-            let out = serde_json::json!({
-                "id": saved.id,
-                "provider_preset": saved.provider_preset,
-                "protocol": saved.protocol,
-                "model_id": saved.model_id,
-                "base_url": sanitize_url_for_display(saved.base_url.as_deref()),
-                "has_api_key": saved.has_api_key,
-            });
+            let out = profile_json_view(&saved);
             if args.json {
                 let pretty = serde_json::to_string_pretty(&out)
                     .map_err(|err| CliFailure::runtime(err.to_string()))?;
@@ -212,6 +243,7 @@ pub fn run_models(
             }
             Ok(())
         }
+        ModelsCommands::Update(args) => run_update(args, global),
         ModelsCommands::Test(args) => {
             let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
             if !ro.is_db_ready() {

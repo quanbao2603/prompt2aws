@@ -1,7 +1,9 @@
 //! Validation, Well-Architected review, Security/Cost guardrails, and IaC drift/sync analysis MCP tools.
 
 use p2a_application::{
-    parse_guardrail_policy, ProposalSubtype, RenderArchitectureRequest, SourceComparisonBundle,
+    enforce_governance_fail_on, parse_guardrail_policy, GovernanceFailOn, ProposalSubtype,
+    RenderArchitectureRequest, SourceComparisonBundle, MONTHLY_BUDGET_ADVISORY_MODE,
+    MONTHLY_BUDGET_ENFORCED,
 };
 use p2a_ports::CancellationCheck;
 use p2a_schema::{apply_topology_patch, fingerprint_topology, PatchApplyOutcome};
@@ -9,6 +11,7 @@ use serde_json::{json, Value};
 
 use crate::protocol::budget::{measure_tool_frame_bytes, TARGET_PREVIEW_BYTES};
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
+use crate::protocol::waivers::evaluate_policy_guardrails;
 use crate::protocol::McpExecutionContext;
 use crate::tools::{
     CompareSourcesArgs, EvaluateGuardrailsArgs, GetDriftReportArgs, PreviewFindingAutofixArgs,
@@ -41,6 +44,9 @@ impl McpExecutionContext {
         args: ReviewArchitectureArgs,
     ) -> Result<Value, ToolExecError> {
         let doc = self.open_document_or_not_found(&args.document_id)?;
+        let policy = self.effective_policy();
+        let waivers =
+            self.resolve_trusted_waivers(doc.document_revision, args.waiver_ids.as_deref())?;
         let now = unix_now_secs();
         let bundle = self
             .shared
@@ -49,18 +55,28 @@ impl McpExecutionContext {
             .review_document(
                 &doc,
                 args.monthly_budget_usd,
-                Vec::new(),
+                waivers,
                 now,
                 false,
                 args.include_not_applicable,
             )
             .map_err(ToolExecError::from_app_err)?;
+        let policy_threshold = enforce_governance_fail_on(None, policy.governance_fail_on)
+            .map_err(ToolExecError::from_app_err)?;
+        let policy_guardrail_passed = evaluate_policy_guardrails(
+            &bundle.review.findings,
+            bundle.review.summary.expired_waivers_count,
+            policy_threshold,
+            policy.fail_on_expired_waivers,
+        );
         self.audit(
             Some(&doc.meta.id),
             "eca_review_architecture",
             "completed",
             json!({
                 "findings": bundle.review.findings.len(),
+                "waived_count": bundle.review.summary.waived_count,
+                "expired_waivers_count": bundle.review.summary.expired_waivers_count,
                 "ruleset_hash": bundle.review.ruleset_hash
             }),
             now,
@@ -68,7 +84,11 @@ impl McpExecutionContext {
         Ok(json!({
             "document_id": doc.meta.id,
             "document_revision": doc.document_revision,
-            "bundle": bundle
+            "bundle": bundle,
+            "policy_guardrail_passed": policy_guardrail_passed,
+            "governance_fail_on": policy_threshold.as_str(),
+            "monthly_budget_advisory_mode": MONTHLY_BUDGET_ADVISORY_MODE,
+            "monthly_budget_enforced": MONTHLY_BUDGET_ENFORCED
         }))
     }
 
@@ -77,29 +97,55 @@ impl McpExecutionContext {
         args: EvaluateGuardrailsArgs,
     ) -> Result<Value, ToolExecError> {
         let doc = self.open_document_or_not_found(&args.document_id)?;
+        let policy = self.effective_policy();
+        if args.strict == Some(false)
+            && policy
+                .governance_fail_on
+                .is_some_and(|g| g >= GovernanceFailOn::High)
+        {
+            return Err(ToolExecError::policy_denied(
+                "POLICY_FAIL_ON_DOWNGRADE",
+                format!(
+                    "strict=false cannot downgrade workspace policy governance.fail_on '{}'",
+                    policy
+                        .governance_fail_on
+                        .map(GovernanceFailOn::as_str)
+                        .unwrap_or("high")
+                ),
+            ));
+        }
+        let waivers =
+            self.resolve_trusted_waivers(doc.document_revision, args.waiver_ids.as_deref())?;
         let now = unix_now_secs();
-        let strict = args.strict.unwrap_or(true);
+        let strict = args.strict.unwrap_or(true)
+            || policy
+                .governance_fail_on
+                .is_some_and(|g| g >= GovernanceFailOn::High);
         let bundle = self
             .shared
             .services
             .governance
-            .review_document(
-                &doc,
-                args.monthly_budget_usd,
-                Vec::new(),
-                now,
-                strict,
-                false,
-            )
+            .review_document(&doc, args.monthly_budget_usd, waivers, now, strict, false)
             .map_err(ToolExecError::from_app_err)?;
+        let policy_threshold = enforce_governance_fail_on(None, policy.governance_fail_on)
+            .map_err(ToolExecError::from_app_err)?;
+        let policy_ok = evaluate_policy_guardrails(
+            &bundle.review.findings,
+            bundle.review.summary.expired_waivers_count,
+            policy_threshold,
+            policy.fail_on_expired_waivers,
+        );
+        let guardrail_passed = bundle.review.guardrail_passed && policy_ok;
         Ok(json!({
             "document_id": doc.meta.id,
             "document_revision": doc.document_revision,
             "strict": strict,
-            "guardrail_passed": bundle.review.guardrail_passed,
+            "guardrail_passed": guardrail_passed,
             "summary": bundle.review.summary,
             "findings": bundle.review.findings,
-            "estimated_monthly_usd": bundle.pricing.total_monthly_usd_est
+            "estimated_monthly_usd": bundle.pricing.total_monthly_usd_est,
+            "monthly_budget_advisory_only": MONTHLY_BUDGET_ADVISORY_MODE == "advisory_only",
+            "monthly_budget_enforced": MONTHLY_BUDGET_ENFORCED
         }))
     }
 
@@ -187,6 +233,9 @@ impl McpExecutionContext {
                 }
             }
         }
+        let handoff = proposal_id
+            .as_deref()
+            .map(|pid| self.build_review_handoff(Some(&doc_id), pid));
         Ok(json!({
             "status": status,
             "document_id": doc_id,
@@ -195,7 +244,8 @@ impl McpExecutionContext {
             "proposal_subtype": proposal_id.as_ref().map(|_| "topology_patch"),
             "state_revision": proposal_id.as_ref().map(|_| 0u64),
             "expires_at_epoch_secs": expires_at,
-            "comparison": comparison
+            "comparison": comparison,
+            "review_handoff": handoff
         }))
     }
 
@@ -306,6 +356,9 @@ impl McpExecutionContext {
             })
             .collect();
 
+        let handoff = proposal_id
+            .as_deref()
+            .map(|pid| self.build_review_handoff(Some(&doc.meta.id), pid));
         let mut payload = json!({
             "status": status,
             "document_id": doc.meta.id,
@@ -321,7 +374,8 @@ impl McpExecutionContext {
             "proposed_pages_truncated": false,
             "guardrail_preview": preview.guardrail_preview,
             "after_layout_summary": after_layout_summary,
-            "edit_gate_fingerprint": preview.edit_gate_fingerprint
+            "edit_gate_fingerprint": preview.edit_gate_fingerprint,
+            "review_handoff": handoff
         });
 
         if measure_tool_frame_bytes(&payload) > TARGET_PREVIEW_BYTES {

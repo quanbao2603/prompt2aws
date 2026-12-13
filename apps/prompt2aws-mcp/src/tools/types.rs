@@ -112,9 +112,17 @@ pub struct McpToolDescriptor {
     pub description: String,
     #[serde(rename = "inputSchema")]
     pub input_schema: Value,
+    #[serde(
+        rename = "outputSchema",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub output_schema: Option<Value>,
     pub annotations: McpToolAnnotations,
     #[serde(rename = "x-p2a-schema-version")]
     pub schema_version: u32,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
 
 /// Internal registry entry pairing the public descriptor with toolsets and enforcement policy.
@@ -123,6 +131,13 @@ pub struct RegisteredTool {
     pub descriptor: McpToolDescriptor,
     pub toolsets: Vec<ToolToolset>,
     pub policy: ToolExecutionPolicy,
+}
+
+impl RegisteredTool {
+    pub(super) fn with_output_schema<O: JsonSchema>(mut self) -> Self {
+        self.descriptor.output_schema = Some(schema_value::<O>());
+        self
+    }
 }
 
 pub(super) fn schema_value<T: JsonSchema>() -> Value {
@@ -141,8 +156,10 @@ pub(super) fn build_tool<T: JsonSchema>(
             name: name.to_string(),
             description: description.into(),
             input_schema: schema_value::<T>(),
+            output_schema: None,
             annotations,
             schema_version: MCP_TOOL_SCHEMA_VERSION,
+            meta: None,
         },
         toolsets,
         policy,

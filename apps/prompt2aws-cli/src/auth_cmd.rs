@@ -183,6 +183,7 @@ trait AuthSecretBackend {
     ) -> Result<(), String>;
     fn is_provider_configured(&self, provider: AuthProviderArg) -> bool;
     fn delete_provider_secret(&self, provider: AuthProviderArg) -> Result<bool, String>;
+    fn has_env_override(&self, provider: AuthProviderArg) -> bool;
 }
 
 impl AuthSecretBackend for AppServices {
@@ -206,6 +207,10 @@ impl AuthSecretBackend for AppServices {
         self.auth_delete_secret(provider.as_str())
             .map(|out| out.still_present_in_store)
             .map_err(|e| format!("failed deleting {} credential: {e}", provider.as_str()))
+    }
+
+    fn has_env_override(&self, provider: AuthProviderArg) -> bool {
+        has_active_env_override(&provider.secret_key())
     }
 }
 
@@ -271,10 +276,9 @@ fn run_auth_with_backend<B: AuthSecretBackend + ?Sized, R: BufRead, W1: Write, W
             Ok(())
         }
         AuthCommands::Delete { provider } => {
-            let key = provider.secret_key();
             let still_present = backend.delete_provider_secret(provider)?;
             if still_present {
-                if has_active_env_override(&key) {
+                if backend.has_env_override(provider) {
                     let _ = writeln!(
                         err,
                         "Removed {} API key from writable store (environment variable override is still set).",

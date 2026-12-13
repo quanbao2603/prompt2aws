@@ -22,20 +22,23 @@ fn confirm_proposal_prompt(
     summary: &ProposalInspectionSummary,
     action: &str,
     yes: bool,
+    suppress_stderr: bool,
 ) -> Result<(), CliFailure> {
-    eprintln!(
-        "Proposal '{}' | kind={} | target={} (rev {}) | proposer={} | expires={}",
-        summary.proposal_id,
-        summary.kind,
-        summary.target_document_id,
-        summary.base_revision,
-        summary.proposer_actor.as_deref().unwrap_or("unknown"),
-        summary
-            .expires_at_epoch_secs
-            .map_or_else(|| "none".to_string(), |v| v.to_string())
-    );
-    if summary.kind == "mcp_delete_request" {
-        eprintln!("WARNING: destructive document deletion!");
+    if !suppress_stderr {
+        eprintln!(
+            "Proposal '{}' | kind={} | target={} (rev {}) | proposer={} | expires={}",
+            summary.proposal_id,
+            summary.kind,
+            summary.target_document_id,
+            summary.base_revision,
+            summary.proposer_actor.as_deref().unwrap_or("unknown"),
+            summary
+                .expires_at_epoch_secs
+                .map_or_else(|| "none".to_string(), |v| v.to_string())
+        );
+        if summary.kind == "mcp_delete_request" {
+            eprintln!("WARNING: destructive document deletion!");
+        }
     }
     confirm_or_require_yes(
         yes,
@@ -65,7 +68,7 @@ pub(super) fn run_approve(
     } else {
         "Approve and commit"
     };
-    confirm_proposal_prompt(&summary, verb, args.yes)?;
+    confirm_proposal_prompt(&summary, verb, args.yes, global.suppress_stderr_text())?;
 
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
     let nonce = generate_csprng_nonce()?;
@@ -153,7 +156,7 @@ pub(super) fn run_reject(
         .get_proposal_summary(&args.proposal_id, args.doc.as_deref(), now)
         .map_err(|err| CliFailure::from_application_error(&err))?;
 
-    confirm_proposal_prompt(&summary, "Reject", args.yes)?;
+    confirm_proposal_prompt(&summary, "Reject", args.yes, global.suppress_stderr_text())?;
 
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
     let outcome = runtime

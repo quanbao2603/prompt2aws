@@ -8,7 +8,8 @@ use p2a_application::{
 };
 use p2a_layout::{LayoutOptions, LayoutResult};
 use p2a_ports::NeverCancelled;
-use p2a_schema::ArchitectureDocument;
+use p2a_schema::{fingerprint_full, fingerprint_topology, ArchitectureDocument};
+use sha2::{Digest, Sha256};
 
 use super::{EdgeRoutingArg, RenderArgs};
 use crate::commands::output::write_output_artifact;
@@ -16,13 +17,61 @@ use crate::commands::zip_bundle::{export_all_pages_dir, export_zip_bundle, Multi
 use crate::commands::CliFailure;
 use crate::composition::CliRuntime;
 
-pub(super) fn map_layout_app_error(err: ApplicationError) -> CliFailure {
-    if let ApplicationError::ValidationBlocked { report } = &err {
-        for issue in report.errors() {
-            eprintln!(
-                "ERROR   [{}] @ {}: {}",
-                issue.code, issue.path, issue.message
-            );
+#[derive(Debug)]
+pub(super) struct RenderedArtifactMeta {
+    pub format: &'static str,
+    pub page_id: String,
+    pub artifact_sha256: String,
+    pub artifact_bytes: usize,
+    pub catalog_content_hash: String,
+}
+
+fn sha256_prefixed(bytes: &[u8]) -> String {
+    format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
+}
+
+pub(super) fn write_render_manifest(
+    runtime: &CliRuntime,
+    doc: &ArchitectureDocument,
+    args: &RenderArgs,
+    meta: &RenderedArtifactMeta,
+    manifest_path: &Path,
+) -> Result<(), CliFailure> {
+    let topology_fp = fingerprint_topology(doc)
+        .map_err(|err| CliFailure::from_application_error(&ApplicationError::Schema(err)))?;
+    let full_fp = fingerprint_full(doc)
+        .map_err(|err| CliFailure::from_application_error(&ApplicationError::Schema(err)))?;
+    let manifest = serde_json::json!({
+        "schema_version": 1,
+        "document_id": doc.meta.id,
+        "document_revision": doc.document_revision,
+        "topology_fingerprint": topology_fp,
+        "full_fingerprint": full_fp,
+        "format": meta.format,
+        "theme": args.theme.as_str(),
+        "edge_routing": args.edge_routing.as_str(),
+        "page_id": meta.page_id,
+        "artifact_sha256": meta.artifact_sha256,
+        "artifact_bytes": meta.artifact_bytes,
+        "catalog_content_hash": meta.catalog_content_hash,
+        "engine_version": format!("prompt2aws-cli/{}", env!("CARGO_PKG_VERSION")),
+    });
+    let mut bytes = serde_json::to_vec_pretty(&manifest)
+        .map_err(|err| CliFailure::runtime(format!("failed serializing render manifest: {err}")))?;
+    bytes.push(b'\n');
+    runtime.write_file_atomic(manifest_path, &bytes)?;
+    Ok(())
+}
+
+pub(super) fn map_layout_app_error(err: ApplicationError, suppress_stderr: bool) -> CliFailure {
+    if !suppress_stderr {
+        if let ApplicationError::ValidationBlocked { report } = &err {
+            for issue in report.errors() {
+                eprintln!(
+                    "ERROR   [{}] @ {}: {}",
+                    issue.code, issue.path, issue.message
+                );
+            }
         }
     }
     CliFailure::from_application_error(&err)
@@ -98,7 +147,7 @@ pub(super) fn run_all_pages_export(
     doc: &ArchitectureDocument,
     args: &RenderArgs,
     dir: &Path,
-) -> Result<(), CliFailure> {
+) -> Result<RenderedArtifactMeta, CliFailure> {
     let page_fmt = args.format.as_single_page().ok_or_else(|| {
         CliFailure::runtime("--all-pages supports single-page formats (svg, png, drawio, mermaid)")
     })?;
@@ -118,22 +167,33 @@ pub(super) fn run_all_pages_export(
         scale: args.scale.unwrap_or(1.0),
         strict_aws: args.strict_aws,
     };
-    let (pages, total_bytes, fidelity, warnings) =
-        export_all_pages_dir(runtime, doc, &params, dir)?;
+    let summary = export_all_pages_dir(runtime, doc, &params, dir)?;
     if args.json_report {
         let payload = serde_json::json!({
             "format": bundle_format,
             "out_dir": dir,
-            "page_count": pages,
-            "total_bytes": total_bytes,
-            "fidelity": fidelity,
-            "warnings": warnings,
+            "page_count": summary.page_count,
+            "total_bytes": summary.byte_len,
+            "fidelity": summary.fidelity,
+            "warnings": summary.warnings,
         });
         let pretty = serde_json::to_string_pretty(&payload)
             .map_err(|err| CliFailure::runtime(err.to_string()))?;
         println!("{pretty}");
     }
-    Ok(())
+    Ok(RenderedArtifactMeta {
+        format: bundle_format,
+        page_id: "*".to_string(),
+        artifact_sha256: summary.sha256,
+        artifact_bytes: summary.byte_len,
+        catalog_content_hash: runtime
+            .services
+            .catalog
+            .snapshot()
+            .catalog()
+            .content_hash
+            .clone(),
+    })
 }
 
 pub(super) fn run_zip_bundle_export(
@@ -144,7 +204,7 @@ pub(super) fn run_zip_bundle_export(
     bundle_format: &'static str,
     page_format: ExportFormat,
     ext: &'static str,
-) -> Result<(), CliFailure> {
+) -> Result<RenderedArtifactMeta, CliFailure> {
     if args.page.is_some() {
         return Err(CliFailure::runtime(
             "cannot combine --page with ZIP bundle formats",
@@ -165,20 +225,32 @@ pub(super) fn run_zip_bundle_export(
             "{bundle_format} output is binary ZIP; pass --out <path>"
         ))
     })?;
-    let (pages, zip_bytes, fidelity, warnings) = export_zip_bundle(runtime, doc, &params, target)?;
+    let summary = export_zip_bundle(runtime, doc, &params, target)?;
     if args.json_report {
         let payload = serde_json::json!({
             "format": bundle_format,
-            "page_count": pages,
-            "byte_len": zip_bytes,
-            "fidelity": fidelity,
-            "warnings": warnings,
+            "page_count": summary.page_count,
+            "byte_len": summary.byte_len,
+            "fidelity": summary.fidelity,
+            "warnings": summary.warnings,
         });
         let pretty = serde_json::to_string_pretty(&payload)
             .map_err(|err| CliFailure::runtime(err.to_string()))?;
         println!("{pretty}");
     }
-    Ok(())
+    Ok(RenderedArtifactMeta {
+        format: bundle_format,
+        page_id: "*".to_string(),
+        artifact_sha256: summary.sha256,
+        artifact_bytes: summary.byte_len,
+        catalog_content_hash: runtime
+            .services
+            .catalog
+            .snapshot()
+            .catalog()
+            .content_hash
+            .clone(),
+    })
 }
 
 pub(super) fn run_canonical_doc_export(
@@ -187,7 +259,8 @@ pub(super) fn run_canonical_doc_export(
     args: &RenderArgs,
     approved_out: Option<&Path>,
     canonical_fmt: CanonicalExportFormat,
-) -> Result<(), CliFailure> {
+    suppress_stderr: bool,
+) -> Result<RenderedArtifactMeta, CliFailure> {
     if args.page.is_some() {
         return Err(CliFailure::runtime(
             "cannot combine --page with whole-document export formats",
@@ -209,7 +282,7 @@ pub(super) fn run_canonical_doc_export(
     let rendered = runtime
         .services
         .export_document_with_scale(doc, &req, args.scale.unwrap_or(1.0), &NeverCancelled)
-        .map_err(map_layout_app_error)?;
+        .map_err(|err| map_layout_app_error(err, suppress_stderr))?;
     print_validation_warnings(
         &rendered.validation.warnings().cloned().collect::<Vec<_>>(),
         runtime.is_quiet(),
@@ -238,22 +311,43 @@ pub(super) fn run_canonical_doc_export(
             .map_err(|err| CliFailure::runtime(err.to_string()))?;
         eprintln!("{pretty}");
     }
-    Ok(())
+    let catalog_content_hash = rendered
+        .output
+        .provenance
+        .catalog_content_hash
+        .clone()
+        .unwrap_or_else(|| {
+            runtime
+                .services
+                .catalog
+                .snapshot()
+                .catalog()
+                .content_hash
+                .clone()
+        });
+    Ok(RenderedArtifactMeta {
+        format: args.format.as_str(),
+        page_id: rendered.output.provenance.page_id.clone(),
+        artifact_sha256: sha256_prefixed(&rendered.output.bytes),
+        artifact_bytes: rendered.output.bytes.len(),
+        catalog_content_hash,
+    })
 }
 
 pub(super) fn run_single_page_export(
     runtime: &CliRuntime,
     doc: &ArchitectureDocument,
-    args: RenderArgs,
+    args: &RenderArgs,
     approved_out: Option<&Path>,
-) -> Result<(), CliFailure> {
+    suppress_stderr: bool,
+) -> Result<RenderedArtifactMeta, CliFailure> {
     let single_fmt = args
         .format
         .as_single_page()
         .ok_or_else(|| CliFailure::runtime("unsupported single-page export format"))?;
     let mut request = ExportArchitectureRequest {
         format: single_fmt,
-        page_id: args.page,
+        page_id: args.page.clone(),
         layout_options: LayoutOptions::default(),
         theme: args.theme.into(),
         edge_routing: args.edge_routing.into(),
@@ -275,14 +369,14 @@ pub(super) fn run_single_page_export(
                     Some(explicit_scale),
                     &NeverCancelled,
                 )
-                .map_err(map_layout_app_error)?;
+                .map_err(|err| map_layout_app_error(err, suppress_stderr))?;
         }
     }
 
     let rendered = runtime
         .services
         .export_architecture(doc, &request, &NeverCancelled)
-        .map_err(map_layout_app_error)?;
+        .map_err(|err| map_layout_app_error(err, suppress_stderr))?;
 
     print_validation_warnings(
         &rendered.validation.warnings().cloned().collect::<Vec<_>>(),
@@ -319,5 +413,25 @@ pub(super) fn run_single_page_export(
         eprintln!("{pretty}");
     }
 
-    Ok(())
+    let catalog_content_hash = rendered
+        .output
+        .provenance
+        .catalog_content_hash
+        .clone()
+        .unwrap_or_else(|| {
+            runtime
+                .services
+                .catalog
+                .snapshot()
+                .catalog()
+                .content_hash
+                .clone()
+        });
+    Ok(RenderedArtifactMeta {
+        format: args.format.as_str(),
+        page_id: rendered.layout.page_id,
+        artifact_sha256: sha256_prefixed(&rendered.output.bytes),
+        artifact_bytes: rendered.output.bytes.len(),
+        catalog_content_hash,
+    })
 }

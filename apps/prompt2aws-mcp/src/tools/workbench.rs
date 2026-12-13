@@ -5,6 +5,10 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 
+use super::output_schemas::{
+    CreateDocumentOutput, DiscoverPreviewOutput, EstimatePricingOutput, GenerateTerraformOutput,
+    RenderLayoutSummaryOutput, RunSimulationOutput,
+};
 use super::types::{
     build_tool, McpToolAnnotations, RegisteredTool, ToolExecutionPolicy, ToolToolset,
 };
@@ -140,7 +144,7 @@ pub(super) fn workbench_registered_tools() -> Vec<RegisteredTool> {
     }
 
     vec![
-        create_doc,
+        create_doc.with_output_schema::<CreateDocumentOutput>(),
         build_tool::<GenerateTerraformArgs>(
             "p2a_generate_terraform",
             "Generate deterministic offline Terraform HCL baseline preview + provenance (always requires_approval=true; never executes terraform apply).",
@@ -153,7 +157,8 @@ pub(super) fn workbench_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<GenerateTerraformOutput>(),
         build_tool::<EstimatePricingArgs>(
             "p2a_estimate_pricing",
             "Run offline monthly AWS cost estimation returning itemized costs, container totals, and unpriced node IDs.",
@@ -166,7 +171,8 @@ pub(super) fn workbench_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<EstimatePricingOutput>(),
         build_tool::<RunSimulationArgs>(
             "p2a_run_simulation",
             "Run deterministic bounded discrete-event simulation returning p50/p95/p99 latency metrics and bottleneck node IDs.",
@@ -179,7 +185,8 @@ pub(super) fn workbench_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<RunSimulationOutput>(),
         build_tool::<DiscoverPreviewArgs>(
             "p2a_discover_preview",
             "Run cloud/MiniStack/mock discovery preview and persist durable pending_approval proposal (requires_approval=true; never auto-commits or returns approval secrets).",
@@ -192,7 +199,8 @@ pub(super) fn workbench_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: false,
                 open_world_hint: true,
             },
-        ),
+        )
+        .with_output_schema::<DiscoverPreviewOutput>(),
         build_tool::<RenderLayoutSummaryArgs>(
             "p2a_render_layout_summary",
             "Compute deterministic compound layout and return bounds, hard/soft quality metrics, and validation summary.",
@@ -205,6 +213,7 @@ pub(super) fn workbench_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<RenderLayoutSummaryOutput>(),
     ]
 }

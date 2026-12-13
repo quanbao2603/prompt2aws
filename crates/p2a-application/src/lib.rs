@@ -21,7 +21,9 @@ pub mod model_profile_service;
 pub mod model_profile_types;
 pub mod policy;
 pub mod pricing_service;
+mod render_export_preview;
 pub mod render_export_service;
+pub mod runtime_descriptor;
 pub mod runtime_run_decisions;
 pub mod runtime_run_kind_decisions;
 pub mod runtime_run_mcp;
@@ -34,6 +36,11 @@ pub mod sample_service;
 pub mod sample_templates;
 pub mod simulation_service;
 pub mod validation_service;
+pub mod waivers;
+pub mod workspace_policy;
+mod workspace_policy_catalog;
+mod workspace_policy_glob;
+mod workspace_policy_intersect;
 pub mod workspace_service;
 
 pub use ai_service::{
@@ -82,7 +89,7 @@ pub use p2a_ai::{
 pub use p2a_export::{
     DrawioImportOptions, ExportOutput, IconAssetProvider, ImportOutput, NoIconAssets,
 };
-pub use p2a_well_architected::AutoFixPlan;
+pub use p2a_well_architected::{AutoFixPlan, PolicyWaiver};
 pub use policy::DefaultApprovalPolicy;
 pub use pricing_service::{
     compare_pricing_reports, compute_cost_delta, compute_cost_delta_with_options,
@@ -96,6 +103,12 @@ pub use render_export_service::{
     CanonicalExportFormat, DocumentExportRequest, DocumentExportResult, ExportArchitectureRequest,
     ExportArchitectureResult, ExportArchitectureService, ExportFormat, ImportArchitectureResult,
     ImportArchitectureService, LayoutService, RenderArchitectureRequest, RenderArchitectureResult,
+};
+pub use runtime_descriptor::{
+    build_web_canvas_handoff_url, canonical_loopback_base_url, compute_workspace_id_hash,
+    is_strict_loopback_host, percent_encode_rfc3986, LoopbackRuntimeDescriptor,
+    MAX_RUNTIME_DESCRIPTOR_BYTES, RUNTIME_DESCRIPTOR_LIVENESS_STATUS, RUNTIME_DESCRIPTOR_REL_PATH,
+    RUNTIME_DESCRIPTOR_SCHEMA_VERSION,
 };
 pub use runtime_run_service::{
     CommitHumanApprovedProposalRequest, CreateDeleteRequestProposal, CreateRestoreRequestProposal,
@@ -112,6 +125,21 @@ pub use sample_service::{
 };
 pub use simulation_service::{SimulationOutcome, SimulationProvenance, SimulationService};
 pub use validation_service::ValidationService;
+pub use waivers::{
+    extract_policy_default_waivers_file, parse_trusted_waivers_str, select_waivers_for_document,
+    validate_and_redact_waivers, MAX_WAIVERS_COUNT, MAX_WAIVERS_FILE_BYTES, WAIVERS_SCHEMA_VERSION,
+};
+pub use workspace_policy::{
+    build_policy_preset_spec, enforce_governance_fail_on, export_path_matches_globs,
+    intersect_mcp_policy, is_known_mcp_profile, is_known_mcp_tool, is_known_mcp_toolset,
+    mcp_tool_meta, profile_allows_tool, profile_tool_ids, render_policy_preset_yaml,
+    CliWorkspacePolicy, EffectiveMcpPolicy, GovernanceFailOn, GovernanceWorkspacePolicy,
+    McpPolicyRequest, McpToolPolicyMeta, McpWorkspacePolicy, WorkspacePolicyPreset,
+    WorkspacePolicySpec, ARCHITECT_PROFILE_TOOL_IDS, IAC_PROFILE_TOOL_IDS, KNOWN_MCP_PROFILES,
+    KNOWN_MCP_TOOLS, KNOWN_MCP_TOOLSETS, MAX_WORKSPACE_POLICY_BYTES, MCP_TOOL_CATALOG_META,
+    MINIMAL_PROFILE_TOOL_IDS, MONTHLY_BUDGET_ADVISORY_MODE, MONTHLY_BUDGET_ENFORCED,
+    REVIEWER_PROFILE_TOOL_IDS, WORKSPACE_POLICY_REL_PATH, WORKSPACE_POLICY_SCHEMA_VERSION,
+};
 pub use workspace_service::{
     replace_document_proposal_id, AddElementRequest, AddElementResult, AddElementType,
     ApplyLayoutCommandResult, ApplyTopologyCommandResult, AutoLayoutRequest, AutoLayoutResult,

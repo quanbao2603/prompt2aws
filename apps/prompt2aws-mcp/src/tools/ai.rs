@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::output_schemas::{AskArchitectureOutput, DistillSpecOutput, ListModelProfilesOutput};
 use super::types::{
     build_tool, McpToolAnnotations, RegisteredTool, ToolExecutionPolicy, ToolToolset,
 };
@@ -24,6 +25,7 @@ pub struct AskArchitectureArgs {
     pub provider: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// Optional maximum output tokens (`512..=16_384`; defaults to profile or `2048`).
     #[serde(default)]
     pub max_output_tokens: Option<u32>,
     #[serde(default)]
@@ -55,6 +57,18 @@ pub struct ProposeAiEditArgs {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ListModelProfilesArgs {}
 
+/// Distill a raw specification/PRD into a structured Markdown Architecture Brief (network-read-only).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DistillSpecArgs {
+    pub prompt: String,
+    #[serde(default)]
+    pub model_profile_id: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
 pub(super) fn ai_registered_tools() -> Vec<RegisteredTool> {
     vec![
         build_tool::<AskArchitectureArgs>(
@@ -69,7 +83,8 @@ pub(super) fn ai_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: true,
             },
-        ),
+        )
+        .with_output_schema::<AskArchitectureOutput>(),
         build_tool::<ProposeAiEditArgs>(
             "p2a_propose_ai_edit",
             "Generate a validated AI TopologyPatch proposal for human approval (preserves manual layout pins; persists pending_approval in SQLite without auto-committing or returning approval secrets).",
@@ -95,6 +110,21 @@ pub(super) fn ai_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<ListModelProfilesOutput>(),
+        build_tool::<DistillSpecArgs>(
+            "p2a_distill_spec",
+            "Distill a raw specification or large PRD into a concise 6-section Markdown Architecture Brief (network-read-only; redacts secrets; never mutates workspace or commits proposals).",
+            vec![ToolToolset::Ai],
+            ToolExecutionPolicy::NetworkReadOnly,
+            McpToolAnnotations {
+                title: "Distill Architecture Specification".to_string(),
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: true,
+            },
+        )
+        .with_output_schema::<DistillSpecOutput>(),
     ]
 }

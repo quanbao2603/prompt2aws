@@ -11,8 +11,9 @@ use std::sync::Arc;
 use clap::Parser;
 use p2a_infrastructure::{log_redacted_stderr, AppContainer, AppContainerConfig, P2aConfig};
 use prompt2aws_mcp::{
-    parse_toolset_spec, run_bounded_stdio_transport, ExportWriteFn, McpSession, McpSessionConfig,
-    McpTransportConfig, DEFAULT_DEADLINE_SECS, DEFAULT_MAX_ACTIVE,
+    load_workspace_policy, make_workspace_waiver_loader, parse_tool_profile, parse_toolset_spec,
+    run_bounded_stdio_transport, ExportWriteFn, McpSession, McpSessionConfig, McpTransportConfig,
+    DEFAULT_DEADLINE_SECS, DEFAULT_MAX_ACTIVE,
 };
 
 #[derive(Debug, Parser)]
@@ -37,18 +38,31 @@ struct McpArgs {
     /// Enabled toolsets (`all` or comma-separated: core,workbench,eca,ai,lifecycle).
     #[arg(long, default_value = "all")]
     toolsets: String,
+    /// Pre-curated context-saving tool profile (`full`, `minimal`, `reviewer`, `architect`, `iac`).
+    #[arg(long, default_value = "full")]
+    profile: String,
     /// Maximum concurrent active tool/resource/prompt workers (`1..=16`).
     #[arg(long, default_value_t = DEFAULT_MAX_ACTIVE as u16, value_parser = clap::value_parser!(u16).range(1..=16))]
     max_active: u16,
     /// Per-request execution deadline in seconds (`5..=600`).
     #[arg(long, default_value_t = DEFAULT_DEADLINE_SECS, value_parser = clap::value_parser!(u64).range(5..=600))]
     deadline_secs: u64,
+    /// Opt-in advertisement and serving of read-only MCP Apps UI resources (`io.modelcontextprotocol/ui`).
+    #[arg(long, default_value_t = false)]
+    enable_mcp_apps: bool,
 }
 
 fn main() -> ExitCode {
     let args = McpArgs::parse();
     let enabled_toolsets = match parse_toolset_spec(&args.toolsets) {
         Ok(set) => set,
+        Err(err) => {
+            log_redacted_stderr("ERROR", "mcp", &err);
+            return ExitCode::from(2);
+        }
+    };
+    let tool_profile = match parse_tool_profile(&args.profile) {
+        Ok(profile) => profile,
         Err(err) => {
             log_redacted_stderr("ERROR", "mcp", &err);
             return ExitCode::from(2);
@@ -82,11 +96,24 @@ fn main() -> ExitCode {
     };
 
     let workspace_fs = container.workspace_fs.clone();
+    let workspace_root = workspace_fs.root().to_path_buf();
     let export_writer: ExportWriteFn = Arc::new(move |rel, bytes| {
         workspace_fs
             .write_bytes_atomic(rel, bytes)
             .map_err(|e| e.to_string())
     });
+
+    let workspace_policy = match load_workspace_policy(&workspace_root) {
+        Ok(pol) => pol,
+        Err(err) => {
+            log_redacted_stderr(
+                "ERROR",
+                "mcp",
+                &format!("workspace MCP policy failed closed: {err}"),
+            );
+            return ExitCode::from(2);
+        }
+    };
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -104,15 +131,31 @@ fn main() -> ExitCode {
         }
     };
 
-    let session = McpSession::with_config(
+    let session = match McpSession::with_config(
         container.services(),
         export_writer,
         Some(runtime.handle().clone()),
         McpSessionConfig {
             read_only: args.read_only,
             enabled_toolsets,
+            tool_profile,
         },
-    );
+    )
+    .with_workspace_root(workspace_root.clone())
+    .with_mcp_apps_enabled(args.enable_mcp_apps)
+    .with_trusted_waiver_loader(make_workspace_waiver_loader(workspace_root))
+    .with_workspace_policy(workspace_policy.as_ref())
+    {
+        Ok(s) => s,
+        Err(err) => {
+            log_redacted_stderr(
+                "ERROR",
+                "mcp",
+                &format!("effective MCP policy intersection failed closed: {err}"),
+            );
+            return ExitCode::from(2);
+        }
+    };
     log_redacted_stderr("INFO", "mcp", "prompt2aws-mcp stdio transport ready");
 
     let transport_cfg = McpTransportConfig {

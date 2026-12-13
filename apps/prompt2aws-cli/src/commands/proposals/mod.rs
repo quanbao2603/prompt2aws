@@ -42,6 +42,7 @@ pub enum ProposalSectionArg {
     Containers,
     Nodes,
     Edges,
+    Annotations,
 }
 
 #[derive(Debug, Subcommand)]
@@ -88,10 +89,10 @@ pub struct ShowProposalArgs {
     /// Zero-based page index when inspecting topology candidates.
     #[arg(long, default_value_t = 0)]
     pub page: usize,
-    /// Topology section to inspect (`summary|containers|nodes|edges`).
+    /// Topology section to inspect (`summary|containers|nodes|edges|annotations`).
     #[arg(long, value_enum, default_value_t = ProposalSectionArg::Summary)]
     pub section: ProposalSectionArg,
-    /// Zero-based element pagination offset for `containers|nodes|edges`.
+    /// Zero-based element pagination offset for `containers|nodes|edges|annotations`.
     #[arg(long)]
     pub cursor: Option<usize>,
     /// Emit machine-readable JSON output.
@@ -135,7 +136,7 @@ pub struct RejectProposalArgs {
     pub json: bool,
 }
 
-pub(super) fn check_read_existing_db_ready(runtime: &CliRuntime) -> Result<bool, CliFailure> {
+pub(crate) fn check_read_existing_db_ready(runtime: &CliRuntime) -> Result<bool, CliFailure> {
     match runtime.db_state() {
         CliDbState::Ready { .. } | CliDbState::InMemory => Ok(true),
         CliDbState::NotInitialized => Ok(false),

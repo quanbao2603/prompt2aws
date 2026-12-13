@@ -8,13 +8,13 @@ use p2a_application::{
 };
 use p2a_ports::CancellationCheck;
 use p2a_schema::fingerprint_topology;
-use p2a_schema::layout::ThemePreset;
+use p2a_schema::layout::{EdgeRoutingStyle, ThemePreset};
 use serde_json::{json, Map, Value};
 
 use crate::handlers::topology_paging::{paginate_topology_section, summarize_page_metadata};
 use crate::protocol::budget::{
-    decode_cursor, hash_filter_parts, insert_next_cursor, normalize_relative_export_path,
-    paginate_slice, whitelist_document_summary, whitelist_provenance, whitelist_version_summary,
+    decode_cursor, hash_filter_parts, insert_next_cursor, paginate_slice,
+    whitelist_document_summary, whitelist_provenance, whitelist_version_summary,
     DEFAULT_LIST_PAGE_SIZE, MAX_LIST_PAGE_SIZE,
 };
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
@@ -192,9 +192,10 @@ impl McpExecutionContext {
         args: ExportArchitectureArgs,
         cancel: &dyn CancellationCheck,
     ) -> Result<Value, ToolExecError> {
-        let rel_path = normalize_relative_export_path(&args.out_relative_path)?;
+        let rel_path = self.check_export_path(&args.out_relative_path)?;
         let doc = self.open_document_or_not_found(&args.document_id)?;
         let theme = parse_theme_preset(args.theme.as_deref())?;
+        let edge_routing = parse_edge_routing(args.edge_routing.as_deref())?;
         let scale = args.scale.unwrap_or(1.0);
         let fmt_key = args.format.trim().to_ascii_lowercase();
         let snap = self.shared.services.catalog.snapshot();
@@ -213,6 +214,14 @@ impl McpExecutionContext {
                         format!("format '{fmt_key}' supports only the default aws_official theme"),
                     ));
                 }
+                if edge_routing != EdgeRoutingStyle::Orthogonal {
+                    return Err(ToolExecError::invalid_input(
+                        "UNSUPPORTED_OPTION",
+                        format!(
+                            "format '{fmt_key}' supports only the default orthogonal edge_routing"
+                        ),
+                    ));
+                }
                 let res = exporter
                     .export_document_with_scale(
                         &doc,
@@ -228,11 +237,11 @@ impl McpExecutionContext {
                     .map_err(ToolExecError::from_app_err)?;
                 res.output
             }
-            "svg" | "png" | "drawio" | "mermaid" => {
+            "svg" | "png" | "drawio" | "drawio_xml" | "drawio-xml" | "mermaid" => {
                 let format = match fmt_key.as_str() {
                     "svg" => ExportFormat::Svg,
                     "png" => ExportFormat::Png,
-                    "drawio" => ExportFormat::Drawio,
+                    "drawio" | "drawio_xml" | "drawio-xml" => ExportFormat::Drawio,
                     _ => ExportFormat::Mermaid,
                 };
                 if format == ExportFormat::Png {
@@ -250,11 +259,20 @@ impl McpExecutionContext {
                         format!("format '{fmt_key}' supports only the default aws_official theme"),
                     ));
                 }
+                if format == ExportFormat::Mermaid && edge_routing != EdgeRoutingStyle::Orthogonal {
+                    return Err(ToolExecError::invalid_input(
+                        "UNSUPPORTED_OPTION",
+                        format!(
+                            "format '{fmt_key}' supports only the default orthogonal edge_routing"
+                        ),
+                    ));
+                }
                 let assets = self.shared.services.catalog.icon_asset_provider();
                 let mut req = ExportArchitectureRequest {
                     format,
                     page_id: args.page_id,
                     theme,
+                    edge_routing,
                     ..Default::default()
                 };
                 req.validator_options.strict_aws = args.strict_aws.unwrap_or(false);
@@ -273,6 +291,7 @@ impl McpExecutionContext {
 
         // Strictly confine output inside workspace allowlist and write atomically.
         // Never return absolute OS filesystem paths; return strictly workspace-relative paths.
+        let rel_path = self.check_export_path(&rel_path)?;
         let _written_abs_path = (self.shared.export_writer)(Path::new(&rel_path), &output.bytes)
             .map_err(|e| ToolExecError::policy_denied("PATH_TRAVERSAL_BLOCKED", e))?;
 
@@ -285,6 +304,7 @@ impl McpExecutionContext {
                 "relative_path": rel_path,
                 "byte_len": output.bytes.len(),
                 "theme": theme,
+                "edge_routing": edge_routing,
                 "scale": scale
             }),
             unix_now_secs(),
@@ -295,6 +315,7 @@ impl McpExecutionContext {
             "format": output.format,
             "byte_len": output.bytes.len(),
             "theme": theme,
+            "edge_routing": edge_routing,
             "scale": scale,
             "relative_path": rel_path,
             "output_path": rel_path,
@@ -345,7 +366,7 @@ impl McpExecutionContext {
     }
 }
 
-fn parse_theme_preset(raw: Option<&str>) -> Result<ThemePreset, ToolExecError> {
+pub(crate) fn parse_theme_preset(raw: Option<&str>) -> Result<ThemePreset, ToolExecError> {
     match raw
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -358,6 +379,26 @@ fn parse_theme_preset(raw: Option<&str>) -> Result<ThemePreset, ToolExecError> {
         Some(other) => Err(ToolExecError::invalid_input(
             "UNSUPPORTED_OPTION",
             format!("unknown theme preset '{other}'; expected aws_official, minimal_bw, or dark"),
+        )),
+    }
+}
+
+pub(crate) fn parse_edge_routing(raw: Option<&str>) -> Result<EdgeRoutingStyle, ToolExecError> {
+    match raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        None | Some("orthogonal") => Ok(EdgeRoutingStyle::Orthogonal),
+        Some("smooth_step" | "smooth-step") => Ok(EdgeRoutingStyle::SmoothStep),
+        Some("bezier") => Ok(EdgeRoutingStyle::Bezier),
+        Some("straight") => Ok(EdgeRoutingStyle::Straight),
+        Some(other) => Err(ToolExecError::invalid_input(
+            "UNSUPPORTED_OPTION",
+            format!(
+                "unknown edge_routing '{other}'; expected orthogonal, smooth_step, smooth-step, bezier, or straight"
+            ),
         )),
     }
 }

@@ -33,6 +33,10 @@ impl AuthSecretBackend for StoreBackend<'_> {
             .map_err(|e| format!("failed deleting {} credential: {e}", provider.as_str()))?;
         Ok(self.0.get_secret(&key).ok().flatten().is_some())
     }
+
+    fn has_env_override(&self, _provider: AuthProviderArg) -> bool {
+        false
+    }
 }
 
 fn run_auth_with_io<R: BufRead, W1: Write, W2: Write>(

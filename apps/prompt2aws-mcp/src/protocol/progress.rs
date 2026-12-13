@@ -38,6 +38,20 @@ impl WriterHandle {
         Ok(())
     }
 
+    pub(crate) async fn send_notification(&self, line: String) -> Result<(), ()> {
+        if self.broken.load(Ordering::Acquire) {
+            return Err(());
+        }
+        let len = line.len();
+        self.queued_bytes.fetch_add(len, Ordering::AcqRel);
+        if self.notify_tx.send(line).await.is_err() {
+            self.queued_bytes.fetch_sub(len, Ordering::AcqRel);
+            self.broken.store(true, Ordering::Release);
+            return Err(());
+        }
+        Ok(())
+    }
+
     pub(crate) fn try_send_notification(&self, line: String) {
         if self.broken.load(Ordering::Acquire) {
             return;

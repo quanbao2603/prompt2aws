@@ -12,13 +12,17 @@ pub mod dto_docs;
 pub mod dto_workbench;
 pub mod eca_import;
 pub mod eca_routes;
+pub mod mcp_auth;
 pub mod middleware;
 pub mod routes;
+pub mod runtime_descriptor;
 pub mod state;
+pub mod token_state;
 pub mod workbench;
 
 pub use middleware::{
-    constant_time_eq, generate_session_token, host_guard, is_allowed_host, is_allowed_origin,
+    constant_time_eq, generate_mcp_http_token, generate_session_token, host_guard, is_allowed_host,
+    is_allowed_origin,
 };
 pub use routes::build_router;
 pub use state::ServerState;

@@ -22,6 +22,8 @@ default = []
 embed-web = []
 # Opt-in real AWS discovery & online pricing (`B4-1A`).
 aws-live = ["p2a-infrastructure/aws-live"]
+# Opt-in loopback Streamable HTTP `/mcp` transport (`ADR-020` `M3-3`).
+mcp-http = ["dep:prompt2aws-mcp"]
 
 [lints]
 workspace = true
@@ -38,6 +40,7 @@ p2a-application = { workspace = true, features = ["png"] }
 p2a-infrastructure.workspace = true
 p2a-ports.workspace = true
 p2a-schema.workspace = true
+prompt2aws-mcp = { path = "../prompt2aws-mcp", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

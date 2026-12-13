@@ -175,7 +175,7 @@ fn mcp6_capabilities_prompts_10_resources_zero_mutation_and_logging_levels() {
         .unwrap_or_default()
         .to_string();
 
-    // 4. resources/templates/list exposes all 7 templates; resources/read serves all 10 URI shapes with ZERO audit writes!
+    // 4. resources/templates/list exposes all 9 templates; resources/read serves all URI shapes with ZERO audit writes!
     let (_, tlist) = call_raw(
         &mut session,
         json!({ "jsonrpc": "2.0", "id": 7, "method": "resources/templates/list" }),
@@ -184,7 +184,7 @@ fn mcp6_capabilities_prompts_10_resources_zero_mutation_and_logging_levels() {
         tlist["result"]["resourceTemplates"]
             .as_array()
             .map(Vec::len),
-        Some(7)
+        Some(9)
     );
 
     let audit_before = services
@@ -206,6 +206,7 @@ fn mcp6_capabilities_prompts_10_resources_zero_mutation_and_logging_levels() {
         format!("p2a://documents/{}/review", doc.meta.id),
         format!("p2a://documents/{}/pricing", doc.meta.id),
         format!("p2a://documents/{}/versions", doc.meta.id),
+        format!("p2a://documents/{}/history", doc.meta.id),
         format!("p2a://proposals/{pid}"),
     ];
     for (idx, uri) in uris.iter().enumerate() {
@@ -311,6 +312,7 @@ fn mcp6_toolsets_filter_resources_and_prompts_and_large_autofix_respects_budget(
             enabled_toolsets: parse_toolset_spec("core")
                 .ok()
                 .unwrap_or_else(|| unreachable!()),
+            ..Default::default()
         },
     );
     let _ = core_only.handle_line(&json!({

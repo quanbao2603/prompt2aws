@@ -40,6 +40,14 @@ impl McpExecutionContext {
                 format!("question exceeds maximum {MAX_ASK_PROMPT_BYTES} bytes"),
             ));
         }
+        if let Some(explicit) = args.max_output_tokens {
+            if !(512..=16_384).contains(&explicit) {
+                return Err(ToolExecError::invalid_input(
+                    "INVALID_MAX_OUTPUT_TOKENS",
+                    format!("max_output_tokens must be within 512..=16384 (got {explicit})"),
+                ));
+            }
+        }
         let doc = self.open_document_or_not_found(&args.document_id)?;
         let resolved = self
             .shared
@@ -70,7 +78,11 @@ impl McpExecutionContext {
                     model_profile_id: None,
                     provider: None,
                     model: resolved.effective_model,
-                    max_output_tokens: args.max_output_tokens.unwrap_or(2048).clamp(64, 16_384),
+                    max_output_tokens: args
+                        .max_output_tokens
+                        .or(resolved.max_output_tokens)
+                        .unwrap_or(2048)
+                        .clamp(512, 16_384),
                     max_context_bytes: args
                         .max_context_bytes
                         .unwrap_or(MAX_ASK_CONTEXT_BYTES)
@@ -139,6 +151,10 @@ impl McpExecutionContext {
         let now = unix_now_secs();
         let req_id = format!("mcp_edit_{now}");
         let mut heal_config = SemanticHealConfig {
+            model: resolved.effective_model.clone(),
+            max_output_tokens: resolved
+                .max_output_tokens
+                .unwrap_or_else(|| SemanticHealConfig::default().max_output_tokens),
             egress_policy: AiEgressPolicy::unbounded_tokens(),
             ..Default::default()
         };
@@ -204,6 +220,7 @@ impl McpExecutionContext {
                     json!({ "proposal_id": proposal_id, "rounds_used": preview.rounds_used }),
                     now,
                 )?;
+                let review_handoff = self.build_review_handoff(Some(&doc.meta.id), &proposal_id);
                 return Ok(json!({
                     "status": "pending_approval",
                     "committed": false,
@@ -218,7 +235,8 @@ impl McpExecutionContext {
                     "rounds_used": preview.rounds_used,
                     "diff": diff_val,
                     "validation_warnings": preview.validation.warnings().count(),
-                    "provenance": safe_prov
+                    "provenance": safe_prov,
+                    "review_handoff": review_handoff
                 }));
             }
         }
@@ -258,7 +276,9 @@ impl McpExecutionContext {
                     "model_id": p.model_id,
                     "base_url": p.base_url.as_deref().map(sanitize_model_url),
                     "configured": p.has_api_key,
-                    "storage_mode": p.storage_mode
+                    "storage_mode": p.storage_mode,
+                    "reasoning_effort": p.reasoning_effort,
+                    "max_output_tokens": p.max_output_tokens
                 })
             })
             .collect();

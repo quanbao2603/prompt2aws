@@ -12,6 +12,7 @@ use crate::dto::ApiError;
 use crate::state::{ServerState, SessionTokenCheck};
 
 pub const TOKEN_HEADER_NAME: &str = "x-p2a-token";
+pub const MCP_TOKEN_HEADER_NAME: &str = "x-p2a-mcp-token";
 pub const ROTATED_TOKEN_HEADER_NAME: &str = "x-p2a-session-rotated";
 pub const ROTATED_TOKEN_WIRE_NAME: &str = "X-P2A-Session-Rotated";
 
@@ -22,6 +23,16 @@ pub fn generate_session_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes)
         .map_err(|err| format!("OS CSPRNG failed while generating local session token: {err}"))?;
+    Ok(hex::encode(bytes))
+}
+
+/// Generates a dedicated 256-bit cryptographically random `mcp_http_token` encoded as lowercase hex.
+///
+/// Strictly isolated from `WebUser` `session_token`; hard-fails on OS CSPRNG unavailability (`ADR-020`).
+pub fn generate_mcp_http_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|err| format!("OS CSPRNG failed while generating MCP HTTP token: {err}"))?;
     Ok(hex::encode(bytes))
 }
 
@@ -196,10 +207,15 @@ pub async fn security_guard(
         return err.into_response();
     }
 
-    // 3. Reject session tokens leaked into URL query strings (prevents browser history / referrer leaks).
+    // 3. Reject tokens leaked into URL query strings or MCP credentials sent to Web API routes.
     if let Some(query) = req.uri().query() {
         let lower_q = query.to_ascii_lowercase();
-        if lower_q.contains("token=") || lower_q.contains("x-p2a-token=") {
+        if lower_q.contains("token=")
+            || lower_q.contains("x-p2a-token=")
+            || lower_q.contains("x-p2a-mcp-token=")
+            || lower_q.contains("mcp_token=")
+            || lower_q.contains("access_token=")
+        {
             return ApiError::new(
                 StatusCode::UNAUTHORIZED,
                 "SECURITY_TOKEN_IN_QUERY_FORBIDDEN",
@@ -208,6 +224,17 @@ pub async fn security_guard(
             )
             .into_response();
         }
+    }
+    if req.headers().contains_key(MCP_TOKEN_HEADER_NAME)
+        || req.headers().contains_key(header::AUTHORIZATION)
+    {
+        return ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "SECURITY_MCP_TOKEN_FORBIDDEN_ON_WEB",
+            "MCP HTTP credentials are not accepted on Web Canvas /api/v1 routes; use X-P2A-Token",
+            false,
+        )
+        .into_response();
     }
 
     // 4. Constant-time `X-P2A-Token` verification with expiry & rotation support.

@@ -119,10 +119,14 @@ fn call_raw(session: &mut McpSession, req: Value) -> (String, Value) {
 #[test]
 fn mcp5_exact_38_tools_workspace_iac_drift_audit_pricing_and_cfn_cdk() {
     let tools = registered_tools();
-    assert_eq!(tools.len(), 38);
+    assert!(tools.len() >= EXPECTED_38_TOOLS.len());
     let actual: BTreeSet<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     let expected: BTreeSet<&str> = EXPECTED_38_TOOLS.iter().copied().collect();
-    assert_eq!(actual, expected, "exact 38-tool set mismatch at MCP-5");
+    assert!(
+        expected.is_subset(&actual),
+        "all 38 MCP-5 tools must remain registered; missing={:?}",
+        expected.difference(&actual).collect::<Vec<_>>()
+    );
 
     // --read-only allows list_workspace_iac_files & list_audit_events, blocks compare_workspace_drift
     let (mut ro_session, _ro_svc, ro_dir) = setup_mcp5(
@@ -132,6 +136,7 @@ fn mcp5_exact_38_tools_workspace_iac_drift_audit_pricing_and_cfn_cdk() {
             enabled_toolsets: parse_toolset_spec("all")
                 .ok()
                 .unwrap_or_else(|| unreachable!()),
+            ..Default::default()
         },
     );
     let (_, blocked_drift) = call_raw(

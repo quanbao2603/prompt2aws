@@ -1,4 +1,4 @@
-//! Model Context Protocol (MCP) `stdio` JSON-RPC 2.0 server for `prompt2aws` (`AGENTS.md` §10 & §16.0).
+//! Model Context Protocol (MCP) `stdio` & library Streamable HTTP server for `prompt2aws` (`AGENTS.md` §10 & §16.0).
 //!
 //! Architectural & security invariants:
 //! - `stdout` carries ONLY valid JSON-RPC 2.0 lines; all logs go strictly to `stderr`.
@@ -12,15 +12,26 @@ pub mod handlers;
 pub mod protocol;
 pub mod tools;
 
+pub use protocol::mcp_apps::{
+    validate_mcp_app_html_invariants, DIAGRAM_VIEWER_HTML, MAX_MCP_APP_HTML_BYTES,
+    MCP_APPS_EXTENSION_ID, MCP_APP_MIME_TYPE, PROPOSAL_DIFF_HTML, UI_URI_DIAGRAM_VIEWER,
+    UI_URI_PROPOSAL_DIFF,
+};
 pub use protocol::{
-    json_rpc_line_too_long_error, read_bounded_line, run_bounded_stdio_transport,
-    run_transport_with_io, BoundedLine, ExportWriteFn, McpExecutionContext, McpSession,
-    McpSessionConfig, McpSharedState, McpTransportConfig, SessionLifecycleState,
-    DEFAULT_DEADLINE_SECS, DEFAULT_MAX_ACTIVE, MAX_BATCH_ITEMS, MAX_MCP_LINE_BYTES,
-    MAX_RESPONSE_BYTES, MCP_PROTOCOL_VERSION, MCP_RESULT_VERSION, MCP_TOOL_SCHEMA_VERSION,
-    TARGET_PREVIEW_BYTES,
+    compute_effective_mcp_policy, json_rpc_line_too_long_error, load_workspace_policy,
+    make_workspace_waiver_loader, read_bounded_line, run_bounded_stdio_transport,
+    run_transport_with_io, BoundedLine, ExportWriteFn, McpExecutionContext, McpHttpBridge,
+    McpHttpConfig, McpHttpRejection, McpHttpRequest, McpHttpResponse, McpHttpSseItem, McpSession,
+    McpSessionConfig, McpSharedState, McpTransportConfig, ProtocolEra, SessionLifecycleState,
+    SubscriptionManager, TrustedWaiverLoaderFn, DEFAULT_DEADLINE_SECS, DEFAULT_MAX_ACTIVE,
+    MAX_BATCH_ITEMS, MAX_MCP_HTTP_BODY_BYTES, MAX_MCP_LINE_BYTES, MAX_RESPONSE_BYTES,
+    MAX_SUBSCRIPTIONS_PER_OWNER, MAX_TOTAL_SUBSCRIPTIONS, MCP_MODERN_PROTOCOL_VERSION,
+    MCP_PROTOCOL_VERSION, MCP_RESULT_VERSION, MCP_TOOL_SCHEMA_VERSION, META_PROTOCOL_VERSION_KEY,
+    SUPPORTED_PROTOCOL_VERSIONS, TARGET_PREVIEW_BYTES,
 };
 pub use tools::{
-    parse_toolset_spec, registered_tools, registered_tools_for, McpToolAnnotations,
-    McpToolDescriptor, ToolExecutionPolicy, ToolToolset,
+    find_effective_tool, find_policy_visible_tool, parse_tool_profile, parse_toolset_spec,
+    registered_tools, registered_tools_for, registered_tools_for_effective,
+    registered_tools_for_policy, McpToolAnnotations, McpToolDescriptor, ToolExecutionPolicy,
+    ToolProfile, ToolToolset,
 };

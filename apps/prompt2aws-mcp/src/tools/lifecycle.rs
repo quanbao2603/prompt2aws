@@ -3,6 +3,9 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::output_schemas::{
+    ListAuditEventsOutput, ListProposalsOutput, RequestDeleteDocumentOutput,
+};
 use super::types::{
     build_tool, McpToolAnnotations, RegisteredTool, ToolExecutionPolicy, ToolToolset,
 };
@@ -32,7 +35,7 @@ pub struct GetProposalArgs {
     pub document_id: Option<String>,
     #[serde(default)]
     pub page_id: Option<String>,
-    /// Element section to inspect: `summary | containers | nodes | edges` (default `summary`).
+    /// Element section to inspect: `summary | containers | nodes | edges | annotations` (default `summary`).
     #[serde(default)]
     pub section: Option<String>,
     #[serde(default)]
@@ -69,7 +72,8 @@ pub(super) fn lifecycle_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<ListProposalsOutput>(),
         build_tool::<GetProposalArgs>(
             "p2a_get_proposal",
             "Inspect a proposal or terminal receipt without calling AI providers; supports section/cursor pagination for large candidates and strips approval secrets/layouts (read-only).",
@@ -95,7 +99,8 @@ pub(super) fn lifecycle_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: false,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<RequestDeleteDocumentOutput>(),
         build_tool::<ListAuditEventsArgs>(
             "p2a_list_audit_events",
             "List whitelisted and redacted workspace audit events with optional document filter (strips token nonces and signatures, read-only).",
@@ -108,6 +113,7 @@ pub(super) fn lifecycle_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<ListAuditEventsOutput>(),
     ]
 }

@@ -19,6 +19,14 @@ use crate::IconAssetProvider;
 
 /// Default maximum SVG input size in bytes before parsing into `usvg`.
 pub const DEFAULT_MAX_PNG_SVG_BYTES: usize = 16 * 1024 * 1024;
+/// Default maximum SVG input size in bytes for bounded preview PNG rasterization.
+pub const DEFAULT_PREVIEW_MAX_SVG_BYTES: usize = 8 * 1024 * 1024;
+/// Default pixel ceiling for bounded visual preview PNG rasterization (`4M` pixels).
+pub const DEFAULT_PREVIEW_MAX_PNG_PIXELS: u64 = 4_000_000;
+/// Minimum allowed preview PNG raster scale (`0.5`).
+pub const MIN_PREVIEW_PNG_SCALE: f32 = 0.5;
+/// Maximum allowed preview PNG raster scale (`2.0`).
+pub const MAX_PREVIEW_PNG_SCALE: f32 = 2.0;
 
 static SYSTEM_FONTDB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
 
@@ -51,18 +59,54 @@ impl Default for PngExportOptions {
     }
 }
 
-/// Rasterizes a pure SVG string into PNG bytes.
-pub fn export_png(svg: &str, options: &PngExportOptions) -> Result<Vec<u8>, ExportError> {
-    if !options.scale.is_finite() || !(1.0..=4.0).contains(&options.scale) {
+/// Options for bounded visual preview PNG rasterization (`scale` in `[0.5, 2.0]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PngPreviewOptions {
+    /// Preview raster scale in `[0.5, 2.0]`.
+    pub scale: f32,
+    /// Maximum output pixel count; exceeding it returns `ExportError::LimitExceeded`.
+    pub max_pixels: u64,
+    /// Maximum SVG input size in bytes before parsing into `usvg`.
+    pub max_svg_bytes: usize,
+}
+
+impl Default for PngPreviewOptions {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            max_pixels: DEFAULT_PREVIEW_MAX_PNG_PIXELS,
+            max_svg_bytes: DEFAULT_PREVIEW_MAX_SVG_BYTES,
+        }
+    }
+}
+
+/// Bounded preview PNG rasterization output paired with rendered pixel dimensions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PngPreviewOutput {
+    pub export: ExportOutput,
+    pub width_px: u32,
+    pub height_px: u32,
+}
+
+fn rasterize_svg_to_png_bounded(
+    svg: &str,
+    scale: f32,
+    min_scale: f32,
+    max_scale: f32,
+    scale_error_reason: &str,
+    max_pixels: u64,
+    max_svg_bytes: usize,
+) -> Result<(Vec<u8>, u32, u32), ExportError> {
+    if !scale.is_finite() || !(min_scale..=max_scale).contains(&scale) {
         return Err(ExportError::InvalidInput {
-            reason: "png scale must be a finite value within 1.0..=4.0".to_string(),
+            reason: scale_error_reason.to_string(),
         });
     }
-    if svg.len() > options.max_svg_bytes {
+    if svg.len() > max_svg_bytes {
         return Err(ExportError::LimitExceeded {
             limit: "max_svg_bytes",
             actual: svg.len(),
-            max: options.max_svg_bytes,
+            max: max_svg_bytes,
         });
     }
 
@@ -76,34 +120,84 @@ pub fn export_png(svg: &str, options: &PngExportOptions) -> Result<Vec<u8>, Expo
     })?;
 
     let size = tree.size();
-    let width = (size.width() * options.scale).round().max(1.0);
-    let height = (size.height() * options.scale).round().max(1.0);
-    let pixels = u64::from(width as u32) * u64::from(height as u32);
-    if pixels > options.max_pixels {
+    let width_f = (size.width() * scale).round().max(1.0);
+    let height_f = (size.height() * scale).round().max(1.0);
+    let pixels_f = f64::from(width_f) * f64::from(height_f);
+    if !pixels_f.is_finite()
+        || width_f > u32::MAX as f32
+        || height_f > u32::MAX as f32
+        || pixels_f > max_pixels as f64
+    {
         return Err(ExportError::LimitExceeded {
             limit: "max_output_pixels",
-            actual: usize::try_from(pixels).unwrap_or(usize::MAX),
-            max: usize::try_from(options.max_pixels).unwrap_or(usize::MAX),
+            actual: if pixels_f.is_finite() && pixels_f <= usize::MAX as f64 {
+                pixels_f as usize
+            } else {
+                usize::MAX
+            },
+            max: usize::try_from(max_pixels).unwrap_or(usize::MAX),
         });
     }
 
-    let mut pixmap = tiny_skia::Pixmap::new(width as u32, height as u32).ok_or_else(|| {
-        ExportError::PngRasterFailed {
+    let width = width_f as u32;
+    let height = height_f as u32;
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > max_pixels {
+        return Err(ExportError::LimitExceeded {
+            limit: "max_output_pixels",
+            actual: usize::try_from(pixels).unwrap_or(usize::MAX),
+            max: usize::try_from(max_pixels).unwrap_or(usize::MAX),
+        });
+    }
+
+    let mut pixmap =
+        tiny_skia::Pixmap::new(width, height).ok_or_else(|| ExportError::PngRasterFailed {
             reason: "failed to allocate pixel buffer".to_string(),
-        }
-    })?;
+        })?;
 
     resvg::render(
         &tree,
-        tiny_skia::Transform::from_scale(options.scale, options.scale),
+        tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
 
-    pixmap
+    let png_bytes = pixmap
         .encode_png()
         .map_err(|err| ExportError::PngRasterFailed {
             reason: format!("PNG encoding failed: {err}"),
-        })
+        })?;
+    Ok((png_bytes, width, height))
+}
+
+/// Rasterizes a pure SVG string into PNG bytes (`scale` strictly in `[1.0, 4.0]`).
+pub fn export_png(svg: &str, options: &PngExportOptions) -> Result<Vec<u8>, ExportError> {
+    let (bytes, _, _) = rasterize_svg_to_png_bounded(
+        svg,
+        options.scale,
+        1.0,
+        4.0,
+        "png scale must be a finite value within 1.0..=4.0",
+        options.max_pixels,
+        options.max_svg_bytes,
+    )?;
+    Ok(bytes)
+}
+
+/// Rasterizes a pure SVG string into bounded visual preview PNG bytes and dimensions
+/// (`scale` strictly in `[0.5, 2.0]`).
+pub fn export_png_preview(
+    svg: &str,
+    options: &PngPreviewOptions,
+) -> Result<(Vec<u8>, u32, u32), ExportError> {
+    rasterize_svg_to_png_bounded(
+        svg,
+        options.scale,
+        MIN_PREVIEW_PNG_SCALE,
+        MAX_PREVIEW_PNG_SCALE,
+        "preview png scale must be a finite value within 0.5..=2.0",
+        options.max_pixels,
+        options.max_svg_bytes,
+    )
 }
 
 /// Exports one page as a complete PNG [`ExportOutput`], rasterizing pure SVG and
@@ -130,4 +224,115 @@ pub fn export_png_output(
         doc,
         &layout.page_id,
     ))
+}
+
+/// Rasterizes an already-rendered pure SVG [`ExportOutput`] into a bounded [`PngPreviewOutput`]
+/// (`scale` in `[0.5, 2.0]`, default `max_pixels = 4_000_000`).
+pub fn export_png_preview_from_svg(
+    svg_output: ExportOutput,
+    doc: &ArchitectureDocument,
+    page_id: &str,
+    preview_options: &PngPreviewOptions,
+) -> Result<PngPreviewOutput, ExportError> {
+    let svg_text = svg_output
+        .as_str()
+        .map_err(|err| ExportError::PngRasterFailed {
+            reason: format!("exported SVG is not valid UTF-8: {err}"),
+        })?;
+    let (png_bytes, width_px, height_px) = export_png_preview(svg_text, preview_options)?;
+    let export = finalize_png_export_output(svg_output, png_bytes, doc, page_id);
+    Ok(PngPreviewOutput {
+        export,
+        width_px,
+        height_px,
+    })
+}
+
+/// Exports one page as a bounded visual preview [`PngPreviewOutput`] (`scale` in `[0.5, 2.0]`).
+pub fn export_png_preview_output(
+    doc: &ArchitectureDocument,
+    layout: &LayoutResult,
+    registry: &CatalogRegistry,
+    assets: &dyn IconAssetProvider,
+    svg_options: &SvgExportOptions,
+    preview_options: &PngPreviewOptions,
+) -> Result<PngPreviewOutput, ExportError> {
+    let svg_output = export_svg(doc, layout, registry, assets, svg_options)?;
+    export_png_preview_from_svg(svg_output, doc, &layout.page_id, preview_options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        export_png, export_png_preview, PngExportOptions, PngPreviewOptions,
+        DEFAULT_PREVIEW_MAX_PNG_PIXELS,
+    };
+    use crate::ExportError;
+
+    const MINI_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#fff"/></svg>"##;
+
+    #[test]
+    fn standard_export_png_keeps_strict_one_to_four_scale_contract() {
+        for bad in [0.5_f32, 0.99, 4.01, f32::NAN] {
+            let err = export_png(
+                MINI_SVG,
+                &PngExportOptions {
+                    scale: bad,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                matches!(err, Err(ExportError::InvalidInput { .. })),
+                "export_png must keep rejecting scale {bad}"
+            );
+        }
+        let ok = export_png(MINI_SVG, &PngExportOptions::default());
+        assert!(ok
+            .as_ref()
+            .is_ok_and(|b| b.starts_with(b"\x89PNG\r\n\x1a\n")));
+    }
+
+    #[test]
+    fn preview_png_allows_half_to_two_scale_and_enforces_pixel_cap() {
+        assert_eq!(DEFAULT_PREVIEW_MAX_PNG_PIXELS, 4_000_000);
+        for ok_scale in [0.5_f32, 0.75, 1.0, 2.0] {
+            let res = export_png_preview(
+                MINI_SVG,
+                &PngPreviewOptions {
+                    scale: ok_scale,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                res.as_ref()
+                    .is_ok_and(|(b, w, h)| b.starts_with(b"\x89PNG\r\n\x1a\n") && *w > 0 && *h > 0),
+                "preview scale {ok_scale} should succeed"
+            );
+        }
+        for bad in [0.49_f32, 2.01, f32::INFINITY] {
+            let err = export_png_preview(
+                MINI_SVG,
+                &PngPreviewOptions {
+                    scale: bad,
+                    ..Default::default()
+                },
+            );
+            assert!(matches!(err, Err(ExportError::InvalidInput { .. })));
+        }
+        let capped = export_png_preview(
+            MINI_SVG,
+            &PngPreviewOptions {
+                scale: 1.0,
+                max_pixels: 100,
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            capped,
+            Err(ExportError::LimitExceeded {
+                limit: "max_output_pixels",
+                ..
+            })
+        ));
+    }
 }

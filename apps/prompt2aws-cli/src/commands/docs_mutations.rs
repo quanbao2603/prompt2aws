@@ -83,7 +83,7 @@ pub(super) fn run_push(
 ) -> Result<(), CliFailure> {
     let mut doc = load_document_from_path(&file)?;
     if let Some(override_id) = id.filter(|s| !s.trim().is_empty()) {
-        if override_id != doc.meta.id && !global.quiet {
+        if override_id != doc.meta.id && !global.suppress_stderr_text() {
             eprintln!(
                 "INFO: overriding document ID '{}' -> '{override_id}'",
                 doc.meta.id

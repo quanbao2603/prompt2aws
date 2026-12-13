@@ -336,6 +336,7 @@ fn mcp0_toolsets_dedup_filtering_and_read_only_pre_dispatch_enforcement() {
         enabled_toolsets: parse_toolset_spec("core")
             .ok()
             .unwrap_or_else(|| unreachable!()),
+        ..Default::default()
     };
     let (mut session, dir) = setup_custom_session("policy", cfg);
     init_ready(&mut session, "policy-client");

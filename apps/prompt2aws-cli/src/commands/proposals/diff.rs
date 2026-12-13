@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::{
     check_read_existing_db_ready, ListProposalsArgs, ProposalSectionArg, ShowProposalArgs,
 };
+use crate::commands::handoff::{build_proposal_handoff_json, inspect_runtime_descriptor};
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
 
@@ -33,11 +34,39 @@ pub(super) fn run_list(args: ListProposalsArgs, global: &GlobalCliArgs) -> Resul
             .map_err(|err| CliFailure::from_application_error(&err))?
     };
 
+    let descriptor_state = inspect_runtime_descriptor(&runtime);
+    let mut handoff = build_proposal_handoff_json(&descriptor_state, args.doc.as_deref(), None);
+    let item_handoffs: Vec<Value> = items
+        .iter()
+        .map(|item| {
+            let mut entry = build_proposal_handoff_json(
+                &descriptor_state,
+                Some(item.target_document_id.as_str()),
+                Some(item.proposal_id.as_str()),
+            );
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert(
+                    "proposal_id".to_string(),
+                    serde_json::json!(item.proposal_id),
+                );
+                obj.insert(
+                    "target_document_id".to_string(),
+                    serde_json::json!(item.target_document_id),
+                );
+            }
+            entry
+        })
+        .collect();
+    if let Some(obj) = handoff.as_object_mut() {
+        obj.insert("items".to_string(), serde_json::json!(item_handoffs));
+    }
+
     if args.json {
         let payload = serde_json::json!({
             "items": items,
             "next_cursor": next_cursor,
             "count": items.len(),
+            "handoff": handoff,
         });
         let pretty = serde_json::to_string_pretty(&payload)
             .map_err(|err| CliFailure::runtime(err.to_string()))?;
@@ -57,11 +86,50 @@ pub(super) fn run_list(args: ListProposalsArgs, global: &GlobalCliArgs) -> Resul
                 item.proposer_actor.as_deref().unwrap_or("unknown"),
             );
         }
+        if let Some(url) = handoff["web_canvas_url"].as_str() {
+            println!(
+                "WebCanvas: {url} ({})",
+                handoff["liveness_status"]
+                    .as_str()
+                    .unwrap_or("liveness_unverified")
+            );
+        } else {
+            println!(
+                "WebCanvas: unavailable (status={}, {})",
+                handoff["server_status"].as_str().unwrap_or("unknown"),
+                handoff["liveness_status"]
+                    .as_str()
+                    .unwrap_or("liveness_unverified")
+            );
+        }
         if let Some(cur) = next_cursor {
             println!("next_cursor: {cur}");
         }
     }
     Ok(())
+}
+
+fn paginate_slice_with<T>(
+    section: &str,
+    items: &[T],
+    offset: usize,
+    page_slice: usize,
+    to_json: fn(&T) -> Value,
+) -> Value {
+    let total = items.len();
+    let slice: Vec<Value> = items
+        .iter()
+        .skip(offset)
+        .take(page_slice)
+        .map(to_json)
+        .collect();
+    let next = (offset + slice.len() < total).then_some(offset + slice.len());
+    serde_json::json!({
+        "section": section,
+        "total": total,
+        "items": slice,
+        "next_cursor": next
+    })
 }
 
 fn paginate_page_section(
@@ -77,43 +145,32 @@ fn paginate_page_section(
             "containers": page.topology.containers.len(),
             "nodes": page.topology.nodes.len(),
             "edges": page.topology.edges.len(),
+            "annotations": page.topology.annotations.len(),
         }),
-        ProposalSectionArg::Containers => {
-            let total = page.topology.containers.len();
-            let slice: Vec<_> = page
-                .topology
-                .containers
-                .iter()
-                .skip(offset)
-                .take(PAGE_SLICE)
-                .collect();
-            let next = (offset + slice.len() < total).then_some(offset + slice.len());
-            serde_json::json!({ "section": "containers", "total": total, "items": slice, "next_cursor": next })
-        }
+        ProposalSectionArg::Containers => paginate_slice_with(
+            "containers",
+            &page.topology.containers,
+            offset,
+            PAGE_SLICE,
+            |item| serde_json::json!(item),
+        ),
         ProposalSectionArg::Nodes => {
-            let total = page.topology.nodes.len();
-            let slice: Vec<_> = page
-                .topology
-                .nodes
-                .iter()
-                .skip(offset)
-                .take(PAGE_SLICE)
-                .collect();
-            let next = (offset + slice.len() < total).then_some(offset + slice.len());
-            serde_json::json!({ "section": "nodes", "total": total, "items": slice, "next_cursor": next })
+            paginate_slice_with("nodes", &page.topology.nodes, offset, PAGE_SLICE, |item| {
+                serde_json::json!(item)
+            })
         }
         ProposalSectionArg::Edges => {
-            let total = page.topology.edges.len();
-            let slice: Vec<_> = page
-                .topology
-                .edges
-                .iter()
-                .skip(offset)
-                .take(PAGE_SLICE)
-                .collect();
-            let next = (offset + slice.len() < total).then_some(offset + slice.len());
-            serde_json::json!({ "section": "edges", "total": total, "items": slice, "next_cursor": next })
+            paginate_slice_with("edges", &page.topology.edges, offset, PAGE_SLICE, |item| {
+                serde_json::json!(item)
+            })
         }
+        ProposalSectionArg::Annotations => paginate_slice_with(
+            "annotations",
+            &page.topology.annotations,
+            offset,
+            PAGE_SLICE,
+            |item| serde_json::json!(item),
+        ),
     }
 }
 
@@ -121,9 +178,11 @@ fn build_show_json(
     summary: &ProposalInspectionSummary,
     preview: Option<&McpProposalPreviewBundle>,
     args: &ShowProposalArgs,
+    handoff: Value,
 ) -> Value {
     let mut out = serde_json::json!({
         "summary": summary,
+        "handoff": handoff,
     });
     if let Some(p) = preview {
         out["preview_kind"] = serde_json::json!(p.preview_kind);
@@ -170,9 +229,15 @@ pub(super) fn run_show(args: ShowProposalArgs, global: &GlobalCliArgs) -> Result
         .services
         .preview_mcp_proposal_workspace(args.doc.as_deref(), &args.proposal_id, now)
         .ok();
+    let descriptor_state = inspect_runtime_descriptor(&runtime);
+    let handoff = build_proposal_handoff_json(
+        &descriptor_state,
+        Some(summary.target_document_id.as_str()),
+        Some(summary.proposal_id.as_str()),
+    );
 
     if args.json {
-        let payload = build_show_json(&summary, preview.as_ref(), &args);
+        let payload = build_show_json(&summary, preview.as_ref(), &args, handoff);
         let pretty = serde_json::to_string_pretty(&payload)
             .map_err(|err| CliFailure::runtime(err.to_string()))?;
         println!("{pretty}");
@@ -227,5 +292,22 @@ pub(super) fn run_show(args: ShowProposalArgs, global: &GlobalCliArgs) -> Result
             );
         }
     }
+    if let Some(url) = handoff["web_canvas_url"].as_str() {
+        println!(
+            "WebCanvas: {url} ({})",
+            handoff["liveness_status"]
+                .as_str()
+                .unwrap_or("liveness_unverified")
+        );
+    } else {
+        println!(
+            "WebCanvas: unavailable (status={}, {})",
+            handoff["server_status"].as_str().unwrap_or("unknown"),
+            handoff["liveness_status"]
+                .as_str()
+                .unwrap_or("liveness_unverified")
+        );
+    }
+    println!("CliArgv:   {}", handoff["cli_argv"]);
     Ok(())
 }

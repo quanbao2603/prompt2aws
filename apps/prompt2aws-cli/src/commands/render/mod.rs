@@ -3,22 +3,26 @@
 mod formats;
 mod output;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use p2a_application::RenderArchitectureRequest;
 use p2a_layout::{render_debug_svg, LayoutOptions};
 use p2a_ports::NeverCancelled;
+use p2a_schema::ArchitectureDocument;
 
-use crate::commands::input::InputTargetArgs;
+use crate::commands::input::{parse_document_bytes, InputTarget, InputTargetArgs};
 use crate::commands::output::load_document_with_global;
+use crate::commands::watch::{
+    run_watch_with_ctrl_c, DEFAULT_WATCH_INTERVAL_MS, MAX_WATCH_INTERVAL_MS, MIN_WATCH_INTERVAL_MS,
+};
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliRuntime, CliRuntimeOptions};
 
 pub use formats::{CliExportFormat, EdgeRoutingArg, ThemePresetArg};
 use output::{
     emit_layout_stdout, map_layout_app_error, print_validation_warnings, run_all_pages_export,
-    run_canonical_doc_export, run_single_page_export, run_zip_bundle_export,
+    run_canonical_doc_export, run_single_page_export, run_zip_bundle_export, write_render_manifest,
 };
 
 #[derive(Debug, Args)]
@@ -82,6 +86,15 @@ pub struct RenderArgs {
     /// Emit a machine-readable JSON report alongside the artifact.
     #[arg(long)]
     pub json_report: bool,
+    /// Watch the input file for changes and re-render automatically (offline polling).
+    #[arg(long)]
+    pub watch: bool,
+    /// Watch polling interval in milliseconds (`200..=5000`).
+    #[arg(long, default_value_t = DEFAULT_WATCH_INTERVAL_MS, value_parser = clap::value_parser!(u64).range(MIN_WATCH_INTERVAL_MS..=MAX_WATCH_INTERVAL_MS))]
+    pub interval_ms: u64,
+    /// Write a deterministic SHA-256 provenance manifest JSON file after rendering.
+    #[arg(long, value_name = "PATH")]
+    pub manifest: Option<PathBuf>,
 }
 
 pub fn run_layout(args: LayoutArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
@@ -106,7 +119,7 @@ pub fn run_layout(args: LayoutArgs, global: &GlobalCliArgs) -> Result<(), CliFai
     let rendered = runtime
         .services
         .render_architecture(&doc, &request, &NeverCancelled)
-        .map_err(map_layout_app_error)?;
+        .map_err(|err| map_layout_app_error(err, global.suppress_stderr_text()))?;
 
     print_validation_warnings(
         &rendered.validation.warnings().cloned().collect::<Vec<_>>(),
@@ -136,7 +149,51 @@ pub fn run_layout(args: LayoutArgs, global: &GlobalCliArgs) -> Result<(), CliFai
     Ok(())
 }
 
-pub fn run_render(args: RenderArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
+fn render_loaded_document(
+    runtime: &CliRuntime,
+    doc: &ArchitectureDocument,
+    args: &RenderArgs,
+    approved_out: Option<&Path>,
+    approved_dir: Option<&Path>,
+    approved_manifest: Option<&Path>,
+    suppress_stderr: bool,
+) -> Result<(), CliFailure> {
+    let meta = if let Some(dir) = approved_dir {
+        run_all_pages_export(runtime, doc, args, dir)?
+    } else if let Some((bundle_format, page_format, ext)) = args.format.as_zip_bundle() {
+        run_zip_bundle_export(
+            runtime,
+            doc,
+            args,
+            approved_out,
+            bundle_format,
+            page_format,
+            ext,
+        )?
+    } else if let Some(canonical_fmt) = args.format.as_canonical_doc() {
+        run_canonical_doc_export(
+            runtime,
+            doc,
+            args,
+            approved_out,
+            canonical_fmt,
+            suppress_stderr,
+        )?
+    } else {
+        run_single_page_export(runtime, doc, args, approved_out, suppress_stderr)?
+    };
+
+    if let Some(manifest_path) = approved_manifest {
+        write_render_manifest(runtime, doc, args, &meta, manifest_path)?;
+    }
+    Ok(())
+}
+
+pub fn run_render(
+    args: RenderArgs,
+    global: &GlobalCliArgs,
+    tokio_rt: &tokio::runtime::Runtime,
+) -> Result<(), CliFailure> {
     if args.all_pages && args.out_dir.is_none() {
         return Err(CliFailure::runtime("--all-pages requires --out-dir <DIR>"));
     }
@@ -165,6 +222,19 @@ pub fn run_render(args: RenderArgs, global: &GlobalCliArgs) -> Result<(), CliFai
         ));
     }
 
+    if args.watch && args.out.is_none() && args.out_dir.is_none() {
+        return Err(CliFailure::runtime(
+            "--watch requires --out <PATH> or --all-pages --out-dir <DIR>",
+        ));
+    }
+
+    let input_target = args.target.resolve()?;
+    if args.watch && !matches!(input_target, InputTarget::File(_)) {
+        return Err(CliFailure::runtime(
+            "--watch requires a workspace file path <FILE> (cannot watch stdin '-' or --doc <ID>)",
+        ));
+    }
+
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
     let approved_out = if !args.all_pages {
         match args.out.as_deref() {
@@ -185,35 +255,59 @@ pub fn run_render(args: RenderArgs, global: &GlobalCliArgs) -> Result<(), CliFai
         )?),
         None => None,
     };
+    let approved_manifest = match args.manifest.as_deref() {
+        Some(path) => Some(runtime.prepare_output_file(
+            path,
+            args.yes,
+            false,
+            "write render provenance manifest",
+        )?),
+        None => None,
+    };
+    if let (Some(out_p), Some(man_p)) = (approved_out.as_deref(), approved_manifest.as_deref()) {
+        if out_p == man_p {
+            return Err(CliFailure::runtime(
+                "--out and --manifest must point to distinct file paths",
+            ));
+        }
+    }
 
-    let input_target = args.target.resolve()?;
+    let suppress_stderr = global.suppress_stderr_text();
+    if args.watch {
+        let InputTarget::File(watch_path) = input_target else {
+            return Err(CliFailure::runtime(
+                "--watch requires a workspace file path <FILE>",
+            ));
+        };
+        let watch_path = watch_path.to_path_buf();
+        return run_watch_with_ctrl_c(
+            &watch_path,
+            args.interval_ms,
+            suppress_stderr,
+            tokio_rt,
+            |bytes| {
+                let doc = parse_document_bytes(bytes, Some(&watch_path))?;
+                render_loaded_document(
+                    &runtime,
+                    &doc,
+                    &args,
+                    approved_out.as_deref(),
+                    approved_dir.as_deref(),
+                    approved_manifest.as_deref(),
+                    suppress_stderr,
+                )
+            },
+        );
+    }
+
     let doc = load_document_with_global(input_target, global)?;
-
-    if let Some(dir) = approved_dir.as_deref() {
-        return run_all_pages_export(&runtime, &doc, &args, dir);
-    }
-
-    if let Some((bundle_format, page_format, ext)) = args.format.as_zip_bundle() {
-        return run_zip_bundle_export(
-            &runtime,
-            &doc,
-            &args,
-            approved_out.as_deref(),
-            bundle_format,
-            page_format,
-            ext,
-        );
-    }
-
-    if let Some(canonical_fmt) = args.format.as_canonical_doc() {
-        return run_canonical_doc_export(
-            &runtime,
-            &doc,
-            &args,
-            approved_out.as_deref(),
-            canonical_fmt,
-        );
-    }
-
-    run_single_page_export(&runtime, &doc, args, approved_out.as_deref())
+    render_loaded_document(
+        &runtime,
+        &doc,
+        &args,
+        approved_out.as_deref(),
+        approved_dir.as_deref(),
+        approved_manifest.as_deref(),
+        suppress_stderr,
+    )
 }

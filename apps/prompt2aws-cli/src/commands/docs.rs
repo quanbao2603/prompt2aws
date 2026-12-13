@@ -8,7 +8,7 @@ use p2a_ports::ApprovalActor;
 use p2a_schema::{to_canonical_json, to_canonical_yaml};
 
 use crate::commands::docs_history::{
-    check_db_ready, run_audit, run_diff, run_restore, run_versions,
+    check_db_ready, run_audit, run_diff, run_history, run_redo, run_restore, run_undo, run_versions,
 };
 use crate::commands::docs_mutations::{run_delete, run_push};
 use crate::commands::docs_pages::{run_pages, PagesCommands};
@@ -138,6 +138,42 @@ pub enum DocsCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Show logical undo/redo cursor status and version history chain (read-existing).
+    History {
+        /// Document ID.
+        id: String,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Step one logical version backward along the persistent parent version chain (CAS + audit).
+    Undo {
+        /// Document ID.
+        id: String,
+        /// Optional expected live document revision assertion (stale -> exit 3).
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        /// Confirm undo without interactive TTY prompt.
+        #[arg(long)]
+        yes: bool,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Step one logical version forward along the persistent redo stack (CAS + audit).
+    Redo {
+        /// Document ID.
+        id: String,
+        /// Optional expected live document revision assertion (stale -> exit 3).
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        /// Confirm redo without interactive TTY prompt.
+        #[arg(long)]
+        yes: bool,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
     /// List redacted workspace audit events (read-existing).
     Audit {
         /// Optional document ID filter.
@@ -200,6 +236,19 @@ pub fn run_docs(cmd: DocsCommands, global: &GlobalCliArgs) -> Result<(), CliFail
             yes,
             json,
         } => run_restore(id, version_id, expected_revision, yes, json, global),
+        DocsCommands::History { id, json } => run_history(id, json, global),
+        DocsCommands::Undo {
+            id,
+            expected_revision,
+            yes,
+            json,
+        } => run_undo(id, expected_revision, yes, json, global),
+        DocsCommands::Redo {
+            id,
+            expected_revision,
+            yes,
+            json,
+        } => run_redo(id, expected_revision, yes, json, global),
         DocsCommands::Audit { doc, limit, json } => run_audit(doc, limit, json, global),
         DocsCommands::Pages { command } => run_pages(command, global),
     }

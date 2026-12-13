@@ -3,6 +3,11 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::output_schemas::{
+    CompareWorkspaceDriftOutput, EvaluateGuardrailsOutput, GetDriftReportOutput,
+    IacImportPreviewOutput, ListWorkspaceIacFilesOutput, ReviewArchitectureOutput,
+    ValidateIacOutput,
+};
 use super::types::{
     build_tool, McpToolAnnotations, RegisteredTool, ToolExecutionPolicy, ToolToolset,
 };
@@ -15,6 +20,9 @@ pub struct ReviewArchitectureArgs {
     pub monthly_budget_usd: Option<f64>,
     #[serde(default)]
     pub include_not_applicable: bool,
+    /// Optional waiver IDs resolved strictly from workspace-owner `.prompt2aws/mcp-policy.yaml` (`governance.default_waivers_file`).
+    #[serde(default)]
+    pub waiver_ids: Option<Vec<String>>,
 }
 
 /// Strict Security & Cost Guardrails evaluation (read-only).
@@ -25,6 +33,9 @@ pub struct EvaluateGuardrailsArgs {
     pub monthly_budget_usd: Option<f64>,
     #[serde(default)]
     pub strict: Option<bool>,
+    /// Optional waiver IDs resolved strictly from workspace-owner `.prompt2aws/mcp-policy.yaml` (`governance.default_waivers_file`).
+    #[serde(default)]
+    pub waiver_ids: Option<Vec<String>>,
 }
 
 /// Pure offline HCL static & security validator (never runs terraform apply).
@@ -144,7 +155,8 @@ pub(super) fn eca_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<ReviewArchitectureOutput>(),
         build_tool::<EvaluateGuardrailsArgs>(
             "p2a_evaluate_guardrails",
             "Evaluate strict Security & Cost Guardrails against a stored document and optional monthly USD budget.",
@@ -157,7 +169,8 @@ pub(super) fn eca_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<EvaluateGuardrailsOutput>(),
         build_tool::<ValidateIacArgs>(
             "p2a_validate_iac",
             "Validate Terraform HCL offline via pure static parser & security checks (blocks provisioners/remote backends/traversal; never runs terraform apply).",
@@ -170,7 +183,8 @@ pub(super) fn eca_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<ValidateIacOutput>(),
         build_tool::<ImportIacPreviewArgs>(
             "p2a_import_iac_preview",
             "Preview importing Terraform HCL or `terraform show -json` state/plan with sensitive-value redaction and durable pending_approval proposal persistence (always requires_approval=true).",
@@ -183,7 +197,8 @@ pub(super) fn eca_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: false,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<IacImportPreviewOutput>(),
         build_tool::<ImportCloudFormationPreviewArgs>(
             "p2a_import_cloudformation_preview",
             "Preview importing CloudFormation YAML/JSON or synthesized AWS CDK templates and persist durable pending_approval proposal (always requires_approval=true).",
@@ -196,7 +211,8 @@ pub(super) fn eca_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: false,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<IacImportPreviewOutput>(),
         build_tool::<CompareSourcesArgs>(
             "p2a_compare_sources",
             "Compare canonical diagram against Terraform/CloudFormation/CDK source returning DriftReport + durable proposal when patch operations are proposed (requires_approval=true).",
@@ -248,7 +264,8 @@ pub(super) fn eca_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<GetDriftReportOutput>(),
         build_tool::<PreviewFindingAutofixArgs>(
             "p2a_preview_finding_autofix",
             "Preview a deterministic 1-click Well-Architected Auto-Fix TopologyPatch + Cost Delta + Guardrails (always requires_approval=true; never auto-commits or returns approval secrets).",
@@ -274,7 +291,8 @@ pub(super) fn eca_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<ListWorkspaceIacFilesOutput>(),
         build_tool::<CompareWorkspaceDriftArgs>(
             "p2a_compare_workspace_drift",
             "Compare a document against a workspace IaC file and persist an approval-gated drift_sync_proposal (never auto-applies or exposes approval tokens).",
@@ -287,6 +305,7 @@ pub(super) fn eca_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: false,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<CompareWorkspaceDriftOutput>(),
     ]
 }

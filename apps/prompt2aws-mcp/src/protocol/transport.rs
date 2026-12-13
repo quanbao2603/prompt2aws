@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, Mutex, Notify};
+use tokio::task::JoinHandle;
 
 use crate::protocol::budget::MAX_RESPONSE_BYTES;
 use crate::protocol::dispatch::{
@@ -17,6 +18,7 @@ use crate::protocol::rpc_framing::{
     json_rpc_error, json_rpc_line_too_long_error, read_bounded_line, BoundedLine,
     MAX_MCP_LINE_BYTES,
 };
+use crate::protocol::subscriptions_wal::run_stdio_subscription_listen;
 use crate::protocol::worker_exec::{
     make_busy_reply, process_work_item, wait_shutdown_signal, WorkItem,
 };
@@ -117,6 +119,20 @@ where
         broken: Arc::clone(&broken_pipe),
     };
 
+    shared.subscriptions.rearm();
+    let (legacy_sub_tx, mut legacy_sub_rx) = mpsc::channel::<String>(WRITER_NOTIFY_CAPACITY);
+    shared.set_stdio_notify_sender(legacy_sub_tx);
+    let legacy_writer = writer_handle.clone();
+    let legacy_forwarder = tokio::spawn(async move {
+        while let Some(msg) = legacy_sub_rx.recv().await {
+            if legacy_writer.send_notification(msg).await.is_err() {
+                break;
+            }
+        }
+    });
+    let sub_stop_notify = Arc::new(Notify::new());
+    let mut sub_handles: Vec<JoinHandle<()>> = Vec::new();
+
     let shared_for_writer = Arc::clone(&shared);
     let writer_bytes = Arc::clone(&queued_bytes);
     let writer_broken = Arc::clone(&broken_pipe);
@@ -196,6 +212,7 @@ where
                 _ = broken_notify.notified() => break,
                 _ = wait_shutdown_signal() => {
                     shared.cancel_all_active();
+                    shared.subscriptions.begin_shutdown();
                     break;
                 }
             }
@@ -213,12 +230,31 @@ where
                     .await;
             }
             InboundMsg::Line(line) => {
-                dispatch_inbound_line(&shared, &work_tx, &writer_handle, &line).await;
+                dispatch_inbound_line(
+                    &shared,
+                    &work_tx,
+                    &writer_handle,
+                    &mut sub_handles,
+                    &sub_stop_notify,
+                    &broken_pipe,
+                    &line,
+                )
+                .await;
             }
         }
     }
 
     drop(work_tx);
+    sub_stop_notify.notify_waiters();
+    shared.clear_stdio_notify_sender();
+    shared.subscriptions.shutdown_and_await().await;
+    let _ = tokio::time::timeout(drain_dur, async {
+        for handle in sub_handles {
+            let _ = handle.await;
+        }
+        let _ = legacy_forwarder.await;
+    })
+    .await;
     let drain = tokio::time::timeout(drain_dur, async {
         for handle in workers {
             let _ = handle.await;
@@ -237,6 +273,9 @@ async fn dispatch_inbound_line(
     shared: &Arc<McpSharedState>,
     work_tx: &mpsc::Sender<WorkItem>,
     writer: &WriterHandle,
+    sub_handles: &mut Vec<JoinHandle<()>>,
+    sub_stop_notify: &Arc<Notify>,
+    broken_pipe: &Arc<AtomicBool>,
     line: &str,
 ) {
     let trimmed = line.trim();
@@ -264,6 +303,17 @@ async fn dispatch_inbound_line(
                 let _ = writer.send_reply(v.to_string()).await;
             }
             ClassifiedRpcItem::Work(work) => {
+                if work.method == "subscriptions/listen" {
+                    sub_handles.retain(|h| !h.is_finished());
+                    sub_handles.push(tokio::spawn(run_stdio_subscription_listen(
+                        Arc::clone(shared),
+                        work,
+                        writer.clone(),
+                        Arc::clone(sub_stop_notify),
+                        Arc::clone(broken_pipe),
+                    )));
+                    return;
+                }
                 if let Err(err) = work_tx.try_send(WorkItem::Single(Box::new(work))) {
                     if let WorkItem::Single(w) = err.into_inner() {
                         finish_active_request(shared, &w.req_key);

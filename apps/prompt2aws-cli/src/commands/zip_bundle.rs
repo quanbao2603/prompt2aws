@@ -9,6 +9,7 @@ use p2a_ports::NeverCancelled;
 use p2a_schema::layout::{EdgeRoutingStyle, ThemePreset};
 use p2a_schema::projection::ExportFidelity;
 use p2a_schema::{fingerprint_full, fingerprint_topology, ArchitectureDocument};
+use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -267,18 +268,28 @@ fn build_multipage_files(
     })
 }
 
+#[derive(Debug)]
+pub struct ZipBundleSummary {
+    pub page_count: usize,
+    pub byte_len: usize,
+    pub sha256: String,
+    pub fidelity: ExportFidelity,
+    pub warnings: Vec<String>,
+}
+
 pub fn export_zip_bundle(
     runtime: &CliRuntime,
     doc: &ArchitectureDocument,
     params: &MultiPageBundleParams,
     approved_path: &Path,
-) -> Result<(usize, usize, ExportFidelity, Vec<String>), CliFailure> {
+) -> Result<ZipBundleSummary, CliFailure> {
     let built = build_multipage_files(runtime, doc, params)?;
 
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut writer = ZipWriter::new(&mut cursor);
-        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        // Pin DOS timestamp (1980-01-01) so ZIP artifacts & manifests remain reproducible (`C3-3`).
+        let opts = SimpleFileOptions::DEFAULT.compression_method(CompressionMethod::Deflated);
         for (filename, bytes) in &built.files {
             writer
                 .start_file(filename, opts)
@@ -292,13 +303,15 @@ pub fn export_zip_bundle(
             .map_err(|err| CliFailure::runtime(format!("ZIP finalize error: {err}")))?;
     }
     let zip_bytes = cursor.into_inner();
+    let sha256 = format!("sha256:{}", hex::encode(Sha256::digest(&zip_bytes)));
     runtime.write_file_atomic(approved_path, &zip_bytes)?;
-    Ok((
-        built.page_count,
-        zip_bytes.len(),
-        built.fidelity,
-        built.warnings,
-    ))
+    Ok(ZipBundleSummary {
+        page_count: built.page_count,
+        byte_len: zip_bytes.len(),
+        sha256,
+        fidelity: built.fidelity,
+        warnings: built.warnings,
+    })
 }
 
 pub fn export_all_pages_dir(
@@ -306,13 +319,22 @@ pub fn export_all_pages_dir(
     doc: &ArchitectureDocument,
     params: &MultiPageBundleParams,
     approved_dir: &Path,
-) -> Result<(usize, usize, ExportFidelity, Vec<String>), CliFailure> {
+) -> Result<ZipBundleSummary, CliFailure> {
     let built = build_multipage_files(runtime, doc, params)?;
+    let mut hasher = Sha256::new();
+    for (filename, bytes) in &built.files {
+        hasher.update(filename.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(bytes);
+        hasher.update([0u8]);
+    }
+    let sha256 = format!("sha256:{}", hex::encode(hasher.finalize()));
     runtime.write_directory_staged(approved_dir, &built.files)?;
-    Ok((
-        built.page_count,
-        built.total_bytes,
-        built.fidelity,
-        built.warnings,
-    ))
+    Ok(ZipBundleSummary {
+        page_count: built.page_count,
+        byte_len: built.total_bytes,
+        sha256,
+        fidelity: built.fidelity,
+        warnings: built.warnings,
+    })
 }

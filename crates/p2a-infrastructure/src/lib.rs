@@ -24,7 +24,7 @@ pub use icon_sync::{
 pub use logging::log_redacted_stderr;
 pub use p2a_persistence::{
     FileWorkspaceLeaseManager, InMemoryWorkspaceLeaseManager, WorkspaceProjectStore,
-    WorkspaceWriteLock, WriteLockLease,
+    WorkspaceWriteLock, WriteLockLease, CURRENT_DB_MIGRATION_VERSION,
 };
 pub use port_adapters::{
     DefaultAiProviderFactory, DefaultAiProviderProbe, DefaultCloudDiscoveryFactory,

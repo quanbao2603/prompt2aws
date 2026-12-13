@@ -22,6 +22,7 @@ aws-live = ["p2a-infrastructure/aws-live"]
 [dependencies]
 base64.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 p2a-ai.workspace = true
@@ -33,6 +34,7 @@ p2a-ports.workspace = true
 p2a-schema.workspace = true
 rpassword.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 zip.workspace = true
 

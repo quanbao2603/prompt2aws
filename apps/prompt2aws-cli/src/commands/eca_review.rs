@@ -1,15 +1,19 @@
-//! `review` (Markdown, JSON, SARIF 2.1.0, `--autofix`) and `guardrails` CLI subcommands (`CLI-0`, `CLI-5`).
+//! `review` (Markdown, JSON, SARIF 2.1.0, PR comment, `--out`, `--fail-on`, `--dir`, `--autofix`, `--waivers`)
+//! and `guardrails` CLI subcommands (`CLI-0`, `CLI-5`, `C1-4`, `C2-3`).
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
-use p2a_application::{redact_chat_text, ArchitectureReviewBundle};
-use p2a_ports::{ApprovalActor, NeverCancelled};
-use p2a_schema::{fingerprint_topology, to_canonical_json, to_canonical_yaml};
 
-use crate::commands::input::{load_document_from_path, InputTarget, InputTargetArgs};
-use crate::commands::output::{confirm_or_require_yes, load_document_with_global};
+use crate::commands::eca_autofix::run_autofix_flow;
+use crate::commands::eca_batch::{
+    bundle_fails_threshold, evaluate_batch_reviews, run_review_dir, FailOnThreshold,
+};
+use crate::commands::eca_pr_comment::render_pr_comment;
+use crate::commands::eca_sarif::{build_sarif_report, sanitize_artifact_uri};
+use crate::commands::input::{BatchInputTarget, BatchInputTargetArgs, InputTarget};
+use crate::commands::output::load_document_with_global;
+use crate::commands::policy_eval::resolve_governance_policy;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
 
@@ -18,16 +22,18 @@ pub enum ReviewFormat {
     Markdown,
     Json,
     Sarif,
+    #[value(name = "pr-comment")]
+    PrComment,
 }
 
 #[derive(Debug, Args)]
 pub struct ReviewArgs {
     #[command(flatten)]
-    pub target: InputTargetArgs,
+    pub target: BatchInputTargetArgs,
     /// Optional monthly USD budget threshold.
     #[arg(long)]
     pub budget: Option<f64>,
-    /// Output format (`markdown`, `json`, or `sarif` 2.1.0).
+    /// Output format (`markdown`, `json`, `sarif`, or `pr-comment`).
     #[arg(long, value_enum, default_value_t = ReviewFormat::Markdown)]
     pub format: ReviewFormat,
     /// Include NotApplicable rules explicitly for full audit trail.
@@ -42,373 +48,366 @@ pub struct ReviewArgs {
     /// Expected live document revision for CAS when `--autofix --apply --doc <ID>` is used.
     #[arg(long)]
     pub expected_revision: Option<u64>,
-    /// Confirm applying `--autofix --apply` without interactive TTY prompt.
+    /// Write rendered report atomically to `--out` before exiting on `--fail-on`.
+    #[arg(long, value_name = "PATH")]
+    pub out: Option<PathBuf>,
+    /// Confirm overwriting `--out` or applying `--autofix --apply` without interactive TTY prompt.
     #[arg(long)]
     pub yes: bool,
+    /// Optional YAML/JSON policy waivers file (<= 512 KiB, non-symlink).
+    #[arg(long, value_name = "PATH")]
+    pub waivers: Option<PathBuf>,
+    /// Exit with code 1 when any loaded waiver has expired.
+    #[arg(long)]
+    pub fail_on_expired_waivers: bool,
+    /// Exit with code 1 when open findings meet or exceed severity threshold (waived findings ignored).
+    #[arg(long, value_enum)]
+    pub fail_on: Option<FailOnThreshold>,
+    /// Enforce workspace-local `.prompt2aws/mcp-policy.yaml` governance ceilings (`fail_on`, waivers, expiry).
+    #[arg(long)]
+    pub use_workspace_policy: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct GuardrailsArgs {
     #[command(flatten)]
-    pub target: InputTargetArgs,
-    /// Enforce strict blocking on Critical and High findings.
+    pub target: BatchInputTargetArgs,
+    /// Enforce strict blocking on Critical and High open findings (alias for `--fail-on high`).
     #[arg(long)]
     pub strict: bool,
+    /// Override severity threshold (`none`, `critical`, `high`, `medium`, `low`; waived findings ignored).
+    #[arg(long, value_enum)]
+    pub fail_on: Option<FailOnThreshold>,
     /// Optional monthly USD budget threshold.
     #[arg(long)]
     pub budget: Option<f64>,
+    /// Optional YAML/JSON policy waivers file (<= 512 KiB, non-symlink).
+    #[arg(long, value_name = "PATH")]
+    pub waivers: Option<PathBuf>,
+    /// Exit with code 1 when any loaded waiver has expired.
+    #[arg(long)]
+    pub fail_on_expired_waivers: bool,
+    /// Write rendered report atomically to `--out` before exiting non-zero.
+    #[arg(long, value_name = "PATH")]
+    pub out: Option<PathBuf>,
+    /// Confirm overwriting existing `--out` or writing outside workspace.
+    #[arg(long)]
+    pub yes: bool,
     /// Emit JSON report.
     #[arg(long)]
     pub json: bool,
+    /// Enforce workspace-local `.prompt2aws/mcp-policy.yaml` governance ceilings (`fail_on`, waivers, expiry).
+    #[arg(long)]
+    pub use_workspace_policy: bool,
 }
 
-fn sarif_level(severity: &str) -> &'static str {
-    match severity {
-        "critical" | "high" => "error",
-        "medium" => "warning",
-        _ => "note",
-    }
-}
-
-fn build_sarif_report(bundle: &ArchitectureReviewBundle, artifact_uri: &str) -> serde_json::Value {
-    let mut rules_by_id: BTreeMap<String, serde_json::Value> = BTreeMap::new();
-    let mut results = Vec::new();
-
-    for f in &bundle.review.findings {
-        let sev = f.severity.as_str();
-        let status = f.status.as_str();
-        let pillar = f.pillar.as_str();
-        let level = sarif_level(sev);
-        let title_clean = redact_chat_text(&f.title);
-        let rationale_clean = redact_chat_text(&f.rationale);
-
-        rules_by_id.entry(f.rule_id.clone()).or_insert_with(|| {
-            serde_json::json!({
-                "id": f.rule_id,
-                "name": title_clean,
-                "shortDescription": { "text": title_clean },
-                "fullDescription": { "text": rationale_clean },
-                "defaultConfiguration": { "level": level },
-                "properties": {
-                    "pillar": pillar,
-                    "severity": sev,
-                    "rule_version": f.rule_version,
-                }
-            })
-        });
-
-        let kind = match status {
-            "open" => "fail",
-            "resolved" => "pass",
-            "not_applicable" => "notApplicable",
-            _ => "review",
-        };
-        let logical_locs: Vec<serde_json::Value> = if f.affected_ids.is_empty() {
-            vec![serde_json::json!({
-                "fullyQualifiedName": bundle.review.document_id,
-                "kind": "architecture-document",
-            })]
-        } else {
-            f.affected_ids
-                .iter()
-                .map(|id| {
-                    serde_json::json!({
-                        "fullyQualifiedName": id,
-                        "kind": "aws-resource",
-                    })
-                })
-                .collect()
-        };
-
-        results.push(serde_json::json!({
-            "ruleId": f.rule_id,
-            "level": level,
-            "kind": kind,
-            "message": {
-                "text": format!("[{}] {}: {}", f.finding_id, title_clean, rationale_clean),
-            },
-            "locations": [{
-                "physicalLocation": {
-                    "artifactLocation": { "uri": artifact_uri }
-                },
-                "logicalLocations": logical_locs,
-            }],
-            "properties": {
-                "finding_id": f.finding_id,
-                "status": status,
-                "pillar": pillar,
-                "severity": sev,
-                "autofix_available": f.autofix_available,
-            }
-        }));
-    }
-
-    serde_json::json!({
-        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-        "version": "2.1.0",
-        "runs": [{
-            "tool": {
-                "driver": {
-                    "name": "prompt2aws",
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "informationUri": "https://github.com/prompt2aws/prompt2aws",
-                    "rules": rules_by_id.into_values().collect::<Vec<_>>(),
-                }
-            },
-            "results": results,
-            "properties": {
-                "document_id": bundle.review.document_id,
-                "document_revision": bundle.review.document_revision,
-                "ruleset_hash": bundle.review.ruleset_hash,
-                "guardrail_passed": bundle.review.guardrail_passed,
-            }
-        }]
-    })
-}
-
-fn sanitize_artifact_uri(target: &InputTarget<'_>) -> String {
+fn single_target_label(target: &InputTarget<'_>) -> String {
     match target {
-        InputTarget::File(path) => path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("architecture.p2a.yaml")
-            .to_string(),
+        InputTarget::File(p) => p.to_string_lossy().replace('\\', "/"),
         InputTarget::Stdin => "stdin://document".to_string(),
         InputTarget::Doc(id) => format!("doc://{id}"),
     }
 }
 
-fn is_json_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-}
-
-fn run_autofix_flow(
-    args: &ReviewArgs,
-    finding_id: &str,
-    input_target: InputTarget<'_>,
-    global: &GlobalCliArgs,
-) -> Result<(), CliFailure> {
-    if args.apply && matches!(input_target, InputTarget::Stdin) {
-        return Err(CliFailure::runtime(
-            "cannot apply --autofix in-place to stdin '-'; pass a file path or --doc <ID>",
-        ));
-    }
-    let file_target: Option<PathBuf> = match input_target {
-        InputTarget::File(p) => Some(p.to_path_buf()),
-        _ => None,
-    };
-    let doc_id_target: Option<String> = match input_target {
-        InputTarget::Doc(id) => Some(id.to_string()),
-        _ => None,
-    };
-
-    let doc = load_document_with_global(input_target, global)?;
-    let now = unix_now_secs();
-    let preview_rt = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
-    let snap = preview_rt.services.catalog.snapshot();
-    let preview = preview_rt
-        .services
-        .governance
-        .preview_finding_autofix(&doc, &snap, finding_id, args.budget, now, &NeverCancelled)
-        .map_err(|err| CliFailure::from_application_error(&err))?;
-
-    if !args.apply {
-        let out = serde_json::to_string_pretty(&serde_json::json!({
-            "committed": false,
-            "auto_fix": preview.auto_fix,
-            "edit_gate_fingerprint": preview.edit_gate_fingerprint,
-            "cost_delta": preview.guardrail_preview.cost_delta,
-            "proposed_review_passed": preview.guardrail_preview.proposed_review.guardrail_passed,
-            "proposed_document": preview.proposed_document,
-        }))
-        .map_err(|err| CliFailure::runtime(err.to_string()))?;
-        println!("{out}");
-        return Ok(());
-    }
-
-    if let Some(path) = file_target.as_deref() {
-        let approved = preview_rt.prepare_output_file(
-            path,
-            args.yes,
-            false,
-            "apply Well-Architected autofix in place",
-        )?;
-        let current_disk_doc = load_document_from_path(&approved)?;
-        let current_fp = fingerprint_topology(&current_disk_doc)
-            .map_err(|err| CliFailure::validation(err.to_string()))?;
-        if current_fp != preview.edit_gate_fingerprint {
-            return Err(CliFailure::conflict(
-                "EDIT_GATE_CONFLICT: file changed on disk during autofix preview; aborting",
-            ));
-        }
-        let serialized = if is_json_path(&approved) {
-            to_canonical_json(&preview.proposed_document)
-        } else {
-            to_canonical_yaml(&preview.proposed_document)
-        }
-        .map_err(|err| CliFailure::runtime(err.to_string()))?;
-        preview_rt.write_file_atomic(&approved, serialized.as_bytes())?;
-        let out = serde_json::to_string_pretty(&serde_json::json!({
-            "committed": true,
-            "target": "file",
-            "finding_id": finding_id,
-            "path": approved,
-            "auto_fix": preview.auto_fix,
-        }))
-        .map_err(|err| CliFailure::runtime(err.to_string()))?;
-        println!("{out}");
-        return Ok(());
-    }
-
-    let doc_id = doc_id_target.ok_or_else(|| {
-        CliFailure::runtime("missing --doc <ID> or file target for --autofix --apply")
-    })?;
-    confirm_or_require_yes(
-        args.yes,
-        &format!("Apply Well-Architected autofix '{finding_id}' to document '{doc_id}'?"),
-    )?;
-    let write_rt = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-    let live_doc = write_rt
-        .services
-        .workspace()
-        .open_document(&doc_id)
-        .map_err(|err| CliFailure::from_application_error(&err))?
-        .ok_or_else(|| CliFailure::runtime(format!("document '{doc_id}' not found")))?;
-    let expected_rev = args.expected_revision.unwrap_or(live_doc.document_revision);
-    if live_doc.document_revision != expected_rev {
-        return Err(CliFailure::conflict(format!(
-            "EDIT_GATE_CONFLICT: expected revision {expected_rev}, live revision is {}",
-            live_doc.document_revision
-        )));
-    }
-    let live_fp =
-        fingerprint_topology(&live_doc).map_err(|err| CliFailure::validation(err.to_string()))?;
-    if live_fp != preview.edit_gate_fingerprint {
-        return Err(CliFailure::conflict(
-            "EDIT_GATE_CONFLICT: workspace document topology changed since autofix preview",
-        ));
-    }
-
-    let mut next_doc = preview.proposed_document;
-    next_doc.meta.id = doc_id.clone();
-    let (summary, version, _) = write_rt
-        .services
-        .import_or_replace_document(
-            next_doc,
-            Some(expected_rev),
-            &ApprovalActor::CliUser,
-            &format!("Applied Well-Architected autofix for {finding_id}"),
-            now,
-        )
-        .map_err(|err| CliFailure::from_application_error(&err))?;
-
-    let out = serde_json::to_string_pretty(&serde_json::json!({
-        "committed": true,
-        "target": "workspace_doc",
-        "finding_id": finding_id,
-        "document_id": summary.id,
-        "document_revision": summary.document_revision,
-        "version_id": version.version_id,
-    }))
-    .map_err(|err| CliFailure::runtime(err.to_string()))?;
-    println!("{out}");
-    Ok(())
-}
-
 pub fn run_review(args: ReviewArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let input_target = args.target.resolve()?;
-    if let Some(finding_id) = args.autofix.as_deref() {
-        return run_autofix_flow(&args, finding_id, input_target, global);
-    }
-    if args.apply {
-        return Err(CliFailure::runtime(
-            "--apply requires --autofix <FINDING_ID>",
-        ));
-    }
-
-    let artifact_uri = sanitize_artifact_uri(&input_target);
-    let doc = load_document_with_global(input_target, global)?;
+    let target = args.target.resolve()?;
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
-    let bundle = runtime
-        .services
-        .governance
-        .review_document(
-            &doc,
-            args.budget,
-            Vec::new(),
-            unix_now_secs(),
-            false,
-            args.include_na,
-        )
-        .map_err(|err| CliFailure::from_application_error(&err))?;
-
-    match args.format {
-        ReviewFormat::Markdown => print!("{}", bundle.markdown_report),
-        ReviewFormat::Json => {
-            let out = serde_json::to_string_pretty(&bundle)
-                .map_err(|err| CliFailure::runtime(err.to_string()))?;
-            println!("{out}");
-        }
-        ReviewFormat::Sarif => {
-            let sarif = build_sarif_report(&bundle, &artifact_uri);
-            let out = serde_json::to_string_pretty(&sarif)
-                .map_err(|err| CliFailure::runtime(err.to_string()))?;
-            println!("{out}");
+    let resolved_policy = resolve_governance_policy(
+        &runtime,
+        args.use_workspace_policy,
+        args.fail_on,
+        false,
+        false,
+        args.fail_on_expired_waivers,
+        args.waivers.as_deref(),
+    )?;
+    if let Some(note) = resolved_policy.advisory_budget_note {
+        if !runtime.is_quiet() {
+            eprintln!("INFO: {note}");
         }
     }
-    Ok(())
+
+    match target {
+        BatchInputTarget::Dir(dir) => {
+            if args.autofix.is_some() || args.apply {
+                return Err(CliFailure::runtime("--autofix is not supported with --dir"));
+            }
+            let approved_out = match args.out.as_deref() {
+                Some(p) => Some(runtime.prepare_output_file(
+                    p,
+                    args.yes,
+                    false,
+                    "write batch review report",
+                )?),
+                None => None,
+            };
+            run_review_dir(
+                &runtime,
+                dir,
+                &args,
+                &resolved_policy,
+                approved_out.as_deref(),
+                global,
+            )
+        }
+        BatchInputTarget::Single(input_target) => {
+            if let Some(finding_id) = args.autofix.as_deref() {
+                if args.out.is_some() {
+                    return Err(CliFailure::runtime(
+                        "--out cannot be combined with --autofix",
+                    ));
+                }
+                return run_autofix_flow(&args, finding_id, input_target, global);
+            }
+            if args.apply {
+                return Err(CliFailure::runtime(
+                    "--apply requires --autofix <FINDING_ID>",
+                ));
+            }
+
+            let artifact_uri = sanitize_artifact_uri(&input_target);
+            let target_label = single_target_label(&input_target);
+            let doc = load_document_with_global(input_target, global)?;
+            let approved_out = match args.out.as_deref() {
+                Some(p) => {
+                    Some(runtime.prepare_output_file(p, args.yes, false, "write review report")?)
+                }
+                None => None,
+            };
+            let bundle = runtime
+                .services
+                .governance
+                .review_document(
+                    &doc,
+                    args.budget,
+                    resolved_policy.waivers,
+                    unix_now_secs(),
+                    false,
+                    args.include_na,
+                )
+                .map_err(|err| CliFailure::from_application_error(&err))?;
+
+            let threshold_failed = bundle_fails_threshold(&bundle, resolved_policy.fail_on);
+            let expired_failed = resolved_policy.fail_on_expired_waivers
+                && bundle.review.summary.expired_waivers_count > 0;
+            let passed = !threshold_failed && !expired_failed;
+
+            let rendered = match args.format {
+                ReviewFormat::Markdown => bundle.markdown_report.clone(),
+                ReviewFormat::Json => serde_json::to_string_pretty(&bundle)
+                    .map_err(|err| CliFailure::runtime(err.to_string()))?,
+                ReviewFormat::Sarif => {
+                    let sarif = build_sarif_report(&bundle, &artifact_uri);
+                    serde_json::to_string_pretty(&sarif)
+                        .map_err(|err| CliFailure::runtime(err.to_string()))?
+                }
+                ReviewFormat::PrComment => render_pr_comment(
+                    &[(target_label.as_str(), Ok(&bundle))],
+                    &target_label,
+                    args.budget,
+                    passed,
+                ),
+            };
+
+            if let Some(out_path) = approved_out.as_deref() {
+                runtime.write_file_atomic(out_path, rendered.as_bytes())?;
+            } else if matches!(
+                args.format,
+                ReviewFormat::Markdown | ReviewFormat::PrComment
+            ) {
+                print!("{rendered}");
+            } else {
+                println!("{rendered}");
+            }
+
+            if bundle.review.summary.expired_waivers_count > 0 && !runtime.is_quiet() {
+                eprintln!(
+                    "WARNING: {} policy waiver(s) have expired and reverted to open",
+                    bundle.review.summary.expired_waivers_count
+                );
+            }
+            if expired_failed {
+                return Err(CliFailure::validation(format!(
+                    "{} policy waiver(s) have expired",
+                    bundle.review.summary.expired_waivers_count
+                )));
+            }
+            if threshold_failed {
+                return Err(CliFailure::validation(format!(
+                    "review failed threshold --fail-on {}",
+                    resolved_policy.fail_on.as_str()
+                )));
+            }
+            Ok(())
+        }
+    }
 }
 
 pub fn run_guardrails(args: GuardrailsArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let input_target = args.target.resolve()?;
-    let doc = load_document_with_global(input_target, global)?;
+    let target = args.target.resolve()?;
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let resolved_policy = resolve_governance_policy(
+        &runtime,
+        args.use_workspace_policy,
+        args.fail_on,
+        true,
+        args.strict,
+        args.fail_on_expired_waivers,
+        args.waivers.as_deref(),
+    )?;
+    if let Some(note) = resolved_policy.advisory_budget_note {
+        if !runtime.is_quiet() {
+            eprintln!("INFO: {note}");
+        }
+    }
+    let threshold = resolved_policy.fail_on;
+    let strict_engine = resolved_policy.strict_engine;
+    let fail_on_expired = resolved_policy.fail_on_expired_waivers;
+    let waivers = resolved_policy.waivers;
+    let approved_out = match args.out.as_deref() {
+        Some(p) => {
+            Some(runtime.prepare_output_file(p, args.yes, false, "write guardrails report")?)
+        }
+        None => None,
+    };
+
+    if let BatchInputTarget::Dir(dir) = target {
+        let batch =
+            evaluate_batch_reviews(&runtime, dir, args.budget, &waivers, strict_engine, false)?;
+        let evaluated = batch.items;
+        let read_errors = batch.read_errors;
+        let expired_total = batch.expired_total;
+        let mut blocked = 0usize;
+        let mut files_json = Vec::with_capacity(evaluated.len());
+        let mut lines = Vec::new();
+        for (path, res) in &evaluated {
+            match res {
+                Ok(b) => {
+                    let fail = bundle_fails_threshold(b, threshold)
+                        || (args.fail_on.is_none() && !b.review.guardrail_passed);
+                    if fail {
+                        blocked += 1;
+                    }
+                    files_json.push(serde_json::json!({
+                        "path": path, "ok": !fail,
+                        "est_monthly_usd": b.pricing.total_monthly_usd_est, "review": b.review,
+                    }));
+                    lines.push(format!(
+                        "  {path} -> {} (open={}, blocking={}, est=${:.2}/mo)",
+                        if fail { "BLOCKED" } else { "PASS" },
+                        b.review.summary.open_count,
+                        b.review.summary.blocking_guardrails,
+                        b.pricing.total_monthly_usd_est
+                    ));
+                }
+                Err(err) => {
+                    blocked += 1;
+                    files_json.push(serde_json::json!({ "path": path, "ok": false, "error": err }));
+                    lines.push(format!("  {path} -> ERROR: {err}"));
+                }
+            }
+        }
+        let passed = read_errors == 0 && blocked == 0 && !(fail_on_expired && expired_total > 0);
+        let text = if args.json {
+            serde_json::to_string_pretty(&serde_json::json!({
+                "mode": "batch_dir", "fail_on": threshold.as_str(),
+                "files_scanned": evaluated.len(), "files_failed": blocked,
+                "expired_waivers_count": expired_total, "guardrail_passed": passed,
+                "files": files_json,
+            }))
+            .map_err(|e| CliFailure::runtime(e.to_string()))?
+        } else {
+            format!(
+                "Guardrails Batch ({}): {} | files={} failed={} expired_waivers={}\n{}",
+                threshold.as_str(),
+                if passed { "PASS" } else { "BLOCKED" },
+                evaluated.len(),
+                blocked,
+                expired_total,
+                lines.join("\n")
+            )
+        };
+        if let Some(p) = approved_out.as_deref() {
+            runtime.write_file_atomic(p, text.as_bytes())?;
+        } else {
+            println!("{text}");
+        }
+        if expired_total > 0 && !runtime.is_quiet() {
+            eprintln!(
+                "WARNING: {expired_total} policy waiver(s) have expired and reverted to open"
+            );
+        }
+        if !passed {
+            return Err(CliFailure::validation(
+                "architecture guardrails batch check blocked due to open findings, expired waivers, or read errors",
+            ));
+        }
+        return Ok(());
+    }
+
+    let BatchInputTarget::Single(input_target) = target else {
+        return Err(CliFailure::runtime("expected single document input target"));
+    };
+    let doc = load_document_with_global(input_target, global)?;
     let bundle = runtime
         .services
         .governance
         .review_document(
             &doc,
             args.budget,
-            Vec::new(),
+            waivers,
             unix_now_secs(),
-            args.strict,
+            strict_engine,
             false,
         )
         .map_err(|err| CliFailure::from_application_error(&err))?;
 
-    if args.json {
-        let out = serde_json::to_string_pretty(&bundle.review)
-            .map_err(|err| CliFailure::runtime(err.to_string()))?;
-        println!("{out}");
+    let threshold_failed = bundle_fails_threshold(&bundle, threshold)
+        || (args.fail_on.is_none() && !bundle.review.guardrail_passed);
+    let output_text = if args.json {
+        serde_json::to_string_pretty(&bundle.review)
+            .map_err(|err| CliFailure::runtime(err.to_string()))?
     } else {
-        println!(
+        let mut s = format!(
             "Guardrails ({}): {} | open={} unknown={} blocking={} | est=${:.2}/mo",
-            if args.strict { "strict" } else { "standard" },
-            if bundle.review.guardrail_passed {
-                "PASS"
-            } else {
-                "BLOCKED"
-            },
+            if strict_engine { "strict" } else { "standard" },
+            if !threshold_failed { "PASS" } else { "BLOCKED" },
             bundle.review.summary.open_count,
             bundle.review.summary.unknown_count,
             bundle.review.summary.blocking_guardrails,
             bundle.pricing.total_monthly_usd_est
         );
         for f in &bundle.review.findings {
-            println!(
-                "  [{}] ({}/{}) {} -> {:?}",
+            s.push_str(&format!(
+                "\n  [{}] ({}/{}) {} -> {:?}",
                 f.rule_id,
                 f.severity.as_str(),
                 f.status.as_str(),
                 f.title,
                 f.affected_ids
-            );
+            ));
         }
-    }
+        s
+    };
 
-    if !bundle.review.guardrail_passed {
+    if let Some(p) = approved_out.as_deref() {
+        runtime.write_file_atomic(p, output_text.as_bytes())?;
+    } else {
+        println!("{output_text}");
+    }
+    if bundle.review.summary.expired_waivers_count > 0 && !runtime.is_quiet() {
+        eprintln!(
+            "WARNING: {} policy waiver(s) have expired and reverted to open",
+            bundle.review.summary.expired_waivers_count
+        );
+    }
+    if fail_on_expired && bundle.review.summary.expired_waivers_count > 0 {
+        return Err(CliFailure::validation(format!(
+            "{} policy waiver(s) have expired",
+            bundle.review.summary.expired_waivers_count
+        )));
+    }
+    if threshold_failed {
         return Err(CliFailure::validation(
             "architecture guardrails check blocked due to open findings",
         ));

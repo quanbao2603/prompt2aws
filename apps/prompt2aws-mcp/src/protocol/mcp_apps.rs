@@ -1,0 +1,289 @@
+//! Opt-in MCP Apps (`io.modelcontextprotocol/ui`) UI resources & strict CSP invariants (`M3-4`, `ADR-020`).
+//!
+//! Double-gated: advertised and served ONLY when BOTH `--enable-mcp-apps` is active on the server
+//! AND the connecting host explicitly negotiates `io.modelcontextprotocol/ui`.
+
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+/// Canonical MCP Apps extension capability key (`ADR-020` §2.1).
+pub const MCP_APPS_EXTENSION_ID: &str = "io.modelcontextprotocol/ui";
+/// Canonical MCP Apps UI resource MIME type.
+pub const MCP_APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
+/// Read-only diagram viewer UI resource URI (`ADR-020` §2.1).
+pub const UI_URI_DIAGRAM_VIEWER: &str = "ui://prompt2aws/diagram-viewer";
+/// Read-only proposal diff & handoff UI resource URI (`ADR-020` §2.1).
+pub const UI_URI_PROPOSAL_DIFF: &str = "ui://prompt2aws/proposal-diff";
+/// Strict per-asset byte budget (`< 16 KiB`).
+pub const MAX_MCP_APP_HTML_BYTES: usize = 16 * 1024;
+
+/// Embedded self-contained read-only diagram viewer HTML asset (`< 16 KiB`, zero CDN).
+pub const DIAGRAM_VIEWER_HTML: &str = include_str!("../../assets/diagram_viewer.html");
+/// Embedded self-contained read-only proposal diff & handoff HTML asset (`< 16 KiB`, zero CDN).
+pub const PROPOSAL_DIFF_HTML: &str = include_str!("../../assets/proposal_diff.html");
+
+/// Returns `true` iff `clientCapabilities` explicitly negotiates `io.modelcontextprotocol/ui`
+/// accepting `text/html;profile=mcp-app`.
+pub fn client_advertises_mcp_apps(params: &Value) -> bool {
+    let Some(caps) = params.get("clientCapabilities").and_then(Value::as_object) else {
+        return false;
+    };
+    let candidate = caps
+        .get("extensions")
+        .and_then(|e| e.get(MCP_APPS_EXTENSION_ID))
+        .or_else(|| caps.get(MCP_APPS_EXTENSION_ID))
+        .or_else(|| {
+            caps.get("experimental")
+                .and_then(|e| e.get(MCP_APPS_EXTENSION_ID))
+        });
+    capability_entry_supports_mcp_app(candidate)
+}
+
+/// Inspects optional stateless per-request `params._meta["io.modelcontextprotocol/ui"]`.
+pub(crate) fn request_meta_mcp_apps_override(params: &Value) -> Option<bool> {
+    let meta = params.get("_meta").and_then(Value::as_object)?;
+    let entry = meta.get(MCP_APPS_EXTENSION_ID)?;
+    Some(capability_entry_supports_mcp_app(Some(entry)))
+}
+
+fn capability_entry_supports_mcp_app(entry: Option<&Value>) -> bool {
+    let Some(val) = entry else {
+        return false;
+    };
+    match val {
+        Value::Bool(b) => *b,
+        Value::Object(obj) => {
+            let Some(mimes) = obj.get("mimeTypes").and_then(Value::as_array) else {
+                return true;
+            };
+            if mimes.is_empty() {
+                return true;
+            }
+            mimes.iter().any(|m| {
+                m.as_str()
+                    .is_some_and(|s| s.trim().eq_ignore_ascii_case(MCP_APP_MIME_TYPE))
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Maps inspection/proposal tools to their read-only MCP App UI resource URI.
+pub fn ui_resource_uri_for_tool(tool_name: &str) -> Option<&'static str> {
+    match tool_name {
+        "p2a_get_topology" | "p2a_render_preview_image" | "p2a_render_layout_summary" => {
+            Some(UI_URI_DIAGRAM_VIEWER)
+        }
+        "p2a_get_proposal"
+        | "p2a_propose_topology_patch"
+        | "p2a_propose_ai_edit"
+        | "p2a_propose_page_change"
+        | "p2a_generate_architecture_preview"
+        | "p2a_preview_finding_autofix"
+        | "p2a_compare_workspace_drift"
+        | "p2a_propose_diagram_to_iac"
+        | "p2a_propose_iac_to_diagram"
+        | "p2a_request_restore_version"
+        | "p2a_request_delete_document" => Some(UI_URI_PROPOSAL_DIFF),
+        _ => None,
+    }
+}
+
+/// Returns the `_meta` object (`{ "ui": { "resourceUri": ... } }`) for UI-linked tools when active.
+pub fn tool_ui_meta(tool_name: &str) -> Option<Value> {
+    ui_resource_uri_for_tool(tool_name).map(|uri| {
+        json!({
+            "ui": {
+                "resourceUri": uri
+            }
+        })
+    })
+}
+
+/// Returns `true` when `uri` (without query parameters) names a built-in MCP App UI resource.
+pub(crate) fn is_ui_resource_uri(base_uri: &str) -> bool {
+    matches!(base_uri, UI_URI_DIAGRAM_VIEWER | UI_URI_PROPOSAL_DIFF)
+}
+
+/// Returns `resources/list` entries for MCP Apps UI resources (caller gates on `apps_active`).
+pub fn ui_resource_descriptors() -> Vec<Value> {
+    vec![
+        json!({
+            "uri": UI_URI_DIAGRAM_VIEWER,
+            "name": "Interactive AWS Diagram Viewer",
+            "description": "Read-only zoom, pan, page switcher, and element inspector (zero approve/commit controls).",
+            "mimeType": MCP_APP_MIME_TYPE
+        }),
+        json!({
+            "uri": UI_URI_PROPOSAL_DIFF,
+            "name": "Proposal Inspection & Review Handoff",
+            "description": "Read-only semantic diff, findings, cost delta, Web Canvas handoff URL, and copyable structured cli_argv (zero approve/commit controls).",
+            "mimeType": MCP_APP_MIME_TYPE
+        }),
+    ]
+}
+
+/// Returns `resources/templates/list` entries for MCP Apps UI resources (caller gates on `apps_active`).
+pub fn ui_resource_template_descriptors() -> Vec<Value> {
+    vec![
+        json!({
+            "uriTemplate": UI_URI_DIAGRAM_VIEWER,
+            "name": "Interactive AWS Diagram Viewer",
+            "description": "Read-only zoom/pan/inspect diagram viewer UI resource (requires --enable-mcp-apps + io.modelcontextprotocol/ui).",
+            "mimeType": MCP_APP_MIME_TYPE
+        }),
+        json!({
+            "uriTemplate": UI_URI_PROPOSAL_DIFF,
+            "name": "Proposal Inspection & Review Handoff",
+            "description": "Read-only proposal diff & handoff UI resource (requires --enable-mcp-apps + io.modelcontextprotocol/ui).",
+            "mimeType": MCP_APP_MIME_TYPE
+        }),
+    ]
+}
+
+/// Serves an embedded MCP App UI resource strictly when `apps_active` (`--enable-mcp-apps` AND
+/// host `io.modelcontextprotocol/ui` negotiated).
+pub(crate) fn read_ui_resource(uri: &str, apps_active: bool) -> Result<Value, (i32, String)> {
+    let base_uri = uri.split_once('?').map_or(uri, |(b, _)| b);
+    let html = match base_uri {
+        UI_URI_DIAGRAM_VIEWER => DIAGRAM_VIEWER_HTML,
+        UI_URI_PROPOSAL_DIFF => PROPOSAL_DIFF_HTML,
+        _ => return Err((-32004, format!("unknown UI resource URI '{uri}'"))),
+    };
+    if !apps_active {
+        return Err((
+            -32601,
+            format!(
+                "UI resource '{base_uri}' is disabled (requires --enable-mcp-apps and host capability '{MCP_APPS_EXTENSION_ID}')"
+            ),
+        ));
+    }
+    if html.len() >= MAX_MCP_APP_HTML_BYTES {
+        return Err((
+            -32000,
+            format!(
+                "UI resource '{base_uri}' exceeds {} byte limit",
+                MAX_MCP_APP_HTML_BYTES
+            ),
+        ));
+    }
+    Ok(json!({
+        "contents": [{
+            "uri": uri,
+            "mimeType": MCP_APP_MIME_TYPE,
+            "text": html,
+            "_meta": {
+                "ui": {
+                    "csp": {
+                        "connectDomains": [],
+                        "resourceDomains": [],
+                        "frameDomains": [],
+                        "baseUriDomains": []
+                    },
+                    "prefersBorder": true
+                }
+            }
+        }]
+    }))
+}
+
+/// Verifies offline security, CSP integrity, size, and zero-self-approval invariants on MCP App HTML.
+pub fn validate_mcp_app_html_invariants(html: &str) -> Result<(), String> {
+    if html.len() >= MAX_MCP_APP_HTML_BYTES {
+        return Err(format!(
+            "HTML byte size {} must be < {MAX_MCP_APP_HTML_BYTES}",
+            html.len()
+        ));
+    }
+    let lower = html.to_ascii_lowercase();
+    let forbidden = [
+        "unsafe-inline",
+        "unsafe-eval",
+        "<foreignobject",
+        "innerhtml",
+        "outerhtml",
+        "document.write",
+        "insertadjacenthtml",
+        "new function",
+        "eval(",
+        "https://",
+        "fetch(",
+        "xmlhttprequest",
+        "websocket",
+        "mcp_http_token",
+        "session_token",
+        "approval_token",
+        "approve_and_commit",
+        "proposals approve",
+    ];
+    for pat in forbidden {
+        if lower.contains(pat) {
+            return Err(format!("forbidden pattern '{pat}' found in MCP App HTML"));
+        }
+    }
+    for hit in html.match_indices("http://") {
+        let rest = &html[hit.0..];
+        if !rest.starts_with("http://www.w3.org/2000/svg") {
+            return Err("unexpected external http:// URL in MCP App HTML".to_string());
+        }
+    }
+    let csp_prefix = "<meta http-equiv=\"Content-Security-Policy\" content=\"";
+    let csp_start = html
+        .find(csp_prefix)
+        .ok_or_else(|| "missing Content-Security-Policy meta tag".to_string())?
+        + csp_prefix.len();
+    let csp_end = html[csp_start..]
+        .find('"')
+        .ok_or_else(|| "unterminated Content-Security-Policy meta tag".to_string())?
+        + csp_start;
+    let csp = &html[csp_start..csp_end];
+    for req in [
+        "default-src 'none'",
+        "connect-src 'none'",
+        "base-uri 'none'",
+        "form-action 'none'",
+    ] {
+        if !csp.contains(req) {
+            return Err(format!("CSP missing required directive '{req}'"));
+        }
+    }
+    if csp.contains('*') {
+        return Err("CSP must not contain wildcard '*'".to_string());
+    }
+
+    let style_hash = extract_tag_sha256_b64(html, "<style>", "</style>")?;
+    let script_hash = extract_tag_sha256_b64(html, "<script>", "</script>")?;
+    if !csp.contains(&format!("'sha256-{style_hash}'")) {
+        return Err("CSP style-src hash does not match <style> body".to_string());
+    }
+    if !csp.contains(&format!("'sha256-{script_hash}'")) {
+        return Err("CSP script-src hash does not match <script> body".to_string());
+    }
+    Ok(())
+}
+
+fn extract_tag_sha256_b64(html: &str, open: &str, close: &str) -> Result<String, String> {
+    let start = html
+        .find(open)
+        .ok_or_else(|| format!("missing {open} block"))?
+        + open.len();
+    let end = html[start..]
+        .find(close)
+        .ok_or_else(|| format!("missing {close} closing tag"))?
+        + start;
+    let digest = Sha256::digest(&html.as_bytes()[start..end]);
+    Ok(BASE64_STANDARD.encode(digest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_mcp_app_assets_satisfy_all_security_invariants() {
+        assert!(validate_mcp_app_html_invariants(DIAGRAM_VIEWER_HTML).is_ok());
+        assert!(validate_mcp_app_html_invariants(PROPOSAL_DIFF_HTML).is_ok());
+    }
+}

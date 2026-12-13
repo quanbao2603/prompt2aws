@@ -1,30 +1,40 @@
-//! `validate`, `fingerprint`, and `format` CLI subcommands.
+//! `validate`, `fingerprint`, and `format` CLI subcommands (`CLI-0`, `C2-2`, `C2-3`).
 
 use clap::{Args, ValueEnum};
-use p2a_application::RenderArchitectureRequest;
 use p2a_schema::{
     fingerprint_full, fingerprint_layout, fingerprint_topology, to_canonical_json,
-    to_canonical_yaml, SchemaError,
+    to_canonical_yaml, ArchitectureDocument, SchemaError, ValidationReport,
 };
 
 use crate::commands::input::{
     load_document_from_path, parse_document_bytes, read_bounded_file_bytes,
-    read_bounded_stdin_bytes, InputTarget, InputTargetArgs, MAX_DOC_INPUT_BYTES,
+    read_bounded_stdin_bytes, BatchInputTarget, BatchInputTargetArgs, InputTarget, InputTargetArgs,
+    MAX_DOC_INPUT_BYTES,
 };
 use crate::commands::output::{format_schema_error, load_document_with_global};
+use crate::commands::validate_batch::{run_validate_dir, validate_against_runtime};
+use crate::commands::watch::{
+    run_watch_with_ctrl_c, DEFAULT_WATCH_INTERVAL_MS, MAX_WATCH_INTERVAL_MS, MIN_WATCH_INTERVAL_MS,
+};
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliRuntime, CliRuntimeOptions};
 
 #[derive(Debug, Args)]
 pub struct ValidateArgs {
     #[command(flatten)]
-    pub target: InputTargetArgs,
+    pub target: BatchInputTargetArgs,
     /// Enforce strict AWS scope checks (e.g. VPC boundary and catalog_ref required for AWS services).
     #[arg(long)]
     pub strict_aws: bool,
     /// Emit machine-readable JSON report to stdout.
     #[arg(long)]
     pub json: bool,
+    /// Watch the input file for changes and re-validate automatically (offline polling).
+    #[arg(long)]
+    pub watch: bool,
+    /// Watch polling interval in milliseconds (`200..=5000`).
+    #[arg(long, default_value_t = DEFAULT_WATCH_INTERVAL_MS, value_parser = clap::value_parser!(u64).range(MIN_WATCH_INTERVAL_MS..=MAX_WATCH_INTERVAL_MS))]
+    pub interval_ms: u64,
 }
 
 #[derive(Debug, Args)]
@@ -57,31 +67,34 @@ pub enum OutputFormat {
     Json,
 }
 
-pub fn run_validate(args: ValidateArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let input_target = args.target.resolve()?;
-    let doc = load_document_with_global(input_target, global)?;
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
-    let mut render_req = RenderArchitectureRequest::default();
-    render_req.validator_options.strict_aws = args.strict_aws;
-    render_req.validator_options.include_best_practices = true;
-    let report = runtime
-        .services
-        .validator
-        .validate_document(&doc, render_req.validator_options);
+fn build_validate_json_value(
+    runtime: &CliRuntime,
+    doc: &ArchitectureDocument,
+    report: &ValidationReport,
+) -> serde_json::Value {
     let asset_mode_str = runtime.services.catalog.asset_mode_str();
+    serde_json::json!({
+        "ok": !report.has_errors(),
+        "document_id": doc.meta.id,
+        "schema_version": doc.schema_version,
+        "spec_revision": doc.spec_revision,
+        "catalog_origin": runtime.catalog_origin(),
+        "catalog_asset_mode": asset_mode_str,
+        "error_count": report.errors().count(),
+        "warning_count": report.warnings().count(),
+        "issues": report.issues,
+    })
+}
 
-    if args.json {
-        let payload = serde_json::json!({
-            "ok": !report.has_errors(),
-            "document_id": doc.meta.id,
-            "schema_version": doc.schema_version,
-            "spec_revision": doc.spec_revision,
-            "catalog_origin": runtime.catalog_origin(),
-            "catalog_asset_mode": asset_mode_str,
-            "error_count": report.errors().count(),
-            "warning_count": report.warnings().count(),
-            "issues": report.issues,
-        });
+fn emit_single_validate_result(
+    runtime: &CliRuntime,
+    doc: &ArchitectureDocument,
+    report: &ValidationReport,
+    json: bool,
+    suppress_errors: bool,
+) -> Result<(), CliFailure> {
+    if json {
+        let payload = build_validate_json_value(runtime, doc, report);
         let pretty = serde_json::to_string_pretty(&payload).map_err(|err| {
             CliFailure::runtime(format!("failed to serialize validation JSON: {err}"))
         })?;
@@ -106,8 +119,10 @@ pub fn run_validate(args: ValidateArgs, global: &GlobalCliArgs) -> Result<(), Cl
     }
 
     if report.has_errors() {
-        for err in report.errors() {
-            eprintln!("ERROR   [{}] @ {}: {}", err.code, err.path, err.message);
+        if !suppress_errors {
+            for err in report.errors() {
+                eprintln!("ERROR   [{}] @ {}: {}", err.code, err.path, err.message);
+            }
         }
         return Err(CliFailure::validation(format!(
             "validation failed with {} error(s) and {} warning(s)",
@@ -123,9 +138,69 @@ pub fn run_validate(args: ValidateArgs, global: &GlobalCliArgs) -> Result<(), Cl
         doc.spec_revision,
         doc.pages.len(),
         report.warnings().count(),
-        asset_mode_str
+        runtime.services.catalog.asset_mode_str()
     );
     Ok(())
+}
+
+pub fn run_validate(
+    args: ValidateArgs,
+    global: &GlobalCliArgs,
+    tokio_rt: &tokio::runtime::Runtime,
+) -> Result<(), CliFailure> {
+    match args.target.resolve()? {
+        BatchInputTarget::Dir(dir) => {
+            if args.watch {
+                return Err(CliFailure::runtime(
+                    "--watch requires a workspace file path <FILE> (cannot combine with --dir)",
+                ));
+            }
+            run_validate_dir(dir, args.strict_aws, args.json, global)
+        }
+        BatchInputTarget::Single(input_target) => {
+            if args.watch {
+                let InputTarget::File(path) = input_target else {
+                    return Err(CliFailure::runtime(
+                        "--watch requires a workspace file path <FILE> (cannot watch stdin '-' or --doc <ID>)",
+                    ));
+                };
+                let watch_path = path.to_path_buf();
+                let runtime =
+                    composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+                let suppress_stderr = global.suppress_stderr_text();
+                return run_watch_with_ctrl_c(
+                    &watch_path,
+                    args.interval_ms,
+                    suppress_stderr,
+                    tokio_rt,
+                    |bytes| {
+                        let doc = parse_document_bytes(bytes, Some(&watch_path))?;
+                        let report = validate_against_runtime(&runtime, &doc, args.strict_aws);
+                        if args.json {
+                            let val = build_validate_json_value(&runtime, &doc, &report);
+                            let line = serde_json::to_string(&val)
+                                .map_err(|e| CliFailure::runtime(e.to_string()))?;
+                            println!("{line}");
+                            Ok(())
+                        } else {
+                            emit_single_validate_result(
+                                &runtime,
+                                &doc,
+                                &report,
+                                false,
+                                suppress_stderr,
+                            )
+                        }
+                    },
+                );
+            }
+
+            let doc = load_document_with_global(input_target, global)?;
+            let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+            let report = validate_against_runtime(&runtime, &doc, args.strict_aws);
+            emit_single_validate_result(&runtime, &doc, &report, args.json, global.is_json_errors())
+        }
+    }
 }
 
 pub fn run_fingerprint(args: FingerprintArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {

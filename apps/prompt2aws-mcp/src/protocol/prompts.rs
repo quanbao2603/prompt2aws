@@ -3,8 +3,7 @@
 //! Prompts are strictly instructional workflows that guide tool selection and enforce
 //! the Human Approval Gate — they NEVER grant approval tokens or mutate workspace state.
 
-use std::collections::BTreeSet;
-
+use p2a_application::EffectiveMcpPolicy;
 use p2a_security_core::Redactor;
 use serde_json::{json, Value};
 
@@ -12,12 +11,13 @@ use crate::protocol::budget::{
     decode_cursor, hash_filter_parts, insert_next_cursor, paginate_slice, DEFAULT_LIST_PAGE_SIZE,
     MAX_LIST_PAGE_SIZE,
 };
-use crate::tools::{toolsets_filter_key, ToolToolset};
+use crate::tools::ToolToolset;
 
 struct PromptSpec {
     name: &'static str,
     description: &'static str,
     toolset: ToolToolset,
+    required_tool: &'static str,
     args: &'static [(&'static str, &'static str, bool)],
 }
 
@@ -26,6 +26,7 @@ const MCP_PROMPTS: &[PromptSpec] = &[
         name: "design_from_prd",
         description: "Turn a PRD or feature summary into a validated AWS architecture preview (advisory only; requires human approval before commit).",
         toolset: ToolToolset::Ai,
+        required_tool: "p2a_generate_architecture_preview",
         args: &[
             ("prd_summary", "Short PRD or workload requirements summary", true),
             ("document_id", "Optional target document ID for pre-document draft", false),
@@ -35,6 +36,7 @@ const MCP_PROMPTS: &[PromptSpec] = &[
         name: "well_architected_audit",
         description: "Run a read-only 6-pillar AWS Well-Architected & guardrails audit on an existing document.",
         toolset: ToolToolset::Eca,
+        required_tool: "p2a_review_architecture",
         args: &[
             ("document_id", "Target document ID to audit", true),
             ("monthly_budget_usd", "Optional monthly USD budget threshold", false),
@@ -44,6 +46,7 @@ const MCP_PROMPTS: &[PromptSpec] = &[
         name: "guardrail_remediation",
         description: "Review security/cost guardrail violations and preview deterministic 1-click Auto-Fix proposals for human approval.",
         toolset: ToolToolset::Eca,
+        required_tool: "p2a_preview_finding_autofix",
         args: &[
             ("document_id", "Target document ID", true),
             ("finding_id", "Optional specific finding ID to remediate first", false),
@@ -53,6 +56,7 @@ const MCP_PROMPTS: &[PromptSpec] = &[
         name: "iac_drift_triage",
         description: "Inspect workspace IaC files and triage bidirectional drift proposals without mutating files or auto-applying.",
         toolset: ToolToolset::Eca,
+        required_tool: "p2a_compare_workspace_drift",
         args: &[
             ("document_id", "Target document ID", true),
             ("source_rel_path", "Optional workspace-relative Terraform/CFN path", false),
@@ -62,6 +66,7 @@ const MCP_PROMPTS: &[PromptSpec] = &[
         name: "cost_review",
         description: "Run a read-only offline monthly cost estimation and What-If sensitivity check across document pages.",
         toolset: ToolToolset::Workbench,
+        required_tool: "p2a_estimate_pricing",
         args: &[
             ("document_id", "Target document ID", true),
             ("page_id", "Optional page ID scope", false),
@@ -70,9 +75,31 @@ const MCP_PROMPTS: &[PromptSpec] = &[
     },
 ];
 
+fn prompt_visible_under_policy(spec: &PromptSpec, policy: &EffectiveMcpPolicy) -> bool {
+    policy.allowed_toolsets.contains(spec.toolset.as_str())
+        && policy.is_tool_visible(spec.required_tool)
+}
+
+pub(crate) fn check_prompt_visibility(
+    name: &str,
+    policy: &EffectiveMcpPolicy,
+) -> Result<(), (i32, String)> {
+    let spec = MCP_PROMPTS
+        .iter()
+        .find(|p| p.name == name)
+        .ok_or_else(|| (-32602, format!("unknown MCP prompt '{name}'")))?;
+    if !prompt_visible_under_policy(spec, policy) {
+        return Err((
+            -32601,
+            format!("MCP prompt '{name}' is disabled by active --profile / --toolsets / policy"),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn handle_prompts_list(
     params: &Value,
-    enabled: &BTreeSet<ToolToolset>,
+    policy: &EffectiveMcpPolicy,
 ) -> Result<Value, (i32, String)> {
     let limit = match params.get("limit") {
         Some(v) => {
@@ -86,8 +113,31 @@ pub(crate) fn handle_prompts_list(
         }
         None => DEFAULT_LIST_PAGE_SIZE,
     };
-    let ts_key = toolsets_filter_key(enabled);
-    let filter_hash = hash_filter_parts(&["prompts/list", &ts_key, &limit.to_string()]);
+    let prof_key: String = policy
+        .allowed_profiles
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(",");
+    let ts_key: String = policy
+        .allowed_toolsets
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(",");
+    let denied_key: String = policy
+        .denied_tools
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(",");
+    let filter_hash = hash_filter_parts(&[
+        "prompts/list",
+        &prof_key,
+        &ts_key,
+        &denied_key,
+        &limit.to_string(),
+    ]);
     let offset = match params.get("cursor") {
         Some(v) => {
             let cursor_str = v
@@ -100,7 +150,7 @@ pub(crate) fn handle_prompts_list(
 
     let descriptors: Vec<Value> = MCP_PROMPTS
         .iter()
-        .filter(|p| enabled.contains(&p.toolset))
+        .filter(|p| prompt_visible_under_policy(p, policy))
         .map(|p| {
             let arguments: Vec<Value> = p
                 .args
@@ -125,7 +175,7 @@ pub(crate) fn handle_prompts_list(
 
 pub(crate) fn handle_prompts_get(
     params: &Value,
-    enabled: &BTreeSet<ToolToolset>,
+    policy: &EffectiveMcpPolicy,
 ) -> Result<Value, (i32, String)> {
     let name = params
         .get("name")
@@ -137,10 +187,10 @@ pub(crate) fn handle_prompts_get(
         .iter()
         .find(|p| p.name == name)
         .ok_or_else(|| (-32602, format!("unknown MCP prompt '{name}'")))?;
-    if !enabled.contains(&spec.toolset) {
+    if !prompt_visible_under_policy(spec, policy) {
         return Err((
             -32601,
-            format!("MCP prompt '{name}' is disabled by --toolsets"),
+            format!("MCP prompt '{name}' is disabled by active --profile / --toolsets / policy"),
         ));
     }
 
@@ -176,9 +226,10 @@ pub(crate) fn handle_prompts_get(
     let body = match name {
         "design_from_prd" => format!(
             "Advisory workflow (does NOT grant approval):\n\
-            1. Search AWS catalog slugs with `p2a_search_catalog`.\n\
-            2. Generate a preview with `p2a_generate_architecture_preview` (document_id='{}').\n\
-            3. Present the `proposal_id` to the user for human approval in Local Web Canvas or CLI before calling `p2a_commit_proposal`.\n\
+            1. If the PRD is large (> 4,000 chars), first distill it with `p2a_distill_spec` into a concise Architecture Brief.\n\
+            2. Search AWS catalog slugs with `p2a_search_catalog`.\n\
+            3. Generate a preview with `p2a_generate_architecture_preview` (document_id='{}').\n\
+            4. Present the `proposal_id` to the user for human approval in Local Web Canvas or CLI before calling `p2a_commit_proposal`.\n\
             <untrusted_context name=\"prd_summary\">{}</untrusted_context>",
             arg("document_id"),
             arg("prd_summary")

@@ -157,6 +157,7 @@ impl McpExecutionContext {
             now,
         )?;
 
+        let review_handoff = self.build_review_handoff(Some(&doc.meta.id), &proposal_id);
         // NEVER return `approval_token` or `token_id` to the MCP agent.
         Ok(json!({
             "status": "pending_approval",
@@ -169,6 +170,7 @@ impl McpExecutionContext {
             "diff_summary": diff.patch_summary,
             "diff": diff,
             "validation_warnings": validation.warnings().count(),
+            "review_handoff": review_handoff,
             "approval_instructions": "Human approval required. Ask the user to review and approve this proposal in the prompt2aws Local Web Canvas or CLI before committing."
         }))
     }

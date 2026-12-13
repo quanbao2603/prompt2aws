@@ -1,13 +1,16 @@
 //! DTO whitelist sanitizer, relative export path guard, cursor pagination, and final-frame byte budget (`MCP-0`).
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use p2a_ports::{DocumentSummary, DocumentVersionSummary};
 use p2a_security_core::Redactor;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
+use serde_json::{json, Value};
 
+pub(crate) use crate::protocol::cursor::{
+    decode_cursor, encode_cursor, hash_filter_parts, insert_next_cursor, paginate_slice,
+};
 use crate::protocol::rpc_framing::ToolExecError;
-use crate::tools::MCP_RESULT_VERSION;
+use crate::tools::{McpToolDescriptor, MCP_RESULT_VERSION};
 
 /// Hard maximum serialized JSON-RPC 2.0 response frame size (`512 KiB`).
 pub const MAX_RESPONSE_BYTES: usize = 512 * 1024;
@@ -291,12 +294,121 @@ pub(crate) fn format_tool_error_result(req_id: &Value, err: ToolExecError) -> Va
     })
 }
 
+/// Builds a multimodal image + summary tool result frame and checks the COMPLETE serialized
+/// JSON-RPC 2.0 response frame against `MAX_RESPONSE_BYTES` (`512 KiB`).
+/// Never duplicates image base64 inside `content[0].text` or `structuredContent`.
+pub(crate) fn try_build_multimodal_tool_frame(
+    req_id: &Value,
+    mut summary_structured: Value,
+    image_bytes: &[u8],
+    mime_type: &str,
+) -> Result<Value, usize> {
+    sanitize_mcp_value(&mut summary_structured);
+    let raw_summary = serde_json::to_string(&summary_structured)
+        .unwrap_or_else(|_| summary_structured.to_string());
+    let (clean_text, _) = Redactor::new().redact_text(&raw_summary);
+    let b64 = BASE64_STANDARD.encode(image_bytes);
+
+    let result_val = json!({
+        "isError": false,
+        "x-p2a-result-version": MCP_RESULT_VERSION,
+        "content": [
+            { "type": "text", "text": clean_text },
+            { "type": "image", "data": b64, "mimeType": mime_type }
+        ],
+        "structuredContent": summary_structured
+    });
+    let total_bytes = serialized_rpc_result_bytes(req_id, &result_val);
+    if total_bytes <= MAX_RESPONSE_BYTES {
+        Ok(result_val)
+    } else {
+        Err(total_bytes)
+    }
+}
+
+/// Builds an MCP binary `resources/read` result (`contents: [{ uri, mimeType, blob }]`) and checks
+/// the COMPLETE serialized JSON-RPC 2.0 frame against `MAX_RESPONSE_BYTES` (`512 KiB`).
+pub(crate) fn try_build_binary_resource_frame(
+    req_id: &Value,
+    uri: &str,
+    mime_type: &str,
+    image_bytes: &[u8],
+) -> Result<Value, usize> {
+    let (clean_uri, _) = Redactor::new().redact_text(uri);
+    let b64 = BASE64_STANDARD.encode(image_bytes);
+    let result_val = json!({
+        "contents": [{
+            "uri": clean_uri,
+            "mimeType": mime_type,
+            "blob": b64
+        }]
+    });
+    let total_bytes = serialized_rpc_result_bytes(req_id, &result_val);
+    if total_bytes <= MAX_RESPONSE_BYTES {
+        Ok(result_val)
+    } else {
+        Err(total_bytes)
+    }
+}
+
+/// Paginates `tools/list` while measuring the complete serialized JSON-RPC response frame against
+/// `MAX_RESPONSE_BYTES` (`512 KiB`), dynamically shrinking page slice so cursors always advance.
+pub(crate) fn paginate_tools_by_byte_budget(
+    req_id: &Value,
+    tools: &[McpToolDescriptor],
+    offset: usize,
+    limit: usize,
+    filter_hash: &str,
+    schema_version: u32,
+) -> Result<Value, (i32, String)> {
+    let total = tools.len();
+    let start = offset.min(total);
+    let mut take = limit.min(total.saturating_sub(start));
+    if take == 0 {
+        return Ok(json!({
+            "tools": [],
+            "x-p2a-schema-version": schema_version
+        }));
+    }
+
+    loop {
+        let end = start + take;
+        let next_cursor = (end < total).then(|| encode_cursor("tools/list", filter_hash, end));
+        let mut obj = serde_json::Map::new();
+        obj.insert("tools".to_string(), json!(&tools[start..end]));
+        obj.insert("x-p2a-schema-version".to_string(), json!(schema_version));
+        insert_next_cursor(&mut obj, next_cursor.as_deref());
+        let candidate = Value::Object(obj);
+        if serialized_rpc_result_bytes(req_id, &candidate) <= MAX_RESPONSE_BYTES {
+            return Ok(candidate);
+        }
+        if take <= 1 {
+            return Err((
+                -32000,
+                format!(
+                    "MCP tool descriptor '{}' alone exceeds bounded byte limit ({MAX_RESPONSE_BYTES} bytes)",
+                    tools[start].name
+                ),
+            ));
+        }
+        take = if take > 4 { take / 2 } else { take - 1 };
+    }
+}
+
 /// Enforces `Redactor` + `MAX_RESPONSE_BYTES` on non-tool JSON-RPC replies (`tools/list`, `resources/read`, etc.).
 pub(crate) fn format_rpc_reply_value(
     req_id: &Value,
     mut val: Value,
 ) -> Result<Value, (i32, String)> {
     sanitize_mcp_value(&mut val);
+    format_pre_sanitized_rpc_reply(req_id, val)
+}
+
+/// Wraps a pre-sanitized result (`tools/list`, binary `resources/read` blob) and checks `MAX_RESPONSE_BYTES`.
+pub(crate) fn format_pre_sanitized_rpc_reply(
+    req_id: &Value,
+    val: Value,
+) -> Result<Value, (i32, String)> {
     let bytes = serialized_rpc_result_bytes(req_id, &val);
     if bytes > MAX_RESPONSE_BYTES {
         return Err((
@@ -318,87 +430,4 @@ pub(crate) fn serialized_rpc_result_bytes(req_id: &Value, result_val: &Value) ->
         "result": result_val
     });
     serde_json::to_vec(&envelope).map_or(usize::MAX, |v| v.len())
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct CursorPayload {
-    v: u8,
-    scope: String,
-    filter_hash: String,
-    offset: usize,
-}
-
-const CURSOR_PREFIX: &str = "p2a_cur_v1:";
-
-/// Computes a deterministic 16-hex-char SHA-256 hash binding a pagination cursor to active filters/toolsets.
-pub(crate) fn hash_filter_parts(parts: &[&str]) -> String {
-    let mut h = Sha256::new();
-    for p in parts {
-        h.update(p.as_bytes());
-        h.update(b"|");
-    }
-    hex::encode(h.finalize()).chars().take(16).collect()
-}
-
-/// Encodes an opaque, filter-bound pagination cursor.
-pub(crate) fn encode_cursor(scope: &str, filter_hash: &str, offset: usize) -> String {
-    let payload = CursorPayload {
-        v: 1,
-        scope: scope.to_string(),
-        filter_hash: filter_hash.to_string(),
-        offset,
-    };
-    let raw = serde_json::to_vec(&payload).unwrap_or_default();
-    format!("{CURSOR_PREFIX}{}", hex::encode(raw))
-}
-
-/// Validates and decodes an opaque pagination cursor, rejecting mismatched scope/filters with `-32602`.
-pub(crate) fn decode_cursor(
-    cursor: &str,
-    expected_scope: &str,
-    expected_filter_hash: &str,
-) -> Result<usize, (i32, String)> {
-    let hex_body = cursor
-        .trim()
-        .strip_prefix(CURSOR_PREFIX)
-        .ok_or_else(|| (-32602, "invalid pagination cursor format".to_string()))?;
-    let bytes = hex::decode(hex_body)
-        .map_err(|_| (-32602, "invalid pagination cursor encoding".to_string()))?;
-    let parsed: CursorPayload = serde_json::from_slice(&bytes)
-        .map_err(|_| (-32602, "corrupt pagination cursor payload".to_string()))?;
-    if parsed.v != 1 || parsed.scope != expected_scope || parsed.filter_hash != expected_filter_hash
-    {
-        return Err((
-            -32602,
-            "pagination cursor does not match current query scope or filters".to_string(),
-        ));
-    }
-    Ok(parsed.offset)
-}
-
-/// Helper to insert `nextCursor` only when `Some` and return consistent pagination metadata.
-pub(crate) fn paginate_slice<T: Clone>(
-    items: &[T],
-    offset: usize,
-    limit: usize,
-    scope: &str,
-    filter_hash: &str,
-) -> (Vec<T>, Option<String>) {
-    let total = items.len();
-    let start = offset.min(total);
-    let end = start.saturating_add(limit).min(total);
-    let page = items[start..end].to_vec();
-    let next_cursor = if end < total {
-        Some(encode_cursor(scope, filter_hash, end))
-    } else {
-        None
-    };
-    (page, next_cursor)
-}
-
-/// Inserts optional `nextCursor` into a JSON object map cleanly.
-pub(crate) fn insert_next_cursor(map: &mut Map<String, Value>, next: Option<&str>) {
-    if let Some(c) = next {
-        map.insert("nextCursor".to_string(), Value::String(c.to_string()));
-    }
 }

@@ -4,9 +4,11 @@ use std::path::PathBuf;
 
 use clap::Args;
 use p2a_application::{
-    AskArchitectureRequest, ResolveAiProviderRequest, MAX_ASK_CONTEXT_BYTES, MAX_ASK_PROMPT_BYTES,
+    AskArchitectureRequest, ResolveAiProviderRequest, ResolvedAiProvider, MAX_ASK_CONTEXT_BYTES,
+    MAX_ASK_PROMPT_BYTES,
 };
 use p2a_ports::{ApprovalActor, CancellationCheck};
+use p2a_schema::ArchitectureDocument;
 
 use crate::commands::ai::AiProviderArg;
 use crate::commands::input::{read_safe_prompt_file, InputTarget};
@@ -44,6 +46,9 @@ pub struct AskArgs {
     /// Optional model override.
     #[arg(long)]
     pub model: Option<String>,
+    /// Optional maximum output token budget (`512..=16384`).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(512..=16384))]
+    pub max_output_tokens: Option<u32>,
     /// Optional cooperative deadline in milliseconds.
     #[arg(long)]
     pub deadline_ms: Option<u64>,
@@ -109,6 +114,45 @@ fn resolve_ask_question(
     Ok(raw)
 }
 
+pub(super) fn build_ask_request(
+    doc: &ArchitectureDocument,
+    args: &AskArgs,
+    question: String,
+    resolved: &ResolvedAiProvider,
+    now: u64,
+) -> AskArchitectureRequest {
+    let selected_nodes: Vec<String> = args
+        .select
+        .as_deref()
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    AskArchitectureRequest {
+        document_id: doc.meta.id.clone(),
+        page_id: args.page.clone(),
+        question,
+        selected_nodes,
+        selected_containers: Vec::new(),
+        request_id: format!("cli-ask-{now}"),
+        actor: ApprovalActor::CliUser,
+        model_profile_id: args.profile.clone(),
+        provider: Some(resolved.provider.provider_id().to_string()),
+        model: resolved.effective_model.clone(),
+        max_output_tokens: args
+            .max_output_tokens
+            .or(resolved.max_output_tokens)
+            .unwrap_or(2048)
+            .clamp(512, 16_384),
+        max_context_bytes: MAX_ASK_CONTEXT_BYTES,
+    }
+}
+
 pub fn run_ask(
     args: AskArgs,
     global: &GlobalCliArgs,
@@ -138,33 +182,8 @@ pub fn run_ask(
         })
         .map_err(|err| CliFailure::from_application_error(&err))?;
 
-    let selected_nodes: Vec<String> = args
-        .select
-        .as_deref()
-        .map(|s| {
-            s.split(',')
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-
     let now = unix_now_secs();
-    let req = AskArchitectureRequest {
-        document_id: doc.meta.id.clone(),
-        page_id: args.page.clone(),
-        question,
-        selected_nodes,
-        selected_containers: Vec::new(),
-        request_id: format!("cli-ask-{now}"),
-        actor: ApprovalActor::CliUser,
-        model_profile_id: args.profile,
-        provider: Some(resolved.provider.provider_id().to_string()),
-        model: resolved.effective_model,
-        max_output_tokens: 2048,
-        max_context_bytes: MAX_ASK_CONTEXT_BYTES,
-    };
+    let req = build_ask_request(&doc, &args, question, &resolved, now);
 
     let progress = StderrProgressSink::new(ro.is_quiet());
     let (resp, _, _) = run_cancellable_async(tokio_rt, args.deadline_ms, |cancel| {

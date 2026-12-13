@@ -127,6 +127,7 @@ impl McpExecutionContext {
             now,
         )?;
 
+        let review_handoff = self.build_review_handoff(Some(&args.document_id), &record.run_id);
         Ok(json!({
             "status": "pending_approval",
             "committed": false,
@@ -137,6 +138,7 @@ impl McpExecutionContext {
             "expected_document_revision": args.expected_document_revision,
             "delete_impact": build_delete_impact_value(&record),
             "expires_at_epoch_secs": record.expires_at_epoch_secs,
+            "review_handoff": review_handoff,
             "approval_instructions": "Human approval required. Ask the user to approve deletion in the prompt2aws Local Web Canvas or CLI."
         }))
     }

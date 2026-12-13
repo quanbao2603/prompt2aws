@@ -1,5 +1,6 @@
-//! `docs versions|diff|restore|audit` CLI subcommands (`CLI-2`).
+//! `docs versions|diff|restore|history|undo|redo|audit` CLI subcommands (`CLI-2`, `F-R17-06`).
 
+use p2a_application::ApplicationError;
 use p2a_ports::ApprovalActor;
 use serde_json::Value;
 
@@ -165,6 +166,192 @@ pub fn run_restore(
             version_id,
             restored.document.document_revision,
             restored.version.version_id
+        );
+    }
+    Ok(())
+}
+
+pub fn run_history(id: String, json: bool, global: &GlobalCliArgs) -> Result<(), CliFailure> {
+    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    if !check_db_ready(&ro)? {
+        return Err(CliFailure::runtime(format!("document '{id}' not found")));
+    }
+    let live = ro
+        .services
+        .workspace()
+        .open_document(&id)
+        .map_err(|err| CliFailure::from_application_error(&err))?
+        .ok_or_else(|| CliFailure::runtime(format!("document '{id}' not found")))?;
+    let state = ro
+        .services
+        .get_history_state(&id)
+        .map_err(|err| CliFailure::from_application_error(&err))?;
+
+    if json {
+        let pretty = serde_json::to_string_pretty(&serde_json::json!({
+            "document_id": id,
+            "document_revision": live.document_revision,
+            "current_version_id": state.current_version_id,
+            "can_undo": state.can_undo,
+            "can_redo": state.can_redo,
+            "redo_count": state.redo_count,
+            "undo_target_version_id": state.undo_target_version_id,
+            "redo_target_version_id": state.redo_target_version_id,
+            "versions": state.versions,
+        }))
+        .map_err(|err| CliFailure::runtime(err.to_string()))?;
+        println!("{pretty}");
+    } else {
+        println!(
+            "History '{}' (rev={}): current={} can_undo={} can_redo={} redo_count={} undo_target={} redo_target={}",
+            id,
+            live.document_revision,
+            state.current_version_id.as_deref().unwrap_or("-"),
+            state.can_undo,
+            state.can_redo,
+            state.redo_count,
+            state.undo_target_version_id.as_deref().unwrap_or("-"),
+            state.redo_target_version_id.as_deref().unwrap_or("-")
+        );
+        for v in &state.versions {
+            println!(
+                "  {} | rev={} | parent={} | actor={} | {}",
+                v.version_id,
+                v.document_revision,
+                v.parent_version_id.as_deref().unwrap_or("-"),
+                v.actor,
+                v.summary
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn run_undo(
+    id: String,
+    expected_revision: Option<u64>,
+    yes: bool,
+    json: bool,
+    global: &GlobalCliArgs,
+) -> Result<(), CliFailure> {
+    run_history_step(true, id, expected_revision, yes, json, global)
+}
+
+pub fn run_redo(
+    id: String,
+    expected_revision: Option<u64>,
+    yes: bool,
+    json: bool,
+    global: &GlobalCliArgs,
+) -> Result<(), CliFailure> {
+    run_history_step(false, id, expected_revision, yes, json, global)
+}
+
+fn run_history_step(
+    is_undo: bool,
+    id: String,
+    expected_revision: Option<u64>,
+    yes: bool,
+    json: bool,
+    global: &GlobalCliArgs,
+) -> Result<(), CliFailure> {
+    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    if !check_db_ready(&ro)? {
+        return Err(CliFailure::runtime(format!("document '{id}' not found")));
+    }
+    let live = ro
+        .services
+        .workspace()
+        .open_document(&id)
+        .map_err(|err| CliFailure::from_application_error(&err))?
+        .ok_or_else(|| CliFailure::runtime(format!("document '{id}' not found")))?;
+    let target_rev = expected_revision.unwrap_or(live.document_revision);
+    if live.document_revision != target_rev {
+        return Err(CliFailure::conflict(format!(
+            "expected revision {target_rev}, found {}",
+            live.document_revision
+        )));
+    }
+
+    let history = ro
+        .services
+        .get_history_state(&id)
+        .map_err(|err| CliFailure::from_application_error(&err))?;
+    let (action_name, target_ver) = if is_undo {
+        let target = history
+            .undo_target_version_id
+            .as_deref()
+            .filter(|_| history.can_undo)
+            .ok_or_else(|| {
+                CliFailure::validation(format!(
+                    "[NO_UNDO_TARGET] document '{id}' has no parent version to undo"
+                ))
+            })?;
+        ("undo", target)
+    } else {
+        let target = history
+            .redo_target_version_id
+            .as_deref()
+            .filter(|_| history.can_redo)
+            .ok_or_else(|| {
+                CliFailure::validation(format!(
+                    "[NO_REDO_TARGET] document '{id}' has no redo version to redo"
+                ))
+            })?;
+        ("redo", target)
+    };
+
+    confirm_or_require_yes(
+        yes,
+        &format!(
+            "{} document '{id}' (rev {target_rev}) to version '{target_ver}'?",
+            if is_undo { "Undo" } else { "Redo" }
+        ),
+    )?;
+
+    let now = unix_now_secs();
+    let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+    let res = if is_undo {
+        runtime
+            .services
+            .undo_document(&id, target_rev, &ApprovalActor::CliUser, None, now)
+    } else {
+        runtime
+            .services
+            .redo_document(&id, target_rev, &ApprovalActor::CliUser, None, now)
+    }
+    .map_err(|err| match &err {
+        ApplicationError::Conflict {
+            code: "APP_CANNOT_UNDO",
+            message,
+        } => CliFailure::validation(format!("[NO_UNDO_TARGET] {message}")),
+        ApplicationError::Conflict {
+            code: "APP_CANNOT_REDO",
+            message,
+        } => CliFailure::validation(format!("[NO_REDO_TARGET] {message}")),
+        other => CliFailure::from_application_error(other),
+    })?;
+
+    if json {
+        let pretty = serde_json::to_string_pretty(&serde_json::json!({
+            "action": action_name,
+            "document_id": res.document.meta.id,
+            "document_revision": res.document.document_revision,
+            "target_version_id": res.target_version_id,
+            "target_version_revision": res.target_version_revision,
+            "history": res.history,
+        }))
+        .map_err(|err| CliFailure::runtime(err.to_string()))?;
+        println!("{pretty}");
+    } else {
+        println!(
+            "{} '{}' to version '{}' -> rev {} (can_undo={}, can_redo={}).",
+            if is_undo { "Undid" } else { "Redid" },
+            res.document.meta.id,
+            res.target_version_id,
+            res.document.document_revision,
+            res.history.can_undo,
+            res.history.can_redo
         );
     }
     Ok(())

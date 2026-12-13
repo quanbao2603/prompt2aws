@@ -134,6 +134,7 @@ fn mcp4_exact_35_tools_ai_toolset_and_readonly_policy() {
         ai_names,
         [
             "p2a_generate_architecture_preview",
+            "p2a_distill_spec",
             "p2a_ask_architecture",
             "p2a_propose_ai_edit",
             "p2a_list_model_profiles"
@@ -150,6 +151,7 @@ fn mcp4_exact_35_tools_ai_toolset_and_readonly_policy() {
             enabled_toolsets: parse_toolset_spec("all")
                 .ok()
                 .unwrap_or_else(|| unreachable!()),
+            ..Default::default()
         },
     );
     let doc = parse_yaml(GOLDEN_AWS)

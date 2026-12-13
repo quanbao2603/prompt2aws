@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-JBx3U6Ry7wSY8Ae6shS4HKjZtKowgkAiODUZKUXDkfw='; style-src 'self' 'sha256-VVuc8WKV27gSxDcpkjbiVhov/XFnIPKSjxy6tTnMv5Y='; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>prompt2aws Proposal Inspection & Handoff (Read-Only)</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;padding:14px;line-height:1.45}
+.banner{background:#1e293b;border:1px solid #38bdf8;border-radius:8px;padding:10px 12px;margin-bottom:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.badge{background:#f59e0b;color:#451a03;font-weight:700;padding:2px 8px;border-radius:999px;font-size:11px;text-transform:uppercase}
+.warn{background:#450a0a;border:1px solid #ef4444;color:#fecaca;border-radius:8px;padding:8px 12px;margin-bottom:12px;font-size:12px;display:none}
+.warn.visible{display:block}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+section{background:#111827;border:1px solid #334155;border-radius:8px;padding:12px}
+h1{margin:0;font-size:15px}
+h2{margin:0 0 8px;font-size:12px;color:#94a3b8;text-transform:uppercase;letter-spacing:.04em}
+.kv{font-size:12px;margin:4px 0;word-break:break-word}
+.list-item{background:#1e293b;border:1px solid #334155;border-radius:6px;padding:6px 8px;margin-bottom:6px;font-size:12px}
+code,pre{background:#020617;border:1px solid #334155;border-radius:6px;padding:8px;display:block;font-size:11px;overflow-x:auto;margin:6px 0;color:#7dd3fc}
+button,a.link-btn{display:inline-block;background:#334155;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:5px 10px;font-size:12px;text-decoration:none;cursor:pointer;margin-right:6px;margin-top:4px}
+button:hover,a.link-btn:hover{background:#475569}
+.hidden{display:none}
+.muted{color:#94a3b8;font-size:11px}
+</style>
+</head>
+<body>
+<div class="banner">
+  <span class="badge" id="statusBadge">pending_approval</span>
+  <h1 id="proposalTitle">Proposal Inspection &amp; Handoff</h1>
+  <span class="muted">Read-only preview — human approval occurs strictly in Local Web Canvas or CLI.</span>
+</div>
+<div id="destructiveWarn" class="warn">Warning: This proposal contains destructive deletions. Review carefully before approving outside MCP.</div>
+<div class="grid">
+  <section>
+    <h2>Proposal Summary</h2>
+    <div id="summaryKv"><p class="muted">Waiting for proposal payload.</p></div>
+  </section>
+  <section>
+    <h2>Semantic Diff</h2>
+    <div id="diffList"><p class="muted">No diff operations loaded.</p></div>
+  </section>
+  <section>
+    <h2>Well-Architected &amp; Cost</h2>
+    <div id="waSection"><p class="muted">No findings or cost summary attached.</p></div>
+  </section>
+  <section>
+    <h2>Human Review Handoff</h2>
+    <div id="handoffSection">
+      <div class="kv" id="livenessText">Liveness: liveness_unverified</div>
+      <a id="webLink" class="link-btn hidden" target="_blank" rel="noopener noreferrer">Open Local Web Canvas</a>
+      <button id="copyUrlBtn" class="hidden" type="button">Copy Web URL</button>
+      <pre id="cliArgvPre">[]</pre>
+      <button id="copyCliBtn" type="button">Copy CLI Args</button>
+      <div id="copyFeedback" class="muted"></div>
+    </div>
+  </section>
+</div>
+<script>
+(() => {
+  const state = { cliArgv: [], webUrl: null };
+  const elStatus = document.getElementById("statusBadge");
+  const elTitle = document.getElementById("proposalTitle");
+  const elWarn = document.getElementById("destructiveWarn");
+  const elSummary = document.getElementById("summaryKv");
+  const elDiff = document.getElementById("diffList");
+  const elWa = document.getElementById("waSection");
+  const elLiveness = document.getElementById("livenessText");
+  const elWebLink = document.getElementById("webLink");
+  const elCopyUrl = document.getElementById("copyUrlBtn");
+  const elCliPre = document.getElementById("cliArgvPre");
+  const elFeedback = document.getElementById("copyFeedback");
+
+  function clearNode(node) {
+    while (node.firstChild) { node.removeChild(node.firstChild); }
+  }
+
+  function addKv(parent, label, value) {
+    if (value === undefined || value === null || value === "") { return; }
+    const row = document.createElement("div");
+    row.className = "kv";
+    row.textContent = label + ": " + String(value);
+    parent.appendChild(row);
+  }
+
+  function validateLoopbackUrl(raw) {
+    if (typeof raw !== "string" || raw.length === 0 || raw.length > 1024) { return null; }
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== "http:") { return null; }
+      if (parsed.username !== "" || parsed.password !== "" || parsed.search !== "") { return null; }
+      const host = parsed.hostname.toLowerCase();
+      if (host !== "127.0.0.1" && host !== "[::1]") { return null; }
+      const port = Number(parsed.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) { return null; }
+      return parsed.toString();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function sanitizeCliArgv(raw) {
+    if (!Array.isArray(raw) || raw.length < 3 || raw.length > 12) { return []; }
+    if (raw[0] !== "prompt2aws" || raw[1] !== "proposals" || raw[2] !== "show") { return []; }
+    const out = [];
+    for (const part of raw) {
+      if (typeof part !== "string" || part.length === 0 || part.length > 256 || /[\u0000-\u001f\u007f]/.test(part)) {
+        return [];
+      }
+      out.push(part);
+    }
+    return out;
+  }
+
+  function renderProposal(data) {
+    if (!data || typeof data !== "object") { return; }
+    elStatus.textContent = String(data.status || "pending_approval");
+    elTitle.textContent = "Proposal " + String(data.proposal_id || "(draft)");
+    const destructive = Boolean(data.has_destructive_deletes || (data.diff && data.diff.has_destructive_deletes));
+    elWarn.classList.toggle("visible", destructive);
+
+    clearNode(elSummary);
+    addKv(elSummary, "proposal_id", data.proposal_id);
+    addKv(elSummary, "document_id", data.document_id);
+    addKv(elSummary, "subtype", data.proposal_subtype || data.kind);
+    addKv(elSummary, "base_revision", data.base_revision);
+    addKv(elSummary, "summary", data.diff_summary || (data.diff && data.diff.patch_summary));
+
+    clearNode(elDiff);
+    const diff = data.diff && typeof data.diff === "object" ? data.diff : null;
+    const ops = diff && Array.isArray(diff.operations) ? diff.operations : (diff && Array.isArray(diff.summary_lines) ? diff.summary_lines : []);
+    if (ops.length === 0) {
+      addKv(elDiff, "operations", diff ? JSON.stringify(diff).slice(0, 400) : "none");
+    } else {
+      for (const op of ops.slice(0, 60)) {
+        const item = document.createElement("div");
+        item.className = "list-item";
+        item.textContent = typeof op === "string" ? op : JSON.stringify(op);
+        elDiff.appendChild(item);
+      }
+    }
+
+    clearNode(elWa);
+    const findings = Array.isArray(data.findings) ? data.findings : [];
+    const costDelta = data.cost_delta || (data.guardrail_preview && data.guardrail_preview.cost_delta) || null;
+    if (costDelta && typeof costDelta === "object") {
+      addKv(elWa, "before_monthly_usd", costDelta.before_total_monthly_usd_est);
+      addKv(elWa, "proposed_monthly_usd", costDelta.proposed_total_monthly_usd_est);
+      addKv(elWa, "delta_monthly_usd", costDelta.delta_monthly_usd);
+    }
+    if (data.validation_warnings !== undefined) { addKv(elWa, "validation_warnings", data.validation_warnings); }
+    for (const f of findings.slice(0, 20)) {
+      const card = document.createElement("div");
+      card.className = "list-item";
+      card.textContent = String(f.severity || "info") + ": " + String(f.title || f.rule_id || f.id || "");
+      elWa.appendChild(card);
+    }
+    if (!elWa.firstChild) { addKv(elWa, "status", "No findings or cost delta attached"); }
+
+    const handoff = data.review_handoff && typeof data.review_handoff === "object" ? data.review_handoff : {};
+    elLiveness.textContent = "Liveness: " + String(handoff.liveness_status || "liveness_unverified");
+    const safeUrl = validateLoopbackUrl(handoff.web_canvas_url);
+    state.webUrl = safeUrl;
+    if (safeUrl) {
+      elWebLink.href = safeUrl;
+      elWebLink.classList.remove("hidden");
+      elCopyUrl.classList.remove("hidden");
+    } else {
+      elWebLink.removeAttribute("href");
+      elWebLink.classList.add("hidden");
+      elCopyUrl.classList.add("hidden");
+    }
+    state.cliArgv = sanitizeCliArgv(handoff.cli_argv);
+    elCliPre.textContent = JSON.stringify(state.cliArgv);
+  }
+
+  function copyText(txt, label) {
+    if (!txt) { return; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(() => { elFeedback.textContent = label + " copied."; }).catch(() => { elFeedback.textContent = "Clipboard unavailable; copy from preformatted text."; });
+    } else {
+      elFeedback.textContent = "Clipboard unavailable; copy from preformatted text.";
+    }
+  }
+
+  document.getElementById("copyCliBtn").addEventListener("click", () => {
+    copyText(JSON.stringify(state.cliArgv), "CLI argv");
+  });
+  elCopyUrl.addEventListener("click", () => {
+    if (state.webUrl) { copyText(state.webUrl, "Web Canvas URL"); }
+  });
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent && event.source !== window) { return; }
+    if (window.location.origin !== "null" && event.origin !== window.location.origin) { return; }
+    const msg = event.data;
+    if (!msg || typeof msg !== "object" || Array.isArray(msg)) { return; }
+    if (msg.type === "p2a:proposal_data" && msg.payload) {
+      renderProposal(msg.payload);
+    } else if (msg.jsonrpc === "2.0" && msg.method === "ui/notifications/tool-result" && msg.params && msg.params.structuredContent) {
+      renderProposal(msg.params.structuredContent);
+    }
+  });
+})();
+</script>
+</body>
+</html>

@@ -129,6 +129,7 @@ fn mcp3_exact_32_tools_pages_diff_duplicate_proposals_and_delete_receipt() {
             enabled_toolsets: parse_toolset_spec("core,lifecycle")
                 .ok()
                 .unwrap_or_else(|| unreachable!()),
+            ..Default::default()
         },
     );
     let (_, ro_del) = call_raw(

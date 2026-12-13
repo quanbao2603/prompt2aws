@@ -3,6 +3,11 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::output_schemas::{
+    CommitProposalOutput, DiffVersionOutput, DuplicateDocumentOutput, ExportArchitectureOutput,
+    GetHistoryStatusOutput, ListDocumentsOutput, ListPagesOutput, ListVersionsOutput,
+    RenderPreviewImageOutput, SearchCatalogOutput, ValidateArchitectureOutput,
+};
 use super::types::{
     build_tool, McpToolAnnotations, RegisteredTool, ToolExecutionPolicy, ToolToolset,
 };
@@ -22,7 +27,7 @@ pub struct GetTopologyArgs {
     pub document_id: String,
     #[serde(default)]
     pub page_id: Option<String>,
-    /// Optional section pagination: `summary | containers | nodes | edges` (strips layout_overrides).
+    /// Optional section pagination: `summary | containers | nodes | edges | annotations` (strips layout_overrides).
     #[serde(default)]
     pub section: Option<String>,
     #[serde(default)]
@@ -89,7 +94,7 @@ pub struct CommitProposalArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ExportArchitectureArgs {
     pub document_id: String,
-    /// Target format: `svg | png | drawio | mermaid | yaml | json | drawio_multipage`.
+    /// Target format: `svg | png | drawio | drawio_xml | mermaid | yaml | json | drawio_multipage`.
     pub format: String,
     /// Workspace-relative output path (absolute paths and `..` traversal are rejected).
     pub out_relative_path: String,
@@ -98,6 +103,9 @@ pub struct ExportArchitectureArgs {
     /// Optional visual theme: `aws_official | minimal_bw | dark` (`aws_official` only for drawio_multipage/yaml/json/mermaid).
     #[serde(default)]
     pub theme: Option<String>,
+    /// Optional edge routing style: `orthogonal | smooth_step | smooth-step | bezier | straight` (default `orthogonal`).
+    #[serde(default)]
+    pub edge_routing: Option<String>,
     /// Optional raster scale factor (`1.0..=4.0`, valid ONLY for `png`; other formats reject `scale != 1.0`).
     #[serde(default)]
     pub scale: Option<f32>,
@@ -145,6 +153,49 @@ pub struct DuplicateDocumentArgs {
     pub title: Option<String>,
 }
 
+/// Read-only logical Undo/Redo cursor status (`document_history_cursor`, DB v7+).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetHistoryStatusArgs {
+    pub document_id: String,
+}
+
+/// Propose adding, renaming, or deleting a page via human-approval proposal (never auto-commits).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ProposePageChangeArgs {
+    pub document_id: String,
+    /// Page mutation action: `add | rename | delete`.
+    pub action: String,
+    /// Target page ID (required for `rename`/`delete`; optional safe slug for `add`).
+    #[serde(default)]
+    pub page_id: Option<String>,
+    /// Page display name (`1..=120` chars; required for `add`/`rename`).
+    #[serde(default)]
+    pub page_name: Option<String>,
+    /// Optional flow direction (`LR | TB | RL | BT` for `add`, default `LR`).
+    #[serde(default)]
+    pub direction: Option<String>,
+    /// Optional expected document revision for optimistic CAS pre-check.
+    #[serde(default)]
+    pub expected_document_revision: Option<u64>,
+}
+
+/// Render bounded offline PNG visual preview for a live document or pending proposal (`M2-1`, read-only).
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct RenderPreviewImageArgs {
+    #[serde(default)]
+    pub document_id: Option<String>,
+    #[serde(default)]
+    pub proposal_id: Option<String>,
+    #[serde(default)]
+    pub page_id: Option<String>,
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub edge_routing: Option<String>,
+    #[serde(default)]
+    pub scale: Option<f32>,
+}
+
 pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
     vec![
         build_tool::<ListDocumentsArgs>(
@@ -159,7 +210,8 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<ListDocumentsOutput>(),
         build_tool::<GetTopologyArgs>(
             "p2a_get_topology",
             "Read semantic topology and topology_fingerprint for a document (strips layout_overrides and raw XML).",
@@ -185,7 +237,8 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<SearchCatalogOutput>(),
         build_tool::<ValidateArchitectureArgs>(
             "p2a_validate_architecture",
             "Run 4-layer p2a-validator (schema, catalog, AWS scope, best practices) on a document.",
@@ -198,7 +251,8 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<ValidateArchitectureOutput>(),
         build_tool::<ProposeTopologyPatchArgs>(
             "p2a_propose_topology_patch",
             "Validate and preview a semantic TopologyPatch via wire firewall + Edit Gate (persists pending_approval proposal in SQLite for human approval via Local Web UI or CLI; never returns approval secret or auto-commits).",
@@ -237,7 +291,8 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: false,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<CommitProposalOutput>(),
         build_tool::<ExportArchitectureArgs>(
             "p2a_export_architecture",
             "Export a validated document to SVG/PNG/Draw.io/Mermaid inside the allowlisted workspace.",
@@ -250,7 +305,8 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<ExportArchitectureOutput>(),
         build_tool::<ListVersionsArgs>(
             "p2a_list_versions",
             "List immutable version history snapshots for a document (read-only).",
@@ -263,7 +319,8 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<ListVersionsOutput>(),
         build_tool::<RequestRestoreVersionArgs>(
             "p2a_request_restore_version",
             "Request restoring a historical snapshot (persists pending_approval request for human approval via Local Web UI or CLI; executes only after human approval and cryptographic token verification).",
@@ -289,7 +346,8 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<ListPagesOutput>(),
         build_tool::<DiffVersionArgs>(
             "p2a_diff_version",
             "Compute bounded restore-direction diff summary between a historical version and the live document without exposing full snapshot or layout geometry (read-only).",
@@ -302,7 +360,8 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<DiffVersionOutput>(),
         build_tool::<DuplicateDocumentArgs>(
             "p2a_duplicate_document",
             "Duplicate an existing architecture document under a new ID at revision 0 without copying runtime_runs.",
@@ -315,6 +374,48 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: false,
                 open_world_hint: false,
             },
+        )
+        .with_output_schema::<DuplicateDocumentOutput>(),
+        build_tool::<GetHistoryStatusArgs>(
+            "p2a_get_history_status",
+            "Inspect logical Undo/Redo history cursor status (current_version_id, can_undo, can_redo, redo_count, target IDs) for a document (read-only).",
+            vec![ToolToolset::Core],
+            ToolExecutionPolicy::ReadOnlyCompute,
+            McpToolAnnotations {
+                title: "Get Document History Status".to_string(),
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+        )
+        .with_output_schema::<GetHistoryStatusOutput>(),
+        build_tool::<ProposePageChangeArgs>(
+            "p2a_propose_page_change",
+            "Validate and propose adding, renaming, or deleting a document page (persists pending_approval TopologyPatch proposal for human approval; never auto-commits or deletes the sole remaining page).",
+            vec![ToolToolset::Core],
+            ToolExecutionPolicy::MutatesWorkspaceOrDb,
+            McpToolAnnotations {
+                title: "Propose Page Change".to_string(),
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
         ),
+        build_tool::<RenderPreviewImageArgs>(
+            "p2a_render_preview_image",
+            "Render a bounded offline PNG visual preview image (multimodal text + image content, <= 512 KiB JSON-RPC frame) for a live document or pending/approved proposal (read-only).",
+            vec![ToolToolset::Core],
+            ToolExecutionPolicy::ReadOnlyCompute,
+            McpToolAnnotations {
+                title: "Render Preview Image".to_string(),
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+        )
+        .with_output_schema::<RenderPreviewImageOutput>(),
     ]
 }

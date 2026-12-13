@@ -8,6 +8,8 @@ use p2a_schema::layout::{EdgeRoutingStyle, ThemePreset};
 pub enum CliExportFormat {
     Svg,
     Png,
+    /// Draw.io XML single-page export (`.drawio` / `.drawio.xml`).
+    #[value(alias = "drawio-xml")]
     Drawio,
     #[value(name = "drawio-multipage")]
     DrawioMultipage,
@@ -29,6 +31,17 @@ pub enum EdgeRoutingArg {
     Straight,
 }
 
+impl EdgeRoutingArg {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Orthogonal => "orthogonal",
+            Self::SmoothStep => "smooth_step",
+            Self::Bezier => "bezier",
+            Self::Straight => "straight",
+        }
+    }
+}
+
 impl From<EdgeRoutingArg> for EdgeRoutingStyle {
     fn from(value: EdgeRoutingArg) -> Self {
         match value {
@@ -41,6 +54,20 @@ impl From<EdgeRoutingArg> for EdgeRoutingStyle {
 }
 
 impl CliExportFormat {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Svg => "svg",
+            Self::Png => "png",
+            Self::Drawio => "drawio",
+            Self::DrawioMultipage => "drawio_multipage",
+            Self::Mermaid => "mermaid",
+            Self::Yaml => "yaml",
+            Self::Json => "json",
+            Self::SvgZip => "svg-zip",
+            Self::PngZip => "png-zip",
+        }
+    }
+
     pub(super) fn as_single_page(self) -> Option<ExportFormat> {
         match self {
             Self::Svg => Some(ExportFormat::Svg),
@@ -74,6 +101,16 @@ pub enum ThemePresetArg {
     AwsOfficial,
     MinimalBw,
     Dark,
+}
+
+impl ThemePresetArg {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AwsOfficial => "aws_official",
+            Self::MinimalBw => "minimal_bw",
+            Self::Dark => "dark",
+        }
+    }
 }
 
 impl From<ThemePresetArg> for ThemePreset {

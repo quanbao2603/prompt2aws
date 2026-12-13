@@ -5,14 +5,15 @@
 //! and zero exposure of raw prompt transcripts, geometry layouts, or approval secrets.
 
 use p2a_ai::{
-    AiEgressPolicy, AiProgressSink, SemanticHealConfig, SemanticHealStatus, MAX_INPUT_BYTES,
-    MAX_INPUT_CHARS,
+    AiEgressPolicy, AiProgressSink, SemanticHealConfig, SemanticHealStatus,
+    DISTILL_DEFAULT_MAX_OUTPUT_TOKENS, MAX_INPUT_BYTES, MAX_INPUT_CHARS,
 };
 use p2a_application::{
-    summarize_prompt_for_chat, AiProposalPreview, GenerateTopologyRequest, LongSpecMode,
-    ResolveAiProviderRequest,
+    summarize_prompt_for_chat, AiProposalPreview, DistillSpecRequest, GenerateTopologyRequest,
+    LongSpecMode, ResolveAiProviderRequest,
 };
 use p2a_ports::CancellationCheck;
+use p2a_security_core::Redactor;
 use serde_json::{json, Value};
 
 use crate::protocol::budget::{
@@ -20,7 +21,7 @@ use crate::protocol::budget::{
 };
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
 use crate::protocol::McpExecutionContext;
-use crate::tools::GenerateArchitecturePreviewArgs;
+use crate::tools::{DistillSpecArgs, GenerateArchitecturePreviewArgs};
 
 pub const MAX_MCP_PREVIEW_JSON_BYTES: usize = TARGET_PREVIEW_BYTES;
 
@@ -98,6 +99,9 @@ impl McpExecutionContext {
             ttl_secs: 900,
             heal_config: SemanticHealConfig {
                 model: resolved.effective_model,
+                max_output_tokens: resolved
+                    .max_output_tokens
+                    .unwrap_or_else(|| SemanticHealConfig::default().max_output_tokens),
                 egress_policy: AiEgressPolicy::unbounded_tokens(),
                 ..Default::default()
             },
@@ -142,11 +146,91 @@ impl McpExecutionContext {
             now,
         )?;
 
+        let review_handoff = (preview.status == SemanticHealStatus::ReadyForApproval).then(|| {
+            self.build_review_handoff(
+                Some(&preview.provenance.document_id),
+                &preview.provenance.proposal_id,
+            )
+        });
         build_bounded_mcp_preview_json(
             &preview,
             &chat_summary.prompt_source_digest,
             args.page_index,
+            review_handoff.as_ref(),
         )
+    }
+
+    pub(crate) async fn tool_distill_spec_async(
+        &self,
+        args: DistillSpecArgs,
+        cancel: &dyn CancellationCheck,
+        progress: &dyn AiProgressSink,
+    ) -> Result<Value, ToolExecError> {
+        if cancel.is_cancelled() {
+            return Err(ToolExecError::cancelled());
+        }
+        if args.prompt.trim().is_empty() {
+            return Err(ToolExecError::invalid_input(
+                "EMPTY_PROMPT",
+                "prompt must not be empty",
+            ));
+        }
+        if args.prompt.len() > MAX_INPUT_BYTES || args.prompt.chars().count() > MAX_INPUT_CHARS {
+            return Err(ToolExecError::invalid_input(
+                "INPUT_TOO_LARGE",
+                format!(
+                    "INPUT_TOO_LARGE: prompt exceeds {MAX_INPUT_BYTES} bytes / {MAX_INPUT_CHARS} chars"
+                ),
+            ));
+        }
+
+        let resolved = self
+            .shared
+            .services
+            .models
+            .resolve_provider_for_request(ResolveAiProviderRequest {
+                model_profile_id: args.model_profile_id,
+                provider: args.provider,
+                model: args.model,
+                ..Default::default()
+            })
+            .map_err(ToolExecError::from_app_err)?;
+
+        let req_id = format!("mcp_distill_{}", unix_now_secs());
+        let resp = self
+            .shared
+            .services
+            .distill_spec_with_progress(
+                resolved.provider.as_ref(),
+                &DistillSpecRequest {
+                    prompt: args.prompt,
+                    request_id: req_id,
+                    actor: self.actor.clone(),
+                    model_profile_id: None,
+                    provider: None,
+                    model: resolved.effective_model,
+                    max_output_tokens: resolved
+                        .max_output_tokens
+                        .unwrap_or(DISTILL_DEFAULT_MAX_OUTPUT_TOKENS),
+                },
+                cancel,
+                progress,
+            )
+            .await
+            .map_err(ToolExecError::from_app_err)?;
+
+        let (redacted_brief, _) = Redactor::new().redact_text(&resp.brief_markdown);
+        Ok(json!({
+            "request_id": resp.request_id,
+            "provider_id": resp.provider_id,
+            "model_id": resp.model_id,
+            "brief_markdown": redacted_brief,
+            "input_chars": resp.input_chars,
+            "output_chars": resp.output_chars,
+            "detected_services": resp.detected_services,
+            "prompt_redactions": resp.prompt_redactions,
+            "mode": resp.mode
+        }))
     }
 }
 
@@ -167,6 +251,7 @@ fn build_bounded_mcp_preview_json(
     preview: &AiProposalPreview,
     source_digest: &str,
     page_index: Option<usize>,
+    review_handoff: Option<&Value>,
 ) -> Result<Value, ToolExecError> {
     let total_pages = preview
         .proposed_document
@@ -197,6 +282,7 @@ fn build_bounded_mcp_preview_json(
         blueprint_summary.clone(),
         page_index,
         total_pages,
+        review_handoff,
     );
     if measure_tool_frame_bytes(&payload) <= MAX_MCP_PREVIEW_JSON_BYTES {
         return Ok(payload);
@@ -210,6 +296,7 @@ fn build_bounded_mcp_preview_json(
             blueprint_summary.clone(),
             Some(0),
             total_pages,
+            review_handoff,
         );
         payload["paginated"] = json!(true);
         if measure_tool_frame_bytes(&payload) <= MAX_MCP_PREVIEW_JSON_BYTES {
@@ -218,7 +305,7 @@ fn build_bounded_mcp_preview_json(
     }
 
     // Final compact fallback keeping summary + coverage + whitelisted provenance <= 256 KiB frame.
-    Ok(json!({
+    let mut compact = json!({
         "status": preview.status,
         "committed": false,
         "requires_human_approval": true,
@@ -236,7 +323,11 @@ fn build_bounded_mcp_preview_json(
         "blueprint_summary": blueprint_summary,
         "coverage_report": preview.coverage_report,
         "long_spec_provenance": whitelist_provenance(json!(preview.long_spec_provenance)),
-    }))
+    });
+    if let Some(h) = review_handoff {
+        compact["review_handoff"] = h.clone();
+    }
+    Ok(compact)
 }
 
 fn build_preview_frame(
@@ -245,6 +336,7 @@ fn build_preview_frame(
     blueprint_summary: Option<Value>,
     page_index: Option<usize>,
     total_pages: usize,
+    review_handoff: Option<&Value>,
 ) -> Value {
     let selected_page = page_index.and_then(|idx| {
         preview
@@ -285,6 +377,9 @@ fn build_preview_frame(
         obj["page"] = json!(selected_page);
     } else {
         obj["blueprint"] = json!(preview.blueprint);
+    }
+    if let Some(h) = review_handoff {
+        obj["review_handoff"] = h.clone();
     }
     obj
 }

@@ -239,9 +239,9 @@ impl McpExecutionContext {
             .services
             .validator
             .validate_document_default(&doc);
+        let doc_id = doc.meta.id.clone();
         let (proposal_id, expires_at, persisted_status) = if !validation.has_errors() {
             let fp = fingerprint_topology(&doc).unwrap_or_else(|_| "empty_topo".to_string());
-            let doc_id = doc.meta.id.clone();
             let (pid, exp) = self.persist_typed_proposal_record(
                 subtype,
                 true,
@@ -262,6 +262,9 @@ impl McpExecutionContext {
             (None, None, "validation_failed")
         };
 
+        let review_handoff = proposal_id
+            .as_deref()
+            .map(|pid| self.build_review_handoff(Some(&doc_id), pid));
         Ok(json!({
             "status": persisted_status,
             "committed": false,
@@ -271,7 +274,8 @@ impl McpExecutionContext {
             "state_revision": proposal_id.as_ref().map(|_| 0u64),
             "expires_at_epoch_secs": expires_at,
             "validation_errors": validation.errors().count(),
-            "preview": preview_val
+            "preview": preview_val,
+            "review_handoff": review_handoff
         }))
     }
 }

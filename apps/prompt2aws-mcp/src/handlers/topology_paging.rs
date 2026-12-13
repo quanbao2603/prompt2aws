@@ -23,7 +23,8 @@ pub(crate) fn summarize_page_metadata(page: &ArchitecturePage) -> Value {
         "profiles": page.profiles,
         "container_count": page.topology.containers.len(),
         "node_count": page.topology.nodes.len(),
-        "edge_count": page.topology.edges.len()
+        "edge_count": page.topology.edges.len(),
+        "annotation_count": page.topology.annotations.len()
     })
 }
 
@@ -41,7 +42,8 @@ pub(crate) fn paginate_topology_section(
         json!({
             "containers": topology.containers.len(),
             "nodes": topology.nodes.len(),
-            "edges": topology.edges.len()
+            "edges": topology.edges.len(),
+            "annotations": topology.annotations.len()
         }),
     );
 
@@ -74,8 +76,10 @@ pub(crate) fn paginate_topology_section(
                         "containers"
                     } else if !topology.nodes.is_empty() {
                         "nodes"
-                    } else {
+                    } else if !topology.edges.is_empty() {
                         "edges"
+                    } else {
+                        "annotations"
                     }),
                 );
                 out.insert(
@@ -123,11 +127,20 @@ pub(crate) fn paginate_topology_section(
             scope,
             &filter_hash,
         )?,
+        Some("annotations") => fill_section_page(
+            &mut out,
+            "annotations",
+            &topology.annotations,
+            cursor,
+            limit_clamped,
+            scope,
+            &filter_hash,
+        )?,
         Some(other) => {
             return Err(ToolExecError::invalid_input(
                 "INVALID_SECTION",
                 format!(
-                    "unknown section '{other}'; expected one of summary, containers, nodes, edges"
+                    "unknown section '{other}'; expected one of summary, containers, nodes, edges, annotations"
                 ),
             ));
         }
@@ -141,9 +154,11 @@ fn build_topology_summary_preview(topology: &Topology) -> Value {
         "container_count": topology.containers.len(),
         "node_count": topology.nodes.len(),
         "edge_count": topology.edges.len(),
+        "annotation_count": topology.annotations.len(),
         "container_ids_preview": topology.containers.iter().take(50).map(|c| c.id.as_str()).collect::<Vec<_>>(),
         "node_ids_preview": topology.nodes.iter().take(50).map(|n| n.id.as_str()).collect::<Vec<_>>(),
-        "edge_ids_preview": topology.edges.iter().take(50).map(|e| e.id.as_str()).collect::<Vec<_>>()
+        "edge_ids_preview": topology.edges.iter().take(50).map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        "annotation_ids_preview": topology.annotations.iter().take(50).map(|a| a.id.as_str()).collect::<Vec<_>>()
     })
 }
 

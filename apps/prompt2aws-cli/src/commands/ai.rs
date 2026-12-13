@@ -6,15 +6,14 @@ use std::sync::atomic::Ordering;
 
 use clap::Args;
 use p2a_ai::{AiEgressPolicy, SemanticHealConfig};
-use p2a_application::{
-    GenerateTopologyRequest, PatchTopologyRequest, ResolveAiProviderRequest, ResolvedAiProvider,
-};
+use p2a_application::{GenerateTopologyRequest, PatchTopologyRequest, ResolvedAiProvider};
 use p2a_layout::LayoutOptions;
-use p2a_ports::{ApprovalActor, CancellationCheck};
+use p2a_ports::{AiImageAttachment, ApprovalActor, CancellationCheck};
 use p2a_schema::AiSelection;
 
 use crate::commands::ai_commit::{handle_ai_preview_output, AiPreviewCommitContext};
-use crate::commands::ai_long_spec::{resolve_cli_prompt, SpecModeArg};
+use crate::commands::ai_long_spec::{resolve_cli_prompt, resolve_provider_opts, SpecModeArg};
+pub use crate::commands::ai_long_spec::{AiProviderArg, CommonAiArgs};
 use crate::commands::input::{read_safe_prompt_file, InputTarget};
 use crate::commands::output::load_document_with_global;
 use crate::commands::progress::{run_cancellable_async, StderrProgressSink};
@@ -22,74 +21,16 @@ use crate::commands::vision_image::load_cli_image_attachment;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntime, CliRuntimeOptions};
 
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
-pub enum AiProviderArg {
-    Openai,
-    #[value(alias = "openai_compatible")]
-    OpenaiCompatible,
-    #[value(alias = "anthropic_compatible")]
-    AnthropicCompatible,
-    Gemini,
-    Ollama,
-    Bedrock,
-    Mock,
-}
-
-impl AiProviderArg {
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Openai => "openai",
-            Self::OpenaiCompatible => "openai_compatible",
-            Self::AnthropicCompatible => "anthropic_compatible",
-            Self::Gemini => "gemini",
-            Self::Ollama => "ollama",
-            Self::Bedrock => "bedrock",
-            Self::Mock => "mock",
-        }
-    }
-}
-
-#[derive(Debug, Args)]
-pub struct CommonAiArgs {
-    /// Saved model profile ID from workspace SQLite / keyring.
-    #[arg(long)]
-    pub profile: Option<String>,
-    /// AI provider adapter to invoke (defaults to `mock` when `--profile` is omitted).
-    #[arg(long, value_enum)]
-    pub provider: Option<AiProviderArg>,
-    /// Optional provider model override.
-    #[arg(long)]
-    pub model: Option<String>,
-    /// Optional local Ollama endpoint override (loopback only).
-    #[arg(long)]
-    pub ollama_endpoint: Option<String>,
-    /// Optional custom base URL for openai-compatible or anthropic-compatible providers.
-    #[arg(long)]
-    pub base_url: Option<String>,
-    /// Optional architecture diagram image attachment (.png, .jpg, .jpeg, .webp, <= 4 MiB).
-    #[arg(long)]
-    pub image: Option<PathBuf>,
-    /// Maximum bounded self-healing rounds (1..=5).
-    #[arg(long, default_value_t = 3)]
-    pub max_heal: u8,
-    /// Explicitly approve committing the validated proposal without interactive prompt.
-    #[arg(long)]
-    pub yes: bool,
-    /// Preview diff, validation, and layout only without committing or writing files.
-    #[arg(long)]
-    pub dry_run: bool,
-    /// Emit machine-readable JSON summary to stdout.
-    #[arg(long)]
-    pub json_report: bool,
-}
-
 #[derive(Debug, Args)]
 pub struct GenerateArgs {
     /// Architecture prompt (secrets are automatically redacted before outbound calls).
     pub prompt: Option<String>,
-    /// Read architecture specification from a .md or .txt file inside the workspace (<= 1 MiB).
+    /// Read architecture specification from a .md or .txt file inside the workspace (<= 1 MiB), or '-' for bounded stdin.
     #[arg(long)]
     pub prompt_file: Option<PathBuf>,
+    /// Optional document title for the generated architecture.
+    #[arg(long, default_value = "Generated AWS Architecture")]
+    pub title: String,
     /// Long-spec synthesis mode: auto | standard | single_page | multi_page.
     #[arg(long, value_enum, default_value_t = SpecModeArg::Auto)]
     pub spec_mode: SpecModeArg,
@@ -143,34 +84,63 @@ fn resolve_cli_provider(
     runtime: &CliRuntime,
     common: &CommonAiArgs,
 ) -> Result<ResolvedAiProvider, CliFailure> {
-    if common.profile.is_some() && common.provider.is_some() {
-        return Err(CliFailure::runtime(
-            "cannot combine --profile with --provider override; pass --profile or --provider",
-        ));
-    }
-    let provider_str = if common.profile.is_some() {
-        None
-    } else {
-        Some(
-            common
-                .provider
-                .unwrap_or(AiProviderArg::Mock)
-                .as_str()
-                .to_string(),
-        )
+    resolve_provider_opts(
+        runtime,
+        common.profile.clone(),
+        common.provider,
+        common.model.clone(),
+        common.ollama_endpoint.clone(),
+        common.base_url.clone(),
+    )
+}
+
+pub(super) fn build_generate_request(
+    args: &GenerateArgs,
+    prompt_text: String,
+    source_digest: String,
+    image_attachments: Vec<AiImageAttachment>,
+    resolved: &ResolvedAiProvider,
+    now: u64,
+) -> GenerateTopologyRequest {
+    let doc_id = args
+        .save_doc
+        .clone()
+        .unwrap_or_else(|| "generated-architecture".to_string());
+    let doc_title = {
+        let trimmed = args.title.trim();
+        if trimmed.is_empty() {
+            "Generated AWS Architecture".to_string()
+        } else {
+            trimmed.to_string()
+        }
     };
-    runtime
-        .services
-        .models
-        .resolve_provider_for_request(ResolveAiProviderRequest {
-            model_profile_id: common.profile.clone(),
-            provider: provider_str,
-            model: common.model.clone(),
-            ollama_endpoint: common.ollama_endpoint.clone(),
-            custom_base_url: common.base_url.clone(),
-            aws_region: None,
-        })
-        .map_err(|err| CliFailure::from_application_error(&err))
+    GenerateTopologyRequest {
+        document_id: doc_id,
+        document_title: doc_title,
+        page_id: "page_main".to_string(),
+        page_name: "Main Architecture".to_string(),
+        user_prompt: prompt_text,
+        request_id: format!("cli-gen-{now}"),
+        actor: ApprovalActor::CliUser,
+        now_epoch_secs: now,
+        ttl_secs: 900,
+        heal_config: SemanticHealConfig {
+            max_heal_rounds: args.common.max_heal,
+            max_output_tokens: resolved
+                .max_output_tokens
+                .unwrap_or_else(|| SemanticHealConfig::default().max_output_tokens),
+            model: resolved.effective_model.clone(),
+            egress_policy: AiEgressPolicy::unbounded_tokens(),
+            image_attachments,
+            ..Default::default()
+        },
+        layout_options: LayoutOptions::default(),
+        spec_mode: args.spec_mode.into_mode(),
+        max_pages: args.max_pages,
+        deadline_ms: args.deadline_ms,
+        prompt_source_digest: Some(source_digest),
+        ..Default::default()
+    }
 }
 
 pub fn run_generate(
@@ -178,7 +148,7 @@ pub fn run_generate(
     global: &GlobalCliArgs,
     tokio_rt: &tokio::runtime::Runtime,
 ) -> Result<(), CliFailure> {
-    let resolved_prompt = resolve_cli_prompt(args.prompt, args.prompt_file.as_deref())?;
+    let resolved_prompt = resolve_cli_prompt(args.prompt.clone(), args.prompt_file.as_deref())?;
     let image_attachments = match args.common.image.as_deref() {
         Some(path) => vec![load_cli_image_attachment(path)?],
         None => Vec::new(),
@@ -196,35 +166,15 @@ pub fn run_generate(
         }
     }
     let resolved = resolve_cli_provider(&runtime, &args.common)?;
-    let doc_id = args
-        .save_doc
-        .clone()
-        .unwrap_or_else(|| "generated-architecture".to_string());
     let now = unix_now_secs();
-    let req = GenerateTopologyRequest {
-        document_id: doc_id,
-        document_title: "Generated AWS Architecture".to_string(),
-        page_id: "page_main".to_string(),
-        page_name: "Main Architecture".to_string(),
-        user_prompt: resolved_prompt.text,
-        request_id: format!("cli-gen-{now}"),
-        actor: ApprovalActor::CliUser,
-        now_epoch_secs: now,
-        ttl_secs: 900,
-        heal_config: SemanticHealConfig {
-            max_heal_rounds: args.common.max_heal,
-            model: resolved.effective_model,
-            egress_policy: AiEgressPolicy::unbounded_tokens(),
-            image_attachments,
-            ..Default::default()
-        },
-        layout_options: LayoutOptions::default(),
-        spec_mode: args.spec_mode.into_mode(),
-        max_pages: args.max_pages,
-        deadline_ms: args.deadline_ms,
-        prompt_source_digest: Some(resolved_prompt.source_digest.clone()),
-        ..Default::default()
-    };
+    let req = build_generate_request(
+        &args,
+        resolved_prompt.text,
+        resolved_prompt.source_digest.clone(),
+        image_attachments,
+        &resolved,
+        now,
+    );
     let progress = StderrProgressSink::new(runtime.is_quiet());
     let (preview, cancel, hit_deadline) =
         run_cancellable_async(tokio_rt, args.deadline_ms, |cancel| {
@@ -286,6 +236,38 @@ fn split_edit_target_and_prompt(
     Ok((target, args.second.clone()))
 }
 
+pub(super) fn build_edit_request(
+    target_page: String,
+    prompt_text: String,
+    selection: AiSelection,
+    max_heal_rounds: u8,
+    image_attachments: Vec<AiImageAttachment>,
+    resolved: &ResolvedAiProvider,
+    now: u64,
+) -> PatchTopologyRequest {
+    PatchTopologyRequest {
+        page_id: target_page,
+        user_prompt: prompt_text,
+        selection,
+        request_id: format!("cli-edit-{now}"),
+        actor: ApprovalActor::CliUser,
+        now_epoch_secs: now,
+        ttl_secs: 900,
+        heal_config: SemanticHealConfig {
+            max_heal_rounds,
+            max_output_tokens: resolved
+                .max_output_tokens
+                .unwrap_or_else(|| SemanticHealConfig::default().max_output_tokens),
+            model: resolved.effective_model.clone(),
+            egress_policy: AiEgressPolicy::unbounded_tokens(),
+            image_attachments,
+            ..Default::default()
+        },
+        layout_options: LayoutOptions::default(),
+        history_context: Vec::new(),
+    }
+}
+
 pub fn run_edit(
     args: EditArgs,
     global: &GlobalCliArgs,
@@ -342,24 +324,15 @@ pub fn run_edit(
     }
     let resolved = resolve_cli_provider(&runtime, &args.common)?;
     let now = unix_now_secs();
-    let req = PatchTopologyRequest {
-        page_id: target_page,
-        user_prompt: prompt_text,
+    let req = build_edit_request(
+        target_page,
+        prompt_text,
         selection,
-        request_id: format!("cli-edit-{now}"),
-        actor: ApprovalActor::CliUser,
-        now_epoch_secs: now,
-        ttl_secs: 900,
-        heal_config: SemanticHealConfig {
-            max_heal_rounds: args.common.max_heal,
-            model: resolved.effective_model,
-            egress_policy: AiEgressPolicy::unbounded_tokens(),
-            image_attachments,
-            ..Default::default()
-        },
-        layout_options: LayoutOptions::default(),
-        history_context: Vec::new(),
-    };
+        args.common.max_heal,
+        image_attachments,
+        &resolved,
+        now,
+    );
     let progress = StderrProgressSink::new(runtime.is_quiet());
     let (preview, cancel, hit_deadline) =
         run_cancellable_async(tokio_rt, args.deadline_ms, |cancel| {

@@ -8,7 +8,7 @@ use p2a_ports::{PortErrorCategory, MAX_IAC_FILE_BYTES};
 use p2a_schema::{apply_topology_patch, fingerprint_topology, PatchApplyOutcome};
 use serde_json::{json, Value};
 
-use crate::protocol::budget::{normalize_relative_export_path, whitelist_audit_details};
+use crate::protocol::budget::whitelist_audit_details;
 use crate::protocol::rpc_framing::{
     generate_random_nonce, make_hash, unix_now_secs, ToolExecError,
 };
@@ -67,6 +67,15 @@ impl McpExecutionContext {
             }
         };
 
+        if direction == Some(DriftSyncDirection::DiagramToIac) {
+            let write_target = args.target_rel_path.as_deref().unwrap_or(&args.rel_path);
+            let _ = self.check_export_path(write_target)?;
+        } else if direction.is_none() {
+            if let Some(ref target_rel) = args.target_rel_path {
+                let _ = self.check_export_path(target_rel)?;
+            }
+        }
+
         let now = unix_now_secs();
         let nonce = generate_random_nonce()?;
         let outcome = self
@@ -100,6 +109,8 @@ impl McpExecutionContext {
             now,
         )?;
 
+        let review_handoff =
+            self.build_review_handoff(Some(&outcome.document_id), &outcome.proposal_id);
         // Strictly omit `outcome.approval_token` from MCP output!
         Ok(json!({
             "status": "pending_approval",
@@ -116,7 +127,8 @@ impl McpExecutionContext {
             "source_kind": outcome.source_kind,
             "source_fingerprint": outcome.source_fingerprint,
             "direction": dir_label,
-            "comparison": outcome.comparison
+            "comparison": outcome.comparison,
+            "review_handoff": review_handoff
         }))
     }
 
@@ -175,7 +187,7 @@ impl McpExecutionContext {
             .filter(|s| !s.is_empty())
         {
             Some(raw) => {
-                let rel = normalize_relative_export_path(raw)?;
+                let rel = self.check_export_path(raw)?;
                 if let Err(err) = self
                     .shared
                     .services
@@ -190,7 +202,7 @@ impl McpExecutionContext {
                 }
                 rel
             }
-            None => "main.tf".to_string(),
+            None => self.check_export_path("main.tf")?,
         };
         let (doc_id, comparison) = self.compare_document_with_iac(
             &args.document_id,
@@ -199,6 +211,7 @@ impl McpExecutionContext {
             &args.content,
             None,
         )?;
+
         let now = unix_now_secs();
         let mut proposal_id: Option<String> = None;
         let mut expires_at: Option<u64> = None;
@@ -243,6 +256,9 @@ impl McpExecutionContext {
             }),
             now,
         )?;
+        let review_handoff = proposal_id
+            .as_deref()
+            .map(|pid| self.build_review_handoff(Some(&doc_id), pid));
         Ok(json!({
             "status": status,
             "document_id": doc_id,
@@ -251,7 +267,8 @@ impl McpExecutionContext {
             "kind": proposal_id.as_ref().map(|_| DRIFT_SYNC_PROPOSAL_RUN_KIND),
             "state_revision": proposal_id.as_ref().map(|_| 0u64),
             "expires_at_epoch_secs": expires_at,
-            "proposal": comparison.diagram_to_iac_proposal
+            "proposal": comparison.diagram_to_iac_proposal,
+            "review_handoff": review_handoff
         }))
     }
 
@@ -267,6 +284,7 @@ impl McpExecutionContext {
             &args.content,
             None,
         )?;
+
         let now = unix_now_secs();
         let mut proposal_id: Option<String> = None;
         let mut expires_at: Option<u64> = None;
@@ -309,6 +327,9 @@ impl McpExecutionContext {
                 }
             }
         }
+        let review_handoff = proposal_id
+            .as_deref()
+            .map(|pid| self.build_review_handoff(Some(&doc_id), pid));
         Ok(json!({
             "status": status,
             "document_id": doc_id,
@@ -317,7 +338,8 @@ impl McpExecutionContext {
             "proposal_subtype": proposal_id.as_ref().map(|_| "topology_patch"),
             "state_revision": proposal_id.as_ref().map(|_| 0u64),
             "expires_at_epoch_secs": expires_at,
-            "proposal": comparison.source_to_diagram_proposal
+            "proposal": comparison.source_to_diagram_proposal,
+            "review_handoff": review_handoff
         }))
     }
 }

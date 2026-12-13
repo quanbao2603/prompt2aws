@@ -6,6 +6,7 @@ use clap::Subcommand;
 use p2a_ports::NeverCancelled;
 use p2a_schema::catalog::CatalogCounts;
 
+use crate::commands::icons_status::{run_icons_status, IconsStatusArgs};
 use crate::commands::input::resolve_and_check_no_reparse;
 use crate::commands::{CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
@@ -50,6 +51,8 @@ pub enum IconsCommands {
         #[arg(long)]
         human: bool,
     },
+    /// Inspect active/cached catalog status and optionally verify SHA-256 content_hash (`C3-3`).
+    Status(IconsStatusArgs),
 }
 
 struct SyncReportView<'a> {
@@ -250,5 +253,6 @@ pub fn run_icons(command: IconsCommands, global: &GlobalCliArgs) -> Result<(), C
             }
             Ok(())
         }
+        IconsCommands::Status(args) => run_icons_status(args, global),
     }
 }

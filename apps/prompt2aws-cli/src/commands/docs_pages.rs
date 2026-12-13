@@ -91,6 +91,7 @@ pub fn run_pages(cmd: PagesCommands, global: &GlobalCliArgs) -> Result<(), CliFa
                         "containers": p.topology.containers.len(),
                         "nodes": p.topology.nodes.len(),
                         "edges": p.topology.edges.len(),
+                        "annotations": p.topology.annotations.len(),
                     })
                 })
                 .collect();
@@ -105,12 +106,13 @@ pub fn run_pages(cmd: PagesCommands, global: &GlobalCliArgs) -> Result<(), CliFa
             } else {
                 for p in &doc.pages {
                     println!(
-                        "{} | name='{}' | containers={} nodes={} edges={}",
+                        "{} | name='{}' | containers={} nodes={} edges={} annotations={}",
                         p.id,
                         p.name,
                         p.topology.containers.len(),
                         p.topology.nodes.len(),
-                        p.topology.edges.len()
+                        p.topology.edges.len(),
+                        p.topology.annotations.len()
                     );
                 }
             }

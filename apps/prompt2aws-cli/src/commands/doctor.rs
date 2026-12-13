@@ -1,7 +1,8 @@
-//! `doctor` pure read-only environment & workspace diagnostics (`CLI-6`).
+//! `doctor` pure read-only environment & workspace diagnostics (`CLI-6`, `C2-5`).
 //!
 //! Strictly `ReadExisting`: zero workspace/DB writes, zero network calls, and zero subprocesses
-//! (`terraform`/`tofu` on `PATH` are inspected via `is_file()` only and reported `found-not-executed`).
+//! (`terraform`/`tofu`/`prompt2aws-mcp`/`prompt2aws-server` are inspected via `is_file()` +
+//! `symlink_metadata()` only; `subprocesses_executed: 0`).
 
 use std::fs;
 use std::path::Path;
@@ -10,7 +11,8 @@ use clap::Args;
 use p2a_application::ByokStatus;
 
 use crate::commands::input::is_reparse_or_symlink;
-use crate::commands::{CliFailure, GlobalCliArgs};
+use crate::commands::policy_eval::{build_doctor_policy_json, inspect_policy_and_waivers};
+use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliDbState, CliRuntimeOptions};
 
 pub const DOCTOR_SCHEMA_VERSION: u32 = 1;
@@ -39,6 +41,13 @@ impl CheckStatus {
     }
 }
 
+fn is_regular_non_symlink_file(path: &Path) -> bool {
+    path.is_file()
+        && fs::symlink_metadata(path)
+            .map(|m| m.is_file() && !is_reparse_or_symlink(&m))
+            .unwrap_or(false)
+}
+
 fn find_executable_on_path(names: &[&str]) -> Option<String> {
     let path_env = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_env) {
@@ -47,12 +56,30 @@ fn find_executable_on_path(names: &[&str]) -> Option<String> {
         }
         for name in names {
             let candidate = dir.join(name);
-            if candidate.is_file() {
+            if is_regular_non_symlink_file(&candidate) {
                 return Some(candidate.display().to_string());
             }
         }
     }
     None
+}
+
+fn inspect_companion_binary(names: &[&str]) -> (&'static str, Option<String>) {
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
+        for name in names {
+            let candidate = exe_dir.join(name);
+            if is_regular_non_symlink_file(&candidate) {
+                return ("found-adjacent", Some(candidate.display().to_string()));
+            }
+        }
+    }
+    if let Some(path) = find_executable_on_path(names) {
+        return ("found-on-path", Some(path));
+    }
+    ("not-found", None)
 }
 
 fn inspect_workspace_dir(ws: &Path) -> (CheckStatus, serde_json::Value) {
@@ -128,7 +155,6 @@ fn inspect_byok_summary(status: &ByokStatus) -> serde_json::Value {
 
 pub fn run_doctor(args: DoctorArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
     let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
-
     let (ws_status, ws_json) = inspect_workspace_dir(ro.workspace_dir());
 
     let (db_status, db_label, db_version, doc_count, model_profile_count) = match ro.db_state() {
@@ -183,16 +209,22 @@ pub fn run_doctor(args: DoctorArgs, global: &GlobalCliArgs) -> Result<(), CliFai
     };
 
     #[cfg(windows)]
-    let (tf_names, tofu_names): (&[&str], &[&str]) = (
+    let (tf_names, tofu_names, mcp_names, server_names): (&[&str], &[&str], &[&str], &[&str]) = (
         &["terraform.exe", "terraform.cmd", "terraform"],
         &["tofu.exe", "tofu.cmd", "tofu"],
+        &["prompt2aws-mcp.exe", "prompt2aws-mcp"],
+        &["prompt2aws-server.exe", "prompt2aws-server"],
     );
     #[cfg(not(windows))]
-    let (tf_names, tofu_names): (&[&str], &[&str]) = (&["terraform"], &["tofu"]);
+    let (tf_names, tofu_names, mcp_names, server_names): (&[&str], &[&str], &[&str], &[&str]) = (
+        &["terraform"],
+        &["tofu"],
+        &["prompt2aws-mcp"],
+        &["prompt2aws-server"],
+    );
 
     let tf_found = find_executable_on_path(tf_names);
     let tofu_found = find_executable_on_path(tofu_names);
-
     let tf_state = if tf_found.is_some() {
         "found-not-executed"
     } else {
@@ -204,12 +236,29 @@ pub fn run_doctor(args: DoctorArgs, global: &GlobalCliArgs) -> Result<(), CliFai
         "not-found"
     };
 
+    let (mcp_state, mcp_path) = inspect_companion_binary(mcp_names);
+    let (server_state, server_path) = inspect_companion_binary(server_names);
+    let companions_status = if mcp_path.is_some() && server_path.is_some() {
+        CheckStatus::Pass
+    } else {
+        CheckStatus::Warn
+    };
+    let policy_outcome = inspect_policy_and_waivers(&ro, unix_now_secs());
+    let policy_json = build_doctor_policy_json(&policy_outcome);
+    let policy_status = if policy_json["status"].as_str() == Some("warn") {
+        CheckStatus::Warn
+    } else {
+        CheckStatus::Pass
+    };
+
     let overall = if ws_status == CheckStatus::Block || db_status == CheckStatus::Block {
         CheckStatus::Block
     } else if ws_status == CheckStatus::Warn
         || db_status == CheckStatus::Warn
         || catalog_status == CheckStatus::Warn
         || aws_status == CheckStatus::Warn
+        || companions_status == CheckStatus::Warn
+        || policy_status == CheckStatus::Warn
         || (tf_found.is_none() && tofu_found.is_none())
     {
         CheckStatus::Warn
@@ -224,46 +273,34 @@ pub fn run_doctor(args: DoctorArgs, global: &GlobalCliArgs) -> Result<(), CliFai
         "subprocesses_executed": 0,
         "network_requests": 0,
         "checks": {
-            "workspace": {
-                "status": ws_status.as_str(),
-                "path": ro.workspace_dir(),
-                "details": ws_json,
-            },
+            "workspace": { "status": ws_status.as_str(), "path": ro.workspace_dir(), "details": ws_json },
             "database": {
-                "status": db_status.as_str(),
-                "state": db_label,
-                "schema_version": db_version,
-                "path": ro.db_path(),
-                "document_count": doc_count,
-                "model_profile_count": model_profile_count,
+                "status": db_status.as_str(), "state": db_label, "schema_version": db_version,
+                "path": ro.db_path(), "document_count": doc_count, "model_profile_count": model_profile_count,
             },
             "catalog": {
-                "status": catalog_status.as_str(),
-                "origin": ro.catalog_origin(),
-                "asset_mode": snap.asset_mode().as_str(),
-                "offline_rendering_ready": offline_ready,
-                "content_hash": snap.catalog().content_hash,
-                "counts": snap.catalog().counts,
+                "status": catalog_status.as_str(), "origin": ro.catalog_origin(),
+                "asset_mode": snap.asset_mode().as_str(), "offline_rendering_ready": offline_ready,
+                "content_hash": snap.catalog().content_hash, "counts": snap.catalog().counts,
                 "uncovered_service_count": snap.uncovered_service_ids().len(),
             },
             "byok": inspect_byok_summary(&byok),
             "aws_profiles": {
-                "status": aws_status.as_str(),
-                "source": aws_profiles.source,
+                "status": aws_status.as_str(), "source": aws_profiles.source,
                 "redacted_status": aws_profiles.redacted_status,
-                "count": aws_profiles.names.len(),
-                "names": aws_profiles.names,
+                "count": aws_profiles.names.len(), "names": aws_profiles.names,
             },
             "iac_tools": {
-                "terraform": {
-                    "status": tf_state,
-                    "found": tf_found.is_some(),
-                },
-                "tofu": {
-                    "status": tofu_state,
-                    "found": tofu_found.is_some(),
-                }
-            }
+                "terraform": { "status": tf_state, "found": tf_found.is_some() },
+                "tofu": { "status": tofu_state, "found": tofu_found.is_some() },
+            },
+            "companions": {
+                "status": companions_status.as_str(),
+                "subprocesses_executed": 0,
+                "prompt2aws_mcp": { "status": mcp_state, "found": mcp_path.is_some(), "path": mcp_path },
+                "prompt2aws_server": { "status": server_state, "found": server_path.is_some(), "path": server_path },
+            },
+            "mcp_policy": policy_json,
         }
     });
 
@@ -303,6 +340,19 @@ pub fn run_doctor(args: DoctorArgs, global: &GlobalCliArgs) -> Result<(), CliFai
             aws_profiles.names.len()
         );
         println!("  iac tools : terraform={}, tofu={}", tf_state, tofu_state);
+        println!("  companions: mcp={}, server={}", mcp_state, server_state);
+        println!(
+            "  mcp policy: {} (configured={}, waivers={}, budget_mode={}, budget_enforced={})",
+            policy_status.as_str(),
+            policy_outcome.configured,
+            policy_outcome.waivers_file_status,
+            policy_json["monthly_budget_advisory_mode"]
+                .as_str()
+                .unwrap_or("advisory_only"),
+            policy_json["monthly_budget_enforced"]
+                .as_bool()
+                .unwrap_or(false),
+        );
     }
 
     if overall == CheckStatus::Block {

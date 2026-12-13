@@ -17,6 +17,8 @@ pub mod drift_sync;
 pub mod export;
 pub mod export_bundle;
 pub mod export_bundle_zip;
+#[cfg(feature = "mcp-http")]
+pub mod mcp_http;
 pub mod pages;
 pub mod versions;
 
@@ -316,16 +318,43 @@ fn build_api_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
         .layer(DefaultBodyLimit::max(DEFAULT_API_MAX_BODY_BYTES))
 }
 
+#[cfg(feature = "mcp-http")]
+fn attach_mcp_http_route(
+    router: Router<Arc<ServerState>>,
+    state: &Arc<ServerState>,
+) -> Router<Arc<ServerState>> {
+    if state.is_mcp_http_enabled() {
+        router.route(
+            "/mcp",
+            post(mcp_http::mcp_http_post_handler).layer(DefaultBodyLimit::max(
+                prompt2aws_mcp::MAX_MCP_HTTP_BODY_BYTES,
+            )),
+        )
+    } else {
+        router
+    }
+}
+
+#[cfg(not(feature = "mcp-http"))]
+fn attach_mcp_http_route(
+    router: Router<Arc<ServerState>>,
+    _state: &Arc<ServerState>,
+) -> Router<Arc<ServerState>> {
+    router
+}
+
 pub fn build_router(state: Arc<ServerState>) -> Router {
     let api_routes = build_api_routes(Arc::clone(&state));
-    Router::new()
+    let router = Router::new()
         .route("/", get(bootstrap::index_bootstrap_handler))
         .route("/favicon.ico", get(bootstrap::favicon_handler))
         .route(
             "/assets/{*asset_path}",
             get(bootstrap::static_asset_handler),
         )
-        .nest("/api/v1", api_routes)
+        .nest("/api/v1", api_routes);
+
+    attach_mcp_http_route(router, &state)
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(middleware::from_fn(host_guard))
         .with_state(state)

@@ -132,6 +132,9 @@ impl McpExecutionContext {
             }),
             now,
         )?;
+        let review_handoff = proposal_id
+            .as_deref()
+            .map(|pid| self.build_review_handoff(Some(&preview.proposed_document.meta.id), pid));
         Ok(json!({
             "status": persisted_status,
             "committed": false,
@@ -149,7 +152,8 @@ impl McpExecutionContext {
             "document_id": preview.proposed_document.meta.id,
             "containers": preview.proposed_document.pages.first().map_or(0, |p| p.topology.containers.len()),
             "nodes": preview.proposed_document.pages.first().map_or(0, |p| p.topology.nodes.len()),
-            "edges": preview.proposed_document.pages.first().map_or(0, |p| p.topology.edges.len())
+            "edges": preview.proposed_document.pages.first().map_or(0, |p| p.topology.edges.len()),
+            "review_handoff": review_handoff
         }))
     }
 }

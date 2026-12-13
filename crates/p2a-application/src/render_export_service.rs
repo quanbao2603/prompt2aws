@@ -22,6 +22,8 @@ use crate::document_export::{run_document_export, validate_document_export_scale
 pub use crate::document_export::{
     CanonicalExportFormat, DocumentExportRequest, DocumentExportResult,
 };
+use crate::render_export_preview::run_png_preview_export;
+pub use crate::render_export_preview::{PngPreviewRequest, PngPreviewResult};
 use crate::ApplicationError;
 
 /// Request DTO for the `RenderArchitecture` use case.
@@ -229,29 +231,15 @@ impl<'a> ExportArchitectureService<'a> {
         measurer: &dyn TextMeasurer,
         should_cancel: &dyn Fn() -> bool,
     ) -> Result<ExportArchitectureResult, ApplicationError> {
-        let validator = ArchitectureValidator::new(self.catalog);
-        let validation = validator.validate(doc, request.validator_options);
-        if validation.has_errors() {
-            return Err(ApplicationError::ValidationBlocked { report: validation });
-        }
-
-        let page_id = match request.page_id.clone() {
-            Some(pid) => pid,
-            None => doc.pages.first().map(|p| p.id.clone()).ok_or_else(|| {
-                ApplicationError::PageNotFound {
-                    page_id: "<first>".to_string(),
-                }
-            })?,
-        };
-
-        let layout = layout_page(
+        let (validation, layout) = validate_and_layout_page(
+            self.catalog,
             doc,
-            &page_id,
+            request.page_id.as_deref(),
+            request.validator_options,
             &request.layout_options,
             measurer,
             should_cancel,
         )?;
-
         let output = match request.format {
             ExportFormat::Svg => export_svg(
                 doc,
@@ -272,12 +260,23 @@ impl<'a> ExportArchitectureService<'a> {
             }
             ExportFormat::Png => export_png_output(doc, &layout, request, assets, self.catalog)?,
         };
-
         Ok(ExportArchitectureResult {
             output,
             layout,
             validation,
         })
+    }
+
+    /// Exports one page as a bounded visual preview PNG (`scale` in `[0.5, 2.0]`) without
+    /// weakening the `[1.0, 4.0]` contract on `export*`.
+    pub fn export_png_preview_cancellable(
+        &self,
+        doc: &ArchitectureDocument,
+        request: &PngPreviewRequest,
+        assets: &dyn IconAssetProvider,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<PngPreviewResult, ApplicationError> {
+        run_png_preview_export(self.catalog, doc, request, assets, cancel)
     }
 
     /// Exports `doc` via `export_cancellable` while rejecting non-PNG exports with explicit
@@ -326,6 +325,31 @@ impl<'a> ExportArchitectureService<'a> {
         validate_document_export_scale(scale)?;
         run_document_export(self.catalog, doc, req, cancel)
     }
+}
+
+pub(crate) fn validate_and_layout_page(
+    catalog: &CatalogRegistry,
+    doc: &ArchitectureDocument,
+    page_id: Option<&str>,
+    validator_options: ValidatorOptions,
+    layout_options: &LayoutOptions,
+    measurer: &dyn TextMeasurer,
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<(ValidationReport, LayoutResult), ApplicationError> {
+    let validation = ArchitectureValidator::new(catalog).validate(doc, validator_options);
+    if validation.has_errors() {
+        return Err(ApplicationError::ValidationBlocked { report: validation });
+    }
+    let resolved_page = match page_id {
+        Some(pid) => pid.to_string(),
+        None => doc.pages.first().map(|p| p.id.clone()).ok_or_else(|| {
+            ApplicationError::PageNotFound {
+                page_id: "<first>".to_string(),
+            }
+        })?,
+    };
+    let layout = layout_page(doc, &resolved_page, layout_options, measurer, should_cancel)?;
+    Ok((validation, layout))
 }
 
 /// Builds a PNG `ExportOutput` by rasterizing the pure SVG first.

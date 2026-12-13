@@ -40,7 +40,7 @@ try {
     Assert-True ($manifest.release_version -eq "v1.0.0-test") "Expected release_version v1.0.0-test"
     Assert-True ($manifest.commit -eq "deadbeef") "Expected commit deadbeef"
     Assert-True ($manifest.db_migration_version -eq 8) "Expected db_migration_version=8, got $($manifest.db_migration_version)"
-    Assert-True ($manifest.mcp_tools_count -eq 38) "Expected mcp_tools_count=38, got $($manifest.mcp_tools_count)"
+    Assert-True ($manifest.mcp_tools_count -eq 42) "Expected mcp_tools_count=42, got $($manifest.mcp_tools_count)"
     Assert-True ($manifest.schema_version -eq 1) "Expected schema_version=1, got $($manifest.schema_version)"
     Assert-True ($manifest.spec_revision -eq "1.2") "Expected spec_revision='1.2', got $($manifest.spec_revision)"
     Assert-True ($manifest.api_contract_version -eq "v1") "Expected api_contract_version='v1', got $($manifest.api_contract_version)"
@@ -61,7 +61,7 @@ try {
     Assert-True ($artManifest.artifacts.Count -eq 1) "Expected 1 artifact entry, got $($artManifest.artifacts.Count)"
     Assert-True ($artManifest.artifacts[0].file -eq "sample.txt") "Expected artifact file sample.txt"
 
-    # 3. Mock -McpBinaryPath failure when tool count drifts (26 vs 38)
+    # 3. Mock -McpBinaryPath failure when tool count drifts (1 vs 42)
     $isUnix = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Linux) -or
         [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::OSX)
     if ($isUnix) {

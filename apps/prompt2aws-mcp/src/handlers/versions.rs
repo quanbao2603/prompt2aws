@@ -14,7 +14,9 @@ use crate::protocol::rpc_framing::{
     generate_random_nonce, make_hash, unix_now_secs, ToolExecError,
 };
 use crate::protocol::{McpExecutionContext, MCP_RESTORE_RUN_KIND};
-use crate::tools::{DiffVersionArgs, ListVersionsArgs, RequestRestoreVersionArgs};
+use crate::tools::{
+    DiffVersionArgs, GetHistoryStatusArgs, ListVersionsArgs, RequestRestoreVersionArgs,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingRestore {
@@ -224,6 +226,7 @@ impl McpExecutionContext {
             now,
         )?;
 
+        let review_handoff = self.build_review_handoff(Some(&args.document_id), &record.run_id);
         // NEVER return `approval_token` or `token_id` to the MCP agent.
         Ok(json!({
             "status": "pending_approval",
@@ -236,6 +239,7 @@ impl McpExecutionContext {
                 "Restore document '{}' to version '{}'",
                 args.document_id, args.version_id
             ),
+            "review_handoff": review_handoff,
             "approval_instructions": "Human approval required. Ask the user to review and approve this restore request in the prompt2aws Local Web Canvas or CLI."
         }))
     }
@@ -276,6 +280,29 @@ impl McpExecutionContext {
             "summary": bundle.summary,
             "pages": bundle.pages,
             "layout_unavailable_reason": bundle.layout_unavailable_reason
+        }))
+    }
+
+    pub(crate) fn tool_get_history_status(
+        &self,
+        args: GetHistoryStatusArgs,
+    ) -> Result<Value, ToolExecError> {
+        let doc = self.open_document_or_not_found(&args.document_id)?;
+        let state = self
+            .shared
+            .services
+            .get_history_state(&doc.meta.id)
+            .map_err(ToolExecError::from_app_err)?;
+        Ok(json!({
+            "document_id": doc.meta.id,
+            "document_revision": doc.document_revision,
+            "current_version_id": state.current_version_id,
+            "can_undo": state.can_undo,
+            "can_redo": state.can_redo,
+            "redo_count": state.redo_count,
+            "undo_target_version_id": state.undo_target_version_id,
+            "redo_target_version_id": state.redo_target_version_id,
+            "versions_count": state.versions.len()
         }))
     }
 }
