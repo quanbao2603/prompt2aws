@@ -52,9 +52,20 @@ async function allocateFreePort(): Promise<number> {
   });
 }
 
-async function waitForReady(baseUrl: string, timeoutMs = 20_000): Promise<void> {
+async function waitForReady(
+  baseUrl: string,
+  timeoutMs = 20_000,
+  child?: ChildProcess,
+  getDiagnostics?: () => string
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (child && (child.exitCode !== null || child.signalCode !== null)) {
+      const diag = getDiagnostics ? `\n${getDiagnostics()}` : "";
+      throw new Error(
+        `Server exited before becoming ready at ${baseUrl}/ (exitCode=${child.exitCode}, signal=${child.signalCode})${diag}`
+      );
+    }
     try {
       const res = await fetch(`${baseUrl}/`);
       if (res.ok) return;
@@ -63,7 +74,8 @@ async function waitForReady(baseUrl: string, timeoutMs = 20_000): Promise<void> 
     }
     await new Promise((r) => setTimeout(r, 150));
   }
-  throw new Error(`Timed out waiting for ${baseUrl}/`);
+  const diag = getDiagnostics ? `\n${getDiagnostics()}` : "";
+  throw new Error(`Timed out waiting for ${baseUrl}/${diag}`);
 }
 
 test.describe("W-P0 Web Canvas & Server End-to-End", () => {
@@ -205,7 +217,7 @@ test.describe("W-P0 Web Canvas & Server End-to-End", () => {
         "--port",
         String(port),
         "--workspace",
-        repoRoot,
+        tmpDir,
         "--db",
         dbPath,
         "--web-dir",
@@ -226,9 +238,13 @@ test.describe("W-P0 Web Canvas & Server End-to-End", () => {
     child.stderr?.on("data", (c: Buffer) => {
       stderrOut += c.toString("utf8");
     });
+    const formatDiagnostics = (): string => {
+      const redact = (s: string) => s.split(envToken).join("<REDACTED>");
+      return `stderr:\n${redact(stderrOut.trim()) || "(empty)"}\nstdout:\n${redact(stdoutOut.trim()) || "(empty)"}`;
+    };
 
     try {
-      await waitForReady(baseUrl);
+      await waitForReady(baseUrl, 20_000, child, formatDiagnostics);
 
       let tokenFetchesBeforeOpen = 0;
       page.on("request", (req) => {
@@ -239,7 +255,7 @@ test.describe("W-P0 Web Canvas & Server End-to-End", () => {
       expect(tokenFetchesBeforeOpen).toBe(0);
 
       // Verify runtime descriptor & HTML bootstrap never leak mcp_http_token
-      const runtimeJsonPath = path.join(repoRoot, ".prompt2aws", "server-runtime.json");
+      const runtimeJsonPath = path.join(tmpDir, ".prompt2aws", "server-runtime.json");
       if (fs.existsSync(runtimeJsonPath)) {
         expect(fs.readFileSync(runtimeJsonPath, "utf8")).not.toContain(envToken);
       }
@@ -272,17 +288,25 @@ test.describe("W-P0 Web Canvas & Server End-to-End", () => {
       }));
       expect(storageCounts).toEqual({ local: 0, session: 0 });
     } finally {
-      child.kill("SIGTERM");
-      await new Promise<void>((resolve) => {
-        const t = setTimeout(() => {
-          child.kill("SIGKILL");
-          resolve();
-        }, 3000);
-        child.once("exit", () => {
-          clearTimeout(t);
-          resolve();
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM");
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(() => {
+            if (child.exitCode === null && child.signalCode === null) {
+              child.kill("SIGKILL");
+            }
+            resolve();
+          }, 3000);
+          child.once("exit", () => {
+            clearTimeout(t);
+            resolve();
+          });
+          if (child.exitCode !== null || child.signalCode !== null) {
+            clearTimeout(t);
+            resolve();
+          }
         });
-      });
+      }
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

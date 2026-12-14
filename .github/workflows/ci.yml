@@ -97,8 +97,10 @@ jobs:
         run: npm run build
       - name: Verify single-binary embed-web + aws-live + mcp-http features compile with built dist/
         run: cargo check -p prompt2aws-server --features embed-web,aws-live,mcp-http
-      - name: Build prompt2aws-server and prompt2aws-mcp for browser E2E
-        run: cargo build -p prompt2aws-server -p prompt2aws-mcp
+      - name: Build prompt2aws-server (with mcp-http) and prompt2aws-mcp for browser E2E
+        run: |
+          cargo build -p prompt2aws-server --features mcp-http
+          cargo build -p prompt2aws-mcp
       - name: Install Playwright Chromium & run browser E2E (Canvas + Findings + Drift + WLP)
         working-directory: frontend/web
         run: |

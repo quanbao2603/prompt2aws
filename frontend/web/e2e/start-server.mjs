@@ -45,7 +45,7 @@ if (envServerBin) {
   binary = candidates.find((p) => fs.existsSync(p));
   if (!binary) {
     console.error(
-      `prompt2aws-server binary not found. Run "cargo build -p prompt2aws-server" first.\nChecked:\n${candidates.join("\n")}`
+      `prompt2aws-server binary not found. Run "cargo build -p prompt2aws-server --features mcp-http" first.\nChecked:\n${candidates.join("\n")}`
     );
     process.exit(1);
   }
