@@ -48,7 +48,7 @@ export const SpecEditorModal: React.FC<SpecEditorModalProps> = ({
   const distillSeqRef = useRef(0);
 
   const m = useMemo(() => {
-    const chars = [...text].length;
+    const chars = text.length;
     const bytes = new TextEncoder().encode(text).length;
     return { chars, bytes, tok: Math.ceil(bytes / 4), sec: (text.match(/^#{1,4}\s+\S/gm) ?? []).length };
   }, [text]);
@@ -57,22 +57,25 @@ export const SpecEditorModal: React.FC<SpecEditorModalProps> = ({
   const overBytes = m.bytes > MAX_SPEC_BYTES;
   const overLimit = overBytes || m.chars > MAX_SPEC_CHARS;
 
-  const handleTemplateChange = (templateId: string) => {
-    setSelectedTemplateId(templateId);
-    const tpl = SPEC_TEMPLATES.find((t) => t.id === templateId);
-    if (!tpl) return;
+  const resetDistill = (tplId = "", backup: string | null = null) => {
     distillSeqRef.current += 1;
-    setTitle(tpl.title);
-    setText(tpl.prompt);
-    setRawBackup(null);
+    setSelectedTemplateId(tplId);
+    setRawBackup(backup);
     setDistillStats(null);
     setDistillError(null);
     setFileError(null);
   };
 
+  const handleTemplateChange = (templateId: string) => {
+    const tpl = SPEC_TEMPLATES.find((t) => t.id === templateId);
+    if (!tpl) return setSelectedTemplateId(templateId);
+    resetDistill(templateId);
+    setTitle(tpl.title);
+    setText(tpl.prompt);
+  };
+
   const handleSpecFile = (file: File | null | undefined) => {
-    setFileError(null);
-    setDistillError(null);
+    setFileError(null); setDistillError(null);
     if (!file) return;
     if (!/\.(md|txt)$/i.test(file.name)) return setFileError("Use .md or .txt.");
     if (file.size > MAX_SPEC_BYTES) return setFileError("Exceeds 1 MiB.");
@@ -81,15 +84,10 @@ export const SpecEditorModal: React.FC<SpecEditorModalProps> = ({
       if (!(r.result instanceof ArrayBuffer)) return setFileError("Read error.");
       try {
         const s = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(r.result));
-        if ([...s].length > MAX_SPEC_CHARS) return setFileError("Exceeds 200K chars.");
-        distillSeqRef.current += 1;
+        if (s.length > MAX_SPEC_CHARS) return setFileError("Exceeds 200K chars.");
+        resetDistill();
         setText(s);
-        setSelectedTemplateId("");
-        setRawBackup(null);
-        setDistillStats(null);
-      } catch {
-        setFileError("Invalid UTF-8.");
-      }
+      } catch { setFileError("Invalid UTF-8."); }
     };
     r.onerror = () => setFileError("Read error.");
     r.readAsArrayBuffer(file);
@@ -209,7 +207,7 @@ export const SpecEditorModal: React.FC<SpecEditorModalProps> = ({
           {[1, 2, 3, 4].map((n) => <option key={n} value={n} className="p2a-option">{n}p</option>)}
         </select>
         <input ref={fileRef} type="file" accept=".md,.txt" data-testid="spec-file-input" className="hidden" onChange={(e) => { handleSpecFile(e.target.files?.[0]); e.target.value = ""; }} />
-        <button type="button" onClick={() => fileRef.current?.click()} className={`${INP} inline-flex items-center gap-1`}><IcoDownload className="h-3.5 w-3.5 rotate-180" /> .md/.txt</button>
+        <button type="button" onClick={() => fileRef.current?.click()} className={`${INP} inline-flex items-center gap-1`}><IcoDownload className="h-3.5 w-3.5" style={{ transform: "rotate(180deg)" }} /> .md/.txt</button>
       </div>
       <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); handleSpecFile(e.dataTransfer.files?.[0]); }} className="flex flex-col p-3">
         <textarea aria-label="Long-Spec Markdown Input" data-testid="spec-textarea" rows={12} value={text} onChange={(e) => { setText(e.target.value); setFileError(null); setDistillError(null); }} placeholder="Paste Markdown PRD or drop .md/.txt..." className="p2a-input w-full resize-none rounded-xl border p-3 font-mono text-xs" />

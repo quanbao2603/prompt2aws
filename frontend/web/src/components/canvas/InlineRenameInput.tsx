@@ -39,6 +39,8 @@ export const InlineRenameInput: React.FC<InlineRenameInputProps> = ({
     onCancel();
   };
 
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation();
+
   return (
     <input
       type="text"
@@ -48,27 +50,15 @@ export const InlineRenameInput: React.FC<InlineRenameInputProps> = ({
       data-testid={testId}
       style={style}
       onChange={(e) => setDraft(e.target.value)}
-      onMouseDown={(e) => e.stopPropagation()}
-      onPointerDown={(e) => e.stopPropagation()}
-      onClick={(e) => e.stopPropagation()}
-      onDoubleClick={(e) => e.stopPropagation()}
+      onMouseDown={stop}
+      onPointerDown={stop}
+      onClick={stop}
+      onDoubleClick={stop}
       onBlur={commit}
       onKeyDown={(e) => {
-        if (
-          e.key === "Backspace" ||
-          e.key === "Delete" ||
-          e.key === "Enter" ||
-          e.key === "Escape"
-        ) {
-          e.stopPropagation();
-        }
-        if (e.key === "Enter") {
-          e.preventDefault();
-          commit();
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          cancel();
-        }
+        if (["Backspace", "Delete", "Enter", "Escape"].includes(e.key)) e.stopPropagation();
+        if (e.key === "Enter") { e.preventDefault(); commit(); }
+        else if (e.key === "Escape") { e.preventDefault(); cancel(); }
       }}
       className={`nodrag nopan p2a-input rounded border p2a-b-aws px-1.5 py-0.5 p2a-sm font-semibold outline-none ${className}`}
     />

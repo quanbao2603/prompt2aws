@@ -35,6 +35,20 @@ export interface UndoRedoResponse {
   target_version_id: string;
   target_version_revision: number;
   history_cursor: HistoryCursorDto;
+  layouts?: LayoutResult[];
+  topology_fingerprint?: string;
+  full_fingerprint?: string;
+}
+
+export interface RestoreVersionResponse {
+  api_version?: string;
+  document: ArchitectureDocument;
+  version: VersionSummary;
+  target_version_revision?: number;
+  layouts?: LayoutResult[];
+  topology_fingerprint?: string;
+  full_fingerprint?: string;
+  summary?: DocumentSummary | null;
 }
 
 export interface VersionDiffSummaryDto {

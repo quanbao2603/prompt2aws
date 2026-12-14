@@ -14,6 +14,7 @@ import type {
 export type {
   HistoryCursorDto,
   PageVersionDiffDto,
+  RestoreVersionResponse,
   UndoRedoResponse,
   VersionDiffResponseDto,
   VersionDiffSummaryDto,

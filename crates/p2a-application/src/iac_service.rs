@@ -114,6 +114,19 @@ impl IacService {
         cli_override: Option<&dyn IacCliValidatorPort>,
         cancel: &dyn CancellationCheck,
     ) -> Result<SandboxHclValidationResult, ApplicationError> {
+        self.validate_hcl_with_sandbox_with_plugin_dir(files, None, cli_override, cancel)
+    }
+
+    /// Runs mandatory offline static HCL security pre-flight BEFORE delegating to an optional
+    /// sandboxed external CLI validator port (`P1-2`, `C-P1-3`), forwarding optional read-only
+    /// local plugin mirror directory (`-plugin-dir`). Never runs `apply` or `destroy`.
+    pub fn validate_hcl_with_sandbox_with_plugin_dir(
+        &self,
+        files: &BTreeMap<String, String>,
+        plugin_dir: Option<&str>,
+        cli_override: Option<&dyn IacCliValidatorPort>,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<SandboxHclValidationResult, ApplicationError> {
         if cancel.is_cancelled() {
             return Err(ApplicationError::Port(PortError::cancelled()));
         }
@@ -140,6 +153,10 @@ impl IacService {
             .validate_hcl(
                 &IacCliValidationRequest {
                     files: files.clone(),
+                    plugin_dir: plugin_dir
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
                     ..Default::default()
                 },
                 cancel,

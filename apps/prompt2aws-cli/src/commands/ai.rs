@@ -14,7 +14,7 @@ use p2a_schema::AiSelection;
 use crate::commands::ai_commit::{handle_ai_preview_output, AiPreviewCommitContext};
 use crate::commands::ai_long_spec::{resolve_cli_prompt, resolve_provider_opts, SpecModeArg};
 pub use crate::commands::ai_long_spec::{AiProviderArg, CommonAiArgs};
-use crate::commands::input::{read_safe_prompt_file, InputTarget};
+use crate::commands::input::InputTarget;
 use crate::commands::output::load_document_with_global;
 use crate::commands::progress::{run_cancellable_async, StderrProgressSink};
 use crate::commands::vision_image::load_cli_image_attachment;
@@ -61,7 +61,7 @@ pub struct EditArgs {
     /// Document ID in the local workspace SQLite database.
     #[arg(long, value_name = "ID")]
     pub doc: Option<String>,
-    /// Read edit instruction from a workspace-relative `.md` or `.txt` file.
+    /// Read edit instruction from a workspace-relative `.md` or `.txt` file, or '-' for bounded stdin.
     #[arg(long)]
     pub prompt_file: Option<PathBuf>,
     /// Optional cooperative deadline in milliseconds.
@@ -91,6 +91,7 @@ fn resolve_cli_provider(
         common.model.clone(),
         common.ollama_endpoint.clone(),
         common.base_url.clone(),
+        common.region.clone(),
     )
 }
 
@@ -126,8 +127,10 @@ pub(super) fn build_generate_request(
         ttl_secs: 900,
         heal_config: SemanticHealConfig {
             max_heal_rounds: args.common.max_heal,
-            max_output_tokens: resolved
+            max_output_tokens: args
+                .common
                 .max_output_tokens
+                .or(resolved.max_output_tokens)
                 .unwrap_or_else(|| SemanticHealConfig::default().max_output_tokens),
             model: resolved.effective_model.clone(),
             egress_policy: AiEgressPolicy::unbounded_tokens(),
@@ -240,7 +243,7 @@ pub(super) fn build_edit_request(
     target_page: String,
     prompt_text: String,
     selection: AiSelection,
-    max_heal_rounds: u8,
+    common: &CommonAiArgs,
     image_attachments: Vec<AiImageAttachment>,
     resolved: &ResolvedAiProvider,
     now: u64,
@@ -254,9 +257,10 @@ pub(super) fn build_edit_request(
         now_epoch_secs: now,
         ttl_secs: 900,
         heal_config: SemanticHealConfig {
-            max_heal_rounds,
-            max_output_tokens: resolved
+            max_heal_rounds: common.max_heal,
+            max_output_tokens: common
                 .max_output_tokens
+                .or(resolved.max_output_tokens)
                 .unwrap_or_else(|| SemanticHealConfig::default().max_output_tokens),
             model: resolved.effective_model.clone(),
             egress_policy: AiEgressPolicy::unbounded_tokens(),
@@ -274,21 +278,13 @@ pub fn run_edit(
     tokio_rt: &tokio::runtime::Runtime,
 ) -> Result<(), CliFailure> {
     let (target, inline_prompt) = split_edit_target_and_prompt(&args)?;
-    let prompt_text = match (inline_prompt, args.prompt_file.as_deref()) {
-        (Some(_), Some(_)) => {
-            return Err(CliFailure::validation(
-                "cannot supply both inline <PROMPT> and --prompt-file; pass only one",
-            ));
-        }
-        (None, None) => {
-            return Err(CliFailure::validation(
-                "either <PROMPT> or --prompt-file <PATH> is required",
-            ));
-        }
-        (Some(p), None) => p,
-        (None, Some(path)) => read_safe_prompt_file(path)?,
-    };
     let is_stdin = matches!(target, InputTarget::Stdin);
+    if is_stdin && args.prompt_file.as_deref() == Some(Path::new("-")) {
+        return Err(CliFailure::usage(
+            "cannot read both document target '-' and --prompt-file '-' from stdin",
+        ));
+    }
+    let prompt_text = resolve_cli_prompt(inline_prompt, args.prompt_file.as_deref())?.text;
     if is_stdin && !args.common.dry_run && args.out.is_none() {
         return Err(CliFailure::runtime(
             "cannot commit in-place edit when reading from stdin '-'; pass --dry-run or --out <FILE>",
@@ -328,7 +324,7 @@ pub fn run_edit(
         target_page,
         prompt_text,
         selection,
-        args.common.max_heal,
+        &args.common,
         image_attachments,
         &resolved,
         now,

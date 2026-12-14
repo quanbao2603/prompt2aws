@@ -13,10 +13,13 @@ pub(crate) struct SimulationOutcome {
     pub(crate) events_processed: u64,
     pub(crate) errors_count: u64,
     pub(crate) throttles_count: u64,
+    pub(crate) queue_drops_count: u64,
     pub(crate) cache_hits: u64,
     pub(crate) cycle_drops: u64,
+    pub(crate) control_edges_skipped: u64,
     pub(crate) completed_latencies_us: Vec<u64>,
     pub(crate) visits_by_node: BTreeMap<String, u64>,
+    pub(crate) max_queue_depth_by_node: BTreeMap<String, u32>,
     pub(crate) traces: Vec<serde_json::Value>,
 }
 
@@ -100,6 +103,24 @@ fn build_metrics_map(
         "throttles".to_string(),
         serde_json::json!(outcome.throttles_count),
     );
+    metrics.insert(
+        "queue_drops".to_string(),
+        serde_json::json!(outcome.queue_drops_count),
+    );
+    metrics.insert(
+        "control_edges_skipped".to_string(),
+        serde_json::json!(outcome.control_edges_skipped),
+    );
+    metrics.insert(
+        "effective_rps".to_string(),
+        serde_json::json!(config.target_rps.unwrap_or(1_000.0)),
+    );
+    if !outcome.max_queue_depth_by_node.is_empty() {
+        metrics.insert(
+            "max_queue_depth_by_node".to_string(),
+            serde_json::json!(outcome.max_queue_depth_by_node),
+        );
+    }
     metrics.insert(
         "cache_hits".to_string(),
         serde_json::json!(outcome.cache_hits),

@@ -86,7 +86,9 @@ impl McpExecutionContext {
 
     fn execute_approved_restore(
         &self,
-        args: &RequestRestoreVersionArgs,
+        document_id: &str,
+        version_id: &str,
+        expected_document_revision: u64,
         provided: &str,
         now: u64,
     ) -> Result<Value, ToolExecError> {
@@ -100,12 +102,12 @@ impl McpExecutionContext {
             .shared
             .services
             .runtime_runs
-            .list_runs(&args.document_id, Some(MCP_RESTORE_RUN_KIND), 100)
+            .list_runs(document_id, Some(MCP_RESTORE_RUN_KIND), 100)
             .map_err(ToolExecError::from_app_err)?;
         let matched = runs.into_iter().find_map(|run| {
             let pending = serde_json::from_value::<PendingRestore>(run.artifact.clone()).ok()?;
-            if pending.document_id == args.document_id
-                && pending.version_id == args.version_id
+            if pending.document_id == document_id
+                && pending.version_id == version_id
                 && pending.token.token_id == provided
             {
                 Some((run, pending))
@@ -120,9 +122,19 @@ impl McpExecutionContext {
             ));
         };
         if run.status == "pending_approval" {
+            let handoff = self.build_review_handoff(Some(document_id), &run.run_id);
             return Err(ToolExecError::policy_denied(
                 "APPROVAL_REQUIRED",
                 "restore request is pending_approval and requires explicit human approval via Local Web UI or CLI (self-approval is forbidden)",
+            )
+            .with_recovery(
+                "Ask a human reviewer to approve this restore request via Local Web Canvas or CLI (`prompt2aws proposals approve`) before retrying.",
+                None,
+                Some(json!({
+                    "proposal_id": run.run_id,
+                    "document_id": document_id,
+                    "review_handoff": handoff
+                })),
             ));
         }
         if run.status != "approved_by_human" {
@@ -152,7 +164,7 @@ impl McpExecutionContext {
             .restore_version_with_v6_cas(
                 &pending.document_id,
                 &pending.version_id,
-                args.expected_document_revision,
+                expected_document_revision,
                 &self.actor,
                 &pending.token,
                 now,
@@ -180,19 +192,16 @@ impl McpExecutionContext {
 
     fn create_pending_restore_request(
         &self,
-        args: &RequestRestoreVersionArgs,
+        document_id: &str,
+        version_id: &str,
+        expected_document_revision: u64,
         topo_fp: String,
         now: u64,
     ) -> Result<Value, ToolExecError> {
         let nonce = generate_random_nonce()?;
         let proposal_id = make_hash(
             "mcp_rst",
-            &[
-                &args.document_id,
-                &args.version_id,
-                &now.to_string(),
-                &nonce,
-            ],
+            &[document_id, version_id, &now.to_string(), &nonce],
         );
 
         let _ = self.shared.services.runtime_runs.purge_expired_runs(now);
@@ -203,9 +212,9 @@ impl McpExecutionContext {
             .create_signed_restore_request_proposal(
                 CreateRestoreRequestProposal {
                     proposal_id: proposal_id.clone(),
-                    document_id: args.document_id.clone(),
-                    version_id: args.version_id.clone(),
-                    expected_revision: args.expected_document_revision,
+                    document_id: document_id.to_string(),
+                    version_id: version_id.to_string(),
+                    expected_revision: expected_document_revision,
                     proposer_actor: self.actor.clone(),
                     approval_binding: None,
                     created_at_epoch_secs: now,
@@ -216,28 +225,31 @@ impl McpExecutionContext {
             .map_err(ToolExecError::from_app_err)?;
 
         self.audit(
-            Some(&args.document_id),
+            Some(document_id),
             "mcp_request_restore_version",
             "pending_approval",
             json!({
                 "proposal_id": record.run_id,
-                "target_version_id": args.version_id
+                "target_version_id": version_id
             }),
             now,
         )?;
 
-        let review_handoff = self.build_review_handoff(Some(&args.document_id), &record.run_id);
+        let review_handoff = self.build_review_handoff(Some(document_id), &record.run_id);
         // NEVER return `approval_token` or `token_id` to the MCP agent.
         Ok(json!({
             "status": "pending_approval",
             "committed": false,
             "requires_human_approval": true,
             "proposal_id": record.run_id,
-            "document_id": args.document_id,
-            "target_version_id": args.version_id,
+            "kind": record.kind,
+            "state_revision": record.state_revision,
+            "expires_at_epoch_secs": record.expires_at_epoch_secs,
+            "document_id": document_id,
+            "target_version_id": version_id,
             "diff_summary": format!(
                 "Restore document '{}' to version '{}'",
-                args.document_id, args.version_id
+                document_id, version_id
             ),
             "review_handoff": review_handoff,
             "approval_instructions": "Human approval required. Ask the user to review and approve this restore request in the prompt2aws Local Web Canvas or CLI."
@@ -249,14 +261,81 @@ impl McpExecutionContext {
         args: RequestRestoreVersionArgs,
     ) -> Result<Value, ToolExecError> {
         let now = unix_now_secs();
+        let proposal_id = args
+            .proposal_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let token_id = args
+            .approval_token_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if proposal_id.is_some() && token_id.is_some() {
+            return Err(ToolExecError::invalid_input(
+                "INVALID_TARGET",
+                "provide at most one of 'proposal_id' or 'approval_token_id'",
+            ));
+        }
+
+        if let Some(pid) = proposal_id {
+            let restored = self
+                .shared
+                .services
+                .runtime_runs
+                .execute_approved_restore_by_proposal(
+                    &args.document_id,
+                    pid,
+                    args.expected_document_revision,
+                    &self.actor,
+                    now,
+                )
+                .map_err(|e| self.map_proposal_execution_err(&args.document_id, pid, e))?;
+            return Ok(json!({
+                "status": "restored",
+                "version": whitelist_version_summary(&restored.version),
+                "target_version_revision": restored.target_version_revision,
+                "actor": self.actor.audit_label()
+            }));
+        }
+
+        let version_id = args
+            .version_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ToolExecError::invalid_input(
+                    "MISSING_VERSION_ID",
+                    "'version_id' is required when requesting a restore or executing by approval_token_id",
+                )
+                .with_recovery(
+                    "List versions via p2a_list_versions and pass 'version_id', or pass 'proposal_id' once a human approved your restore request.",
+                    Some("p2a_list_versions"),
+                    Some(json!({ "document_id": args.document_id })),
+                )
+            })?;
+
         let doc = self.open_document_or_not_found(&args.document_id)?;
         let topo_fp = fingerprint_topology(&doc)
             .map_err(|e| ToolExecError::internal("FINGERPRINT_ERROR", e.to_string()))?;
 
-        if let Some(provided) = args.approval_token_id.clone() {
-            return self.execute_approved_restore(&args, &provided, now);
+        if let Some(provided) = token_id {
+            return self.execute_approved_restore(
+                &args.document_id,
+                version_id,
+                args.expected_document_revision,
+                provided,
+                now,
+            );
         }
-        self.create_pending_restore_request(&args, topo_fp, now)
+        self.create_pending_restore_request(
+            &args.document_id,
+            version_id,
+            args.expected_document_revision,
+            topo_fp,
+            now,
+        )
     }
 
     pub(crate) fn tool_diff_version(&self, args: DiffVersionArgs) -> Result<Value, ToolExecError> {

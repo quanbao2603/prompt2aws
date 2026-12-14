@@ -11,7 +11,7 @@ use p2a_ports::NeverCancelled;
 use p2a_schema::{fingerprint_full, fingerprint_topology, ArchitectureDocument};
 use sha2::{Digest, Sha256};
 
-use super::{EdgeRoutingArg, RenderArgs};
+use super::{CliExportFormat, EdgeRoutingArg, RenderArgs};
 use crate::commands::output::write_output_artifact;
 use crate::commands::zip_bundle::{export_all_pages_dir, export_zip_bundle, MultiPageBundleParams};
 use crate::commands::CliFailure;
@@ -146,9 +146,10 @@ pub(super) fn run_all_pages_export(
     runtime: &CliRuntime,
     doc: &ArchitectureDocument,
     args: &RenderArgs,
+    format: CliExportFormat,
     dir: &Path,
 ) -> Result<RenderedArtifactMeta, CliFailure> {
-    let page_fmt = args.format.as_single_page().ok_or_else(|| {
+    let page_fmt = format.as_single_page().ok_or_else(|| {
         CliFailure::runtime("--all-pages supports single-page formats (svg, png, drawio, mermaid)")
     })?;
     let (bundle_format, ext) = match page_fmt {
@@ -257,6 +258,7 @@ pub(super) fn run_canonical_doc_export(
     runtime: &CliRuntime,
     doc: &ArchitectureDocument,
     args: &RenderArgs,
+    format: CliExportFormat,
     approved_out: Option<&Path>,
     canonical_fmt: CanonicalExportFormat,
     suppress_stderr: bool,
@@ -309,7 +311,7 @@ pub(super) fn run_canonical_doc_export(
         });
         let pretty = serde_json::to_string_pretty(&payload)
             .map_err(|err| CliFailure::runtime(err.to_string()))?;
-        eprintln!("{pretty}");
+        println!("{pretty}");
     }
     let catalog_content_hash = rendered
         .output
@@ -326,7 +328,7 @@ pub(super) fn run_canonical_doc_export(
                 .clone()
         });
     Ok(RenderedArtifactMeta {
-        format: args.format.as_str(),
+        format: format.as_str(),
         page_id: rendered.output.provenance.page_id.clone(),
         artifact_sha256: sha256_prefixed(&rendered.output.bytes),
         artifact_bytes: rendered.output.bytes.len(),
@@ -338,11 +340,11 @@ pub(super) fn run_single_page_export(
     runtime: &CliRuntime,
     doc: &ArchitectureDocument,
     args: &RenderArgs,
+    format: CliExportFormat,
     approved_out: Option<&Path>,
     suppress_stderr: bool,
 ) -> Result<RenderedArtifactMeta, CliFailure> {
-    let single_fmt = args
-        .format
+    let single_fmt = format
         .as_single_page()
         .ok_or_else(|| CliFailure::runtime("unsupported single-page export format"))?;
     let mut request = ExportArchitectureRequest {
@@ -410,7 +412,7 @@ pub(super) fn run_single_page_export(
         });
         let pretty = serde_json::to_string_pretty(&payload)
             .map_err(|err| CliFailure::runtime(err.to_string()))?;
-        eprintln!("{pretty}");
+        println!("{pretty}");
     }
 
     let catalog_content_hash = rendered
@@ -428,7 +430,7 @@ pub(super) fn run_single_page_export(
                 .clone()
         });
     Ok(RenderedArtifactMeta {
-        format: args.format.as_str(),
+        format: format.as_str(),
         page_id: rendered.layout.page_id,
         artifact_sha256: sha256_prefixed(&rendered.output.bytes),
         artifact_bytes: rendered.output.bytes.len(),

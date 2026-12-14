@@ -1,6 +1,6 @@
-//! Bounded offline `--watch` polling loop for `render` and `validate` (`C2-2`).
+//! Bounded offline event-driven `--watch` loop (`notify` + fallback poll) for `render` and `validate` (`C2-2`, `P2-3`).
 //!
-//! Uses pure `std::fs` metadata + SHA-256 + Tokio interval polling (NO `notify` crate),
+//! Uses `notify::RecommendedWatcher` OS filesystem events (with bounded interval fallback),
 //! symlink/reparse checks on every cycle, short Windows lock retry (`50ms x 3`), and
 //! cooperative `Ctrl+C` / cancellation exit code `130`.
 
@@ -10,19 +10,25 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use notify::{RecursiveMode, Watcher as _};
 use p2a_application::redact_chat_text;
 use p2a_ports::{AtomicCancelFlag, CancellationCheck};
 use sha2::{Digest, Sha256};
-use tokio::sync::Notify;
+use tokio::sync::{mpsc, Notify};
 
+use crate::commands::format_utils::format_utc_iso;
 use crate::commands::input::{
     current_dir_canonical, is_reparse_or_symlink, resolve_and_check_no_reparse, MAX_DOC_INPUT_BYTES,
 };
-use crate::commands::CliFailure;
+pub use crate::commands::watch_doc::run_doc_watch_with_ctrl_c;
+use crate::commands::{unix_now_secs, CliFailure};
 
 pub const DEFAULT_WATCH_INTERVAL_MS: u64 = 300;
 pub const MIN_WATCH_INTERVAL_MS: u64 = 200;
 pub const MAX_WATCH_INTERVAL_MS: u64 = 5000;
+pub const DEFAULT_WATCH_DEBOUNCE_MS: u64 = 150;
+pub const MIN_WATCH_DEBOUNCE_MS: u64 = 50;
+pub const MAX_WATCH_DEBOUNCE_MS: u64 = 2000;
 const LOCK_RETRY_ATTEMPTS: usize = 3;
 const LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
 const FAST_REHASH_WINDOW: Duration = Duration::from_secs(2);
@@ -168,10 +174,20 @@ fn quick_metadata_unchanged(
     Some(meta.len() == prev.len && meta.modified().ok()? == prev.modified?)
 }
 
+fn watch_error_label(is_validate_mode: bool) -> &'static str {
+    if is_validate_mode {
+        "[watch] validation/parse error"
+    } else {
+        "[watch] validation/parse error (previous output preserved)"
+    }
+}
+
 /// Runs the watch loop driven by a `tokio::runtime::Runtime` and `Ctrl+C` signal handler.
 pub fn run_watch_with_ctrl_c<F>(
     path: &Path,
     interval_ms: u64,
+    debounce_ms: u64,
+    is_validate_mode: bool,
     suppress_stderr_text: bool,
     tokio_rt: &tokio::runtime::Runtime,
     on_change: F,
@@ -193,9 +209,11 @@ where
                 loop_notify.notify_waiters();
             }
         });
-        let res = run_watch_loop_cancellable(
+        let res = run_watch_loop_cancellable_with_opts(
             path,
             interval_ms,
+            debounce_ms,
+            is_validate_mode,
             suppress_stderr_text,
             cancel,
             cancel_notify,
@@ -209,9 +227,37 @@ where
 }
 
 /// Async watch polling loop parameterized with an `AtomicCancelFlag` + `Notify` hook for tests.
+#[cfg(test)]
 pub async fn run_watch_loop_cancellable<F>(
     path: &Path,
     interval_ms: u64,
+    suppress_stderr_text: bool,
+    cancel: Arc<AtomicCancelFlag>,
+    cancel_notify: Arc<Notify>,
+    on_change: F,
+) -> Result<(), CliFailure>
+where
+    F: FnMut(&[u8]) -> Result<(), CliFailure>,
+{
+    run_watch_loop_cancellable_with_opts(
+        path,
+        interval_ms,
+        0,
+        false,
+        suppress_stderr_text,
+        cancel,
+        cancel_notify,
+        on_change,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_watch_loop_cancellable_with_opts<F>(
+    path: &Path,
+    interval_ms: u64,
+    debounce_ms: u64,
+    is_validate_mode: bool,
     suppress_stderr_text: bool,
     cancel: Arc<AtomicCancelFlag>,
     cancel_notify: Arc<Notify>,
@@ -223,24 +269,40 @@ where
     let cwd = current_dir_canonical()?;
     let (mut last_fp, initial_bytes) = read_watched_with_retry(path, &cwd).await?;
     let mut last_change = Instant::now();
+    let t0 = Instant::now();
     if let Err(err) = on_change(&initial_bytes) {
         if !suppress_stderr_text {
             eprintln!(
-                "[watch] validation/parse error (previous output preserved): {}",
+                "{}: {}",
+                watch_error_label(is_validate_mode),
                 redact_chat_text(&err.message)
             );
         }
     } else if !suppress_stderr_text {
         eprintln!(
-            "[watch] watching '{}' (interval={}ms)",
+            "[watch {}] watching '{}' (interval={}ms, {}ms)",
+            format_utc_iso(unix_now_secs()),
             path.display(),
-            interval_ms
+            interval_ms,
+            t0.elapsed().as_millis()
         );
     }
 
-    let period =
-        Duration::from_millis(interval_ms.clamp(MIN_WATCH_INTERVAL_MS, MAX_WATCH_INTERVAL_MS));
-    let mut ticker = tokio::time::interval(period);
+    let parent_watch = resolve_and_check_no_reparse(path, &cwd)
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let mut watcher_state = parent_watch
+        .as_deref()
+        .and_then(|dir| spawn_fs_notify_channel(dir, false));
+
+    let fallback_ms = if watcher_state.is_some() {
+        interval_ms
+            .clamp(MIN_WATCH_INTERVAL_MS, MAX_WATCH_INTERVAL_MS)
+            .max(1000)
+    } else {
+        interval_ms.clamp(MIN_WATCH_INTERVAL_MS, MAX_WATCH_INTERVAL_MS)
+    };
+    let mut ticker = tokio::time::interval(Duration::from_millis(fallback_ms));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ticker.tick().await;
 
@@ -251,6 +313,16 @@ where
         tokio::select! {
             biased;
             () = cancel_notify.notified() => return Err(CliFailure::cancelled("[watch] stopped by signal")),
+            recv = async {
+                match watcher_state.as_mut() {
+                    Some((_, rx)) => rx.recv().await,
+                    None => std::future::pending::<Option<()>>().await,
+                }
+            } => {
+                if recv.is_none() {
+                    watcher_state = None;
+                }
+            }
             _ = ticker.tick() => {}
         }
         if cancel.is_cancelled() {
@@ -260,18 +332,43 @@ where
             continue;
         }
         match read_watched_with_retry(path, &cwd).await {
-            Ok((fp, bytes)) if fp.sha256 != last_fp.sha256 => {
+            Ok((mut fp, mut bytes)) if fp.sha256 != last_fp.sha256 => {
+                if debounce_ms > 0 {
+                    let deb = Duration::from_millis(debounce_ms.min(MAX_WATCH_DEBOUNCE_MS));
+                    for _ in 0..4 {
+                        tokio::select! {
+                            biased;
+                            () = cancel_notify.notified() => return Err(CliFailure::cancelled("[watch] stopped by signal")),
+                            () = tokio::time::sleep(deb) => {}
+                        }
+                        if let Ok((next_fp, next_bytes)) = read_watched_with_retry(path, &cwd).await
+                        {
+                            if next_fp.sha256 == fp.sha256 {
+                                break;
+                            }
+                            fp = next_fp;
+                            bytes = next_bytes;
+                        }
+                    }
+                }
                 last_fp = fp;
                 last_change = Instant::now();
+                let cyc = Instant::now();
                 if let Err(err) = on_change(&bytes) {
                     if !suppress_stderr_text {
                         eprintln!(
-                            "[watch] validation/parse error (previous output preserved): {}",
+                            "{}: {}",
+                            watch_error_label(is_validate_mode),
                             redact_chat_text(&err.message)
                         );
                     }
                 } else if !suppress_stderr_text {
-                    eprintln!("[watch] updated '{}'", path.display());
+                    eprintln!(
+                        "[watch {}] updated '{}' ({}ms)",
+                        format_utc_iso(unix_now_secs()),
+                        path.display(),
+                        cyc.elapsed().as_millis()
+                    );
                 }
             }
             Ok(_) => {}
@@ -285,6 +382,28 @@ where
             }
         }
     }
+}
+
+pub(super) fn spawn_fs_notify_channel(
+    watch_root: &Path,
+    recursive: bool,
+) -> Option<(notify::RecommendedWatcher, mpsc::Receiver<()>)> {
+    let (tx, rx) = mpsc::channel::<()>(32);
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        if let Ok(ev) = res {
+            if !matches!(ev.kind, notify::EventKind::Access(_)) {
+                let _ = tx.try_send(());
+            }
+        }
+    })
+    .ok()?;
+    let mode = if recursive {
+        RecursiveMode::Recursive
+    } else {
+        RecursiveMode::NonRecursive
+    };
+    watcher.watch(watch_root, mode).ok()?;
+    Some((watcher, rx))
 }
 
 #[cfg(test)]

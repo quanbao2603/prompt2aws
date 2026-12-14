@@ -3,18 +3,22 @@
 use std::sync::Arc;
 
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
-    AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState, PortError,
-    PortErrorCategory, ReasoningEffort, SecretKey, SecretStore, TokenUsage,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiDeltaSink,
+    AiProviderCapabilities, AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck,
+    NetworkState, PortError, PortErrorCategory, ReasoningEffort, SecretKey, SecretStore,
 };
 use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::Value;
 
 use crate::ai::http_transport::{
-    build_http_client, get_secret_nonblocking, post_json_bounded_with_observer, AiHttpConfig,
-    BoundedJsonPost,
+    build_http_client, get_secret_nonblocking, post_json_bounded_with_observer,
+    post_json_streaming_lines, with_sse_accept_header, AiHttpConfig, BoundedJsonPost,
 };
+pub use crate::ai::openai_parse::{
+    parse_openai_response_body, parse_openai_response_body_with_provider,
+};
+use crate::ai::streaming_parsers::OpenAiStreamAccumulator;
 
 pub const DEFAULT_OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-4.1-mini";
@@ -74,11 +78,12 @@ impl OpenAiWireClient {
         })
     }
 
-    pub(crate) async fn complete_structured_with_observer(
+    pub(crate) async fn complete_structured_streaming(
         &self,
         request: AiCompletionRequest,
         cancel: &dyn CancellationCheck,
         observer: Option<Arc<dyn AiRetryObserver>>,
+        delta_sink: Option<Arc<dyn AiDeltaSink>>,
     ) -> Result<AiCompletionResponse, PortError> {
         let api_key = {
             self.policy
@@ -102,28 +107,55 @@ impl OpenAiWireClient {
             })?;
         headers.insert(AUTHORIZATION, auth_val);
 
-        let body = build_openai_request_body(&request, &self.default_model);
-        let raw = post_json_bounded_with_observer(
+        let mut body = build_openai_request_body(&request, &self.default_model);
+        let Some(sink) = delta_sink else {
+            let raw = post_json_bounded_with_observer(
+                BoundedJsonPost {
+                    provider_id: self.provider_id,
+                    client: &self.client,
+                    policy: &self.policy,
+                    cfg: &self.http_cfg,
+                    url: &self.endpoint,
+                    headers,
+                    body: &body,
+                },
+                cancel,
+                observer.as_deref(),
+            )
+            .await?;
+            return parse_openai_response_body_with_provider(
+                self.provider_id,
+                &raw,
+                &request.request_id,
+                &self.default_model,
+            );
+        };
+
+        body["stream"] = Value::Bool(true);
+        if self.provider_id == "openai" {
+            body["stream_options"] = serde_json::json!({ "include_usage": true });
+        }
+        let mut acc = OpenAiStreamAccumulator::new(
+            self.provider_id,
+            &request.request_id,
+            &self.default_model,
+        );
+        post_json_streaming_lines(
             BoundedJsonPost {
                 provider_id: self.provider_id,
                 client: &self.client,
                 policy: &self.policy,
                 cfg: &self.http_cfg,
                 url: &self.endpoint,
-                headers,
+                headers: with_sse_accept_header(headers),
                 body: &body,
             },
             cancel,
             observer.as_deref(),
+            |line| acc.push_line(line, Some(sink.as_ref())),
         )
         .await?;
-
-        parse_openai_response_body_with_provider(
-            self.provider_id,
-            &raw,
-            &request.request_id,
-            &self.default_model,
-        )
+        acc.finish()
     }
 }
 
@@ -208,7 +240,7 @@ pub fn model_uses_max_completion_tokens(model: &str) -> bool {
         || bare.starts_with("gpt-5.")
 }
 
-/// Returns `true` for OpenAI `o1`/`o3`/`o4-mini` models that reject `temperature` (`Wave U8 / P1-4`).
+/// Returns `true` for OpenAI `o1`/`o3`/`o4-mini`/`gpt-5*` models that reject `temperature` (`CORE-P0-3`).
 pub fn model_forbids_temperature(model: &str) -> bool {
     let bare = bare_model_name(model);
     bare == "o1"
@@ -217,6 +249,14 @@ pub fn model_forbids_temperature(model: &str) -> bool {
         || bare.starts_with("o3-")
         || bare == "o4-mini"
         || bare.starts_with("o4-mini-")
+        || bare == "gpt-5"
+        || bare.starts_with("gpt-5-")
+        || bare.starts_with("gpt-5.")
+}
+
+/// Returns `true` for reasoning models supporting the `reasoning_effort` parameter (`CORE-P0-3`).
+pub fn model_supports_reasoning_effort(model: &str) -> bool {
+    model_uses_max_completion_tokens(model) || model_avoids_json_object_mode(model)
 }
 
 /// Pure wire request builder (unit-testable offline).
@@ -257,117 +297,18 @@ pub fn build_openai_request_body(request: &AiCompletionRequest, default_model: &
     } else {
         body["max_tokens"] = serde_json::json!(request.max_output_tokens);
     }
-    if let Some(effort) = request
-        .reasoning_effort
-        .filter(|e| *e != ReasoningEffort::Auto)
-    {
-        body["reasoning_effort"] = serde_json::json!(effort.as_str());
+    if model_supports_reasoning_effort(model) {
+        if let Some(effort) = request
+            .reasoning_effort
+            .filter(|e| *e != ReasoningEffort::Auto)
+        {
+            body["reasoning_effort"] = serde_json::json!(effort.as_str());
+        }
     }
     if request.expect_json && !model_avoids_json_object_mode(model) {
         body["response_format"] = serde_json::json!({ "type": "json_object" });
     }
     body
-}
-
-/// Pure wire response parser (unit-testable offline).
-pub fn parse_openai_response_body(
-    raw_json: &str,
-    request_id: &str,
-    fallback_model: &str,
-) -> Result<AiCompletionResponse, PortError> {
-    parse_openai_response_body_with_provider("openai", raw_json, request_id, fallback_model)
-}
-
-/// Shared wire response parser for OpenAI and OpenAI-compatible gateways.
-pub fn parse_openai_response_body_with_provider(
-    provider_id: &str,
-    raw_json: &str,
-    request_id: &str,
-    fallback_model: &str,
-) -> Result<AiCompletionResponse, PortError> {
-    let val: Value = serde_json::from_str(raw_json).map_err(|err| {
-        PortError::new(
-            port_error_codes::INVALID_RESPONSE,
-            PortErrorCategory::InvalidResponse,
-            format!("{provider_id} returned malformed JSON: {err}"),
-            false,
-        )
-    })?;
-    let model_id = val
-        .get("model")
-        .and_then(|m| m.as_str())
-        .unwrap_or(fallback_model)
-        .to_string();
-    let usage = TokenUsage {
-        input_tokens: val
-            .get("usage")
-            .and_then(|u| u.get("prompt_tokens"))
-            .and_then(|v| v.as_u64())
-            .and_then(|n| u32::try_from(n).ok()),
-        output_tokens: val
-            .get("usage")
-            .and_then(|u| u.get("completion_tokens"))
-            .and_then(|v| v.as_u64())
-            .and_then(|n| u32::try_from(n).ok()),
-        total_tokens: val
-            .get("usage")
-            .and_then(|u| u.get("total_tokens"))
-            .and_then(|v| v.as_u64())
-            .and_then(|n| u32::try_from(n).ok()),
-    };
-    let first_choice = val
-        .get("choices")
-        .and_then(|c| c.as_array())
-        .and_then(|arr| arr.first());
-    let finish_reason = first_choice
-        .and_then(|c| c.get("finish_reason"))
-        .and_then(|v| v.as_str());
-    let message = first_choice.and_then(|c| c.get("message"));
-    let raw_content = message
-        .and_then(|m| m.get("content"))
-        .and_then(|s| s.as_str());
-    let content = match raw_content {
-        Some(s) if !s.trim().is_empty() => s.to_string(),
-        other_opt => {
-            let has_reasoning = message
-                .and_then(|m| m.get("reasoning_content").or_else(|| m.get("reasoning")))
-                .and_then(|s| s.as_str())
-                .map(str::trim)
-                .is_some_and(|s| !s.is_empty());
-            let fr = finish_reason.unwrap_or("unknown");
-            let out_str = usage
-                .output_tokens
-                .map_or_else(|| "unknown".to_string(), |n| n.to_string());
-            let err_msg = if has_reasoning && finish_reason == Some("length") {
-                format!(
-                    "{provider_id} model '{model_id}' exhausted max_tokens (output_tokens={out_str}, finish_reason=length) inside reasoning_content before emitting any message.content; lower reasoning_effort to none/low or raise max_output_tokens in Model Profile, or switch to a non-thinking chat model"
-                )
-            } else if has_reasoning {
-                format!(
-                    "{provider_id} model '{model_id}' returned empty message.content with non-empty reasoning_content (finish_reason={fr}, output_tokens={out_str}); lower reasoning_effort to none/low or raise max_output_tokens in Model Profile, or switch to a non-thinking chat model or check gateway response format"
-                )
-            } else if other_opt.is_some() {
-                format!(
-                    "{provider_id} model '{model_id}' returned empty message.content (finish_reason={fr}, output_tokens={out_str})"
-                )
-            } else {
-                format!("{provider_id} response missing choices[0].message.content")
-            };
-            return Err(PortError::new(
-                port_error_codes::INVALID_RESPONSE,
-                PortErrorCategory::InvalidResponse,
-                err_msg,
-                false,
-            ));
-        }
-    };
-    Ok(AiCompletionResponse {
-        provider_id: provider_id.to_string(),
-        model_id,
-        request_id: request_id.to_string(),
-        content,
-        usage,
-    })
 }
 
 impl AiProviderPort for OpenAiAdapter {
@@ -403,9 +344,19 @@ impl AiProviderPort for OpenAiAdapter {
         cancel: &'a dyn CancellationCheck,
         observer: Option<Arc<dyn AiRetryObserver>>,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        self.complete_structured_streaming(request, cancel, observer, None)
+    }
+
+    fn complete_structured_streaming<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
+        delta_sink: Option<Arc<dyn AiDeltaSink>>,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
             self.wire
-                .complete_structured_with_observer(request, cancel, observer)
+                .complete_structured_streaming(request, cancel, observer, delta_sink)
                 .await
         })
     }

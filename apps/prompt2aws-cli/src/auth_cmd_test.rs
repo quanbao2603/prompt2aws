@@ -60,6 +60,7 @@ fn auth_set_status_delete_never_leaks_secret_to_stdout_or_stderr() {
     let res = run_auth_with_io(
         AuthCommands::Set {
             provider: AuthProviderArg::Openai,
+            json: false,
         },
         &store,
         format!("{secret_val}\n").as_bytes(),
@@ -87,12 +88,15 @@ fn auth_set_status_delete_never_leaks_secret_to_stdout_or_stderr() {
     assert!(!status_json.contains(secret_val));
     assert!(status_json.contains("\"openai\": \"configured\""));
     assert!(status_json.contains("\"gemini\": \"not-configured\""));
+    assert!(status_json.contains("\"ollama\": \"configured\""));
+    assert!(status_json.contains("\"source\": \"keyring\""));
 
     // 3. Delete
     out.clear();
     let res = run_auth_with_io(
         AuthCommands::Delete {
             provider: AuthProviderArg::Openai,
+            json: false,
         },
         &store,
         io::empty(),
@@ -112,26 +116,32 @@ fn auth_set_status_delete_never_leaks_secret_to_stdout_or_stderr() {
     );
     assert!(res.is_ok());
     let after = String::from_utf8_lossy(&out);
-    assert!(after.contains("openai     not-configured"));
-    assert!(after.contains("openai_compatible not-configured"));
-    assert!(after.contains("anthropic_compatible not-configured"));
+    assert!(after.contains("openai                 not-configured  (source: none)"));
+    assert!(after.contains("openai_compatible      not-configured  (source: none)"));
+    assert!(after.contains("anthropic_compatible   not-configured  (source: none)"));
+    assert!(after.contains("ollama                 configured      (source: local)"));
     assert!(!after.contains(secret_val));
 
-    // 5. Compatible providers (`openai_compatible`, `anthropic_compatible`) round-trip cleanly.
+    // 5. Compatible providers (`openai_compatible`, `anthropic_compatible`) round-trip cleanly with `--json`.
     for provider in [
         AuthProviderArg::OpenaiCompatible,
         AuthProviderArg::AnthropicCompatible,
     ] {
         out.clear();
         let res = run_auth_with_io(
-            AuthCommands::Set { provider },
+            AuthCommands::Set {
+                provider,
+                json: true,
+            },
             &store,
             "sk-compat-secret-xyz\n".as_bytes(),
             &mut out,
             &mut err,
         );
         assert!(res.is_ok());
-        assert!(!String::from_utf8_lossy(&out).contains("sk-compat-secret-xyz"));
+        let set_out = String::from_utf8_lossy(&out);
+        assert!(!set_out.contains("sk-compat-secret-xyz"));
+        assert!(set_out.contains("\"stored\": true"));
     }
     out.clear();
     let res = run_auth_with_io(
@@ -172,6 +182,7 @@ fn auth_delete_clears_all_writable_layers_and_verifies_removal() {
     let res = run_auth_with_io(
         AuthCommands::Delete {
             provider: AuthProviderArg::Openai,
+            json: false,
         },
         &layered,
         io::empty(),
@@ -199,6 +210,7 @@ fn auth_delete_clears_all_writable_layers_and_verifies_removal() {
     let sticky_res = run_auth_with_io(
         AuthCommands::Delete {
             provider: AuthProviderArg::Gemini,
+            json: false,
         },
         &StickySecretStore,
         io::empty(),

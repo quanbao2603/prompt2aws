@@ -6,17 +6,16 @@ This register tracks every upstream RustSec `unmaintained` advisory and transiti
 
 ---
 
-## 1. Tracked RustSec Advisories (`cargo audit` — 0 CVEs, 3 Upstream `unmaintained` Advisories)
+## 1. Tracked RustSec Advisories (`cargo audit` — 0 CVEs, 2 Upstream `unmaintained` Advisories)
 
-`cargo audit` scans the locked workspace dependency graph with `0` CVEs/vulnerabilities (`cargo deny check advisories`: `advisories ok`). The three `informational = "unmaintained"` advisories present in the RustSec database for transitive dependencies are tracked below with compensating controls:
+`cargo audit` scans the locked workspace dependency graph with `0` CVEs/vulnerabilities (`cargo deny check advisories`: `advisories ok`). `RUSTSEC-2024-0449` (`unsafe-libyaml 0.2.11` via `serde_yaml_ng`) has been **resolved** by migrating all pure-core YAML parsing/serialization to pure-Rust `serde-saphyr 3.1.0` (`#![forbid(unsafe_code)]`, `MIT OR Apache-2.0`). The two remaining `informational = "unmaintained"` advisories present in the RustSec database for opt-in `p2a-export/png` dependencies are tracked below with compensating controls:
 
 | Advisory ID | Crate & Version | Severity / Type | Dependency Chain | Exposure Scope & Compensating Controls | Replacement Target |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `RUSTSEC-2024-0449` | `unsafe-libyaml 0.2.11` | Informational (`unmaintained`) | `p2a-schema` / `p2a-catalog` → `serde_yaml_ng 0.10.0` | **Bounded parser boundary.** All YAML inputs pass strict size budgets (`DocumentLimits::default().max_bytes = 4 MiB`, `max_nesting_depth = 16`) and are covered by malformed/deep-nesting/oversized fuzz tests (`schema_hardening_tests.rs`). | Pure-Rust maintained YAML 1.2 + Serde crate (`saphyr` / `serde-saphyr` / `yaml-rust2` Serde adapter). |
 | `RUSTSEC-2026-0206` | `rustybuzz 0.20.1` | Informational (`unmaintained`) | `p2a-export (png)` → `resvg 0.45.1` → `usvg 0.45.1` | **Opt-in PNG rasterization only.** Never compiled into pure SVG/Draw.io/Mermaid export (`p2a-export --no-default-features`), CLI validate, or MCP. Bounded by `MAX_PNG_PIXELS` and sanitized SVG input. | Upgrade when `resvg` / `usvg` releases a version migrating off `rustybuzz` (e.g., to `harfrust`). |
 | `RUSTSEC-2026-0192` | `ttf-parser 0.25.1` | Informational (`unmaintained`) | `p2a-export (png)` → `fontdb 0.23.0` / `usvg 0.45.1` | **Opt-in PNG rasterization only.** Parses local system/bundled fonts only; never loads remote network font URLs. Never compiled into `p2a-export --no-default-features` (pure SVG/Draw.io/Mermaid export). | Upgrade together with `resvg` / `fontdb` when upstream migrates to `read-fonts` / `skrifa`. |
 
-> **Yanked crates:** `serde` / `serde_core` / `serde_derive` were moved off the yanked `1.0.229` to `1.0.230` (`Cargo.lock` only, `serde_path_to_error 0.1.20` accepts it unchanged). `cargo audit` and `cargo deny check` report `0` yanked warnings; Gate 1 pure-core allowlist unchanged.
+> **Yanked crates:** `serde` / `serde_core` / `serde_derive` were moved off the yanked `1.0.229` to `1.0.230` (`Cargo.lock` only, `serde_path_to_error 0.1.20` accepts it unchanged). `cargo audit` and `cargo deny check` report `0` yanked warnings.
 
 ---
 
@@ -24,7 +23,7 @@ This register tracks every upstream RustSec `unmaintained` advisory and transiti
 
 Per-crate resolved graph inspection (`cargo tree -p <crate> -e normal,build` with default features `[]` on `p2a-catalog` and `--no-default-features` on `p2a-export`) confirms across all **13 pure core crates**:
 
-- **Resolved footprint:** `54` unique packages total (`13` pure workspace crates + `41` pure external transitive crates).
+- **Resolved footprint:** `65` unique packages total (`13` pure workspace crates + `52` pure external transitive crates, zero `unsafe-libyaml` or `serde_yaml_ng`).
 - **Zero forbidden transitive dependencies:** `0` instances of `getrandom`, `zip`, `rand*`, `libc`, `nix`, `windows-sys`, `windows-link`, `tokio`, `axum`, `rusqlite`, `libsqlite3-sys`, `reqwest`, `ureq`, `keyring`, `aws-sdk-*`, `hyper`, `socket2`, or `mio`.
 - **Zero runtime duplicates in pure core:** Only compile-time proc-macro `syn` (`2.0.119`, `3.0.10`) appears in two versions across pure cores.
 - **Feature isolation verified:**
@@ -52,12 +51,12 @@ Workspace crates target the newest compatible major version directly (e.g. `base
 
 ## 4. Replacement Roadmap, Milestones & Concrete Exit Criteria
 
-### 4.1 `RUSTSEC-2024-0449` — `unsafe-libyaml 0.2.11` (Priority: High — Pure Core `p2a-schema` & `p2a-catalog`)
+### 4.1 `RUSTSEC-2024-0449` — `unsafe-libyaml 0.2.11` (RESOLVED — Pure-Rust `serde-saphyr 3.1.0`)
 
 - **Milestones:**
-  - **M1 — Boundary Encapsulation (Complete):** All YAML parsing/serialization is isolated behind `p2a_schema::{parse_yaml, to_canonical_yaml}` and `p2a_catalog` loaders with `DocumentLimits::default()` (`max_bytes = 4 MiB`, `max_nesting_depth = 16`).
-  - **M2 — Candidate Qualification (Quarterly / Pre-Release Evaluation):** Evaluate pure-Rust YAML 1.2 + Serde candidates (`saphyr` / `serde-saphyr` / `yaml-rust2` Serde adapter) once API stability and `crates.io` release readiness are met.
-  - **M3 — Cutover & Lockfile Removal:** Replace `serde_yaml_ng 0.10.0` in `p2a-schema` and `p2a-catalog`, remove `unsafe-libyaml` from `Cargo.lock`, and update Gate 1's `PureResolvedPackageAllowlist` in `scripts/check-architecture-gates.ps1`.
+  - **M1 — Boundary Encapsulation (Complete):** All YAML parsing/serialization is isolated behind `p2a_schema::{parse_yaml, to_canonical_yaml}`, `p2a_catalog`, `p2a_application`, and `p2a_iac` loaders with strict size/depth limits (`DocumentLimits::default().max_bytes = 4 MiB`, `max_nesting_depth = 16`).
+  - **M2 — Candidate Qualification (Complete):** Qualified `serde-saphyr 3.1.0` (`#![forbid(unsafe_code)]`, `MIT OR Apache-2.0`, zero OS/network/`getrandom` transitive deps, strict duplicate-key & depth budget enforcement).
+  - **M3 — Cutover & Lockfile Removal (Complete):** Replaced `serde_yaml_ng 0.10.0` across workspace crates, eliminated `unsafe-libyaml` from `Cargo.lock`, and updated Gate 1's `PureResolvedPackageAllowlist` and Gate 11F in `scripts/check-architecture-gates.ps1`.
 - **Exit Criteria:**
   1. `0` `unsafe` code, `0` OS/network/`getrandom` transitive dependencies across all 13 pure core crates (`ADR-016` Gate 1 pure allowlist preserved).
   2. License complies strictly with `deny.toml` allowlist (`MIT` / `Apache-2.0`).
@@ -109,6 +108,6 @@ Workspace crates target the newest compatible major version directly (e.g. `base
 
 ## 5. Review Cadence & Automated Drift Guards
 
-- **Per-Push / PR CI Gate:** `.github/workflows/ci.yml` executes `cargo audit`, `cargo deny check`, and `scripts/check-architecture-gates.ps1` (Gate 11 verifies `docs/DEPENDENCY_RISK_REGISTER.md` tracks all 3 advisory IDs and matches `deny.toml` `[bans].skip` + `Cargo.lock`).
+- **Per-Push / PR CI Gate:** `.github/workflows/ci.yml` executes `cargo audit`, `cargo deny check`, and `scripts/check-architecture-gates.ps1` (Gate 11 verifies `docs/DEPENDENCY_RISK_REGISTER.md` tracks all remaining advisory IDs and matches `deny.toml` `[bans].skip` + `Cargo.lock`).
 - **Pre-Release Tag Gate:** `.github/workflows/release.yml` re-runs `cargo audit` and `cargo deny check` before publishing any release artifact; any new CVE, yanked crate, or untracked advisory blocks merge and release immediately.
-- **Quarterly Maintainer Review:** Every calendar quarter (and before each minor release tag), maintainers review `saphyr` / `serde-saphyr` stability for `RUSTSEC-2024-0449` and `resvg` / `usvg` / `fontdb` releases for `RUSTSEC-2026-0206` & `RUSTSEC-2026-0192`.
+- **Quarterly Maintainer Review:** Every calendar quarter (and before each minor release tag), maintainers review `resvg` / `usvg` / `fontdb` releases for `RUSTSEC-2026-0206` & `RUSTSEC-2026-0192`.

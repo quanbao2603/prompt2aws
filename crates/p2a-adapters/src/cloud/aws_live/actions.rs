@@ -46,6 +46,16 @@ pub(super) enum DiscoveryAction {
     EventBridgeListEventBuses,
     StepFunctionsListStateMachines,
     AppSyncListGraphqlApis,
+    EksListClusters,
+    ElastiCacheDescribeCacheClusters,
+    Route53ListHostedZones,
+    Wafv2ListWebAcls,
+    KmsListKeys,
+    SecretsManagerListSecrets,
+    EfsDescribeFileSystems,
+    EcrDescribeRepositories,
+    OpenSearchListDomainNames,
+    ApiGatewayGetRestApis,
 }
 
 impl DiscoveryAction {
@@ -68,10 +78,20 @@ impl DiscoveryAction {
         Self::SnsListTopics,
         Self::CloudFrontListDistributions,
         Self::ApiGatewayGetApis,
+        Self::ApiGatewayGetRestApis,
         Self::CognitoListUserPools,
         Self::EventBridgeListEventBuses,
         Self::StepFunctionsListStateMachines,
         Self::AppSyncListGraphqlApis,
+        Self::EksListClusters,
+        Self::ElastiCacheDescribeCacheClusters,
+        Self::Route53ListHostedZones,
+        Self::Wafv2ListWebAcls,
+        Self::KmsListKeys,
+        Self::SecretsManagerListSecrets,
+        Self::EfsDescribeFileSystems,
+        Self::EcrDescribeRepositories,
+        Self::OpenSearchListDomainNames,
     ];
 
     pub(super) const fn service(self) -> &'static str {
@@ -93,11 +113,20 @@ impl DiscoveryAction {
             Self::SqsListQueues => "sqs",
             Self::SnsListTopics => "sns",
             Self::CloudFrontListDistributions => "cloudfront",
-            Self::ApiGatewayGetApis => "apigateway",
+            Self::ApiGatewayGetApis | Self::ApiGatewayGetRestApis => "apigateway",
             Self::CognitoListUserPools => "cognito",
             Self::EventBridgeListEventBuses => "eventbridge",
             Self::StepFunctionsListStateMachines => "stepfunctions",
             Self::AppSyncListGraphqlApis => "appsync",
+            Self::EksListClusters => "eks",
+            Self::ElastiCacheDescribeCacheClusters => "elasticache",
+            Self::Route53ListHostedZones => "route53",
+            Self::Wafv2ListWebAcls => "wafv2",
+            Self::KmsListKeys => "kms",
+            Self::SecretsManagerListSecrets => "secretsmanager",
+            Self::EfsDescribeFileSystems => "efs",
+            Self::EcrDescribeRepositories => "ecr",
+            Self::OpenSearchListDomainNames => "opensearch",
         }
     }
 
@@ -106,6 +135,8 @@ impl DiscoveryAction {
             Self::CognitoListUserPools => "cognito-idp",
             Self::EventBridgeListEventBuses => "events",
             Self::StepFunctionsListStateMachines => "states",
+            Self::EfsDescribeFileSystems => "elasticfilesystem",
+            Self::OpenSearchListDomainNames => "es",
             _ => self.service(),
         }
     }
@@ -130,10 +161,20 @@ impl DiscoveryAction {
             Self::SnsListTopics => "ListTopics",
             Self::CloudFrontListDistributions => "ListDistributions",
             Self::ApiGatewayGetApis => "GetApis",
+            Self::ApiGatewayGetRestApis => "GetRestApis",
             Self::CognitoListUserPools => "ListUserPools",
             Self::EventBridgeListEventBuses => "ListEventBuses",
             Self::StepFunctionsListStateMachines => "ListStateMachines",
             Self::AppSyncListGraphqlApis => "ListGraphqlApis",
+            Self::EksListClusters => "ListClusters",
+            Self::ElastiCacheDescribeCacheClusters => "DescribeCacheClusters",
+            Self::Route53ListHostedZones => "ListHostedZones",
+            Self::Wafv2ListWebAcls => "ListWebACLs",
+            Self::KmsListKeys => "ListKeys",
+            Self::SecretsManagerListSecrets => "ListSecrets",
+            Self::EfsDescribeFileSystems => "DescribeFileSystems",
+            Self::EcrDescribeRepositories => "DescribeRepositories",
+            Self::OpenSearchListDomainNames => "ListDomainNames",
         }
     }
 
@@ -172,7 +213,21 @@ impl DiscoveryAction {
                 path: "/2015-03-31/event-source-mappings",
             },
             Self::ApiGatewayGetApis => WireProtocol::RestJson { path: "/v2/apis" },
+            Self::ApiGatewayGetRestApis => WireProtocol::RestJson { path: "/restapis" },
             Self::AppSyncListGraphqlApis => WireProtocol::RestJson { path: "/v1/apis" },
+            Self::EksListClusters => WireProtocol::RestJson { path: "/clusters" },
+            Self::EfsDescribeFileSystems => WireProtocol::RestJson {
+                path: "/2015-02-01/file-systems",
+            },
+            Self::OpenSearchListDomainNames => WireProtocol::RestJson {
+                path: "/2021-01-01/domain",
+            },
+            Self::Route53ListHostedZones => WireProtocol::RestXml {
+                path: "/2013-04-01/hostedzone",
+            },
+            Self::ElastiCacheDescribeCacheClusters => WireProtocol::QueryXml {
+                version: "2015-02-02",
+            },
             Self::DynamoDbListTables => WireProtocol::JsonRpc {
                 amz_target: "DynamoDB_20120810.ListTables",
                 content_type: "application/x-amz-json-1.0",
@@ -198,12 +253,32 @@ impl DiscoveryAction {
                 content_type: "application/x-amz-json-1.0",
                 default_body: "{}",
             },
+            Self::Wafv2ListWebAcls => WireProtocol::JsonRpc {
+                amz_target: "AWSWAF_20190729.ListWebACLs",
+                content_type: "application/x-amz-json-1.1",
+                default_body: "{\"Scope\":\"REGIONAL\"}",
+            },
+            Self::KmsListKeys => WireProtocol::JsonRpc {
+                amz_target: "TrentService.ListKeys",
+                content_type: "application/x-amz-json-1.1",
+                default_body: "{}",
+            },
+            Self::SecretsManagerListSecrets => WireProtocol::JsonRpc {
+                amz_target: "secretsmanager.ListSecrets",
+                content_type: "application/x-amz-json-1.1",
+                default_body: "{}",
+            },
+            Self::EcrDescribeRepositories => WireProtocol::JsonRpc {
+                amz_target: "AmazonEC2ContainerRegistry_V20150921.DescribeRepositories",
+                content_type: "application/x-amz-json-1.1",
+                default_body: "{}",
+            },
         }
     }
 
     pub(super) fn sigv4_region(self, request_region: &str) -> &str {
         match self {
-            Self::CloudFrontListDistributions => "us-east-1",
+            Self::CloudFrontListDistributions | Self::Route53ListHostedZones => "us-east-1",
             _ => request_region,
         }
     }
@@ -211,6 +286,7 @@ impl DiscoveryAction {
     pub(super) fn default_host(self, region: &str) -> String {
         match self {
             Self::CloudFrontListDistributions => "cloudfront.amazonaws.com".to_string(),
+            Self::Route53ListHostedZones => "route53.amazonaws.com".to_string(),
             _ => format!("{}.{}.amazonaws.com", self.sigv4_service(), region),
         }
     }
@@ -220,11 +296,17 @@ impl DiscoveryAction {
             Self::ElbDescribeLoadBalancers
             | Self::ElbDescribeTargetHealth
             | Self::RdsDescribeDbInstances
+            | Self::ElastiCacheDescribeCacheClusters
             | Self::CloudFrontListDistributions
             | Self::LambdaListFunctions
-            | Self::LambdaListEventSourceMappings => "Marker",
+            | Self::LambdaListEventSourceMappings
+            | Self::EfsDescribeFileSystems => "Marker",
+            Self::Route53ListHostedZones => "marker",
             Self::S3ListBuckets => "continuation-token",
-            Self::ApiGatewayGetApis | Self::AppSyncListGraphqlApis => "nextToken",
+            Self::ApiGatewayGetApis | Self::AppSyncListGraphqlApis | Self::EksListClusters => {
+                "nextToken"
+            }
+            Self::ApiGatewayGetRestApis => "position",
             _ => "NextToken",
         }
     }
@@ -239,8 +321,16 @@ impl DiscoveryAction {
             Self::CognitoListUserPools => {
                 format!("{{\"MaxResults\":60,\"NextToken\":{escaped}}}")
             }
-            Self::EventBridgeListEventBuses => format!("{{\"NextToken\":{escaped}}}"),
-            Self::StepFunctionsListStateMachines => format!("{{\"nextToken\":{escaped}}}"),
+            Self::EventBridgeListEventBuses | Self::SecretsManagerListSecrets => {
+                format!("{{\"NextToken\":{escaped}}}")
+            }
+            Self::StepFunctionsListStateMachines | Self::EcrDescribeRepositories => {
+                format!("{{\"nextToken\":{escaped}}}")
+            }
+            Self::Wafv2ListWebAcls => {
+                format!("{{\"Scope\":\"REGIONAL\",\"NextMarker\":{escaped}}}")
+            }
+            Self::KmsListKeys => format!("{{\"Marker\":{escaped}}}"),
             _ => default_body.to_string(),
         }
     }
@@ -270,10 +360,20 @@ impl DiscoveryAction {
             Self::SnsListTopics => &["sns:ListTopics"],
             Self::CloudFrontListDistributions => &["cloudfront:ListDistributions"],
             Self::ApiGatewayGetApis => &["apigateway:GET"],
+            Self::ApiGatewayGetRestApis => &[],
             Self::CognitoListUserPools => &["cognito-idp:ListUserPools"],
             Self::EventBridgeListEventBuses => &["events:ListEventBuses"],
             Self::StepFunctionsListStateMachines => &["states:ListStateMachines"],
             Self::AppSyncListGraphqlApis => &["appsync:ListGraphqlApis"],
+            Self::EksListClusters => &["eks:ListClusters"],
+            Self::ElastiCacheDescribeCacheClusters => &["elasticache:DescribeCacheClusters"],
+            Self::Route53ListHostedZones => &["route53:ListHostedZones"],
+            Self::Wafv2ListWebAcls => &["wafv2:ListWebACLs"],
+            Self::KmsListKeys => &["kms:ListKeys"],
+            Self::SecretsManagerListSecrets => &["secretsmanager:ListSecrets"],
+            Self::EfsDescribeFileSystems => &["elasticfilesystem:DescribeFileSystems"],
+            Self::EcrDescribeRepositories => &["ecr:DescribeRepositories"],
+            Self::OpenSearchListDomainNames => &["es:ListDomainNames"],
         }
     }
 }
@@ -305,6 +405,15 @@ pub const DISCOVERY_IAM_ACTIONS: &[&str] = &[
     "events:ListEventBuses",
     "states:ListStateMachines",
     "appsync:ListGraphqlApis",
+    "eks:ListClusters",
+    "elasticache:DescribeCacheClusters",
+    "route53:ListHostedZones",
+    "wafv2:ListWebACLs",
+    "kms:ListKeys",
+    "secretsmanager:ListSecrets",
+    "elasticfilesystem:DescribeFileSystems",
+    "ecr:DescribeRepositories",
+    "es:ListDomainNames",
     "logs:FilterLogEvents",
     "pricing:GetProducts",
 ];

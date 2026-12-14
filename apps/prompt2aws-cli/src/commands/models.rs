@@ -1,16 +1,46 @@
 //! `models` (`list`, `add`, `update`, `test`, `delete`) CLI subcommands (`CLI-3`, `Wave U8`).
 
 use clap::{Args, Subcommand, ValueEnum};
-use p2a_application::{is_supported_model_protocol, ProbeModelRequest, SaveModelProfileRequest};
+use p2a_application::SaveModelProfileRequest;
 use p2a_ports::{CancellationCheck, SessionModelProfile};
 
+use super::models_global::{
+    delete_global_model_profile, load_global_profiles, merge_workspace_and_global_profiles,
+    resolve_model_probe_request, save_global_model_profile,
+};
 use super::models_update::run_update;
 pub use super::models_update::UpdateModelArgs;
+use crate::commands::cli_config::{run_models_set_default, SetDefaultModelArgs};
 use crate::commands::input::read_bounded_secret;
 use crate::commands::output::confirm_or_require_yes;
 use crate::commands::progress::run_cancellable_async;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliDbState, CliRuntimeOptions};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ModelProtocolArg {
+    Openai,
+    Gemini,
+    Bedrock,
+    Ollama,
+    #[value(name = "openai_compatible", alias = "openai-compatible")]
+    OpenaiCompatible,
+    #[value(name = "anthropic_compatible", alias = "anthropic-compatible")]
+    AnthropicCompatible,
+}
+
+impl ModelProtocolArg {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Openai => "openai",
+            Self::Gemini => "gemini",
+            Self::Bedrock => "bedrock",
+            Self::Ollama => "ollama",
+            Self::OpenaiCompatible => "openai_compatible",
+            Self::AnthropicCompatible => "anthropic_compatible",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ReasoningEffortArg {
@@ -49,13 +79,16 @@ pub enum ModelsCommands {
     Test(TestModelArgs),
     /// Delete a saved model profile and wipe any associated stored secret.
     Delete(DeleteModelArgs),
+    /// Set or clear the default saved model profile in `.prompt2aws/cli-config.yaml`.
+    #[command(name = "set-default")]
+    SetDefault(SetDefaultModelArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct AddModelArgs {
     /// Protocol (`openai | gemini | bedrock | ollama | openai_compatible | anthropic_compatible`).
-    #[arg(long)]
-    pub protocol: String,
+    #[arg(long, value_enum)]
+    pub protocol: ModelProtocolArg,
     /// Model identifier (e.g. `gpt-4o-mini`, `llama3.2`).
     #[arg(long)]
     pub model: String,
@@ -77,6 +110,9 @@ pub struct AddModelArgs {
     /// Prompt for masked API key (or read single bounded line from piped stdin).
     #[arg(long)]
     pub with_api_key: bool,
+    /// Save to user-global `~/.prompt2aws/profiles.json` instead of workspace SQLite (`P2-2`).
+    #[arg(long)]
+    pub global: bool,
     /// Emit machine-readable JSON output.
     #[arg(long)]
     pub json: bool,
@@ -98,6 +134,9 @@ pub struct TestModelArgs {
 pub struct DeleteModelArgs {
     /// Saved model profile ID.
     pub profile_id: String,
+    /// Delete from user-global `~/.prompt2aws/profiles.json` (`P2-2`).
+    #[arg(long)]
+    pub global: bool,
     /// Confirm deletion without interactive TTY prompt.
     #[arg(long)]
     pub yes: bool,
@@ -153,7 +192,7 @@ pub fn run_models(
     match cmd {
         ModelsCommands::List { json } => {
             let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
-            let profiles = match ro.db_state() {
+            let ws_profiles = match ro.db_state() {
                 CliDbState::Ready { .. } | CliDbState::InMemory => ro
                     .services
                     .models
@@ -171,7 +210,18 @@ pub fn run_models(
                     )));
                 }
             };
-            let safe: Vec<_> = profiles.iter().map(profile_json_view).collect();
+            let global_profiles = load_global_profiles().unwrap_or_default();
+            let merged = merge_workspace_and_global_profiles(ws_profiles, global_profiles);
+            let safe: Vec<_> = merged
+                .iter()
+                .map(|entry| {
+                    let mut v = profile_json_view(&entry.profile);
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("scope".to_string(), serde_json::json!(entry.scope));
+                    }
+                    v
+                })
+                .collect();
             if json {
                 let pretty = serde_json::to_string_pretty(&serde_json::json!({
                     "profiles": safe,
@@ -179,13 +229,15 @@ pub fn run_models(
                 }))
                 .map_err(|err| CliFailure::runtime(err.to_string()))?;
                 println!("{pretty}");
-            } else if profiles.is_empty() {
+            } else if merged.is_empty() {
                 println!("No model profiles configured.");
             } else {
-                for p in &profiles {
+                for entry in &merged {
+                    let p = &entry.profile;
                     println!(
-                        "{} | protocol={} | model={} | key={} | reasoning={} | max_tokens={} | url={}",
+                        "{} [{}] | protocol={} | model={} | key={} | reasoning={} | max_tokens={} | url={}",
                         p.id,
+                        entry.scope,
                         p.protocol,
                         p.model_id,
                         if p.has_api_key { "set" } else { "none" },
@@ -200,13 +252,25 @@ pub fn run_models(
             Ok(())
         }
         ModelsCommands::Add(args) => {
-            let proto = args.protocol.trim().to_ascii_lowercase();
-            if !is_supported_model_protocol(&proto) {
-                return Err(CliFailure::runtime(format!(
-                    "unsupported model protocol '{}'",
-                    args.protocol
-                )));
+            if args.global {
+                let saved = save_global_model_profile(&args, global)?;
+                let mut out = profile_json_view(&saved);
+                if let Some(obj) = out.as_object_mut() {
+                    obj.insert("scope".to_string(), serde_json::json!("global"));
+                }
+                if args.json {
+                    let pretty = serde_json::to_string_pretty(&out)
+                        .map_err(|err| CliFailure::runtime(err.to_string()))?;
+                    println!("{pretty}");
+                } else {
+                    println!(
+                        "Saved global model profile '{}' (protocol={}, model={}).",
+                        saved.id, saved.protocol, saved.model_id
+                    );
+                }
+                return Ok(());
             }
+            let proto = args.protocol.as_str().to_string();
             let api_key = read_optional_api_key(args.with_api_key)?;
             let now = unix_now_secs();
             let runtime =
@@ -246,37 +310,13 @@ pub fn run_models(
         ModelsCommands::Update(args) => run_update(args, global),
         ModelsCommands::Test(args) => {
             let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
-            if !ro.is_db_ready() {
-                return Err(CliFailure::runtime(format!(
-                    "model profile '{}' not found (workspace database not initialized)",
-                    args.profile_id
-                )));
-            }
-            let profile = ro
-                .services
-                .models
-                .get_profile(&args.profile_id)
-                .map_err(|err| CliFailure::from_application_error(&err))?
-                .ok_or_else(|| {
-                    CliFailure::runtime(format!("model profile '{}' not found", args.profile_id))
-                })?;
+            let probe_req = resolve_model_probe_request(&ro, &args.profile_id)?;
 
             let (probe, _, _) = run_cancellable_async(tokio_rt, args.deadline_ms, |cancel| {
                 let models = &ro.services.models;
-                let pid = args.profile_id.clone();
-                let proto = profile.protocol.clone();
                 async move {
                     let cancel_ref: &dyn CancellationCheck = cancel.as_ref();
-                    models
-                        .probe_provider(
-                            ProbeModelRequest {
-                                profile_id: Some(pid),
-                                protocol_or_provider: proto,
-                                ..Default::default()
-                            },
-                            cancel_ref,
-                        )
-                        .await
+                    models.probe_provider(probe_req, cancel_ref).await
                 }
             })?;
 
@@ -299,6 +339,22 @@ pub fn run_models(
             Ok(())
         }
         ModelsCommands::Delete(args) => {
+            if args.global {
+                let remaining = delete_global_model_profile(&args.profile_id, args.yes, global)?;
+                if args.json {
+                    let pretty = serde_json::to_string_pretty(&serde_json::json!({
+                        "deleted": true,
+                        "scope": "global",
+                        "profile_id": args.profile_id,
+                        "remaining_count": remaining,
+                    }))
+                    .map_err(|err| CliFailure::runtime(err.to_string()))?;
+                    println!("{pretty}");
+                } else {
+                    println!("Deleted global model profile '{}'.", args.profile_id);
+                }
+                return Ok(());
+            }
             let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
             if !ro.is_db_ready() {
                 return Err(CliFailure::runtime(format!(
@@ -345,5 +401,6 @@ pub fn run_models(
             }
             Ok(())
         }
+        ModelsCommands::SetDefault(args) => run_models_set_default(args, global),
     }
 }

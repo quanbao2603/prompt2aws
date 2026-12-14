@@ -9,10 +9,16 @@ use p2a_application::{
     summarize_prompt_for_chat, AiProposalPreview, LongSpecMode, ResolveAiProviderRequest,
     ResolvedAiProvider,
 };
+use p2a_ports::ReasoningEffort;
 
+use crate::commands::cli_config::load_effective_cli_defaults;
 use crate::commands::input::{read_bounded_stdin_bytes, read_safe_prompt_file};
+use crate::commands::models::ReasoningEffortArg;
+use crate::commands::models_global::{
+    find_global_profile, load_global_profiles, merge_workspace_and_global_profiles,
+};
 use crate::commands::CliFailure;
-use crate::composition::CliRuntime;
+use crate::composition::{CliDbState, CliRuntime};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum AiProviderArg {
@@ -46,7 +52,7 @@ pub struct CommonAiArgs {
     /// Saved model profile ID from workspace SQLite / keyring.
     #[arg(long)]
     pub profile: Option<String>,
-    /// AI provider adapter to invoke (defaults to `mock` when `--profile` is omitted).
+    /// AI provider adapter (`openai`, `gemini`, `bedrock`, `ollama`, `openai_compatible`, `anthropic_compatible`, `mock`).
     #[arg(long, value_enum)]
     pub provider: Option<AiProviderArg>,
     /// Optional provider model override.
@@ -58,6 +64,15 @@ pub struct CommonAiArgs {
     /// Optional custom base URL for openai-compatible or anthropic-compatible providers.
     #[arg(long)]
     pub base_url: Option<String>,
+    /// Optional AWS region override (used by Bedrock / cli-config default).
+    #[arg(long)]
+    pub region: Option<String>,
+    /// Optional reasoning effort (`auto | none | low | medium | high`).
+    #[arg(long, value_enum)]
+    pub reasoning_effort: Option<ReasoningEffortArg>,
+    /// Optional maximum output token budget (`512..=65536`).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(512..=65536))]
+    pub max_output_tokens: Option<u32>,
     /// Optional architecture diagram image attachment (.png, .jpg, .jpeg, .webp, <= 4 MiB).
     #[arg(long)]
     pub image: Option<PathBuf>,
@@ -75,6 +90,42 @@ pub struct CommonAiArgs {
     pub json_report: bool,
 }
 
+fn find_sole_ready_provider(runtime: &CliRuntime) -> (Option<String>, Option<String>) {
+    let ws_profiles = if matches!(
+        runtime.db_state(),
+        CliDbState::Ready { .. } | CliDbState::InMemory
+    ) {
+        runtime.services.models.list_profiles().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let global_profiles = load_global_profiles().unwrap_or_default();
+    let merged = merge_workspace_and_global_profiles(ws_profiles, global_profiles);
+    if merged.len() == 1 {
+        return (Some(merged[0].profile.id.clone()), None);
+    }
+    if merged.len() > 1 {
+        return (None, None);
+    }
+    let byok = runtime.services.models.byok_status();
+    let p = &byok.providers;
+    let ready: Vec<&'static str> = [
+        (p.openai, "openai"),
+        (p.gemini, "gemini"),
+        (p.bedrock, "bedrock"),
+        (p.openai_compatible, "openai_compatible"),
+        (p.anthropic_compatible, "anthropic_compatible"),
+    ]
+    .into_iter()
+    .filter_map(|(ok, name)| ok.then_some(name))
+    .collect();
+    if ready.len() == 1 {
+        return (None, Some(ready[0].to_string()));
+    }
+    (None, None)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_provider_opts(
     runtime: &CliRuntime,
     profile: Option<String>,
@@ -82,27 +133,111 @@ pub(crate) fn resolve_provider_opts(
     model: Option<String>,
     ollama_endpoint: Option<String>,
     base_url: Option<String>,
+    region: Option<String>,
 ) -> Result<ResolvedAiProvider, CliFailure> {
     if profile.is_some() && provider.is_some() {
         return Err(CliFailure::runtime(
             "cannot combine --profile with --provider override; pass --profile or --provider",
         ));
     }
-    let provider_str = if profile.is_some() {
-        None
+    let defaults = load_effective_cli_defaults(runtime)?;
+    let aws_region = region.or(defaults.default_region);
+
+    let (resolved_profile, resolved_provider) = if let Some(pid) = profile {
+        (Some(pid), None)
+    } else if let Some(prov) = provider {
+        (None, Some(prov.as_str().to_string()))
+    } else if let Some(def_prof) = defaults.default_profile {
+        (Some(def_prof), None)
+    } else if let Some(def_prov) = defaults.default_provider {
+        (None, Some(def_prov))
     } else {
-        Some(provider.unwrap_or(AiProviderArg::Mock).as_str().to_string())
+        let (sole_prof, sole_prov) = find_sole_ready_provider(runtime);
+        if sole_prof.is_none() && sole_prov.is_none() {
+            return Err(CliFailure::runtime(
+                "AI_PROVIDER_NOT_CONFIGURED: no AI provider or default model profile is configured (refusing silent mock fallback)",
+            )
+            .with_error_code("AI_PROVIDER_NOT_CONFIGURED")
+            .with_hint(
+                "Pass --provider <openai|gemini|bedrock|ollama|mock> or --profile <ID>, or run 'prompt2aws models set-default <ID>'",
+            )
+            .with_next_command("prompt2aws models set-default <ID>"));
+        }
+        (sole_prof, sole_prov)
     };
+
+    if let Some(pid) = resolved_profile {
+        let in_workspace = if matches!(
+            runtime.db_state(),
+            CliDbState::Ready { .. } | CliDbState::InMemory
+        ) {
+            runtime
+                .services
+                .models
+                .get_profile(&pid)
+                .map_err(|err| CliFailure::from_application_error(&err))?
+                .is_some()
+        } else {
+            false
+        };
+        if in_workspace {
+            return runtime
+                .services
+                .models
+                .resolve_provider_for_request(ResolveAiProviderRequest {
+                    model_profile_id: Some(pid),
+                    provider: None,
+                    model,
+                    ollama_endpoint,
+                    custom_base_url: base_url,
+                    aws_region,
+                })
+                .map_err(|err| CliFailure::from_application_error(&err));
+        }
+        if let Some(gp) = find_global_profile(&pid)? {
+            let effective_model = model.filter(|m| !m.trim().is_empty()).or(Some(gp.model_id));
+            let (eff_ollama, eff_base_url) = if gp.protocol == "ollama" {
+                (ollama_endpoint.or(gp.base_url), base_url)
+            } else {
+                (ollama_endpoint, base_url.or(gp.base_url))
+            };
+            let mut resolved = runtime
+                .services
+                .models
+                .resolve_provider_for_request(ResolveAiProviderRequest {
+                    model_profile_id: None,
+                    provider: Some(gp.protocol),
+                    model: effective_model,
+                    ollama_endpoint: eff_ollama,
+                    custom_base_url: eff_base_url,
+                    aws_region,
+                })
+                .map_err(|err| CliFailure::from_application_error(&err))?;
+            if let Some(effort) = gp.reasoning_effort.filter(|e| *e != ReasoningEffort::Auto) {
+                resolved.reasoning_effort = Some(effort);
+            }
+            if resolved.max_output_tokens.is_none() {
+                resolved.max_output_tokens = gp.max_output_tokens;
+            }
+            return Ok(resolved);
+        }
+        return Err(CliFailure::runtime(format!(
+            "model profile '{pid}' not found in workspace or global profiles"
+        ))
+        .with_error_code("MODEL_NOT_FOUND")
+        .with_next_command("prompt2aws models list"));
+    }
+
     runtime
         .services
         .models
         .resolve_provider_for_request(ResolveAiProviderRequest {
-            model_profile_id: profile,
-            provider: provider_str,
+            model_profile_id: None,
+            provider: resolved_provider,
             model,
             ollama_endpoint,
             custom_base_url: base_url,
-            aws_region: None,
+            aws_region,
         })
         .map_err(|err| CliFailure::from_application_error(&err))
 }

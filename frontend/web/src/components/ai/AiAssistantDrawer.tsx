@@ -46,7 +46,7 @@ export interface AiAssistantDrawerProps {
   onTestModel: (input: TestSessionModelInput) => Promise<ByokTestResult>;
   onSelectPreviewPage?: (pageId: string) => void;
   onToggleVisualPreview?: (show: boolean) => void;
-  onRunProposal: (opts: RunAiProposalInput) => void;
+  onRunProposal: (opts: RunAiProposalInput) => void | Promise<boolean | void>;
   onDistillSpec?: (req: DistillSpecRequest, signal?: AbortSignal) => Promise<DistillSpecResponse>;
   onCancelRequest?: () => void;
   onAppendChatEntry?: (entry: ChatEntry) => void;
@@ -93,9 +93,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   const [activeView, setActiveView] = useState<"architect" | "models">("architect");
   const [specEditorOpen, setSpecEditorOpen] = useState(false);
   const [title, setTitle] = useState("Production AWS Architecture");
-  const [prompt, setPrompt] = useState(
-    "Add CloudFront CDN in front of ALB and enable Multi-AZ RDS"
-  );
+  const [prompt, setPrompt] = useState("");
   const [attachedImage, setAttachedImage] = useState<AttachedImageState | null>(null);
   const [localChatHistory, setLocalChatHistory] = useState<ChatEntry[]>([]);
   const chatHistory = controlledChatHistory ?? localChatHistory;
@@ -189,24 +187,30 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
     }
   };
 
-  const dispatchAi = (modeArg: AiMode, titleArg: string | undefined, promptArg: string, extra?: { specMode?: import("../../api/types").LongSpecMode; maxPages?: number; image?: import("../../api/types").AiImageAttachment | null; imageName?: string }) => {
+  const mkReq = (p: string) => `${p}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+  const dispatchAi = async (modeArg: AiMode, titleArg: string | undefined, promptArg: string, extra?: { specMode?: import("../../api/types").LongSpecMode; maxPages?: number; image?: import("../../api/types").AiImageAttachment | null; imageName?: string }) => {
     if (busy || !resolvedModel || (modeArg === "ask" && !hasActiveDoc) || !promptArg) return;
-    const requestId = `web-ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const requestId = mkReq(modeArg === "ask" ? "web-ask" : "web-ai");
     appendEntry({
       id: `u-${requestId}`, role: "user", mode: modeArg, provider: resolvedModel.provider,
       text: promptArg.length > 240 ? `${promptArg.slice(0, 220)}... (${promptArg.length} chars)` : promptArg,
       imageName: extra?.imageName
     });
-    onRunProposal({
+    const ok = await onRunProposal({
       mode: modeArg, prompt: promptArg, provider: resolvedModel.provider, model: resolvedModel.model,
       modelProfileId: resolvedModel.modelProfileId, title: modeArg === "generate" ? titleArg : undefined,
       specMode: extra?.specMode, maxPages: extra?.maxPages, requestId, image: extra?.image ?? null
     });
+    if (ok !== false) {
+      setPrompt("");
+      setAttachedImage(null);
+    }
   };
 
   const submitProposal = () => {
     const isAsk = mode === "ask";
-    dispatchAi(mode, title.trim() || undefined, prompt.trim() || (attachedImage && !isAsk ? "Reconstruct this AWS architecture diagram." : ""), isAsk ? undefined : { image: attachedImage?.attachment ?? null, imageName: attachedImage?.fileName });
+    void dispatchAi(mode, title.trim() || undefined, prompt.trim() || (attachedImage && !isAsk ? "Reconstruct this AWS architecture diagram." : ""), isAsk ? undefined : { image: attachedImage?.attachment ?? null, imageName: attachedImage?.fileName });
   };
 
   const appendEntry = (entry: ChatEntry) =>
@@ -247,7 +251,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                 ["patch", "Patch", !hasActiveDoc, undefined],
                 ["generate", "Generate", false, "Generate New"]
               ] as const).map(([m, lbl, dis, aria]) => (
-                <button key={m} type="button" disabled={dis} aria-label={aria} onClick={() => onModeChange(m)} className={`${toggleClass(mode === m)} disabled:cursor-not-allowed disabled:opacity-40`}>
+                <button key={m} type="button" disabled={dis} aria-label={aria} onClick={() => onModeChange(m)} className={`${toggleClass(mode === m)} disabled:opacity-40`}>
                   {lbl}
                 </button>
               ))}
@@ -306,7 +310,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                         distillAbortRef.current?.abort();
                         const ctrl = new AbortController();
                         distillAbortRef.current = ctrl;
-                        const requestId = `web-distill-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                        const requestId = mkReq("web-distill");
                         try {
                           return await onDistillSpec(
                             {
@@ -326,7 +330,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                 }
                 onSubmit={({ title: specTitle, prompt: specPrompt, specMode, maxPages }) => {
                   setTitle(specTitle);
-                  dispatchAi("generate", specTitle, specPrompt, { specMode, maxPages });
+                  void dispatchAi("generate", specTitle, specPrompt, { specMode, maxPages });
                 }}
               />
             </Suspense>

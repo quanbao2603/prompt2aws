@@ -1,20 +1,23 @@
-//! Typed 5-kind proposal creation and human-approved MCP commit paths (`MCP-1`, `MCP-3`, `ADR-013`).
+//! Typed 5-kind proposal creation and human-approved MCP commit/restore paths (`MCP-1`, `MCP-3`, `ADR-013`, `M-P1-2`).
 
 use p2a_ports::{ApprovalActor, ApprovalToken, ProposalRecord, ProposedAction, RunCasSpec};
-use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument};
+use p2a_schema::{canonicalize_document, fingerprint_topology};
 
 use crate::ai_service::LONG_SPEC_PREVIEW_RUN_KIND;
 use crate::runtime_run_decisions::{is_create_only_proposal, resolve_action_for_doc_candidate};
 use crate::runtime_run_service::RuntimeRunService;
 use crate::runtime_run_types::{
-    build_terminal_receipt, extract_and_validate_proposed_doc, extract_diff_flags,
-    extract_patch_summary, load_and_check_edit_gate, load_proposal_for_decision,
+    build_pending_proposal_record, build_terminal_receipt, check_approved_proposal_status,
+    committed_proposal_context_json, count_doc_elements, extract_and_validate_proposed_doc,
+    extract_diff_flags, extract_patch_summary, extract_proposal_approval_token,
+    insert_approval_binding, load_and_check_edit_gate, load_proposal_for_decision,
     CommitHumanApprovedProposalRequest, CreateDeleteRequestProposal, CreateRestoreRequestProposal,
     CreateTypedMcpProposalRequest, McpProposalCommittedOutcome, MCP_DELETE_REQUEST_RUN_KIND,
     MCP_PROPOSAL_RUN_KIND, MCP_RESTORE_REQUEST_RUN_KIND,
 };
 use crate::workspace_service::{
     delete_document_fingerprint, delete_document_proposal_id, AtomicCommitSpec,
+    RestoreVersionResult,
 };
 use crate::ApplicationError;
 
@@ -35,45 +38,28 @@ impl RuntimeRunService {
                 ),
             });
         }
-        let ttl = req.ttl_secs.clamp(60, 86_400);
         let is_overwrite = !req.is_pre_document_draft;
-        let target_action = req.subtype.target_action(is_overwrite);
         let mut artifact = serde_json::json!({
             "schema_version": 2,
             "proposal_subtype": req.subtype.as_str(),
-            "target_action": target_action,
+            "target_action": req.subtype.target_action(is_overwrite),
             "proposer_actor": req.proposer_actor.audit_label(),
             "proposed_doc": req.proposed_document,
             "diff": req.diff,
         });
-        if let (Some(tok), Some(obj)) = (req.approval_binding, artifact.as_object_mut()) {
-            let tok_val =
-                serde_json::to_value(tok).map_err(|e| ApplicationError::InvalidInput {
-                    code: "SERIALIZE_ERROR",
-                    message: e.to_string(),
-                })?;
-            obj.insert("approval_binding".to_string(), tok_val);
-        }
-        let record = ProposalRecord {
-            run_id: req.proposal_id,
-            target_document_id: req.document_id.clone(),
-            document_id: if req.is_pre_document_draft {
-                None
-            } else {
-                Some(req.document_id)
-            },
-            is_pre_document_draft: req.is_pre_document_draft,
-            kind: MCP_PROPOSAL_RUN_KIND.to_string(),
-            document_revision: req.base_document_revision,
-            fingerprint: req.base_topology_fingerprint,
-            engine_version: req.engine_version,
-            status: "pending_approval".to_string(),
-            state_revision: 0,
+        insert_approval_binding(&mut artifact, req.approval_binding)?;
+        let record = build_pending_proposal_record(
+            req.proposal_id,
+            req.document_id,
+            req.is_pre_document_draft,
+            MCP_PROPOSAL_RUN_KIND,
+            req.base_document_revision,
+            req.base_topology_fingerprint,
+            req.engine_version,
             artifact,
-            created_at_epoch_secs: req.created_at_epoch_secs,
-            expires_at_epoch_secs: Some(req.created_at_epoch_secs.saturating_add(ttl)),
-            updated_at_epoch_secs: None,
-        };
+            req.created_at_epoch_secs,
+            req.ttl_secs,
+        );
         self.runs.save_proposal(&record)?;
         Ok(record)
     }
@@ -113,7 +99,6 @@ impl RuntimeRunService {
             });
         };
         let snap_counts = count_doc_elements(&snapshot.document);
-        let ttl = req.ttl_secs.clamp(60, 86_400);
         let mut artifact = serde_json::json!({
             "schema_version": 2,
             "document_id": req.document_id,
@@ -123,30 +108,19 @@ impl RuntimeRunService {
             "proposer_actor": req.proposer_actor.audit_label(),
             "snapshot_summary": snap_counts,
         });
-        if let (Some(tok), Some(obj)) = (req.approval_binding, artifact.as_object_mut()) {
-            let tok_val =
-                serde_json::to_value(tok).map_err(|e| ApplicationError::InvalidInput {
-                    code: "SERIALIZE_ERROR",
-                    message: e.to_string(),
-                })?;
-            obj.insert("approval_binding".to_string(), tok_val);
-        }
-        let record = ProposalRecord {
-            run_id: req.proposal_id,
-            target_document_id: req.document_id.clone(),
-            document_id: Some(req.document_id),
-            is_pre_document_draft: false,
-            kind: MCP_RESTORE_REQUEST_RUN_KIND.to_string(),
-            document_revision: req.expected_revision,
-            fingerprint: live_fp,
-            engine_version: "p2a-restore/2".to_string(),
-            status: "pending_approval".to_string(),
-            state_revision: 0,
+        insert_approval_binding(&mut artifact, req.approval_binding)?;
+        let record = build_pending_proposal_record(
+            req.proposal_id,
+            req.document_id,
+            false,
+            MCP_RESTORE_REQUEST_RUN_KIND,
+            req.expected_revision,
+            live_fp,
+            "p2a-restore/2".to_string(),
             artifact,
-            created_at_epoch_secs: req.created_at_epoch_secs,
-            expires_at_epoch_secs: Some(req.created_at_epoch_secs.saturating_add(ttl)),
-            updated_at_epoch_secs: None,
-        };
+            req.created_at_epoch_secs,
+            req.ttl_secs,
+        );
         self.runs.save_proposal(&record)?;
         Ok(record)
     }
@@ -174,7 +148,6 @@ impl RuntimeRunService {
             });
         }
         let counts = count_doc_elements(&live_doc);
-        let ttl = req.ttl_secs.clamp(60, 86_400);
         let binding_id = delete_document_proposal_id(&req.document_id, req.expected_revision);
         let mut artifact = serde_json::json!({
             "schema_version": 2,
@@ -186,36 +159,25 @@ impl RuntimeRunService {
             "delete_binding_id": binding_id,
             "proposer_actor": req.proposer_actor.audit_label(),
         });
-        if let (Some(tok), Some(obj)) = (req.approval_binding, artifact.as_object_mut()) {
-            let tok_val =
-                serde_json::to_value(tok).map_err(|e| ApplicationError::InvalidInput {
-                    code: "SERIALIZE_ERROR",
-                    message: e.to_string(),
-                })?;
-            obj.insert("approval_binding".to_string(), tok_val);
-        }
-        let record = ProposalRecord {
-            run_id: req.proposal_id,
-            target_document_id: req.document_id.clone(),
-            document_id: Some(req.document_id),
-            is_pre_document_draft: false,
-            kind: MCP_DELETE_REQUEST_RUN_KIND.to_string(),
-            document_revision: req.expected_revision,
-            fingerprint: fp,
-            engine_version: "p2a-delete/2".to_string(),
-            status: "pending_approval".to_string(),
-            state_revision: 0,
+        insert_approval_binding(&mut artifact, req.approval_binding)?;
+        let record = build_pending_proposal_record(
+            req.proposal_id,
+            req.document_id,
+            false,
+            MCP_DELETE_REQUEST_RUN_KIND,
+            req.expected_revision,
+            fp,
+            "p2a-delete/2".to_string(),
             artifact,
-            created_at_epoch_secs: req.created_at_epoch_secs,
-            expires_at_epoch_secs: Some(req.created_at_epoch_secs.saturating_add(ttl)),
-            updated_at_epoch_secs: None,
-        };
+            req.created_at_epoch_secs,
+            req.ttl_secs,
+        );
         self.runs.save_proposal(&record)?;
         Ok(record)
     }
 
     /// Commits a human-approved MCP proposal (`status == "approved_by_human"`), rejecting
-    /// self-approval on `pending_approval` and replay on `committed`/`rejected`.
+    /// self-approval on `pending_approval` and distinguishing `committed` vs `rejected`.
     pub fn commit_human_approved_proposal(
         &self,
         req: CommitHumanApprovedProposalRequest,
@@ -347,33 +309,109 @@ impl RuntimeRunService {
         })
     }
 
+    /// Executes an `approved_by_human` `mcp_restore_request` looked up by `proposal_id`
+    /// without requiring the caller to supply `approval_token_id` (`M-P1-2` `--mark-only`).
+    /// Strictly refuses `pending_approval` (Zero Self-Approval).
+    pub fn execute_approved_restore_by_proposal(
+        &self,
+        document_id: &str,
+        proposal_id: &str,
+        expected_document_revision: u64,
+        actor: &ApprovalActor,
+        now_epoch_secs: u64,
+    ) -> Result<RestoreVersionResult, ApplicationError> {
+        let lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
+        let run = load_proposal_for_decision(self.runs.as_ref(), proposal_id, Some(document_id))?;
+        if run.kind != MCP_RESTORE_REQUEST_RUN_KIND {
+            return Err(ApplicationError::InvalidInput {
+                code: "UNSUPPORTED_PROPOSAL_KIND",
+                message: format!(
+                    "expected '{MCP_RESTORE_REQUEST_RUN_KIND}' proposal, got '{}'",
+                    run.kind
+                ),
+            });
+        }
+        check_approved_proposal_status(
+            self.runs.as_ref(),
+            self.docs.as_ref(),
+            &run,
+            document_id,
+            now_epoch_secs,
+        )?;
+        let version_id = run
+            .artifact
+            .get("version_id")
+            .or_else(|| run.artifact.get("target_version_id"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| ApplicationError::InvalidInput {
+                code: "CORRUPT_PROPOSAL",
+                message: "missing version_id in persisted mcp_restore_request".to_string(),
+            })?;
+        let token = extract_proposal_approval_token(&run)?;
+        let reviewer = run
+            .artifact
+            .get("approved_by")
+            .and_then(|v| v.as_str())
+            .map(|_| ApprovalActor::WebUser);
+        let receipt = build_terminal_receipt(
+            &run,
+            "committed",
+            reviewer.as_ref(),
+            Some(actor),
+            format!("Restored snapshot '{version_id}'"),
+            serde_json::json!({
+                "document_id": document_id,
+                "restored_from_version_id": version_id,
+            }),
+            now_epoch_secs,
+        );
+        self.workspace().restore_version_with_v6_cas_inner(
+            document_id,
+            version_id,
+            expected_document_revision,
+            actor,
+            &token,
+            self.verifier.as_ref(),
+            now_epoch_secs,
+            Some(RunCasSpec {
+                run_id: &run.run_id,
+                expected_status: "approved_by_human",
+                expected_state_revision: run.state_revision,
+                new_status: "committed",
+                now_epoch_secs,
+                terminal_receipt: Some(&receipt),
+            }),
+            Some(&run.run_id),
+            lease.as_ref(),
+        )
+    }
+
+    /// Returns redacted terminal receipt and live document revision/fingerprint context for `M-P1-2`.
+    pub fn committed_proposal_context(
+        &self,
+        proposal_id: &str,
+        document_id: &str,
+    ) -> serde_json::Value {
+        committed_proposal_context_json(
+            self.runs.as_ref(),
+            self.docs.as_ref(),
+            proposal_id,
+            document_id,
+        )
+    }
+
     fn verify_approved_proposal_run(
         &self,
         run: &ProposalRecord,
         req: &CommitHumanApprovedProposalRequest,
     ) -> Result<(String, ApprovalToken), ApplicationError> {
-        if run.status == "pending_approval" {
-            return Err(ApplicationError::ApprovalRejected {
-                reason: "proposal is pending_approval and requires explicit human approval via Local Web UI or CLI before MCP commit (self-approval is forbidden)".to_string(),
-            });
-        }
-        if run.status != "approved_by_human" {
-            return Err(ApplicationError::ApprovalRejected {
-                reason: format!(
-                    "approval token already consumed or rejected (status='{}'; replay rejected)",
-                    run.status
-                ),
-            });
-        }
-        if run
-            .expires_at_epoch_secs
-            .is_some_and(|exp| req.now_epoch_secs >= exp)
-        {
-            return Err(ApplicationError::ApprovalRejected {
-                reason: "proposal approval token has expired".to_string(),
-            });
-        }
-
+        check_approved_proposal_status(
+            self.runs.as_ref(),
+            self.docs.as_ref(),
+            run,
+            &req.document_id,
+            req.now_epoch_secs,
+        )?;
         let summary_text =
             extract_patch_summary(&run.artifact, "Committed human-approved proposal");
         let (has_destructive_deletes, affected_elements) = extract_diff_flags(&run.artifact);
@@ -393,20 +431,7 @@ impl RuntimeRunService {
                 reason: "policy denied commit for this actor".to_string(),
             });
         }
-
-        let raw_tok = run
-            .artifact
-            .get("approval_binding")
-            .cloned()
-            .ok_or_else(|| ApplicationError::InvalidInput {
-                code: "CORRUPT_PROPOSAL",
-                message: "missing approval_binding in persisted proposal".to_string(),
-            })?;
-        let token: ApprovalToken =
-            serde_json::from_value(raw_tok).map_err(|e| ApplicationError::InvalidInput {
-                code: "CORRUPT_PROPOSAL",
-                message: format!("invalid approval_binding in persisted proposal: {e}"),
-            })?;
+        let token = extract_proposal_approval_token(run)?;
         if let Some(provided_id) = req.approval_token_id.as_deref() {
             if provided_id != token.token_id {
                 return Err(ApplicationError::ApprovalRejected {
@@ -417,21 +442,4 @@ impl RuntimeRunService {
         }
         Ok((summary_text, token))
     }
-}
-
-fn count_doc_elements(doc: &ArchitectureDocument) -> serde_json::Value {
-    let mut node_count = 0usize;
-    let mut container_count = 0usize;
-    let mut edge_count = 0usize;
-    for page in &doc.pages {
-        node_count = node_count.saturating_add(page.topology.nodes.len());
-        container_count = container_count.saturating_add(page.topology.containers.len());
-        edge_count = edge_count.saturating_add(page.topology.edges.len());
-    }
-    serde_json::json!({
-        "page_count": doc.pages.len(),
-        "node_count": node_count,
-        "container_count": container_count,
-        "edge_count": edge_count,
-    })
 }

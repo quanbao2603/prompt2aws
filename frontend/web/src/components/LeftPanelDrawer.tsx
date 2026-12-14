@@ -26,6 +26,7 @@ interface LeftPanelDrawerProps {
   models: ReturnType<typeof useSessionModels>;
   mutations: ReturnType<typeof useCanvasMutations>;
   onSelect: (sel: SelectedElement) => void;
+  onFocusPoint?: (x: number, y: number) => void;
   onTabChange: (panel: "catalog" | "outline") => void;
   onClose: () => void;
 }
@@ -40,6 +41,7 @@ export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
   models,
   mutations,
   onSelect,
+  onFocusPoint,
   onTabChange,
   onClose
 }) => (
@@ -63,7 +65,7 @@ export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
           selected={selected}
           progressEvents={ai.aiProgressEvents}
           chatHistory={ai.chatHistory}
-          busy={ws.busy}
+          busy={ai.aiBusy || ws.busy}
           onModeChange={ai.setAiMode}
           onSelectModelKey={models.setSelectedModelKey}
           onHiddenBuiltinsChange={models.setHiddenBuiltins}
@@ -72,7 +74,7 @@ export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
           onTestModel={models.handleTestSessionModel}
           onSelectPreviewPage={ai.setActivePreviewPageId}
           onToggleVisualPreview={ai.setVisualPreviewActive}
-          onRunProposal={(opts) => void ai.handleRunAiProposal(opts)}
+          onRunProposal={(opts) => ai.handleRunAiProposal(opts)}
           onDistillSpec={ai.handleDistillSpec}
           onCancelRequest={ai.cancelActiveRequest}
           onAppendChatEntry={ai.appendChatEntry}
@@ -87,6 +89,7 @@ export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
         <CatalogSidebar
           api={api}
           document={ws.activeDoc}
+          layout={ws.layout}
           activePageId={ws.activePageId}
           selected={selected}
           busy={ws.busy}
@@ -100,6 +103,7 @@ export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
           onClose={onClose}
           onAddCatalogService={mutations.handleAddCatalogService}
           onSelect={onSelect}
+          onFocusPoint={onFocusPoint}
           onSyncCatalog={ws.handleSyncCatalog}
         />
       )}

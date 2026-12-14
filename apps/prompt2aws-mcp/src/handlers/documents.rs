@@ -11,6 +11,9 @@ use p2a_schema::fingerprint_topology;
 use p2a_schema::layout::{EdgeRoutingStyle, ThemePreset};
 use serde_json::{json, Map, Value};
 
+pub(crate) use crate::handlers::export_bundle::{
+    export_sarif_output, export_zip_bundle_output, parse_edge_routing, parse_theme_preset,
+};
 use crate::handlers::topology_paging::{paginate_topology_section, summarize_page_metadata};
 use crate::protocol::budget::{
     decode_cursor, hash_filter_parts, insert_next_cursor, paginate_slice,
@@ -20,8 +23,9 @@ use crate::protocol::budget::{
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
 use crate::protocol::McpExecutionContext;
 use crate::tools::{
-    CreateDocumentArgs, DuplicateDocumentArgs, ExportArchitectureArgs, GetTopologyArgs,
-    ListDocumentsArgs, ListPagesArgs, RenderLayoutSummaryArgs, SearchCatalogArgs,
+    CreateDocumentArgs, DuplicateDocumentArgs, EdgeRoutingArg, ExportArchitectureArgs,
+    GetTopologyArgs, ListDocumentsArgs, ListPagesArgs, RenderLayoutSummaryArgs, SearchCatalogArgs,
+    ThemePresetArg, TopologySectionArg,
 };
 
 impl McpExecutionContext {
@@ -81,7 +85,17 @@ impl McpExecutionContext {
             Some(pid) => doc.pages.iter().find(|p| p.id == pid),
             None => doc.pages.first(),
         }
-        .ok_or_else(|| ToolExecError::not_found("PAGE_NOT_FOUND", "target page not found"))?;
+        .ok_or_else(|| {
+            let page_ids: Vec<&str> = doc.pages.iter().map(|p| p.id.as_str()).collect();
+            ToolExecError::not_found("PAGE_NOT_FOUND", "target page not found").with_recovery(
+                "Target page_id does not exist on this document. Pick one of available_page_ids or call p2a_list_pages.",
+                Some("p2a_list_pages"),
+                Some(json!({
+                    "document_id": doc.meta.id,
+                    "available_page_ids": page_ids
+                })),
+            )
+        })?;
         let topo_fp = fingerprint_topology(&doc)
             .map_err(|e| ToolExecError::internal("FINGERPRINT_ERROR", e.to_string()))?;
 
@@ -100,7 +114,7 @@ impl McpExecutionContext {
         // Strictly omit layout_overrides and raw projections.drawio XML!
         let mut paged = paginate_topology_section(
             &page.topology,
-            args.section.as_deref(),
+            args.section.map(TopologySectionArg::as_str),
             args.cursor.as_deref(),
             args.limit,
             "p2a_get_topology",
@@ -194,14 +208,18 @@ impl McpExecutionContext {
     ) -> Result<Value, ToolExecError> {
         let rel_path = self.check_export_path(&args.out_relative_path)?;
         let doc = self.open_document_or_not_found(&args.document_id)?;
-        let theme = parse_theme_preset(args.theme.as_deref())?;
-        let edge_routing = parse_edge_routing(args.edge_routing.as_deref())?;
+        let theme = args
+            .theme
+            .map_or(ThemePreset::AwsOfficial, ThemePresetArg::into_preset);
+        let edge_routing = args
+            .edge_routing
+            .map_or(EdgeRoutingStyle::Orthogonal, EdgeRoutingArg::into_style);
         let scale = args.scale.unwrap_or(1.0);
-        let fmt_key = args.format.trim().to_ascii_lowercase();
+        let fmt_key = args.format.as_str().to_string();
         let snap = self.shared.services.catalog.snapshot();
         let exporter = ExportArchitectureService::new(&snap);
 
-        let output = match fmt_key.as_str() {
+        let (out_format, out_bytes, out_prov) = match fmt_key.as_str() {
             "yaml" | "json" | "drawio_multipage" => {
                 let canon_fmt = match fmt_key.as_str() {
                     "yaml" => CanonicalExportFormat::Yaml,
@@ -235,7 +253,11 @@ impl McpExecutionContext {
                         cancel,
                     )
                     .map_err(ToolExecError::from_app_err)?;
-                res.output
+                (
+                    res.output.format,
+                    res.output.bytes,
+                    json!(res.output.provenance),
+                )
             }
             "svg" | "png" | "drawio" | "drawio_xml" | "drawio-xml" | "mermaid" => {
                 let format = match fmt_key.as_str() {
@@ -276,10 +298,41 @@ impl McpExecutionContext {
                     ..Default::default()
                 };
                 req.validator_options.strict_aws = args.strict_aws.unwrap_or(false);
-                exporter
+                let out = exporter
                     .export_with_explicit_scale(&doc, &req, Some(scale), &assets, cancel)
                     .map_err(ToolExecError::from_app_err)?
-                    .output
+                    .output;
+                (out.format, out.bytes, json!(out.provenance))
+            }
+            "sarif" => {
+                if args.scale.is_some_and(|s| (s - 1.0).abs() > f32::EPSILON) {
+                    return Err(ToolExecError::invalid_input(
+                        "UNSUPPORTED_OPTION",
+                        "format 'sarif' does not support custom raster scale",
+                    ));
+                }
+                let bundled = export_sarif_output(self, &doc)?;
+                (bundled.format, bundled.bytes, bundled.provenance)
+            }
+            "svg_zip" | "png_zip" => {
+                if edge_routing != EdgeRoutingStyle::Orthogonal {
+                    return Err(ToolExecError::invalid_input(
+                        "UNSUPPORTED_OPTION",
+                        format!(
+                            "format '{fmt_key}' supports only the default orthogonal edge_routing"
+                        ),
+                    ));
+                }
+                let bundled = export_zip_bundle_output(
+                    self,
+                    &doc,
+                    fmt_key.as_str(),
+                    theme,
+                    scale,
+                    args.strict_aws.unwrap_or(false),
+                    cancel,
+                )?;
+                (bundled.format, bundled.bytes, bundled.provenance)
             }
             other => {
                 return Err(ToolExecError::invalid_input(
@@ -292,7 +345,7 @@ impl McpExecutionContext {
         // Strictly confine output inside workspace allowlist and write atomically.
         // Never return absolute OS filesystem paths; return strictly workspace-relative paths.
         let rel_path = self.check_export_path(&rel_path)?;
-        let _written_abs_path = (self.shared.export_writer)(Path::new(&rel_path), &output.bytes)
+        let _written_abs_path = (self.shared.export_writer)(Path::new(&rel_path), &out_bytes)
             .map_err(|e| ToolExecError::policy_denied("PATH_TRAVERSAL_BLOCKED", e))?;
 
         self.audit(
@@ -300,9 +353,9 @@ impl McpExecutionContext {
             "mcp_export_architecture",
             "succeeded",
             json!({
-                "format": output.format,
+                "format": out_format,
                 "relative_path": rel_path,
-                "byte_len": output.bytes.len(),
+                "byte_len": out_bytes.len(),
                 "theme": theme,
                 "edge_routing": edge_routing,
                 "scale": scale
@@ -312,14 +365,14 @@ impl McpExecutionContext {
 
         Ok(json!({
             "status": "exported",
-            "format": output.format,
-            "byte_len": output.bytes.len(),
+            "format": out_format,
+            "byte_len": out_bytes.len(),
             "theme": theme,
             "edge_routing": edge_routing,
             "scale": scale,
             "relative_path": rel_path,
             "output_path": rel_path,
-            "provenance": whitelist_provenance(json!(output.provenance))
+            "provenance": whitelist_provenance(out_prov)
         }))
     }
 
@@ -344,15 +397,36 @@ impl McpExecutionContext {
             .layouts
             .iter()
             .map(|l| {
+                let preview_nodes: Vec<Value> = doc
+                    .pages
+                    .iter()
+                    .find(|p| p.id == l.page_id)
+                    .map(|p| {
+                        p.topology
+                            .nodes
+                            .iter()
+                            .take(10)
+                            .map(|n| {
+                                json!({
+                                    "id": n.id,
+                                    "label": n.label,
+                                    "service": n.catalog_ref.as_ref().map(|c| c.entry_id.as_str())
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 json!({
                     "page_id": l.page_id,
+                    "mode": "layout_summary",
                     "bounds": l.bounds,
                     "topology_fingerprint": l.topology_fingerprint,
                     "stats": l.stats,
                     "quality": l.quality,
                     "container_count": l.containers.len(),
                     "node_count": l.nodes.len(),
-                    "edge_count": l.edges.len()
+                    "edge_count": l.edges.len(),
+                    "element_preview": preview_nodes
                 })
             })
             .collect();
@@ -363,42 +437,5 @@ impl McpExecutionContext {
             "validation_warnings": rendered.validation.warnings().count(),
             "pages": pages
         }))
-    }
-}
-
-pub(crate) fn parse_theme_preset(raw: Option<&str>) -> Result<ThemePreset, ToolExecError> {
-    match raw
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        None | Some("aws_official" | "aws-official" | "default") => Ok(ThemePreset::AwsOfficial),
-        Some("minimal_bw" | "minimal-bw") => Ok(ThemePreset::MinimalBw),
-        Some("dark") => Ok(ThemePreset::Dark),
-        Some(other) => Err(ToolExecError::invalid_input(
-            "UNSUPPORTED_OPTION",
-            format!("unknown theme preset '{other}'; expected aws_official, minimal_bw, or dark"),
-        )),
-    }
-}
-
-pub(crate) fn parse_edge_routing(raw: Option<&str>) -> Result<EdgeRoutingStyle, ToolExecError> {
-    match raw
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        None | Some("orthogonal") => Ok(EdgeRoutingStyle::Orthogonal),
-        Some("smooth_step" | "smooth-step") => Ok(EdgeRoutingStyle::SmoothStep),
-        Some("bezier") => Ok(EdgeRoutingStyle::Bezier),
-        Some("straight") => Ok(EdgeRoutingStyle::Straight),
-        Some(other) => Err(ToolExecError::invalid_input(
-            "UNSUPPORTED_OPTION",
-            format!(
-                "unknown edge_routing '{other}'; expected orthogonal, smooth_step, smooth-step, bezier, or straight"
-            ),
-        )),
     }
 }

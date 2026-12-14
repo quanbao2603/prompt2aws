@@ -80,7 +80,7 @@ export const BuiltinModelCard: React.FC<BuiltinModelCardProps> = ({
         title={deleteTitle}
         disabled={busy}
         onClick={onDelete}
-        className="p2a-btn-danger rounded-lg border p-1 p2a-tr hover:opacity-85 disabled:opacity-40"
+        className="p2a-btn-danger rounded-lg border p-1 p2a-tr hover:opacity-90 disabled:opacity-40"
       >
         <IcoTrash className="h-3 w-3" />
       </button>
@@ -104,18 +104,7 @@ interface SessionModelCardProps {
 }
 
 export const SessionModelCard: React.FC<SessionModelCardProps> = ({
-  profile,
-  isSelected,
-  isTesting,
-  isDeleting,
-  busy,
-  testResult,
-  onSelect,
-  onTest,
-  onEdit,
-  onReplaceKey,
-  onDeleteKey,
-  onDelete
+  profile, isSelected, isTesting, isDeleting, busy, testResult, onSelect, onTest, onEdit, onReplaceKey, onDeleteKey, onDelete
 }) => (
   <div data-testid={`session-model-${profile.id}`} className={cardClass(isSelected, "p-2.5")}>
     <div className="flex items-start justify-between gap-1.5">
@@ -125,72 +114,23 @@ export const SessionModelCard: React.FC<SessionModelCardProps> = ({
           {isSelected ? <ActivePill /> : null}
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-1 p2a-xs">
-          <span className="rounded p2a-bg-ch px-1.5 py-0.5 font-medium p2a-sub">
-            {profile.provider_preset}
-          </span>
-          <span className="rounded p2a-ind px-1.5 py-0.5 font-medium">
-            {formatProtocolBadge(profile.protocol)}
-          </span>
-          <span
-            data-testid={`model-storage-badge-${profile.id}`}
-            className={
-              profile.storage_mode === "keyring"
-                ? "p2a-badge-success rounded border px-1.5 py-0.5 font-semibold"
-                : "rounded p2a-bg-ch px-1.5 py-0.5 font-medium p2a-muted"
-            }
-          >
+          <span className="rounded p2a-bg-ch px-1.5 py-0.5 font-medium p2a-sub">{profile.provider_preset}</span>
+          <span className="rounded p2a-ind px-1.5 py-0.5 font-medium">{formatProtocolBadge(profile.protocol)}</span>
+          <span data-testid={`model-storage-badge-${profile.id}`} className={`rounded px-1.5 py-0.5 ${profile.storage_mode === "keyring" ? "p2a-badge-success border font-semibold" : "p2a-bg-ch font-medium p2a-muted"}`}>
             {profile.storage_mode === "keyring" ? "Saved (OS Keyring)" : "Session RAM-only"}
           </span>
-          {profile.has_api_key ? (
-            <span className="inline-flex items-center gap-0.5 font-medium p2a-tok">
-              <IcoLock className="h-2.5 w-2.5" /> Key set
-            </span>
-          ) : null}
-          {profile.reasoning_effort && profile.reasoning_effort !== "auto" ? (
-            <span
-              data-testid={`model-effort-badge-${profile.id}`}
-              className="rounded border p2a-inf px-1.5 py-0.5 font-mono font-medium"
-            >
-              effort: {profile.reasoning_effort}
-            </span>
-          ) : null}
-          {profile.max_output_tokens != null && profile.max_output_tokens > 0 ? (
-            <span
-              data-testid={`model-max-tokens-badge-${profile.id}`}
-              className="rounded p2a-bg-ch px-1.5 py-0.5 font-mono font-medium p2a-sub"
-            >
-              max: {profile.max_output_tokens}
-            </span>
-          ) : null}
+          {profile.has_api_key ? <span className="inline-flex items-center gap-0.5 font-medium p2a-tok"><IcoLock className="h-2.5 w-2.5" /> Key set</span> : null}
+          {profile.reasoning_effort && profile.reasoning_effort !== "auto" ? <span data-testid={`model-effort-badge-${profile.id}`} className="rounded border p2a-inf px-1.5 py-0.5 font-mono font-medium">effort: {profile.reasoning_effort}</span> : null}
+          {profile.max_output_tokens != null && profile.max_output_tokens > 0 ? <span data-testid={`model-max-tokens-badge-${profile.id}`} className="rounded p2a-bg-ch px-1.5 py-0.5 font-mono font-medium p2a-sub">max: {profile.max_output_tokens}</span> : null}
         </div>
-        {profile.base_url ? (
-          <div className="mt-1 truncate font-mono p2a-xs p2a-muted">
-            {profile.base_url}
-          </div>
-        ) : null}
+        {profile.base_url ? <div className="mt-1 truncate font-mono p2a-xs p2a-muted">{profile.base_url}</div> : null}
       </button>
 
       <div className="flex shrink-0 items-center gap-1">
-        <button
-          type="button"
-          aria-label={`Test ${profile.model_id}`}
-          title="Test model connection"
-          disabled={isTesting || isDeleting || busy}
-          onClick={onTest}
-          className="p2a-btn-accent p2a-ib p2a-tr px-2 py-1 p2a-xs hover:opacity-85"
-        >
-          {isTesting ? <IcoLoader className="h-3 w-3 animate-spin" /> : <IcoSparkles className="h-3 w-3" />}
-          Test
+        <button type="button" aria-label={`Test ${profile.model_id}`} title="Test model connection" disabled={isTesting || isDeleting || busy} onClick={onTest} className="p2a-btn-accent p2a-ib px-2 py-1 p2a-xs">
+          {isTesting ? <IcoLoader className="h-3 w-3 animate-spin" /> : <IcoSparkles className="h-3 w-3" />} Test
         </button>
-        <button
-          type="button"
-          data-testid={`delete-model-${profile.id}`}
-          aria-label={`Delete ${profile.model_id}`}
-          title={profile.storage_mode === "keyring" ? "Remove model & wipe OS Keyring key" : "Remove model & wipe RAM key"}
-          disabled={isDeleting || busy}
-          onClick={onDelete}
-          className="p2a-btn-danger p2a-ib p2a-tr p-1 hover:opacity-85"
-        >
+        <button type="button" data-testid={`delete-model-${profile.id}`} aria-label={`Delete ${profile.model_id}`} title={profile.storage_mode === "keyring" ? "Remove model & Keyring key" : "Remove model & RAM key"} disabled={isDeleting || busy} onClick={onDelete} className="p2a-btn-danger p2a-ib p-1">
           {isDeleting ? <IcoLoader className="h-3 w-3 animate-spin" /> : <IcoTrash className="h-3 w-3" />}
         </button>
       </div>
@@ -199,15 +139,11 @@ export const SessionModelCard: React.FC<SessionModelCardProps> = ({
     {onEdit || onReplaceKey || (profile.has_api_key && onDeleteKey) ? (
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5 p2a-xs">
         {([
-          onEdit ? ([`edit-model-${profile.id}`, "Edit", undefined, "p2a-card p2a-sub p2a-hb-aws", onEdit] as const) : null,
-          onReplaceKey && profile.protocol !== "ollama" ? ([`replace-key-${profile.id}`, "Replace Key", undefined, "p2a-card p2a-sub p2a-hb-aws", onReplaceKey] as const) : null,
-          profile.has_api_key && onDeleteKey ? ([`delete-key-${profile.id}`, "Delete Key", `Delete key for ${profile.id}`, "p2a-btn-danger hover:opacity-85", onDeleteKey] as const) : null
-        ]).map((row) =>
-          row ? (
-            <button key={row[0]} type="button" data-testid={row[0]} aria-label={row[2]} disabled={isDeleting || busy} onClick={row[4]} className={`${row[3]} rounded border px-1.5 py-0.5 font-medium disabled:opacity-40`}>
-              {row[1]}
-            </button>
-          ) : null
+          onEdit ? [`edit-model-${profile.id}`, "Edit", undefined, "p2a-card p2a-sub p2a-hb-aws", onEdit] : null,
+          onReplaceKey && profile.protocol !== "ollama" ? [`replace-key-${profile.id}`, "Replace Key", undefined, "p2a-card p2a-sub p2a-hb-aws", onReplaceKey] : null,
+          profile.has_api_key && onDeleteKey ? [`delete-key-${profile.id}`, "Delete Key", `Delete key for ${profile.id}`, "p2a-btn-danger", onDeleteKey] : null
+        ] as Array<readonly [string, string, string | undefined, string, () => void] | null>).map((r) =>
+          r ? <button key={r[0]} type="button" data-testid={r[0]} aria-label={r[2]} disabled={isDeleting || busy} onClick={r[4]} className={`${r[3]} rounded border px-1.5 py-0.5 font-medium disabled:opacity-40`}>{r[1]}</button> : null
         )}
       </div>
     ) : null}

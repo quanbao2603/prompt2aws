@@ -225,6 +225,77 @@ pub async fn estimate_online_cost(
     })
 }
 
+/// Maps a `p2a-catalog` kebab-case slug (or short alias / canonical PascalCase code) to the
+/// official AWS Price List API `ServiceCode` (`CORE-P0-2`).
+pub fn catalog_slug_to_aws_service_code(slug: &str) -> Option<&'static str> {
+    let trimmed = slug.trim();
+    let leaf = trimmed.rsplit(':').next().unwrap_or(trimmed);
+    match leaf.to_ascii_lowercase().as_str() {
+        "amazon-ec2" | "ec2" | "amazon-ec2-auto-scaling" | "amazonec2" => Some("AmazonEC2"),
+        "amazon-simple-storage-service" | "s3" | "amazons3" => Some("AmazonS3"),
+        "amazon-rds" | "rds" | "amazon-aurora" | "aurora" | "amazonrds" => Some("AmazonRDS"),
+        "aws-lambda" | "lambda" | "awslambda" => Some("AWSLambda"),
+        "amazon-dynamodb" | "dynamodb" | "amazondynamodb" => Some("AmazonDynamoDB"),
+        "amazon-elastic-container-service" | "ecs" | "aws-fargate" | "fargate" | "amazonecs" => {
+            Some("AmazonECS")
+        }
+        "amazon-elastic-kubernetes-service" | "eks" | "amazoneks" => Some("AmazonEKS"),
+        "amazon-elasticache" | "elasticache" | "amazonelasticache" => Some("AmazonElastiCache"),
+        "amazon-api-gateway" | "api-gateway" | "apigateway" | "amazonapigateway" => {
+            Some("AmazonApiGateway")
+        }
+        "amazon-cloudfront" | "cloudfront" | "amazoncloudfront" => Some("AmazonCloudFront"),
+        "amazon-simple-queue-service" | "sqs" | "amazonsqs" => Some("AmazonSQS"),
+        "amazon-simple-notification-service" | "sns" | "amazonsns" => Some("AmazonSNS"),
+        "amazon-eventbridge" | "eventbridge" | "awsevents" => Some("AWSEvents"),
+        "amazon-virtual-private-cloud" | "vpc" | "nat-gateway" | "amazonvpc" => Some("AmazonVPC"),
+        "amazon-bedrock" | "bedrock" | "amazonbedrock" => Some("AmazonBedrock"),
+        "elastic-load-balancing" | "elb" | "alb" | "nlb" | "load-balancing" | "awselb" => {
+            Some("AWSELB")
+        }
+        "aws-step-functions" | "step-functions" | "stepfunctions" | "awsstepfunctions" => {
+            Some("AWSStepFunctions")
+        }
+        "amazon-route-53" | "route-53" | "route53" | "amazonroute53" => Some("AmazonRoute53"),
+        "aws-waf" | "waf" | "awswaf" => Some("awswaf"),
+        "aws-key-management-service" | "kms" | "awskms" => Some("awskms"),
+        "aws-secrets-manager" | "secrets-manager" | "secretsmanager" | "awssecretsmanager" => {
+            Some("AWSSecretsManager")
+        }
+        "amazon-efs" | "efs" | "amazonefs" => Some("AmazonEFS"),
+        "amazon-redshift" | "redshift" | "amazonredshift" => Some("AmazonRedshift"),
+        "amazon-opensearch-service" | "opensearch" | "amazones" => Some("AmazonES"),
+        "amazon-kinesis" | "kinesis" | "amazonkinesis" => Some("AmazonKinesis"),
+        "amazon-kinesis-data-firehose" | "firehose" | "amazonkinesisfirehose" => {
+            Some("AmazonKinesisFirehose")
+        }
+        "aws-glue" | "glue" | "awsglue" => Some("AWSGlue"),
+        "amazon-athena" | "athena" | "amazonathena" => Some("AmazonAthena"),
+        "amazon-cognito" | "cognito" | "amazoncognito" => Some("AmazonCognito"),
+        "aws-appsync" | "appsync" | "awsappsync" => Some("AWSAppSync"),
+        "aws-amplify" | "amplify" | "awsamplify" => Some("AWSAmplify"),
+        "amazon-cloudwatch" | "cloudwatch" | "amazoncloudwatch" => Some("AmazonCloudWatch"),
+        "aws-config" | "config" | "awsconfig" => Some("AWSConfig"),
+        "amazon-elastic-container-registry" | "ecr" | "amazonecr" => Some("AmazonECR"),
+        "aws-codebuild" | "codebuild" => Some("CodeBuild"),
+        "amazon-sagemaker" | "sagemaker" | "amazonsagemaker" => Some("AmazonSageMaker"),
+        "amazon-neptune" | "neptune" | "amazonneptune" => Some("AmazonNeptune"),
+        "amazon-documentdb" | "documentdb" | "amazondocdb" => Some("AmazonDocDB"),
+        "aws-backup" | "backup" | "awsbackup" => Some("AWSBackup"),
+        "aws-database-migration-service" | "dms" | "awsdatabasemigrationservice" => {
+            Some("AWSDatabaseMigrationService")
+        }
+        "aws-transfer-family" | "transfer-family" | "awstransfer" => Some("AWSTransfer"),
+        "amazon-simple-email-service" | "ses" | "amazonses" => Some("AmazonSES"),
+        "aws-iot-core" | "iot-core" | "awsiot" => Some("AWSIoT"),
+        "amazon-guardduty" | "guardduty" | "amazonguardduty" => Some("AmazonGuardDuty"),
+        "amazon-timestream" | "timestream" | "amazontimestream" => Some("AmazonTimestream"),
+        "aws-datasync" | "datasync" | "awsdatasync" => Some("AWSDataSync"),
+        "aws-cloudtrail" | "cloudtrail" | "awscloudtrail" => Some("AWSCloudTrail"),
+        _ => None,
+    }
+}
+
 async fn fetch_cached_quote(
     pricing_port: &dyn CloudPricingPort,
     quote_cache: &mut BTreeMap<String, Option<PriceQuote>>,
@@ -233,7 +304,14 @@ async fn fetch_cached_quote(
     instance_hint: Option<String>,
     cancel: &dyn CancellationCheck,
 ) -> Result<Option<PriceQuote>, ApplicationError> {
-    let cache_key = format!("{}|{}", service_key, instance_hint.as_deref().unwrap_or(""));
+    let Some(aws_service_code) = catalog_slug_to_aws_service_code(service_key) else {
+        return Ok(None);
+    };
+    let cache_key = format!(
+        "{}|{}",
+        aws_service_code,
+        instance_hint.as_deref().unwrap_or("")
+    );
     if let Some(cached) = quote_cache.get(&cache_key) {
         return Ok(cached.clone());
     }
@@ -241,7 +319,7 @@ async fn fetch_cached_quote(
         .quote_service(
             PriceQuoteRequest {
                 region: region.to_string(),
-                service_code: service_key.to_string(),
+                service_code: aws_service_code.to_string(),
                 instance_type_hint: instance_hint,
             },
             cancel,
@@ -250,4 +328,41 @@ async fn fetch_cached_quote(
         .map_err(ApplicationError::Port)?;
     quote_cache.insert(cache_key, fetched.clone());
     Ok(fetched)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_slug_maps_to_canonical_aws_service_codes() {
+        for (slug, expected) in [
+            ("amazon-ec2", "AmazonEC2"),
+            ("amazon-simple-storage-service", "AmazonS3"),
+            ("amazon-rds", "AmazonRDS"),
+            ("aws-lambda", "AWSLambda"),
+            ("amazon-dynamodb", "AmazonDynamoDB"),
+            ("amazon-elastic-container-service", "AmazonECS"),
+            ("amazon-elastic-kubernetes-service", "AmazonEKS"),
+            ("amazon-elasticache", "AmazonElastiCache"),
+            ("amazon-api-gateway", "AmazonApiGateway"),
+            ("amazon-cloudfront", "AmazonCloudFront"),
+            ("amazon-simple-queue-service", "AmazonSQS"),
+            ("amazon-simple-notification-service", "AmazonSNS"),
+            ("amazon-eventbridge", "AWSEvents"),
+            ("amazon-virtual-private-cloud", "AmazonVPC"),
+            ("amazon-bedrock", "AmazonBedrock"),
+            ("service:compute:aws-lambda", "AWSLambda"),
+        ] {
+            assert_eq!(
+                catalog_slug_to_aws_service_code(slug),
+                Some(expected),
+                "slug '{slug}'"
+            );
+        }
+        assert_eq!(
+            catalog_slug_to_aws_service_code("custom-unknown-widget"),
+            None
+        );
+    }
 }

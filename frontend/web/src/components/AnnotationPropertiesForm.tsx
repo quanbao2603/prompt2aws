@@ -60,45 +60,27 @@ export const AnnotationPropertiesForm: React.FC<AnnotationPropertiesFormProps> =
   const inpCls = "p2a-input w-full rounded border px-2 py-1 text-xs";
 
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        commitText();
-      }}
-      className="p2a-s2"
-    >
+    <form onSubmit={(e) => { e.preventDefault(); commitText(); }} className="p2a-s2">
       <div>
-        <label className={lblCls} htmlFor={`ann-kind-${annotation.id}`}>
-          Kind
-        </label>
+        <label className={lblCls} htmlFor={`ann-kind-${annotation.id}`}>Kind</label>
         <select
           id={`ann-kind-${annotation.id}`}
           aria-label="Kind"
           data-testid="annotation-kind-select"
           value={annotation.kind}
           disabled={busy}
-          onChange={(e) =>
-            onUpdateAnnotation(annotation.id, { kind: e.target.value as AnnotationKind })
-          }
+          onChange={(e) => onUpdateAnnotation(annotation.id, { kind: e.target.value as AnnotationKind })}
           className={inpCls}
         >
-          <option value="note" className="p2a-option">
-            Sticky Note
-          </option>
-          <option value="callout" className="p2a-option">
-            Callout
-          </option>
-          <option value="legend" className="p2a-option">
-            Legend Box
-          </option>
+          {[["note", "Sticky Note"], ["callout", "Callout"], ["legend", "Legend Box"]].map(([v, t]) => (
+            <option key={v} value={v} className="p2a-option">{t}</option>
+          ))}
         </select>
       </div>
 
       <div>
         <div className="mb-1 flex items-center justify-between gap-2">
-          <label className="p2a-lbl mb-0" htmlFor={`ann-text-${annotation.id}`}>
-            Text (multi-line)
-          </label>
+          <label className="p2a-lbl mb-0" htmlFor={`ann-text-${annotation.id}`}>Text (multi-line)</label>
           <button
             type="button"
             data-testid="annotation-legend-preset-btn"
@@ -106,10 +88,7 @@ export const AnnotationPropertiesForm: React.FC<AnnotationPropertiesFormProps> =
             onClick={() => {
               setText(AWS_LEGEND_PRESET_TEXT);
               committedTextRef.current = { id: annotation.id, text: AWS_LEGEND_PRESET_TEXT };
-              onUpdateAnnotation(annotation.id, {
-                kind: "legend",
-                text: AWS_LEGEND_PRESET_TEXT
-              });
+              onUpdateAnnotation(annotation.id, { kind: "legend", text: AWS_LEGEND_PRESET_TEXT });
             }}
             className="p2a-cbtn py-0.5 p2a-xs"
           >
@@ -125,90 +104,48 @@ export const AnnotationPropertiesForm: React.FC<AnnotationPropertiesFormProps> =
           disabled={busy}
           onChange={(e) => setText(e.target.value)}
           onBlur={commitText}
-          placeholder="Add architecture notes, callout text, or multi-line legend..."
+          placeholder="Notes, callout, or legend..."
           className={inpCls}
         />
       </div>
 
       <div>
-        <label className={lblCls} htmlFor={`ann-attach-${annotation.id}`}>
-          Attach To
-        </label>
+        <label className={lblCls} htmlFor={`ann-attach-${annotation.id}`}>Attach To</label>
         <select
           id={`ann-attach-${annotation.id}`}
           aria-label="Attach To"
           data-testid="annotation-attach-select"
           value={annotation.attach_to ?? ""}
           disabled={busy}
-          onChange={(e) =>
-            onUpdateAnnotation(annotation.id, {
-              attach_to: e.target.value ? e.target.value : null
-            })
-          }
+          onChange={(e) => onUpdateAnnotation(annotation.id, { attach_to: e.target.value || null })}
           className={inpCls}
         >
-          <option value="" className="p2a-option">
-            (None)
-          </option>
-          {nodes.map((n) => (
-            <option key={`n-${n.id}`} value={n.id} className="p2a-option">
-              Node: {n.label} ({n.id})
-            </option>
-          ))}
-          {containers.map((c) => (
-            <option key={`c-${c.id}`} value={c.id} className="p2a-option">
-              Container: {c.label} ({c.id})
-            </option>
-          ))}
-          {edges.map((ed) => (
-            <option key={`e-${ed.id}`} value={ed.id} className="p2a-option">
-              Edge: {ed.label?.trim() || `${ed.from} → ${ed.to}`} ({ed.id})
-            </option>
-          ))}
+          <option value="" className="p2a-option">(None)</option>
+          {nodes.map((n) => <option key={`n-${n.id}`} value={n.id} className="p2a-option">Node: {n.label} ({n.id})</option>)}
+          {containers.map((c) => <option key={`c-${c.id}`} value={c.id} className="p2a-option">Container: {c.label} ({c.id})</option>)}
+          {edges.map((ed) => <option key={`e-${ed.id}`} value={ed.id} className="p2a-option">Edge: {ed.label?.trim() || `${ed.from} → ${ed.to}`} ({ed.id})</option>)}
         </select>
       </div>
 
       <div>
-        <label className={lblCls} htmlFor={`ann-parent-${annotation.id}`}>
-          Parent Container
-        </label>
+        <label className={lblCls} htmlFor={`ann-parent-${annotation.id}`}>Parent Container</label>
         <select
           id={`ann-parent-${annotation.id}`}
           aria-label="Parent Container"
           data-testid="annotation-parent-select"
           value={annotation.parent ?? ""}
           disabled={busy}
-          onChange={(e) =>
-            onUpdateAnnotation(annotation.id, {
-              parent: e.target.value ? e.target.value : null
-            })
-          }
+          onChange={(e) => onUpdateAnnotation(annotation.id, { parent: e.target.value || null })}
           className={inpCls}
         >
-          <option value="" className="p2a-option">
-            (Top-level)
-          </option>
-          {containers.map((c) => (
-            <option key={c.id} value={c.id} className="p2a-option">
-              {c.label} ({c.kind})
-            </option>
-          ))}
+          <option value="" className="p2a-option">(Top-level)</option>
+          {containers.map((c) => <option key={c.id} value={c.id} className="p2a-option">{c.label} ({c.kind})</option>)}
         </select>
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5 pt-1">
-        <button type="submit" disabled={busy || !text.trim()} className="p2a-btn-navy p2a-sm">
-          Save
-        </button>
-        <button
-          type="button"
-          data-testid="annotation-delete-btn"
-          disabled={busy}
-          onClick={() => onDeleteAnnotation(annotation.id)}
-          className="p2a-btn-danger ml-auto rounded border px-2 py-1 p2a-sm font-medium disabled:opacity-40"
-        >
-          Delete
-        </button>
+        <button type="submit" disabled={busy || !text.trim()} className="p2a-btn-navy p2a-sm">Save</button>
+        <button type="button" data-testid="annotation-delete-btn" disabled={busy} onClick={() => onDeleteAnnotation(annotation.id)} className="p2a-btn-danger p2a-ib ml-auto px-2 py-1 p2a-sm">Delete</button>
       </div>
     </form>
   );

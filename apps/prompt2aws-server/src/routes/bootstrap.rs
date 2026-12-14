@@ -86,6 +86,7 @@ pub async fn static_asset_handler(
                 [
                     (header::CONTENT_TYPE, content_type),
                     (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                    (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
                 ],
                 bytes,
             )
@@ -99,6 +100,7 @@ pub async fn static_asset_handler(
             [
                 (header::CONTENT_TYPE, content_type),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
             ],
             bytes,
         )

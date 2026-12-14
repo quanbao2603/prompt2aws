@@ -1,6 +1,6 @@
 # `prompt2aws-mcp` Quickstart Guide
 
-Connect **Claude Desktop**, **Cursor**, **Windsurf**, **Antigravity**, or **Cline** to `prompt2aws-mcp` over `stdio` JSON-RPC 2.0 (**MCP `2025-03-26`**, `38` tools across `5` toolsets).
+Connect **Claude Desktop**, **Claude Code**, **VS Code**, **Cursor**, **Windsurf**, **Antigravity**, or **Cline** to `prompt2aws-mcp` over `stdio` JSON-RPC 2.0 or opt-in Streamable HTTP `/mcp` (**MCP `2025-03-26` / `2025-06-18` / `2026-07-28`**, `44` tools across `5` toolsets, SQLite WAL `v8`).
 
 > **Safety & Human Approval Gate:** `prompt2aws-mcp` shares the workspace SQLite WAL database with `prompt2aws` CLI and `prompt2aws-server` (Local Web Canvas). Mutating proposals (`p2a_propose_*`, `p2a_generate_architecture_preview`, `p2a_import_*`, `p2a_discover_preview`, `p2a_preview_finding_autofix`, `p2a_compare_workspace_drift`, `p2a_request_*`) always persist as `pending_approval` and never auto-commit without explicit human approval in Local Web Canvas or `prompt2aws proposals approve <id>`.
 
@@ -42,9 +42,13 @@ Use the read-only `prompt2aws mcp-config` subcommand to print ready-to-paste JSO
 ```bash
 # Generate config for your workspace (defaults --db to <workspace>/.prompt2aws/prompt2aws.sqlite)
 prompt2aws mcp-config --client claude --workspace /path/to/your/aws-project
+prompt2aws mcp-config --client claude-code --workspace /path/to/your/aws-project
+prompt2aws mcp-config --client vscode --workspace /path/to/your/aws-project
 prompt2aws mcp-config --client cursor --workspace /path/to/your/aws-project
 prompt2aws mcp-config --client windsurf --workspace /path/to/your/aws-project
 prompt2aws mcp-config --client antigravity --workspace /path/to/your/aws-project
+# Validate generated config against workspace policy & binary path
+prompt2aws mcp-config --client cursor --workspace /path/to/your/aws-project --profile architect --verify
 ```
 
 On Windows PowerShell:
@@ -60,15 +64,18 @@ You can also reference the multi-client snippet bundle in [`examples/mcp-config.
 | Client | `--client` preset | Windows Path | macOS Path | Linux Path |
 | :--- | :--- | :--- | :--- | :--- |
 | **Claude Desktop** | `claude` | `%APPDATA%\Claude\claude_desktop_config.json` | `~/Library/Application Support/Claude/claude_desktop_config.json` | `~/.config/Claude/claude_desktop_config.json` |
+| **Claude Code** | `claude-code` | `%USERPROFILE%\.claude.json` (or `.mcp.json`) | `~/.claude.json` (or `.mcp.json`) | `~/.claude.json` (or `.mcp.json`) |
+| **VS Code** | `vscode` | `.vscode\mcp.json` | `.vscode/mcp.json` | `.vscode/mcp.json` |
 | **Cursor** | `cursor` | `%USERPROFILE%\.cursor\mcp.json` (or `.cursor\mcp.json` in repo) | `~/.cursor/mcp.json` (or `.cursor/mcp.json`) | `~/.cursor/mcp.json` (or `.cursor/mcp.json`) |
 | **Windsurf** | `windsurf` | `%USERPROFILE%\.codeium\windsurf\mcp_config.json` | `~/.codeium/windsurf/mcp_config.json` | `~/.codeium/windsurf/mcp_config.json` |
 | **Antigravity** | `antigravity` | `%USERPROFILE%\.gemini\antigravity\mcp_config.json` | `~/.gemini/antigravity/mcp_config.json` | `~/.gemini/antigravity/mcp_config.json` |
+| **Cline** | `cline` | VS Code Cline `cline_mcp_settings.json` | VS Code Cline `cline_mcp_settings.json` | VS Code Cline `cline_mcp_settings.json` |
 
 ---
 
 ## Step 3: Verify with `tools/list` Smoke Test
 
-Run a bounded `stdio` handshake (`initialize` -> `notifications/initialized` -> `tools/list`) to confirm `prompt2aws-mcp` boots cleanly and exposes all `38` tools:
+Run a bounded `stdio` handshake (`initialize` -> `notifications/initialized` -> `tools/list`) to confirm `prompt2aws-mcp` boots cleanly and exposes all `44` tools:
 
 ### macOS / Linux
 
@@ -92,7 +99,7 @@ printf '%s\n' \
 
 Expected output on `stdout`:
 - Response `id: 1` includes `"protocolVersion":"2025-03-26"` and `capabilities.experimental.edge_description: true`.
-- Response `id: 2` includes `"tools"` with `38` registered `p2a_*` tools (when `--toolsets all`, the default).
+- Response `id: 2` includes `"tools"` with `44` registered `p2a_*` tools (when `--toolsets all`, the default).
 
 ---
 
@@ -125,6 +132,9 @@ prompt2aws mcp-config --client windsurf --workspace . --read-only --toolsets cor
 
 ### Additional `prompt2aws-mcp` Flags & Environment Variables
 
+- `--profile <full|minimal|reviewer|architect|iac>`: scoped toolset/read-only preset.
+- `--enable-mcp-apps`: enable interactive MCP Apps UI resources (`diagram_viewer`, `proposal_diff`).
+- Streamable HTTP `/mcp` (optional): run `prompt2aws-server --enable-mcp-http --workspace <DIR>` (default OFF unless `--enable-mcp-http` is passed).
 - `--max-active <1..=16>` (default `4`): bounded concurrent worker semaphore.
 - `--deadline-secs <5..=600>` (default `120`): per-request execution deadline.
 - `--catalog <DIR>` or `P2A_CATALOG_DIR`: path to a synced AWS Architecture Icons catalog directory.

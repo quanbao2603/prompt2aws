@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
 use crate::protocol::McpExecutionContext;
-use crate::tools::ProposePageChangeArgs;
+use crate::tools::{FlowDirectionArg, PageActionArg, ProposePageChangeArgs};
 
 const MAX_PAGE_NAME_CHARS: usize = 120;
 
@@ -29,27 +29,31 @@ impl McpExecutionContext {
         let doc = self.open_document_or_not_found(&args.document_id)?;
         if let Some(exp_rev) = args.expected_document_revision {
             if doc.document_revision != exp_rev {
+                let fp = fingerprint_topology(&doc).unwrap_or_else(|_| "empty_topo".to_string());
                 return Err(ToolExecError::conflict(
                     "EDIT_GATE_CONFLICT",
                     format!(
                         "expected revision {exp_rev}, live document is at revision {}",
                         doc.document_revision
                     ),
+                )
+                .with_recovery(
+                    "Document revision changed concurrently. Re-read live document state via p2a_get_topology before proposing a page change.",
+                    Some("p2a_get_topology"),
+                    Some(json!({
+                        "document_id": doc.meta.id,
+                        "live_revision": doc.document_revision,
+                        "live_topology_fingerprint": fp
+                    })),
                 ));
             }
         }
 
-        let action = args.action.trim().to_ascii_lowercase();
-        let mutation = match action.as_str() {
-            "add" => build_add_page_candidate(&doc, &args)?,
-            "rename" => build_rename_page_candidate(&doc, &args)?,
-            "delete" => build_delete_page_candidate(&doc, &args)?,
-            other => {
-                return Err(ToolExecError::invalid_input(
-                    "INVALID_ACTION",
-                    format!("unsupported page action '{other}'; expected add | rename | delete"),
-                ));
-            }
+        let action = args.action.as_str();
+        let mutation = match args.action {
+            PageActionArg::Add => build_add_page_candidate(&doc, &args)?,
+            PageActionArg::Rename => build_rename_page_candidate(&doc, &args)?,
+            PageActionArg::Delete => build_delete_page_candidate(&doc, &args)?,
         };
 
         let candidate = canonicalize_document(&mutation.candidate);
@@ -153,39 +157,14 @@ fn validate_page_name(raw: Option<&str>) -> Result<String, ToolExecError> {
     Ok(trimmed.to_string())
 }
 
-fn parse_direction(raw: Option<&str>) -> Result<FlowDirection, ToolExecError> {
-    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(FlowDirection::Lr);
-    };
-    match val.to_ascii_uppercase().as_str() {
-        "LR" => Ok(FlowDirection::Lr),
-        "TB" => Ok(FlowDirection::Tb),
-        "RL" => Ok(FlowDirection::Rl),
-        "BT" => Ok(FlowDirection::Bt),
-        _ => Err(ToolExecError::invalid_input(
-            "INVALID_FLOW_DIRECTION",
-            format!("unsupported page direction '{val}'; expected LR | TB | RL | BT"),
-        )),
-    }
-}
-
-fn require_page_id(raw: Option<&str>) -> Result<String, ToolExecError> {
-    let pid = raw.map(str::trim).unwrap_or("");
-    if pid.is_empty() {
-        return Err(ToolExecError::invalid_input(
-            "MISSING_PAGE_ID",
-            "page_id is required for rename and delete actions",
-        ));
-    }
-    Ok(pid.to_string())
-}
-
 fn build_add_page_candidate(
     doc: &ArchitectureDocument,
     args: &ProposePageChangeArgs,
 ) -> Result<PageMutationCandidate, ToolExecError> {
     let page_name = validate_page_name(args.page_name.as_deref())?;
-    let direction = parse_direction(args.direction.as_deref())?;
+    let direction = args
+        .direction
+        .map_or(FlowDirection::Lr, FlowDirectionArg::into_direction);
     let existing_ids: BTreeSet<&str> = doc.pages.iter().map(|p| p.id.as_str()).collect();
     let new_page_id = match args
         .page_id
@@ -246,6 +225,29 @@ fn build_add_page_candidate(
     })
 }
 
+fn require_page_id(raw: Option<&str>) -> Result<String, ToolExecError> {
+    let pid = raw.map(str::trim).unwrap_or("");
+    if pid.is_empty() {
+        return Err(ToolExecError::invalid_input(
+            "MISSING_PAGE_ID",
+            "page_id is required for rename and delete actions",
+        ));
+    }
+    Ok(pid.to_string())
+}
+
+fn page_not_found_err(doc: &ArchitectureDocument, page_id: &str) -> ToolExecError {
+    let page_ids: Vec<&str> = doc.pages.iter().map(|p| p.id.as_str()).collect();
+    ToolExecError::not_found("PAGE_NOT_FOUND", format!("page '{page_id}' not found")).with_recovery(
+        "Specified page_id was not found. Use one of available_page_ids or call p2a_list_pages.",
+        Some("p2a_list_pages"),
+        Some(json!({
+            "document_id": doc.meta.id,
+            "available_page_ids": page_ids
+        })),
+    )
+}
+
 fn build_rename_page_candidate(
     doc: &ArchitectureDocument,
     args: &ProposePageChangeArgs,
@@ -253,10 +255,7 @@ fn build_rename_page_candidate(
     let page_id = require_page_id(args.page_id.as_deref())?;
     let page_name = validate_page_name(args.page_name.as_deref())?;
     let Some(idx) = doc.pages.iter().position(|p| p.id == page_id) else {
-        return Err(ToolExecError::not_found(
-            "PAGE_NOT_FOUND",
-            format!("page '{page_id}' not found"),
-        ));
+        return Err(page_not_found_err(doc, &page_id));
     };
     let mut candidate = doc.clone();
     candidate.pages[idx].name = page_name.clone();
@@ -276,10 +275,7 @@ fn build_delete_page_candidate(
 ) -> Result<PageMutationCandidate, ToolExecError> {
     let page_id = require_page_id(args.page_id.as_deref())?;
     let Some(idx) = doc.pages.iter().position(|p| p.id == page_id) else {
-        return Err(ToolExecError::not_found(
-            "PAGE_NOT_FOUND",
-            format!("page '{page_id}' not found"),
-        ));
+        return Err(page_not_found_err(doc, &page_id));
     };
     if doc.pages.len() <= 1 {
         return Err(ToolExecError::invalid_input(

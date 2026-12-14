@@ -1,7 +1,7 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { LocalCanvasApiPort } from "../api/client";
-import type { AiProgressEvent, SessionModelProfile, SseEnvelope, WorkbenchTab } from "../api/types";
+import type { AiDeltaEvent, AiProgressEvent, SseEnvelope, WorkbenchTab } from "../api/types";
 import type { SelectedElement } from "../components/canvas/ArchitectureCanvas";
 import type { LeftDockPanel } from "../components/canvas/CanvasToolDock";
 import { useAiArchitect } from "./useAiArchitect";
@@ -20,39 +20,72 @@ export function useWorkbenchState(
   const { theme, resolvedTheme, setTheme } = useTheme("system");
   const [activeTab, setActiveTab] = useState<WorkbenchTab>("canvas");
   const [selected, setSelected] = useState<SelectedElement | null>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
   const [bottleneckNodeIds, setBottleneckNodeIds] = useState<ReadonlySet<string>>(new Set());
   const [leftPanel, setLeftPanel] = useState<LeftDockPanel>(null);
   const [showMiniMap, setShowMiniMap] = useState(false);
   const [snapToGrid, setSnapToGrid] = useState(false);
 
   const clearSelection = useCallback(() => setSelected(null), []);
-  const clearProposalRef = useRef<() => void>(() => undefined);
-  const clearMcpPreviewRef = useRef<() => void>(() => undefined);
-  const aiProgressRef = useRef<(ev: AiProgressEvent) => void>(() => undefined);
-  const sseEventRef = useRef<(ev: SseEnvelope) => void>(() => undefined);
-  const sseStatusRef = useRef<(ok: boolean) => void>(() => undefined);
-  const setModelsRef = useRef<(m: SessionModelProfile[]) => void>(() => undefined);
-  const captureConflictRef = useRef<CaptureConflictFn>(() => false);
+  const selectElement = useCallback((sel: SelectedElement | null) => {
+    setSelected(sel);
+    if (sel) setInspectorOpen(true);
+  }, []);
+  const cbRef = useRef<{
+    clearProposal: () => void;
+    clearMcpPreview: () => void;
+    aiProgress: (ev: AiProgressEvent) => void;
+    aiDelta: (ev: AiDeltaEvent) => void;
+    sseEvent: (ev: SseEnvelope) => void;
+    sseStatus: (ok: boolean) => void;
+    captureConflict: CaptureConflictFn;
+  }>({
+    clearProposal: () => undefined,
+    clearMcpPreview: () => undefined,
+    aiProgress: () => undefined,
+    aiDelta: () => undefined,
+    sseEvent: () => undefined,
+    sseStatus: () => undefined,
+    captureConflict: () => false
+  });
   const onRevisionConflict = useCallback<CaptureConflictFn>(
-    (err, ctx) => captureConflictRef.current(err, ctx),
+    (err, ctx) => cbRef.current.captureConflict(err, ctx),
     []
   );
 
   const ws = useWorkspaceDocs({
     api,
     resolvedTheme,
-    onSessionModelsLoaded: useCallback((m: SessionModelProfile[]) => setModelsRef.current(m), []),
-    onAiProgressEvent: useCallback((ev: AiProgressEvent) => aiProgressRef.current(ev), []),
-    onSseEvent: useCallback((ev: SseEnvelope) => sseEventRef.current(ev), []),
-    onSseStatusChange: useCallback((ok: boolean) => sseStatusRef.current(ok), []),
-    onClearProposal: useCallback(() => clearProposalRef.current(), []),
+    onAiProgressEvent: useCallback((ev: AiProgressEvent) => cbRef.current.aiProgress(ev), []),
+    onAiDeltaEvent: useCallback((ev: AiDeltaEvent) => cbRef.current.aiDelta(ev), []),
+    onSseEvent: useCallback((ev: SseEnvelope) => cbRef.current.sseEvent(ev), []),
+    onSseStatusChange: useCallback((ok: boolean) => cbRef.current.sseStatus(ok), []),
+    onClearProposal: useCallback(() => cbRef.current.clearProposal(), []),
     onClearSelection: clearSelection,
     onSwitchTab: setActiveTab,
     onRevisionConflict
   });
 
   const models = useSessionModels(api, ws.showInfo);
-  setModelsRef.current = models.setSessionModels;
+  const modelsLoadedRef = useRef(false);
+  const setSessionModels = models.setSessionModels;
+
+  useEffect(() => {
+    if (leftPanel !== "ai" || modelsLoadedRef.current) return;
+    modelsLoadedRef.current = true;
+    let cancelled = false;
+    void api
+      .listSessionModels()
+      .then((list) => {
+        if (!cancelled) setSessionModels(list);
+      })
+      .catch(() => {
+        modelsLoadedRef.current = false;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, leftPanel, setSessionModels]);
 
   const ai = useAiArchitect({
     api,
@@ -68,8 +101,9 @@ export function useWorkbenchState(
     showError: ws.showError,
     onRevisionConflict
   });
-  clearProposalRef.current = ai.clearProposal;
-  aiProgressRef.current = ai.handleSseAiProgress;
+  cbRef.current.clearProposal = ai.clearProposal;
+  cbRef.current.aiProgress = ai.handleSseAiProgress;
+  cbRef.current.aiDelta = ai.handleSseAiDelta;
 
   const mcpInbox = useMcpInbox({
     api,
@@ -79,6 +113,9 @@ export function useWorkbenchState(
     fallbackLayout: ws.layout,
     busy: ws.busy,
     latestDocRef: ws.latestDocRef,
+    deepLinkProposalId: ws.deepLinkProposalId,
+    onClearDeepLinkProposal: ws.clearDeepLinkProposal,
+    onDocumentsReconciled: ws.setDocuments,
     refreshAll: ws.refreshAll,
     triggerFit: ws.triggerFit,
     setActiveTab,
@@ -88,9 +125,9 @@ export function useWorkbenchState(
     onClearOtherPreviews: ai.clearProposal,
     onRevisionConflict
   });
-  clearMcpPreviewRef.current = mcpInbox.clearMcpPreview;
-  sseEventRef.current = mcpInbox.handleSseEvent;
-  sseStatusRef.current = mcpInbox.handleSseStatusChange;
+  cbRef.current.clearMcpPreview = mcpInbox.clearMcpPreview;
+  cbRef.current.sseEvent = mcpInbox.handleSseEvent;
+  cbRef.current.sseStatus = mcpInbox.handleSseStatusChange;
 
   const mutations = useCanvasMutations({
     api,
@@ -117,6 +154,7 @@ export function useWorkbenchState(
     setHistoryCursor: ws.setHistoryCursor,
     latestDocRef: ws.latestDocRef,
     enqueueWrite: ws.enqueueWrite,
+    commitDocState: ws.commitDocState,
     refreshAll: ws.refreshAll,
     triggerFit: ws.triggerFit,
     setBusy: ws.setBusy,
@@ -125,9 +163,9 @@ export function useWorkbenchState(
     onRevisionConflict
   });
 
-  const clearStalePreviews = useCallback(() => { clearProposalRef.current(); clearMcpPreviewRef.current(); }, []);
+  const clearStalePreviews = useCallback(() => { cbRef.current.clearProposal(); cbRef.current.clearMcpPreview(); }, []);
   const conflictRecovery = useConflictRecovery({ refreshAll: ws.refreshAll, clearStalePreviews, rerunAiProposal: ai.handleRunAiProposal });
-  captureConflictRef.current = conflictRecovery.captureConflict;
+  cbRef.current.captureConflict = conflictRecovery.captureConflict;
 
   const toggleAiDrawer = useCallback(() => { setActiveTab("canvas"); setLeftPanel((p) => (p === "ai" ? null : "ai")); }, []);
   const openAiGenerate = useCallback(() => { setActiveTab("canvas"); ai.setAiMode("generate"); setLeftPanel("ai"); }, [ai]);
@@ -145,7 +183,8 @@ export function useWorkbenchState(
   } : undefined;
 
   return {
-    theme, resolvedTheme, setTheme, activeTab, setActiveTab, selected, setSelected, clearSelection,
+    theme, resolvedTheme, setTheme, activeTab, setActiveTab, selected, setSelected: selectElement, clearSelection,
+    inspectorOpen, setInspectorOpen,
     bottleneckNodeIds, setBottleneckNodeIds, leftPanel, setLeftPanel, showMiniMap, setShowMiniMap,
     snapToGrid, setSnapToGrid, ws, models, ai, mcpInbox, mutations, history, conflictRecovery,
     toggleAiDrawer, openAiGenerate, sendFindingToAi, previewOverlay

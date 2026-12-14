@@ -21,7 +21,7 @@ export type CaptureConflictFn = (err: unknown, ctx: CaptureConflictInput) => boo
 export interface UseConflictRecoveryOptions {
   refreshAll: (preferredDocId?: string) => Promise<void>;
   clearStalePreviews: () => void;
-  rerunAiProposal: (input: RunAiProposalInput) => Promise<void>;
+  rerunAiProposal: (input: RunAiProposalInput) => Promise<boolean | void>;
 }
 
 function sanitizeRetryAiInput(raw?: RunAiProposalInput): { retryAiInput?: RunAiProposalInput; imageUnavailable: boolean } {
@@ -74,7 +74,9 @@ export function useConflictRecovery({ refreshAll, clearStalePreviews, rerunAiPro
         refreshAll,
         clearStalePreviews,
         setConflict,
-        rerunAiProposal
+        rerunAiProposal: async (input) => {
+          await rerunAiProposal(input);
+        }
       });
     },
     [conflict, resolving, refreshAll, clearStalePreviews, rerunAiProposal]

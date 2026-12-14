@@ -117,7 +117,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         className={`p2a-card overflow-hidden rounded-lg border ${
           isDraggingImage
             ? "p2a-b-aws p2a-acc p2a-qc-hit"
-            : "focus-within:border-amber-500"
+            : "p2a-bdr"
         }`}
       >
         <input
@@ -148,7 +148,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
         {attachedImage ? (
           <div className="flex items-center gap-2 border-b p2a-bdr-s p2a-bg-s px-2.5 py-1.5">
-            <img src={attachedImage.previewUrl} alt="Attached architecture diagram preview" className="h-8 w-8 shrink-0 rounded-md border p2a-bdr object-cover" />
+            <img src={attachedImage.previewUrl} alt="Attached architecture diagram preview" className="h-8 w-8 shrink-0 rounded-md border p2a-bdr object-contain" />
             <div className="min-w-0 flex-1">
               <div className="truncate p2a-sm font-medium p2a-txt">{attachedImage.fileName}</div>
               <div data-testid="ai-image-meta" className="p2a-xs p2a-muted">
@@ -164,13 +164,13 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
 
         {attachedImage?.width && attachedImage.height && attachedImage.width < 720 && attachedImage.height < 500 ? (
           <p data-testid="ai-image-lowres-warning" className="p2a-btn-accent flex items-center gap-1 border-b px-3 py-1 p2a-xs">
-            <IcoAlert className="h-3 w-3 shrink-0 text-amber-500" />
-            <span>Low-resolution image ({attachedImage.width}×{attachedImage.height}) — thin arrows harder to trace.</span>
+            <IcoAlert className="h-3 w-3 shrink-0 p2a-twarn" />
+            <span>Low-resolution image ({attachedImage.width}×{attachedImage.height}) — arrows harder to trace.</span>
           </p>
         ) : null}
 
         {attachedImage && resolvedModel && (resolvedModel.provider === "ollama" || resolvedModel.provider === "bedrock") ? (
-          <p className="p2a-btn-accent border-b px-3 py-1 p2a-xs">Vision works best on OpenAI, Gemini, or Anthropic.</p>
+          <p className="p2a-btn-accent border-b px-3 py-1 p2a-xs">Use OpenAI, Gemini, or Anthropic for vision.</p>
         ) : null}
 
         {imageError ? <p className="p2a-badge-danger border-b px-3 py-1 p2a-xs font-medium">{imageError}</p> : null}
@@ -178,6 +178,16 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         <textarea
           ref={promptInputRef} aria-label="AI Prompt" rows={3} value={prompt}
           onChange={(e) => onPromptChange(e.target.value)}
+          onPaste={(e) => {
+            if (mode === "ask") return;
+            const items = Array.from(e.clipboardData?.items ?? []);
+            const imgItem = items.find((it) => it.type.startsWith("image/"));
+            const file = imgItem?.getAsFile();
+            if (file) {
+              e.preventDefault();
+              handleImageFile(file);
+            }
+          }}
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
               e.preventDefault();
@@ -185,10 +195,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             }
           }}
           placeholder={
-            isDraggingImage ? "Drop diagram image..."
-              : mode === "generate" ? "Describe AWS architecture..."
-                : mode === "ask" ? (hasActiveDoc ? "Ask about this AWS architecture..." : "Open a document first...")
-                  : "Describe architecture changes..."
+            isDraggingImage ? "Drop image..."
+              : mode === "generate" ? "Describe AWS architecture (e.g. Multi-AZ VPC, ALB, ECS, RDS)..."
+                : mode === "ask" ? (hasActiveDoc ? "Ask about architecture..." : "Open a document...")
+                  : "Describe changes (e.g. Add CloudFront in front of ALB)..."
           }
           className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-xs p2a-txt focus:outline-none"
         />
@@ -196,7 +206,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         <div className="flex items-center justify-between gap-1.5 border-t p2a-bdr-s p2a-bg-s px-2 py-1.5">
           <div className="flex min-w-0 flex-1 items-center gap-1">
             <div className="relative min-w-0 flex-1">
-              <IcoSparkles className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 p2a-muted" />
+              <IcoSparkles className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 p2a-muted" style={{ transform: "translateY(-50%)" }} />
               <select aria-label="AI Model" data-testid="ai-model-select" value={resolvedModel?.key ?? ""} onChange={(e) => e.target.value && onSelectModelKey(e.target.value)} className="p2a-input w-full truncate rounded-lg border py-1 pr-1.5 pl-6 p2a-sm font-medium">
                 {showBuiltinMock ? <option value="builtin:mock" className="p2a-option">Mock (Offline)</option> : null}
                 {showBuiltinOllama ? <option value="builtin:ollama" className="p2a-option">Ollama — llama3.1:8b</option> : null}
@@ -207,7 +217,14 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
             <button type="button" data-testid="ai-open-models-btn" aria-label="Configure AI Models" onClick={onOpenModels} className="p2a-input inline-flex shrink-0 items-center gap-0.5 rounded-lg border px-1.5 py-1 p2a-xs font-semibold p2a-sub">
               <IcoPlus className="h-3 w-3 p2a-aws" /><span>Models</span>
             </button>
-            <button type="button" aria-label="Upload Diagram Image" onClick={() => imageInputRef.current?.click()} className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${attachedImage ? "p2a-b-aws p2a-acc p2a-aws" : "p2a-input p2a-muted"}`}>
+            <button
+              type="button"
+              aria-label="Upload Diagram Image"
+              disabled={mode === "ask"}
+              title={mode === "ask" ? "Supported in Patch and Generate" : "Upload image (or paste)"}
+              onClick={() => imageInputRef.current?.click()}
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border disabled:opacity-40 ${attachedImage ? "p2a-b-aws p2a-acc p2a-aws" : "p2a-input p2a-muted"}`}
+            >
               <IcoPlus className="h-3.5 w-3.5" />
             </button>
             {mode === "generate" && onOpenSpecEditor ? (

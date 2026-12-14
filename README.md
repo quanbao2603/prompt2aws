@@ -29,7 +29,7 @@
   <img src="https://img.shields.io/badge/Rust-1.89%2B-orange?style=flat-square&logo=rust" alt="Rust 1.89+" />
   <img src="https://img.shields.io/badge/Web-React%2019%20%7C%20React%20Flow%20%7C%20Tailwind-38bdf8?style=flat-square&logo=react" alt="React 19, React Flow & Tailwind" />
   <img src="https://img.shields.io/badge/AI-OpenAI%20%7C%20Anthropic%20%7C%20Gemini%20%7C%20Bedrock%20%7C%20Ollama-f59e0b?style=flat-square" alt="Multi-Provider AI" />
-  <img src="https://img.shields.io/badge/MCP-38%20Tools-8b5cf6?style=flat-square" alt="38 MCP Tools" />
+  <img src="https://img.shields.io/badge/MCP-44%20Tools-8b5cf6?style=flat-square" alt="44 MCP Tools" />
 </p>
 
 <p align="center">
@@ -46,7 +46,7 @@ Unlike generic LLM diagram generators that ask a language model to guess pixel c
 
 - **Topology ≠ Layout:** AI emits only structured semantic `TopologyPatch` diffs (never coordinates, waypoints, or XML). Dragging, resizing, or routing wires on Canvas writes strictly to `layout_overrides` while keeping `topology_fingerprint` invariant.
 - **Deterministic Rust Layout (`LAYOUT_ENGINE_VERSION = 2`):** Pure integer inside-out compound layout and 4-direction LCA orthogonal edge routing (`p2a-layout`), shared identically between Local Web Canvas and SVG/PNG/Draw.io exports.
-- **Offline-First & Private:** Canonical storage uses local SQLite WAL (`v7` with `document_history_cursor` for logical Undo/Redo), zero `localStorage`/`sessionStorage`, volatile RAM session BYOK keys, and OS Keyring profiles.
+- **Offline-First & Private:** Canonical storage uses local SQLite WAL (`v8` with `document_history_cursor` for logical Undo/Redo), zero `localStorage`/`sessionStorage`, volatile RAM session BYOK keys, and OS Keyring profiles.
 - **Approval-Gated Safety:** AI edits, version restores, destructive deletes, discovery imports, drift sync merges, and IaC writes always preview diffs first and require explicit human approval — `prompt2aws` never auto-commits AI output and never runs `terraform apply`.
 
 ---
@@ -64,7 +64,7 @@ Unlike generic LLM diagram generators that ask a language model to guess pixel c
 
 - **Interactive React Flow Shell:** Thin React 19 UI over Rust `LayoutResult` — click the top-left `prompt2aws` brand button anytime to return Home while keeping saved canvases accessible under `My Canvases`, double-click inline rename, Quick Search (`Ctrl+K`), atomic duplicate (`Ctrl+D`), Snap-to-Grid, MiniMap, keyboard-accessible Properties Inspector, and multi-page tabs (`addPage`, `renamePage`, `deletePage`).
 - **7 Built-In Templates:** `blank` plus 6 curated AWS examples (including `AWS Workload Discovery` and `Serverless Incident Remediation`).
-- **Logical Undo/Redo & Version History:** Persistent parent-chain `document_history_cursor` in SQLite `v7` across page mutations, plus visual Version Diff previews and approval-gated restore.
+- **Logical Undo/Redo & Version History:** Persistent parent-chain `document_history_cursor` in SQLite `v8` across page mutations, plus visual Version Diff previews and approval-gated restore.
 
 ### High-Fidelity Exports & Round-Trip Draw.io Import
 
@@ -75,7 +75,7 @@ Unlike generic LLM diagram generators that ask a language model to guess pixel c
 
 ### AWS Well-Architected Review, Pricing & Bounded Simulation
 
-- **6-Pillar Well-Architected Review & Guardrails (`23` Rules):** Deterministic offline scoring (`ruleset_hash` attested) across Operational Excellence, Security, Reliability, Performance Efficiency, Cost Optimization, and Sustainability (`Pass | Fail | Unknown | NotApplicable`), SARIF export, monthly cost guardrails, and 1-click Auto-Fix Canvas Diff Preview with Cost Delta.
+- **6-Pillar Well-Architected Review & Guardrails (`32` Rules):** Deterministic offline scoring (`ruleset_hash` attested) across Operational Excellence, Security, Reliability, Performance Efficiency, Cost Optimization, and Sustainability (`Pass | Fail | Unknown | NotApplicable`), SARIF export, monthly cost guardrails, and 1-click Auto-Fix Canvas Diff Preview with Cost Delta.
 - **Offline AWS Cost Estimator & What-If Mode:** Region/SKU/quantity cost breakdown without cloud credentials, plus interactive What-If editing with CAS revision control.
 - **Bounded Discrete-Event Simulation:** Deterministic seeded simulation (`--seed`) surfacing latency/throughput bottlenecks and highlighting affected nodes directly on Canvas.
 
@@ -85,10 +85,10 @@ Unlike generic LLM diagram generators that ask a language model to guess pixel c
 - **Canonical Drift & Atomic Sync (`ADR-017`):** Compare Diagram vs Terraform HCL / `terraform show -json` / CloudFormation / CDK (`SourceGraph`), inspect `stale_candidate` conflicts, and apply approval-gated 2-way sync under single-owner `WorkspaceLeasePort` and 3-way `prior_manifest` SHA-256 verification.
 - **AWS Live & MiniStack Discovery:** Scan live AWS (`aws-live`) or local MiniStack endpoints with SSRF-pinned DNS validation and preview changes on Canvas before committing.
 
-### MCP Server (`38` Tools) & CLI (`25` Subcommands)
+### MCP Server (`44` Tools) & CLI (`36` Subcommands)
 
-- **MCP (`stdio` JSON-RPC 2.0, `MCP 2025-03-26`):** `38` versioned tools across `core`, `lifecycle`, `ai`, `workbench`, and `eca` toolsets, `10` zero-mutation resource URI shapes, `5` advisory prompts, `capabilities.experimental.edge_description`, one-time HMAC approval tokens, `mcp-agent:<client>` audit tagging, and live WAL SSE integration into Web Canvas's **MCP Approval Inbox**.
-- **Thin Clap CLI (`25` Visible Subcommands):** `validate`, `layout`, `fingerprint`, `format`, `export-json-schema`, `auth`, `icons`, `render`, `import`, `generate`, `edit`, `ask`, `models`, `discover`, `terraform`, `price`, `simulate`, `review`, `guardrails`, `iac`, `sync`, `proposals`, `init`, `docs` (`workspace`), `doctor`.
+- **MCP (`stdio` JSON-RPC 2.0 & opt-in Streamable HTTP `/mcp`, `MCP 2025-03-26 / 2025-06-18 / 2026-07-28`):** `44` versioned tools across `core`, `lifecycle`, `ai`, `workbench`, and `eca` toolsets, `10` zero-mutation resource URI shapes, `5` advisory prompts, `capabilities.experimental.edge_description`, one-time HMAC approval tokens, `mcp-agent:<client>` audit tagging, and live WAL SSE integration into Web Canvas's **MCP Approval Inbox**.
+- **Thin Clap CLI (`36` Visible Subcommands + `vision-score` hidden):** `validate`, `patch`, `auto-layout`, `layout`, `fingerprint`, `format`, `export-json-schema`, `auth`, `icons`, `render`, `import`, `generate`, `edit`, `ask`, `distill`, `models`, `discover`, `terraform`, `price`, `simulate`, `review`, `guardrails`, `iac`, `sync`, `proposals`, `init`, `docs` (`workspace`), `doctor`, `mcp-config`, `completions`, `open`, `policy`, `setup`, `ci-check`, `mcp`, `serve`.
 
 ---
 
@@ -99,9 +99,9 @@ Unlike generic LLM diagram generators that ask a language model to guess pixel c
 ```mermaid
 flowchart TB
     subgraph Entrypoints["Inbound Entrypoints (Thin Adapters)"]
-        CLI["prompt2aws CLI<br/>(25 visible subcommands)"]
+        CLI["prompt2aws CLI<br/>(36 visible subcommands)"]
         WEB["Local Web Canvas<br/>(Axum + React Flow + Tailwind)"]
-        MCP["prompt2aws-mcp<br/>(stdio JSON-RPC · 38 Tools / 5 Toolsets)"]
+        MCP["prompt2aws-mcp<br/>(stdio & Streamable HTTP · 44 Tools / 5 Toolsets)"]
     end
 
     APP["p2a-application<br/>(Use Cases, CAS Concurrency, Policy & Approval Gates)"]
@@ -124,7 +124,7 @@ flowchart TB
     subgraph Infra["Infrastructure & Outbound Adapters"]
         INFRA["p2a-infrastructure<br/>(Composition Root)"]
         ADAPT["p2a-adapters<br/>(OpenAI / Anthropic / Gemini / Ollama / Bedrock / AWS Live / MiniStack)"]
-        SQLITE["p2a-persistence<br/>(SQLite WAL v7 + History Cursor + Lease)"]
+        SQLITE["p2a-persistence<br/>(SQLite WAL v8 + History Cursor + Lease)"]
         SEC["p2a-security<br/>(OS Keyring + OsEntropy + Pinned SSRF Policy)"]
     end
 
@@ -181,7 +181,7 @@ cargo run -p prompt2aws-server --features embed-web
 cargo run -p prompt2aws-cli -- validate fixtures/schema/aws-workload-discovery.p2a.yaml
 cargo run -p prompt2aws-cli -- validate fixtures/schema/serverless_incident_remediation.p2a.yaml
 
-# Run 6-pillar AWS Well-Architected review (23 rules) & realtime budget guardrails
+# Run 6-pillar AWS Well-Architected review (32 rules) & realtime budget guardrails
 cargo run -p prompt2aws-cli -- review fixtures/schema/aws-workload-discovery.p2a.yaml --budget 300
 cargo run -p prompt2aws-cli -- guardrails fixtures/schema/aws-workload-discovery.p2a.yaml --strict --budget 300
 
@@ -234,12 +234,12 @@ See [`integrations/mcp/README.md`](integrations/mcp/README.md) and [`integration
 | **Core & Architecture** | Rust `1.89+` modular monolith (`13` pure core crates, Hexagonal / Clean Architecture) |
 | **Local HTTP Server** | `axum`, `tokio`, `tower-http`, SSE live progress & WAL sync, CSPRNG token rotation |
 | **Web Canvas UI** | React `19`, TypeScript, Vite `6`, Tailwind CSS `v4`, `@xyflow/react` (`v13`, view-only renderer) |
-| **Persistence & Leasing** | SQLite WAL `v7` (`rusqlite`), atomic workspace FS, single-owner `FileWorkspaceLeaseManager` |
+| **Persistence & Leasing** | SQLite WAL `v8` (`rusqlite`), atomic workspace FS, single-owner `FileWorkspaceLeaseManager` |
 | **Security & SSRF Defense** | `p2a-security-core`, OS `keyring`, `OsEntropySource`, HMAC-SHA256 approval tokens, DNS-pinned `reqwest`/`ureq` |
 | **Layout & Rendering** | `p2a-layout` (integer compound + orthogonal LCA routing), pure-Rust SVG / Draw.io `mxfile` XML / Mermaid, `resvg` PNG |
 | **AI Providers** | OpenAI & Compatible, Anthropic & Compatible, Gemini, AWS Bedrock, Ollama (local), Mock |
 | **IaC & Cloud Integration** | Pure-Rust Terraform/CFN/CDK projectors & drift (`p2a-iac`, `p2a-drift`), sandboxed IaC CLI runner, AWS Live & MiniStack adapters |
-| **Agent Integration** | `prompt2aws-mcp` (`stdio` JSON-RPC 2.0, `MCP 2025-03-26`, `38` tools / `5` toolsets) |
+| **Agent Integration** | `prompt2aws-mcp` (`stdio` JSON-RPC 2.0 & opt-in Streamable HTTP `/mcp`, `MCP 2025-03-26 / 2025-06-18 / 2026-07-28`, `44` tools / `5` toolsets) |
 
 ---
 
@@ -248,7 +248,7 @@ See [`integrations/mcp/README.md`](integrations/mcp/README.md) and [`integration
 1. **Start from Home or Load a Sample:** Click `Load AWS Sample`, import `.p2a.yaml` / `.drawio` / `.xml` / `.tf` / `.yaml`, or open **AI Architect**. You can click the `prompt2aws` logo in the top-left corner anytime to return Home without losing saved canvases.
 2. **Generate or Patch with AI:** Open **AI** -> **+ Models** to add a session BYOK key (volatile RAM) or use an Ollama/Mock provider -> enter your prompt in **Generate** or **Patch** -> review the canvas visual diff and click **Approve & Commit**. (See [`docs/ARCHITECTURE_GENERATION_WORKFLOW.md`](docs/ARCHITECTURE_GENERATION_WORKFLOW.md) for best practices.)
 3. **Refine Layout & Multi-Page Diagrams:** Drag containers/nodes or adjust edge waypoints (pinned cleanly in `layout_overrides`), click **Auto Layout** in the left dock to re-run Rust layout, or switch/create tabs at the bottom bar.
-4. **Audit, Estimate Cost & Simulate:** Open **Tools** to run **Findings** (23 Well-Architected rules + 1-click Auto-Fix preview), **Pricing** (offline estimate & What-If mode), **Terraform** (HCL/CFN/CDK preview), **Drift**, **Simulation**, or **Discovery**.
+4. **Audit, Estimate Cost & Simulate:** Open **Tools** to run **Findings** (32 Well-Architected rules + 1-click Auto-Fix preview), **Pricing** (offline estimate & What-If mode), **Terraform** (HCL/CFN/CDK preview), **Drift**, **Simulation**, or **Discovery**.
 5. **Export Anywhere:** Click **Export** to download high-resolution **PNG**, **SVG**, **Draw.io (`.drawio` — plain `mxfile` XML, renameable directly to `.xml`)**, **Mermaid (`.mmd`)**, **Canonical `.p2a.yaml` / `.p2a.json`**, or multi-page **ZIP bundles**.
 
 ---
@@ -268,7 +268,7 @@ cargo test --workspace --all-features
 cargo check -p p2a-export --no-default-features
 cargo check -p p2a-catalog --no-default-features
 
-# Contract-derived release manifest check (DB v7, 38 MCP tools, reproducible catalog SHA-256)
+# Contract-derived release manifest check (DB v8, 44 MCP tools, reproducible catalog SHA-256)
 pwsh ./scripts/generate-release-manifest.ps1 -CheckOnly
 
 # License & vulnerability audit
@@ -297,7 +297,7 @@ cd frontend/web && npx playwright test --workers=1 --retries=0 && cd ../..
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Development setup, crate boundaries, and mandatory pre-PR checklist.
 - [SECURITY.md](SECURITY.md) — Security architecture, local-first trust boundaries, and vulnerability reporting.
-- [docs/RELEASE_SECURITY_AND_RECOVERY.md](docs/RELEASE_SECURITY_AND_RECOVERY.md) — Release manifest, CycloneDX SBOM for the supported CLI/server/MCP binaries, signing status, and DB `v7` / drift recovery.
+- [docs/RELEASE_SECURITY_AND_RECOVERY.md](docs/RELEASE_SECURITY_AND_RECOVERY.md) — Release manifest, CycloneDX SBOM for the supported CLI/server/MCP binaries, signing status, and DB `v8` / drift recovery.
 - [docs/ARCHITECTURE_GENERATION_WORKFLOW.md](docs/ARCHITECTURE_GENERATION_WORKFLOW.md) — Recommended `Import -> Terraform` + `AI Patch` workflow and 4-part prompt checklist (`p2a-ai-prompt/8`).
 - [docs/DEPENDENCY_RISK_REGISTER.md](docs/DEPENDENCY_RISK_REGISTER.md) — RustSec advisory tracking, 54-package pure-core resolved audit, and duplicate dependency disposition.
 - [CHANGELOG.md](CHANGELOG.md) — Release and milestone history.

@@ -19,7 +19,7 @@ use p2a_ports::{
 use p2a_schema::{parse_yaml, Annotation, AnnotationKind, ArchitectureDocument};
 use prompt2aws_mcp::{
     make_workspace_waiver_loader, parse_toolset_spec, registered_tools, registered_tools_for,
-    ExportWriteFn, McpSession, McpSessionConfig, MCP_PROTOCOL_VERSION,
+    ExportWriteFn, McpSession, McpSessionConfig, MCP_INITIALIZE_2025_06_18,
 };
 use serde_json::{json, Value};
 
@@ -295,7 +295,7 @@ fn setup_cm1(
             "id": 1,
             "method": "initialize",
             "params": {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "protocolVersion": MCP_INITIALIZE_2025_06_18,
                 "clientInfo": { "name": "cm1-test-client", "version": "1.0" }
             }
         }),
@@ -549,8 +549,15 @@ fn cm1_m1_1_ai_profile_propagation_ask_bounds_and_distill_spec() -> TestResult {
     assert_eq!(gen_res["result"]["isError"], false, "gen failed: {gen_raw}");
     assert_eq!(
         gen_res["result"]["structuredContent"]["status"],
-        "ready_for_approval"
+        "pending_approval"
     );
+    assert_eq!(
+        gen_res["result"]["structuredContent"]["kind"],
+        "long_spec_preview"
+    );
+    assert_eq!(gen_res["result"]["structuredContent"]["state_revision"], 0);
+    assert!(gen_res["result"]["structuredContent"]["expires_at_epoch_secs"].is_u64());
+    assert!(gen_res["result"]["structuredContent"]["review_handoff"].is_object());
     let gen_reqs = factory.take_completions();
     assert!(!gen_reqs.is_empty());
     assert_eq!(gen_reqs[0].model.as_deref(), Some("gpt-4.1-mini"));
@@ -884,7 +891,7 @@ fn cm1_m1_2_annotations_section_and_export_edge_routing() -> TestResult {
     assert_eq!(bad_sec["result"]["isError"], true);
     assert_eq!(
         bad_sec["result"]["structuredContent"]["error"]["code"],
-        "INVALID_SECTION"
+        "INVALID_TOOL_ARGUMENTS"
     );
     assert!(bad_sec["result"]["structuredContent"]["error"]["message"]
         .as_str()
@@ -974,7 +981,7 @@ fn cm1_m1_2_annotations_section_and_export_edge_routing() -> TestResult {
     assert_eq!(invalid_routing["result"]["isError"], true);
     assert_eq!(
         invalid_routing["result"]["structuredContent"]["error"]["code"],
-        "UNSUPPORTED_OPTION"
+        "INVALID_TOOL_ARGUMENTS"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

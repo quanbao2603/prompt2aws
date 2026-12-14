@@ -16,6 +16,13 @@ function toSafeSourceId(filename: string): string {
   return filename.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_") || "iac_import";
 }
 
+async function importCanonicalP2a(filename: string, content: string, fmt: "yaml" | "json", ctx: ImportWorkflowContext) {
+  const res = await ctx.api.importYaml(content, { format: fmt, save: true });
+  await ctx.refreshAll(res.summary?.id ?? res.document.meta.id);
+  ctx.showInfo(`Imported "${filename}" and validated with Rust schema + AWS rules.`);
+  ctx.onSwitchTab("canvas");
+}
+
 export async function runFileImportWorkflow(file: File, ctx: ImportWorkflowContext): Promise<void> {
   if (file.size > MAX_IMPORT_BYTES) {
     throw new Error(`Import file "${file.name}" exceeds the 2 MiB size limit.`);
@@ -42,13 +49,7 @@ export async function runFileImportWorkflow(file: File, ctx: ImportWorkflowConte
     return;
   }
   if (classified.kind === "p2a_canonical") {
-    const fmt =
-      classified.canonicalFormat ?? (file.name.toLowerCase().endsWith(".json") ? "json" : "yaml");
-    const res = await ctx.api.importYaml(text, { format: fmt, save: true });
-    await ctx.refreshAll(res.summary?.id ?? res.document.meta.id);
-    ctx.showInfo(`Imported "${file.name}" and validated with Rust schema + AWS rules.`);
-    ctx.onSwitchTab("canvas");
-    return;
+    return importCanonicalP2a(file.name, text, classified.canonicalFormat ?? (file.name.toLowerCase().endsWith(".json") ? "json" : "yaml"), ctx);
   }
   if (classified.kind === "ambiguous") {
     ctx.setIacImportPreview({
@@ -80,13 +81,8 @@ export async function selectIacImportKindWorkflow(
   ctx: ImportWorkflowContext
 ): Promise<void> {
   if (kind === "p2a_canonical") {
-    const fmt = current.filename.toLowerCase().endsWith(".json") ? "json" : "yaml";
-    const res = await ctx.api.importYaml(current.content, { format: fmt, save: true });
     ctx.setIacImportPreview(null);
-    await ctx.refreshAll(res.summary?.id ?? res.document.meta.id);
-    ctx.onSwitchTab("canvas");
-    ctx.showInfo(`Imported "${current.filename}" and validated with Rust schema + AWS rules.`);
-    return;
+    return importCanonicalP2a(current.filename, current.content, current.filename.toLowerCase().endsWith(".json") ? "json" : "yaml", ctx);
   }
   const response = await ctx.api.importIacPreview({
     source_kind: kind,

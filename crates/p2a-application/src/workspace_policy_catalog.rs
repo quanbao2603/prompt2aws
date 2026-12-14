@@ -40,8 +40,8 @@ pub const REVIEWER_PROFILE_TOOL_IDS: [&str; 14] = [
     "p2a_get_drift_report",
 ];
 
-/// Architect profile tool IDs (19 tools for architecture design, AI synthesis, simulation, and review).
-pub const ARCHITECT_PROFILE_TOOL_IDS: [&str; 19] = [
+/// Architect profile tool IDs (21 tools for architecture design, import preview, AI synthesis, simulation, and review).
+pub const ARCHITECT_PROFILE_TOOL_IDS: [&str; 21] = [
     "p2a_list_documents",
     "p2a_create_document",
     "p2a_get_topology",
@@ -50,6 +50,8 @@ pub const ARCHITECT_PROFILE_TOOL_IDS: [&str; 19] = [
     "p2a_search_catalog",
     "p2a_validate_architecture",
     "p2a_propose_topology_patch",
+    "p2a_import_drawio_preview",
+    "p2a_import_document_preview",
     "p2a_generate_architecture_preview",
     "p2a_distill_spec",
     "p2a_ask_architecture",
@@ -90,8 +92,8 @@ pub struct McpToolPolicyMeta {
     pub mutates_workspace_or_db: bool,
 }
 
-/// Complete sorted list of all 42 registered MCP tool names (`CM-2` / `CM-3`).
-pub const KNOWN_MCP_TOOLS: [&str; 42] = [
+/// Complete sorted list of all 44 registered MCP tool names (`CM-2` / `CM-3` / `P2-2`).
+pub const KNOWN_MCP_TOOLS: [&str; 44] = [
     "p2a_ask_architecture",
     "p2a_commit_proposal",
     "p2a_compare_sources",
@@ -111,6 +113,8 @@ pub const KNOWN_MCP_TOOLS: [&str; 42] = [
     "p2a_get_proposal",
     "p2a_get_topology",
     "p2a_import_cloudformation_preview",
+    "p2a_import_document_preview",
+    "p2a_import_drawio_preview",
     "p2a_import_iac_preview",
     "p2a_list_audit_events",
     "p2a_list_documents",
@@ -148,8 +152,8 @@ const fn tool(
     }
 }
 
-/// Canonical metadata table pairing each of the 42 MCP tools with its toolset(s) and mutation flag.
-pub const MCP_TOOL_CATALOG_META: [McpToolPolicyMeta; 42] = [
+/// Canonical metadata table pairing each of the 44 MCP tools with its toolset(s) and mutation flag.
+pub const MCP_TOOL_CATALOG_META: [McpToolPolicyMeta; 44] = [
     tool("p2a_ask_architecture", &["ai"], false),
     tool("p2a_commit_proposal", &["core"], true),
     tool("p2a_compare_sources", &["eca"], true),
@@ -169,6 +173,8 @@ pub const MCP_TOOL_CATALOG_META: [McpToolPolicyMeta; 42] = [
     tool("p2a_get_proposal", &["lifecycle"], false),
     tool("p2a_get_topology", &["core"], false),
     tool("p2a_import_cloudformation_preview", &["eca"], true),
+    tool("p2a_import_document_preview", &["workbench"], true),
+    tool("p2a_import_drawio_preview", &["workbench"], true),
     tool("p2a_import_iac_preview", &["eca"], true),
     tool("p2a_list_audit_events", &["lifecycle"], false),
     tool("p2a_list_documents", &["core"], false),
@@ -204,7 +210,7 @@ pub fn is_known_mcp_profile(name: &str) -> bool {
     KNOWN_MCP_PROFILES.contains(&name)
 }
 
-/// Returns `true` if `name` is one of the 42 canonical MCP tool names.
+/// Returns `true` if `name` is one of the 44 canonical MCP tool names.
 pub fn is_known_mcp_tool(name: &str) -> bool {
     KNOWN_MCP_TOOLS.contains(&name)
 }

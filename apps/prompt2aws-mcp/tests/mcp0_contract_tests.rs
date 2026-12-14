@@ -13,7 +13,8 @@ use prompt2aws_mcp::protocol::budget::{sanitize_mcp_value, sanitize_model_url};
 use prompt2aws_mcp::{
     parse_toolset_spec, registered_tools, registered_tools_for, ExportWriteFn, McpSession,
     McpSessionConfig, SessionLifecycleState, ToolToolset, MAX_BATCH_ITEMS, MAX_RESPONSE_BYTES,
-    MCP_PROTOCOL_VERSION, MCP_RESULT_VERSION, MCP_TOOL_SCHEMA_VERSION,
+    MCP_INITIALIZE_2025_06_18, MCP_PROTOCOL_VERSION, MCP_RESULT_VERSION, MCP_TOOL_SCHEMA_VERSION,
+    P2A_TOOL_SCHEMA_VERSION_META_KEY,
 };
 use serde_json::{json, Value};
 
@@ -93,10 +94,10 @@ fn init_ready(session: &mut McpSession, client: &str) {
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": { "protocolVersion": MCP_PROTOCOL_VERSION, "clientInfo": { "name": client } }
+            "params": { "protocolVersion": MCP_INITIALIZE_2025_06_18, "clientInfo": { "name": client } }
         }),
     );
-    assert_eq!(init["result"]["protocolVersion"], MCP_PROTOCOL_VERSION);
+    assert_eq!(init["result"]["protocolVersion"], MCP_INITIALIZE_2025_06_18);
     assert!(session
         .handle_line(
             &json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} })
@@ -120,7 +121,13 @@ fn mcp0_exact_26_tools_schemas_annotations_samples_and_list_budget() {
     }
 
     for tool in &tools {
-        assert_eq!(tool.schema_version, MCP_TOOL_SCHEMA_VERSION);
+        assert_eq!(
+            tool.meta
+                .as_ref()
+                .and_then(|m| m.get(P2A_TOOL_SCHEMA_VERSION_META_KEY))
+                .and_then(Value::as_u64),
+            Some(u64::from(MCP_TOOL_SCHEMA_VERSION))
+        );
         assert!(
             tool.input_schema.is_object(),
             "missing object schema for {}",
@@ -140,7 +147,7 @@ fn mcp0_exact_26_tools_schemas_annotations_samples_and_list_budget() {
         .iter()
         .find(|t| t.name == "p2a_create_document")
         .unwrap_or_else(|| unreachable!());
-    let schema_samples = create_tool.input_schema["properties"]["sample_id"]["x-p2a-sample-keys"]
+    let schema_samples = create_tool.input_schema["properties"]["sample_id"]["enum"]
         .as_array()
         .unwrap_or_else(|| unreachable!())
         .iter()

@@ -3,8 +3,7 @@
 //! Exposes a framework-agnostic async handler for a single `POST /mcp` endpoint without pulling
 //! `axum`, `hyper`, or `tower` into `prompt2aws-mcp` (Gate 1/2 clean).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,107 +13,46 @@ use p2a_application::{
 };
 use p2a_ports::{ApprovalActor, AtomicCancelFlag};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::Semaphore;
 
 use crate::protocol::dispatch::{extract_progress_token, is_async_work, QueuedWorkItem};
 use crate::protocol::era::{
-    handle_server_discover, resolve_modern_stateless_era, ProtocolEra, MCP_MODERN_PROTOCOL_VERSION,
+    extract_modern_client_name, handle_server_discover, resolve_modern_stateless_era, ProtocolEra,
+    MCP_MODERN_PROTOCOL_VERSION,
 };
 use crate::protocol::http_bridge_exec::{
     clone_scratch_control, handle_http_subscriptions_listen, run_http_work_with_deadline,
-    spawn_http_sse_work, HttpInflightGuard, InflightCancelMap, UiClientCache,
+    spawn_http_sse_work, HttpInflightGuard, InflightCancelMap,
+};
+use crate::protocol::http_bridge_legacy::LegacyHttpBridgeState;
+pub use crate::protocol::http_bridge_types::{
+    McpHttpConfig, McpHttpRejection, McpHttpRequest, McpHttpResponse, McpHttpSseItem,
+    McpHttpSseRequest,
 };
 pub use crate::protocol::http_bridge_validate::MAX_MCP_HTTP_BODY_BYTES;
 use crate::protocol::http_bridge_validate::{
-    cap_http_json_reply, reject, sanitize_http_client_label, validate_http_request,
+    cap_http_json_reply, reject, sanitize_http_client_label, validate_http_request_envelope,
+    validate_mcp_headers,
 };
 use crate::protocol::logging::apply_logging_set_level;
 use crate::protocol::policy_loader::load_workspace_policy;
 use crate::protocol::rpc_framing::{json_rpc_error_value, request_id_key};
-use crate::protocol::subscriptions_wal::handle_subscription_control_rpc;
 use crate::protocol::{
-    ExportWriteFn, McpExecutionContext, McpSession, McpSessionConfig, McpSharedState,
-    SubscriptionManager, ToolProfile, ToolToolset, DEFAULT_DEADLINE_SECS, DEFAULT_MAX_ACTIVE,
+    ExportWriteFn, McpCancelSignal, McpExecutionContext, McpSession, McpSessionConfig,
+    McpSharedState, SubscriptionManager, MAX_TOTAL_SUBSCRIPTIONS,
 };
-
-/// Configuration for [`McpHttpBridge`] bound inside `prompt2aws-server` (`M3-3`).
-#[derive(Debug, Clone)]
-pub struct McpHttpConfig {
-    pub workspace_root: PathBuf,
-    pub read_only: bool,
-    pub enabled_toolsets: BTreeSet<ToolToolset>,
-    pub tool_profile: ToolProfile,
-    pub enable_mcp_apps: bool,
-    pub deadline_secs: u64,
-    pub max_concurrent_requests: usize,
-    pub runtime_descriptor: Option<LoopbackRuntimeDescriptor>,
-}
-
-impl McpHttpConfig {
-    pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
-        Self {
-            workspace_root: workspace_root.into(),
-            read_only: false,
-            enabled_toolsets: ToolToolset::all(),
-            tool_profile: ToolProfile::Full,
-            enable_mcp_apps: false,
-            deadline_secs: DEFAULT_DEADLINE_SECS,
-            max_concurrent_requests: DEFAULT_MAX_ACTIVE,
-            runtime_descriptor: None,
-        }
-    }
-}
-
-impl Default for McpHttpConfig {
-    fn default() -> Self {
-        Self::new(".")
-    }
-}
-
-/// Framework-agnostic HTTP `POST /mcp` request input passed from `prompt2aws-server`.
-#[derive(Debug, Clone, Default)]
-pub struct McpHttpRequest {
-    pub body: Vec<u8>,
-    pub content_type: Option<String>,
-    pub accept: Option<String>,
-    pub mcp_protocol_version: Option<String>,
-    pub mcp_method: Option<String>,
-    pub mcp_name: Option<String>,
-    pub client_label: Option<String>,
-}
-
-/// Single SSE frame emitted by [`McpHttpResponse::SseStream`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpHttpSseItem {
-    pub event: &'static str,
-    pub data: String,
-}
-
-/// Successful HTTP `POST /mcp` outcome mapped to HTTP 202, JSON 200, or SSE 200 by the server.
-#[derive(Debug)]
-pub enum McpHttpResponse {
-    AcceptedNotification,
-    Json(Value),
-    SseStream(mpsc::Receiver<McpHttpSseItem>),
-}
-
-/// Pre-JSON-RPC HTTP status rejection (400/406/413/415/429).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpHttpRejection {
-    pub status_code: u16,
-    pub code: String,
-    pub message: String,
-}
 
 /// Stateless `2026-07-28` MCP Streamable HTTP bridge bound to one workspace & `Arc<AppServices>`.
 #[derive(Debug)]
 pub struct McpHttpBridge {
     shared: Arc<McpSharedState>,
     request_semaphore: Arc<Semaphore>,
+    subscription_semaphore: Arc<Semaphore>,
     deadline: Duration,
-    ui_clients: Mutex<UiClientCache>,
-    http_inflight: Mutex<InflightCancelMap>,
+    http_inflight: Arc<Mutex<InflightCancelMap>>,
     next_uid: AtomicU64,
+    enable_mcp_http_legacy: bool,
+    legacy: LegacyHttpBridgeState,
 }
 
 impl McpHttpBridge {
@@ -148,11 +86,17 @@ impl McpHttpBridge {
         Ok(Self {
             shared,
             request_semaphore: Arc::new(Semaphore::new(max_req)),
+            subscription_semaphore: Arc::new(Semaphore::new(MAX_TOTAL_SUBSCRIPTIONS)),
             deadline,
-            ui_clients: Mutex::new(UiClientCache::default()),
-            http_inflight: Mutex::new(BTreeMap::new()),
+            http_inflight: Arc::new(Mutex::new(BTreeMap::new())),
             next_uid: AtomicU64::new(1),
+            enable_mcp_http_legacy: config.enable_mcp_http_legacy,
+            legacy: LegacyHttpBridgeState::new(),
         })
+    }
+
+    pub fn is_legacy_enabled(&self) -> bool {
+        self.enable_mcp_http_legacy
     }
 
     pub fn effective_policy(&self) -> EffectiveMcpPolicy {
@@ -170,31 +114,87 @@ impl McpHttpBridge {
     }
 
     pub async fn shutdown_and_await(&self) {
+        self.legacy.shutdown_all(&self.shared);
         self.shared.cancel_all_active();
         if let Ok(guard) = self.http_inflight.lock() {
             for list in guard.values() {
-                for (_, flag) in list {
-                    flag.cancel();
+                for (_, sig) in list {
+                    sig.cancel();
                 }
             }
         }
         self.shared.subscriptions.shutdown_and_await().await;
     }
 
-    /// Processes a single MCP `2026-07-28` `POST /mcp` request (JSON 200, 202 notification, or SSE 200).
+    /// Handles opt-in legacy `GET /mcp` SSE stream when `--enable-mcp-http-legacy` is enabled.
+    pub fn handle_legacy_get(
+        &self,
+        req: McpHttpSseRequest,
+        cancel: Arc<AtomicCancelFlag>,
+    ) -> Result<McpHttpResponse, McpHttpRejection> {
+        if !self.enable_mcp_http_legacy {
+            return Err(reject(
+                405,
+                "METHOD_NOT_ALLOWED",
+                "GET /mcp requires --enable-mcp-http-legacy",
+            ));
+        }
+        self.legacy.handle_get(&self.shared, &req, cancel)
+    }
+
+    /// Handles opt-in legacy `DELETE /mcp` session termination when `--enable-mcp-http-legacy` is enabled.
+    pub fn handle_legacy_delete(&self, session_id: Option<&str>) -> Result<(), McpHttpRejection> {
+        if !self.enable_mcp_http_legacy {
+            return Err(reject(
+                405,
+                "METHOD_NOT_ALLOWED",
+                "DELETE /mcp requires --enable-mcp-http-legacy",
+            ));
+        }
+        self.legacy
+            .handle_delete(&self.shared, &self.http_inflight, session_id)
+    }
+
+    /// Processes a single MCP `2026-07-28` `POST /mcp` request (JSON 200, 202 notification, or SSE 200),
+    /// delegating to isolated legacy sessions only when `enable_mcp_http_legacy` is true.
     pub async fn handle_post(
         &self,
         req: McpHttpRequest,
         cancel: Arc<AtomicCancelFlag>,
     ) -> Result<McpHttpResponse, McpHttpRejection> {
-        let validated = validate_http_request(&req)?;
-        let client_label = sanitize_http_client_label(req.client_label.as_deref());
+        let validated = validate_http_request_envelope(&req)?;
+        if self.enable_mcp_http_legacy
+            && (req.mcp_session_id.is_some()
+                || (validated.id.is_some() && validated.method == "initialize"))
+        {
+            return self
+                .legacy
+                .handle_post(
+                    &self.shared,
+                    &req,
+                    validated,
+                    &self.request_semaphore,
+                    &self.http_inflight,
+                    &self.next_uid,
+                    self.deadline,
+                    cancel,
+                )
+                .await;
+        }
+        validate_mcp_headers(
+            &req,
+            validated.id.is_some(),
+            &validated.method,
+            &validated.params,
+        )?;
+        let mut client_label = sanitize_http_client_label(req.client_label.as_deref());
+        if req.client_label.is_none() {
+            if let Some(meta_client) = extract_modern_client_name(&validated.params) {
+                client_label = meta_client;
+            }
+        }
         let Some(req_id) = validated.id.clone() else {
-            return self.handle_http_notification(
-                &client_label,
-                &validated.method,
-                &validated.params,
-            );
+            return self.handle_http_notification(&validated.method);
         };
 
         if matches!(
@@ -202,6 +202,8 @@ impl McpHttpBridge {
             "initialize"
                 | "resources/subscribe"
                 | "resources/unsubscribe"
+                | "subscriptions/unsubscribe"
+                | "subscriptions/cancel"
                 | "roots/list"
                 | "shutdown"
         ) {
@@ -225,6 +227,33 @@ impl McpHttpBridge {
             return Ok(McpHttpResponse::Json(cap_http_json_reply(err_reply)));
         }
 
+        self.shared.refresh_workspace_policy();
+        let ctx = self.make_http_context(&client_label);
+        let cancel_signal = McpCancelSignal::from_flag(cancel);
+        if validated.method == "subscriptions/listen" {
+            let sub_permit = self
+                .subscription_semaphore
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| {
+                    reject(
+                        429,
+                        "TOO_MANY_CONCURRENT_SUBSCRIPTIONS",
+                        "MCP HTTP subscription limit reached; close an existing stream and retry",
+                    )
+                })?;
+            return handle_http_subscriptions_listen(
+                &self.shared,
+                ctx,
+                &client_label,
+                req_id,
+                validated,
+                sub_permit,
+                cancel_signal,
+            )
+            .await;
+        }
+
         let permit = self
             .request_semaphore
             .clone()
@@ -237,41 +266,10 @@ impl McpHttpBridge {
                 )
             })?;
 
-        let ctx = self.make_http_context(&client_label);
-        if validated.method == "subscriptions/listen" {
-            return handle_http_subscriptions_listen(
-                &self.shared,
-                ctx,
-                &client_label,
-                req_id,
-                validated,
-                permit,
-                cancel,
-            )
-            .await;
-        }
-
-        let owner_key = format!("http:{client_label}");
         if validated.method == "logging/setLevel" {
             return Ok(McpHttpResponse::Json(
                 self.handle_http_log_level(&req_id, &validated.params),
             ));
-        }
-        if matches!(
-            validated.method.as_str(),
-            "subscriptions/unsubscribe" | "subscriptions/cancel"
-        ) {
-            let reply = match handle_subscription_control_rpc(
-                &self.shared,
-                &owner_key,
-                ProtocolEra::Modern20260728,
-                &validated.method,
-                &validated.params,
-            ) {
-                Ok(v) => json!({ "jsonrpc": "2.0", "id": req_id, "result": v }),
-                Err((code, msg)) => json_rpc_error_value(req_id, code, &msg),
-            };
-            return Ok(McpHttpResponse::Json(cap_http_json_reply(reply)));
         }
 
         let uid = self.next_uid.fetch_add(1, Ordering::Relaxed);
@@ -281,10 +279,10 @@ impl McpHttpBridge {
             guard
                 .entry(inflight_key.clone())
                 .or_default()
-                .push((uid, Arc::clone(&cancel)));
+                .push((uid, cancel_signal.clone()));
         }
-        let _inflight_guard = HttpInflightGuard {
-            map: &self.http_inflight,
+        let inflight_guard = HttpInflightGuard {
+            map: Arc::clone(&self.http_inflight),
             key: inflight_key,
             uid,
         };
@@ -295,7 +293,7 @@ impl McpHttpBridge {
             method: validated.method,
             params: validated.params,
             protocol_era: ProtocolEra::Modern20260728,
-            cancel_flag: Arc::clone(&cancel),
+            cancel_signal: cancel_signal.clone(),
             progress_token: None,
             ctx,
         };
@@ -304,18 +302,19 @@ impl McpHttpBridge {
             && (!validated.accepts_json || (progress_token.is_some() && is_async_work(&work)));
 
         if use_sse {
-            drop(_inflight_guard);
             return Ok(spawn_http_sse_work(
                 work,
                 self.deadline,
                 permit,
-                cancel,
+                inflight_guard,
+                cancel_signal,
                 progress_token,
             ));
         }
 
+        let _inflight_guard = inflight_guard;
         let _permit = permit;
-        let reply = run_http_work_with_deadline(work, self.deadline, cancel, None).await;
+        let reply = run_http_work_with_deadline(work, self.deadline, cancel_signal, None).await;
         match reply {
             Some(v) => Ok(McpHttpResponse::Json(cap_http_json_reply(v))),
             None => Ok(McpHttpResponse::Json(json_rpc_error_value(
@@ -326,12 +325,7 @@ impl McpHttpBridge {
         }
     }
 
-    fn handle_http_notification(
-        &self,
-        client_label: &str,
-        method: &str,
-        params: &Value,
-    ) -> Result<McpHttpResponse, McpHttpRejection> {
+    fn handle_http_notification(&self, method: &str) -> Result<McpHttpResponse, McpHttpRejection> {
         if method == "notifications/initialized" {
             return Err(reject(
                 400,
@@ -339,18 +333,7 @@ impl McpHttpBridge {
                 "notifications/initialized is legacy 2025-03-26 only and invalid on HTTP /mcp",
             ));
         }
-        if method == "notifications/cancelled" {
-            if let Some(req_id) = params.get("requestId") {
-                let key = (client_label.to_string(), request_id_key(req_id));
-                if let Ok(guard) = self.http_inflight.lock() {
-                    if let Some(list) = guard.get(&key) {
-                        for (_, flag) in list {
-                            flag.cancel();
-                        }
-                    }
-                }
-            }
-        }
+        // Modern HTTP `2026-07-28` cancels in-flight SSE requests by closing the stream (`CancelOnDrop`).
         Ok(McpHttpResponse::AcceptedNotification)
     }
 
@@ -358,13 +341,7 @@ impl McpHttpBridge {
         let Some(mut scratch) = clone_scratch_control(&self.shared, client_label) else {
             return json_rpc_error_value(req_id.clone(), -32603, "internal control lock error");
         };
-        let reply = handle_server_discover(&mut scratch, req_id, params);
-        if reply.get("result").is_some() {
-            if let Ok(mut cache) = self.ui_clients.lock() {
-                cache.record(client_label, scratch.client_supports_mcp_apps);
-            }
-        }
-        reply
+        handle_server_discover(&mut scratch, req_id, params)
     }
 
     fn handle_http_log_level(&self, req_id: &Value, params: &Value) -> Value {
@@ -378,17 +355,12 @@ impl McpHttpBridge {
     }
 
     fn make_http_context(&self, client_label: &str) -> McpExecutionContext {
-        let ui_supported = self
-            .ui_clients
-            .lock()
-            .map(|c| c.get(client_label))
-            .unwrap_or(false);
         McpExecutionContext {
             shared: Arc::clone(&self.shared),
             actor: ApprovalActor::McpAgent {
                 client: client_label.to_string(),
             },
-            client_ui_override: Some(ui_supported),
+            legacy_mcp_apps_override: None,
         }
     }
 }

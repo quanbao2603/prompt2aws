@@ -16,7 +16,10 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_core::Stream;
-use prompt2aws_mcp::{McpHttpRequest, McpHttpResponse, McpHttpSseItem, MAX_MCP_HTTP_BODY_BYTES};
+use prompt2aws_mcp::{
+    McpHttpRejection, McpHttpRequest, McpHttpResponse, McpHttpSseItem, McpHttpSseRequest,
+    MAX_MCP_HTTP_BODY_BYTES,
+};
 use serde_json::json;
 
 use crate::dto::ApiError;
@@ -98,6 +101,11 @@ pub async fn mcp_http_post_handler(
         }
     };
 
+    let req_id_for_err = serde_json::from_slice::<serde_json::Value>(&body_bytes)
+        .ok()
+        .and_then(|v| v.get("id").cloned())
+        .unwrap_or(serde_json::Value::Null);
+
     let cancel = CancelOnDrop::new();
     let mcp_req = McpHttpRequest {
         body: body_bytes,
@@ -106,6 +114,7 @@ pub async fn mcp_http_post_handler(
         mcp_protocol_version: mcp_req_meta.mcp_protocol_version,
         mcp_method: mcp_req_meta.mcp_method,
         mcp_name: mcp_req_meta.mcp_name,
+        mcp_session_id: mcp_req_meta.mcp_session_id,
         client_label: Some(
             mcp_req_meta
                 .client_label
@@ -121,30 +130,156 @@ pub async fn mcp_http_post_handler(
             with_mcp_security_headers((StatusCode::OK, Json(val)).into_response())
         }
         Ok(McpHttpResponse::SseStream(rx)) => {
-            let stream = McpSseStream {
-                rx,
-                _cancel: cancel,
-            };
-            let resp = Sse::new(stream)
-                .keep_alive(KeepAlive::new().interval(Duration::from_secs(20)))
-                .into_response();
+            let resp = build_sse_response(rx, cancel);
             with_mcp_security_headers(resp)
         }
-        Err(rej) => {
-            let status = StatusCode::from_u16(rej.status_code).unwrap_or(StatusCode::BAD_REQUEST);
-            let resp = (
-                status,
-                Json(json!({
-                    "error": {
-                        "code": rej.code,
-                        "message": rej.message
-                    }
-                })),
-            )
-                .into_response();
+        Ok(McpHttpResponse::LegacySessionAccepted { session_id }) => {
+            let mut resp = StatusCode::ACCEPTED.into_response();
+            attach_legacy_session_header(&mut resp, &session_id);
             with_mcp_security_headers(resp)
         }
+        Ok(McpHttpResponse::LegacySessionJson { value, session_id }) => {
+            let mut resp = (StatusCode::OK, Json(value)).into_response();
+            attach_legacy_session_header(&mut resp, &session_id);
+            with_mcp_security_headers(resp)
+        }
+        Ok(McpHttpResponse::LegacySseStream { rx, session_id }) => {
+            let mut resp = build_sse_response(rx, cancel);
+            attach_legacy_session_header(&mut resp, &session_id);
+            with_mcp_security_headers(resp)
+        }
+        Err(rej) => map_mcp_rejection(rej, req_id_for_err),
     }
+}
+
+/// Opt-in legacy `GET /mcp` SSE stream (`--enable-mcp-http-legacy` only; otherwise `405`).
+pub async fn mcp_http_get_handler(State(state): State<Arc<ServerState>>, req: Request) -> Response {
+    let Some(bridge) = state.mcp_bridge() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if let Err(err) = validate_mcp_http_browser_guards(req.headers()) {
+        return with_mcp_security_headers(err.into_response());
+    }
+    if let Err(err) = verify_mcp_http_auth(&state, req.uri().query(), req.headers()) {
+        return with_mcp_security_headers(err.into_response());
+    }
+    if let Err(err) = validate_header_bounds(req.headers()) {
+        return with_mcp_security_headers(err.into_response());
+    }
+    if !bridge.is_legacy_enabled() {
+        return method_not_allowed_post_only();
+    }
+    let meta = match extract_mcp_headers(req.headers()) {
+        Ok(m) => m,
+        Err(err) => return with_mcp_security_headers(err.into_response()),
+    };
+    let cancel = CancelOnDrop::new();
+    let sse_req = McpHttpSseRequest {
+        accept: meta.accept,
+        mcp_protocol_version: meta.mcp_protocol_version,
+        mcp_session_id: meta.mcp_session_id,
+        client_label: meta.client_label,
+    };
+    match bridge.handle_legacy_get(sse_req, cancel.arc()) {
+        Ok(McpHttpResponse::LegacySseStream { rx, session_id }) => {
+            let mut resp = build_sse_response(rx, cancel);
+            attach_legacy_session_header(&mut resp, &session_id);
+            with_mcp_security_headers(resp)
+        }
+        Ok(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(rej) => map_mcp_rejection(rej, serde_json::Value::Null),
+    }
+}
+
+/// Opt-in legacy `DELETE /mcp` session termination (`--enable-mcp-http-legacy` only; otherwise `405`).
+pub async fn mcp_http_delete_handler(
+    State(state): State<Arc<ServerState>>,
+    req: Request,
+) -> Response {
+    let Some(bridge) = state.mcp_bridge() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if let Err(err) = validate_mcp_http_browser_guards(req.headers()) {
+        return with_mcp_security_headers(err.into_response());
+    }
+    if let Err(err) = verify_mcp_http_auth(&state, req.uri().query(), req.headers()) {
+        return with_mcp_security_headers(err.into_response());
+    }
+    if let Err(err) = validate_header_bounds(req.headers()) {
+        return with_mcp_security_headers(err.into_response());
+    }
+    if !bridge.is_legacy_enabled() {
+        return method_not_allowed_post_only();
+    }
+    let session_id =
+        match single_utf8_header(req.headers(), &HeaderName::from_static("mcp-session-id")) {
+            Ok(v) => v,
+            Err(err) => return with_mcp_security_headers(err.into_response()),
+        };
+    match bridge.handle_legacy_delete(session_id.as_deref()) {
+        Ok(()) => with_mcp_security_headers(StatusCode::NO_CONTENT.into_response()),
+        Err(rej) => map_mcp_rejection(rej, serde_json::Value::Null),
+    }
+}
+
+fn build_sse_response(
+    rx: tokio::sync::mpsc::Receiver<McpHttpSseItem>,
+    cancel: CancelOnDrop,
+) -> Response {
+    let stream = McpSseStream {
+        rx,
+        _cancel: cancel,
+    };
+    let mut resp = Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(20)))
+        .into_response();
+    resp.headers_mut().insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    resp
+}
+
+fn attach_legacy_session_header(resp: &mut Response, session_id: &str) {
+    if let Ok(val) = HeaderValue::from_str(session_id) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("mcp-session-id"), val);
+    }
+}
+
+fn method_not_allowed_post_only() -> Response {
+    let mut resp = StatusCode::METHOD_NOT_ALLOWED.into_response();
+    resp.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static("POST"));
+    with_mcp_security_headers(resp)
+}
+
+fn map_mcp_rejection(rej: McpHttpRejection, req_id_for_err: serde_json::Value) -> Response {
+    let status = StatusCode::from_u16(rej.status_code).unwrap_or(StatusCode::BAD_REQUEST);
+    let body = if rej.status_code == 400
+        && (rej.code == "HEADER_MISMATCH" || rej.code.ends_with("_HEADER_MISMATCH"))
+    {
+        json!({
+            "jsonrpc": "2.0",
+            "id": req_id_for_err,
+            "error": {
+                "code": -32020,
+                "message": rej.message,
+                "data": {
+                    "type": "HeaderMismatch",
+                    "code": rej.code
+                }
+            }
+        })
+    } else {
+        json!({
+            "error": {
+                "code": rej.code,
+                "message": rej.message
+            }
+        })
+    };
+    with_mcp_security_headers((status, Json(body)).into_response())
 }
 
 struct ExtractedMcpHeaders {
@@ -153,6 +288,7 @@ struct ExtractedMcpHeaders {
     mcp_protocol_version: Option<String>,
     mcp_method: Option<String>,
     mcp_name: Option<String>,
+    mcp_session_id: Option<String>,
     client_label: Option<String>,
 }
 
@@ -188,6 +324,7 @@ fn extract_mcp_headers(headers: &HeaderMap) -> Result<ExtractedMcpHeaders, ApiEr
         )?,
         mcp_method: single_utf8_header(headers, &HeaderName::from_static("mcp-method"))?,
         mcp_name: single_utf8_header(headers, &HeaderName::from_static("mcp-name"))?,
+        mcp_session_id: single_utf8_header(headers, &HeaderName::from_static("mcp-session-id"))?,
         client_label: single_utf8_header(headers, &HeaderName::from_static("x-p2a-mcp-client"))?,
     })
 }

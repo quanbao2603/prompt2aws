@@ -165,7 +165,7 @@ async function runMcpProposeSqsPatch(opts: {
 
   try {
     const initRes = await sendRpc(1, "initialize", {
-      protocolVersion: "2025-03-26",
+      protocolVersion: "2025-06-18",
       clientInfo: { name: "playwright-e2e-mcp", version: "1.0.0" }
     });
     if (initRes.error) {
@@ -527,6 +527,7 @@ resource "aws_sqs_queue" "jobs" {
     await page.getByTestId("dock-ai").click();
     const aiDrawer = page.getByTestId("ai-assistant-drawer");
     await expect(aiDrawer).toBeVisible();
+    await aiDrawer.getByLabel("AI Prompt").fill("Add CloudFront CDN in front of ALB");
     await page.getByRole("button", { name: /Propose Semantic Patch/i }).click();
     const previewBanner = page.getByTestId("canvas-preview-banner");
     await expect(previewBanner).toBeVisible();

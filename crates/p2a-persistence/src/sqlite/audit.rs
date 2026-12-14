@@ -67,8 +67,7 @@ pub(super) fn insert_audit_row(
 impl AuditLogPort for SqliteRepository {
     fn record_event(&self, event: &AuditEventRecord) -> Result<(), PortError> {
         let prepared = prepare_redacted_audit_row(event).map_err(PortError::from)?;
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        insert_audit_row(&guard, &prepared).map_err(PortError::from)
+        self.with_write_conn(|conn| insert_audit_row(conn, &prepared))
     }
 
     fn list_events(
@@ -77,42 +76,30 @@ impl AuditLogPort for SqliteRepository {
         limit: usize,
     ) -> Result<Vec<AuditEventRecord>, PortError> {
         let capped = limit.clamp(1, 500) as i64;
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        let mut out = Vec::new();
-
-        if let Some(doc_id) = document_id {
-            let mut stmt = guard
-                .prepare(
+        self.with_read_conn(|conn| {
+            let mut out = Vec::new();
+            if let Some(doc_id) = document_id {
+                let mut stmt = conn.prepare(
                     "SELECT event_id, document_id, actor, action, status, details_redacted_json, created_at
                      FROM audit_events WHERE document_id = ?1
                      ORDER BY created_at DESC, event_id DESC LIMIT ?2",
-                )
-                .map_err(PersistenceError::from)
-                .map_err(PortError::from)?;
-            let rows = stmt
-                .query_map(params![doc_id, capped], map_audit_row)
-                .map_err(PersistenceError::from)
-                .map_err(PortError::from)?;
-            for r in rows {
-                out.push(r.map_err(PersistenceError::from).map_err(PortError::from)?);
-            }
-        } else {
-            let mut stmt = guard
-                .prepare(
+                )?;
+                let rows = stmt.query_map(params![doc_id, capped], map_audit_row)?;
+                for r in rows {
+                    out.push(r?);
+                }
+            } else {
+                let mut stmt = conn.prepare(
                     "SELECT event_id, document_id, actor, action, status, details_redacted_json, created_at
                      FROM audit_events ORDER BY created_at DESC, event_id DESC LIMIT ?1",
-                )
-                .map_err(PersistenceError::from)
-                .map_err(PortError::from)?;
-            let rows = stmt
-                .query_map(params![capped], map_audit_row)
-                .map_err(PersistenceError::from)
-                .map_err(PortError::from)?;
-            for r in rows {
-                out.push(r.map_err(PersistenceError::from).map_err(PortError::from)?);
+                )?;
+                let rows = stmt.query_map(params![capped], map_audit_row)?;
+                for r in rows {
+                    out.push(r?);
+                }
             }
-        }
-        Ok(out)
+            Ok::<_, PersistenceError>(out)
+        })
     }
 }
 

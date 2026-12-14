@@ -208,9 +208,13 @@ pub fn run_sync(command: SyncCommands, global: &GlobalCliArgs) -> Result<(), Cli
                     bundle.drift.requires_approval
                 );
                 for item in &bundle.drift.items {
+                    let kind_label = serde_json::to_value(item.kind)
+                        .ok()
+                        .and_then(|v| v.as_str().map(|s| s.replace('_', "-")))
+                        .unwrap_or_else(|| "unknown".to_string());
                     println!(
-                        "  [{:?}] {} ({}) stale={} -> {}",
-                        item.kind,
+                        "  [{}] {} ({}) stale={} -> {}",
+                        kind_label,
                         item.identity_key,
                         item.resource_type,
                         item.stale_candidate,

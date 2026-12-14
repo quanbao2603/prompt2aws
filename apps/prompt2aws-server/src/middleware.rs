@@ -292,7 +292,9 @@ pub async fn security_guard(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
     );
-    headers.insert("cache-control", HeaderValue::from_static("no-store"));
+    if !headers.contains_key(header::CACHE_CONTROL) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     if !headers.contains_key(header::ACCESS_CONTROL_EXPOSE_HEADERS) {
         headers.insert(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,

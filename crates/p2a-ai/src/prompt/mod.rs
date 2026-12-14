@@ -16,7 +16,7 @@ use p2a_security_core::{RedactionReport, Redactor};
 use crate::error::{ai_error_codes, AiError};
 use summarizer::{sanitize_wire_strings, summarize_large_topology_context};
 use templates::{
-    build_heal_note, build_selection_focus_note, build_system_prompt, build_vision_note,
+    build_heal_note, build_selection_focus_note, build_system_prompt_for_intent, build_vision_note,
 };
 
 pub use distill::{
@@ -26,9 +26,10 @@ pub use distill::{
 };
 pub use summarizer::LARGE_TOPOLOGY_NODE_THRESHOLD;
 pub use templates::{
-    BLUEPRINT_DECOMPOSITION_PROMPT, FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE,
-    FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE, FEW_SHOT_VISUAL_EDGE_AUDIT_EXAMPLE,
-    SCOPED_PAGE_SYNTHESIS_NOTE, SYSTEM_PROMPT_VERSION, TRUNCATION_RECOVERY_NOTE,
+    classify_workload_intent, WorkloadIntent, BLUEPRINT_DECOMPOSITION_PROMPT,
+    FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE, FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE,
+    FEW_SHOT_VISUAL_EDGE_AUDIT_EXAMPLE, SCOPED_PAGE_SYNTHESIS_NOTE, SYSTEM_PROMPT_VERSION,
+    TRUNCATION_RECOVERY_NOTE,
 };
 
 const MAX_CONTEXT_JSON_BYTES: usize = 256 * 1024;
@@ -68,10 +69,21 @@ pub fn build_completion_request(
     let (wire_json, is_empty_generate) =
         build_redacted_wire_json(&input, &redactor, &mut redaction)?;
 
-    let system_prompt = build_system_prompt(
+    let mut intent = classify_workload_intent(input.user_prompt, input.document, input.page_id);
+    if input.validation_errors.iter().any(|issue| {
+        issue.code.contains("ORCHESTRATOR")
+            || issue.code.contains("SSM")
+            || issue.code.contains("GITHUB")
+            || issue.message.contains("GetParameter")
+            || issue.message.contains("Read allowlist")
+    }) {
+        intent = WorkloadIntent::IncidentAgent;
+    }
+    let system_prompt = build_system_prompt_for_intent(
         input.visual_edge_audit,
         is_empty_generate,
         !validated_images.is_empty(),
+        intent,
     );
     let selection_note = build_selection_focus_note(&input.selection);
     let vision_note = build_vision_note(input.visual_edge_audit, validated_images.len());

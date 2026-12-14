@@ -26,7 +26,7 @@ use p2a_ports::{
     DocumentRepository, DriftIntentRepository, EntropySourcePort, IacCliValidatorPort,
     IconAssetResolverPort, ModelProfileMetadataRepository, ModelProfileStore, ModelStorageMode,
     PolicyPort, RuntimeRunRepository, SecretStore, VersionRepository, WorkspaceIacFilePort,
-    WorkspaceLeasePort,
+    WorkspaceLeasePort, WorkspaceWatermarkPort,
 };
 use p2a_security::{
     load_or_create_workspace_approval_guard, new_random_approval_guard, ApprovalTokenGuard,
@@ -36,7 +36,10 @@ use p2a_security::{
 
 use crate::cloud_adapters::OsAwsProfileDiscovery;
 use crate::config::P2aConfig;
-use crate::icon_sync::{default_icon_cache_dir, load_catalog_from_dir, GENERATED_CATALOG_FILENAME};
+use crate::icon_sync::{
+    default_icon_cache_dir, load_catalog_with_assets_from_dir, SvgAssetMap,
+    GENERATED_CATALOG_FILENAME,
+};
 use crate::logging::log_redacted_stderr;
 use crate::port_adapters::{
     DefaultAiProviderFactory, DefaultAiProviderProbe, DefaultCloudDiscoveryFactory,
@@ -122,24 +125,31 @@ impl AppContainer {
         };
         let workspace_fs = WorkspaceProjectStore::new(&config.workspace_dir)?;
 
-        let (initial_catalog, initial_root) = if container_cfg.use_embedded_catalog_only {
-            let embedded =
-                CatalogRegistry::from_embedded().map_err(|e| InfraError::Catalog(e.to_string()))?;
-            (embedded, None)
-        } else {
-            load_initial_catalog(config.catalog_dir.as_deref())?
-        };
+        let (initial_catalog, initial_root, initial_assets) =
+            if container_cfg.use_embedded_catalog_only {
+                let embedded = CatalogRegistry::from_embedded()
+                    .map_err(|e| InfraError::Catalog(e.to_string()))?;
+                (embedded, None, SvgAssetMap::new())
+            } else {
+                load_initial_catalog_with_assets(config.catalog_dir.as_deref())?
+            };
 
         let policy_override = Arc::new(RwLock::new(container_cfg.outbound_net_policy_override));
         let shared_catalog_root = Arc::new(RwLock::new(initial_root));
-        let icon_resolver: Arc<dyn IconAssetResolverPort> = Arc::new(
-            FsIconAssetResolver::from_shared_root(Arc::clone(&shared_catalog_root)),
-        );
+        let shared_verified_assets = Arc::new(RwLock::new(
+            (!initial_assets.is_empty()).then_some(initial_assets),
+        ));
+        let icon_resolver: Arc<dyn IconAssetResolverPort> =
+            Arc::new(FsIconAssetResolver::from_shared_state(
+                Arc::clone(&shared_catalog_root),
+                Arc::clone(&shared_verified_assets),
+            ));
         let catalog_sync: Arc<dyn CatalogSyncPort> = Arc::new(
             OfficialCatalogSyncAdapter::new(
                 config.catalog_dir.clone(),
                 Arc::clone(&shared_catalog_root),
             )
+            .with_verified_assets(Arc::clone(&shared_verified_assets))
             .with_policy_override(Arc::clone(&policy_override)),
         );
         let catalog_service = Arc::new(CatalogService::new(
@@ -308,6 +318,7 @@ impl AppContainer {
             aws_profiles,
             workspace_iac,
             workspace_lease,
+            watermark: Some(Arc::clone(&repo) as Arc<dyn WorkspaceWatermarkPort>),
             cloud_pricing,
             secret_store,
             entropy,
@@ -344,7 +355,7 @@ impl AppContainer {
         let mut guard = self
             .outbound_net_policy_override
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(|p| p.into_inner());
         *guard = policy;
     }
 
@@ -352,7 +363,7 @@ impl AppContainer {
     pub fn outbound_net_policy_override(&self) -> Option<OutboundNetPolicy> {
         self.outbound_net_policy_override
             .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(|p| p.into_inner())
             .clone()
     }
 
@@ -402,6 +413,12 @@ fn compute_write_lock_path(db_path: &Path, workspace_dir: &Path) -> PathBuf {
 pub(crate) fn load_initial_catalog(
     explicit_dir: Option<&Path>,
 ) -> Result<(CatalogRegistry, Option<PathBuf>), InfraError> {
+    load_initial_catalog_with_assets(explicit_dir).map(|(reg, root, _)| (reg, root))
+}
+
+fn load_initial_catalog_with_assets(
+    explicit_dir: Option<&Path>,
+) -> Result<(CatalogRegistry, Option<PathBuf>, SvgAssetMap), InfraError> {
     if let Some(dir) = explicit_dir {
         if !dir.is_dir() {
             return Err(InfraError::Catalog(format!(
@@ -409,27 +426,25 @@ pub(crate) fn load_initial_catalog(
                 dir.display()
             )));
         }
-        let reg = load_catalog_from_dir(dir)?;
-        return Ok((reg, Some(dir.to_path_buf())));
+        let (reg, assets) = load_catalog_with_assets_from_dir(dir)?;
+        return Ok((reg, Some(dir.to_path_buf()), assets));
     }
-    if let Some(cache_dir) = default_icon_cache_dir() {
-        if cache_dir.join(GENERATED_CATALOG_FILENAME).is_file() {
-            match load_catalog_from_dir(&cache_dir) {
-                Ok(reg) => return Ok((reg, Some(cache_dir))),
-                Err(err) => {
-                    log_redacted_stderr(
-                        "WARN",
-                        "catalog",
-                        &format!(
-                            "ignoring local icon cache at '{}' due to verification failure: {err}",
-                            cache_dir.display()
-                        ),
-                    );
-                }
-            }
+    if let Some(cache_dir) =
+        default_icon_cache_dir().filter(|d| d.join(GENERATED_CATALOG_FILENAME).is_file())
+    {
+        match load_catalog_with_assets_from_dir(&cache_dir) {
+            Ok((reg, assets)) => return Ok((reg, Some(cache_dir), assets)),
+            Err(err) => log_redacted_stderr(
+                "WARN",
+                "catalog",
+                &format!(
+                    "ignoring local icon cache at '{}' due to verification failure: {err}",
+                    cache_dir.display()
+                ),
+            ),
         }
     }
     let embedded =
         CatalogRegistry::from_embedded().map_err(|e| InfraError::Catalog(e.to_string()))?;
-    Ok((embedded, None))
+    Ok((embedded, None, SvgAssetMap::new()))
 }

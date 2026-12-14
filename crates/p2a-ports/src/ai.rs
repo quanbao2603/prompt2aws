@@ -184,6 +184,11 @@ pub trait AiRetryObserver: Send + Sync {
     fn on_retry(&self, event: &AiRetryAttemptEvent);
 }
 
+/// Pure synchronous callback sink receiving incremental text deltas during streaming AI completion.
+pub trait AiDeltaSink: Send + Sync {
+    fn on_delta(&self, delta: &str);
+}
+
 /// Single-purpose outbound port for structured LLM completions.
 pub trait AiProviderPort: Send + Sync {
     fn provider_id(&self) -> &str;
@@ -202,6 +207,17 @@ pub trait AiProviderPort: Send + Sync {
         _observer: Option<Arc<dyn AiRetryObserver>>,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         self.complete_structured(request, cancel)
+    }
+
+    fn complete_structured_streaming<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
+        delta_sink: Option<Arc<dyn AiDeltaSink>>,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        let _ = delta_sink;
+        self.complete_structured_with_observer(request, cancel, observer)
     }
 }
 

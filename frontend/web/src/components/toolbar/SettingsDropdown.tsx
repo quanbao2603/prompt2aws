@@ -12,6 +12,7 @@ export interface SettingsDropdownProps {
   onOpenVersions: () => void;
   onToggleAiDrawer: () => void;
   onOpenShortcuts?: () => void;
+  onOpenMcpToken?: () => void;
 }
 
 const THEME_OPTIONS = [
@@ -21,7 +22,7 @@ const THEME_OPTIONS = [
 ] as const;
 
 export const SettingsDropdown: React.FC<SettingsDropdownProps> = ({
-  activeDocId, revision, theme, onClose, onThemeChange, onOpenVersions, onToggleAiDrawer, onOpenShortcuts
+  activeDocId, revision, theme, onClose, onThemeChange, onOpenVersions, onToggleAiDrawer, onOpenShortcuts, onOpenMcpToken
 }) => (
   <div className="p2a-panel p2a-sh absolute right-0 z-50 mt-1 w-60 rounded-lg border py-1.5">
     <div className="p2a-sec-hdr px-3 pb-1">Appearance</div>
@@ -47,6 +48,12 @@ export const SettingsDropdown: React.FC<SettingsDropdownProps> = ({
       <IcoLock className="h-3.5 w-3.5 p2a-muted" />
       Toggle AI / BYOK Panel
     </button>
+    {onOpenMcpToken ? (
+      <button type="button" data-testid="settings-mcp-token-btn" onClick={() => { onClose(); onOpenMcpToken(); }} className="p2a-mitem gap-2 font-medium">
+        <IcoLock className="h-3.5 w-3.5 p2a-muted" />
+        MCP HTTP Endpoint &amp; Token
+      </button>
+    ) : null}
     {onOpenShortcuts ? (
       <button type="button" data-testid="settings-shortcuts-btn" onClick={() => { onClose(); onOpenShortcuts(); }} className="p2a-mitem justify-between font-medium">
         <span className="inline-flex items-center gap-2"><IcoSliders className="h-3.5 w-3.5 p2a-muted" />Keyboard Shortcuts</span>

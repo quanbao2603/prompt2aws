@@ -53,9 +53,8 @@ impl ChatHistoryRepository for SqliteRepository {
             return Ok(Vec::new());
         }
         let capped = limit.clamp(1, 500) as i64;
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        let mut stmt = guard
-            .prepare(
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare(
                 "SELECT message_id, document_id, role, content_redacted, proposal_id, model_id, created_at
                  FROM (
                      SELECT message_id, document_id, role, content_redacted, proposal_id, model_id, created_at, rowid AS _rid
@@ -65,21 +64,14 @@ impl ChatHistoryRepository for SqliteRepository {
                      LIMIT ?2
                  )
                  ORDER BY created_at ASC, _rid ASC",
-            )
-            .map_err(PersistenceError::from)
-            .map_err(PortError::from)?;
-        let rows = stmt
-            .query_map(params![document_id, capped], map_chat_row)
-            .map_err(PersistenceError::from)
-            .map_err(PortError::from)?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(
-                row.map_err(PersistenceError::from)
-                    .map_err(PortError::from)?,
-            );
-        }
-        Ok(out)
+            )?;
+            let rows = stmt.query_map(params![document_id, capped], map_chat_row)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok::<_, PersistenceError>(out)
+        })
     }
 
     fn clear_messages(&self, document_id: &str) -> Result<usize, PortError> {

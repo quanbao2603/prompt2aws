@@ -12,6 +12,8 @@ use p2a_schema::json_schema::{
 };
 use p2a_schema::to_canonical_yaml;
 
+use crate::commands::eca_iac::{run_iac_import_args, IacSourceKindArg};
+use crate::commands::format_utils::serialize_canonical_for_path;
 use crate::commands::input::{read_bounded_file_bytes, MAX_DOC_INPUT_BYTES};
 use crate::commands::output::format_schema_error;
 use crate::commands::{CliFailure, GlobalCliArgs};
@@ -38,9 +40,60 @@ pub enum ImportCommands {
         /// Enforce strict AWS scope validation on the imported preview.
         #[arg(long)]
         strict_aws: bool,
-        /// Emit a machine-readable JSON report to stderr.
-        #[arg(long)]
+        /// Emit a machine-readable JSON report to stdout (requires --out).
+        #[arg(long = "json-report", visible_alias = "json")]
         json_report: bool,
+    },
+    /// Import Terraform HCL files or directory into a canonical `.p2a.yaml` preview (`C-P1-4`).
+    Terraform {
+        /// Path to `.tf` file or directory.
+        path: PathBuf,
+        /// Dry-run preview only (skips writing --out file).
+        #[arg(long)]
+        dry_run: bool,
+        /// Optional output path for preview `.p2a.yaml`/`.p2a.json`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Approve overwriting existing --out or writing outside workspace.
+        #[arg(long)]
+        yes: bool,
+        /// Emit JSON preview envelope.
+        #[arg(long = "json-report", visible_alias = "json")]
+        json: bool,
+    },
+    /// Import Terraform `show -json` state/plan into a canonical `.p2a.yaml` preview (`C-P1-4`).
+    Tfjson {
+        /// Path to Terraform JSON file.
+        path: PathBuf,
+        /// Dry-run preview only (skips writing --out file).
+        #[arg(long)]
+        dry_run: bool,
+        /// Optional output path for preview `.p2a.yaml`/`.p2a.json`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Approve overwriting existing --out or writing outside workspace.
+        #[arg(long)]
+        yes: bool,
+        /// Emit JSON preview envelope.
+        #[arg(long = "json-report", visible_alias = "json")]
+        json: bool,
+    },
+    /// Import CloudFormation or CDK template into a canonical `.p2a.yaml` preview (`C-P1-4`).
+    Cfn {
+        /// Path to CloudFormation/CDK template file.
+        path: PathBuf,
+        /// Dry-run preview only (skips writing --out file).
+        #[arg(long)]
+        dry_run: bool,
+        /// Optional output path for preview `.p2a.yaml`/`.p2a.json`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Approve overwriting existing --out or writing outside workspace.
+        #[arg(long)]
+        yes: bool,
+        /// Emit JSON preview envelope.
+        #[arg(long = "json-report", visible_alias = "json")]
+        json: bool,
     },
 }
 
@@ -74,6 +127,11 @@ pub fn run_import(command: ImportCommands, global: &GlobalCliArgs) -> Result<(),
             strict_aws,
             json_report,
         } => {
+            if json_report && out.is_none() {
+                return Err(CliFailure::usage(
+                    "--json-report requires --out <PATH> when exporting artifact formats so stdout stays machine-readable",
+                ));
+            }
             let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
             let approved_out = match out.as_deref() {
                 Some(path) => Some(runtime.prepare_output_file(
@@ -114,8 +172,11 @@ pub fn run_import(command: ImportCommands, global: &GlobalCliArgs) -> Result<(),
                 }
             }
 
-            let canonical = to_canonical_yaml(&result.import.document)
-                .map_err(|err| CliFailure::validation(format_schema_error(err)))?;
+            let canonical = match approved_out.as_deref() {
+                Some(path) => serialize_canonical_for_path(&result.import.document, path)?,
+                None => to_canonical_yaml(&result.import.document)
+                    .map_err(|err| CliFailure::validation(format_schema_error(err)))?,
+            };
 
             if json_report {
                 let payload = serde_json::json!({
@@ -129,7 +190,7 @@ pub fn run_import(command: ImportCommands, global: &GlobalCliArgs) -> Result<(),
                 let pretty = serde_json::to_string_pretty(&payload).map_err(|err| {
                     CliFailure::runtime(format!("failed serializing report JSON: {err}"))
                 })?;
-                eprintln!("{pretty}");
+                println!("{pretty}");
             }
 
             match approved_out.as_deref() {
@@ -141,6 +202,51 @@ pub fn run_import(command: ImportCommands, global: &GlobalCliArgs) -> Result<(),
 
             Ok(())
         }
+        ImportCommands::Terraform {
+            path,
+            dry_run,
+            out,
+            yes,
+            json,
+        } => run_iac_import_args(
+            &path,
+            IacSourceKindArg::Terraform,
+            dry_run,
+            out.as_deref(),
+            yes,
+            json,
+            global,
+        ),
+        ImportCommands::Tfjson {
+            path,
+            dry_run,
+            out,
+            yes,
+            json,
+        } => run_iac_import_args(
+            &path,
+            IacSourceKindArg::Tfjson,
+            dry_run,
+            out.as_deref(),
+            yes,
+            json,
+            global,
+        ),
+        ImportCommands::Cfn {
+            path,
+            dry_run,
+            out,
+            yes,
+            json,
+        } => run_iac_import_args(
+            &path,
+            IacSourceKindArg::Cloudformation,
+            dry_run,
+            out.as_deref(),
+            yes,
+            json,
+            global,
+        ),
     }
 }
 

@@ -31,16 +31,28 @@ pub struct MigrationReport {
     pub preserved_extensions: usize,
 }
 
+fn parse_yaml_raw(input: &str, limits: DocumentLimits) -> Result<RawDocumentInput, SchemaError> {
+    let options = serde_saphyr::options! {
+        duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
+        strict_booleans: true,
+        budget: serde_saphyr::budget! {
+            max_depth: limits.max_nesting_depth.saturating_add(16).max(32),
+            max_documents: 1,
+        },
+    };
+    serde_saphyr::from_str_with_options(input, options).map_err(|err| SchemaError::Parse {
+        code: error_codes::PARSE_YAML_FAILED,
+        message: err.to_string(),
+    })
+}
+
 /// Parses a YAML string into a normalized `ArchitectureDocument` (without silently mutating `spec_revision`).
 /// Rejects future `schema_version`, unsupported future `spec_revision`, and limit violations.
 pub fn parse_yaml(input: &str) -> Result<ArchitectureDocument, SchemaError> {
-    enforce_input_size(input.len(), DocumentLimits::default())?;
-    let raw: RawDocumentInput =
-        serde_yaml_ng::from_str(input).map_err(|err| SchemaError::Parse {
-            code: error_codes::PARSE_YAML_FAILED,
-            message: err.to_string(),
-        })?;
-    normalize_and_migrate(raw, DocumentLimits::default(), false).map(|(doc, _)| doc)
+    let limits = DocumentLimits::default();
+    enforce_input_size(input.len(), limits)?;
+    let raw = parse_yaml_raw(input, limits)?;
+    normalize_and_migrate(raw, limits, false).map(|(doc, _)| doc)
 }
 
 /// Parses YAML, performs explicit `1.1 -> 1.2` migration if needed, and returns its `MigrationReport`.
@@ -56,11 +68,7 @@ pub fn parse_yaml_with_limits(
     limits: DocumentLimits,
 ) -> Result<(ArchitectureDocument, MigrationReport), SchemaError> {
     enforce_input_size(input.len(), limits)?;
-    let raw: RawDocumentInput =
-        serde_yaml_ng::from_str(input).map_err(|err| SchemaError::Parse {
-            code: error_codes::PARSE_YAML_FAILED,
-            message: err.to_string(),
-        })?;
+    let raw = parse_yaml_raw(input, limits)?;
     normalize_and_migrate(raw, limits, true)
 }
 

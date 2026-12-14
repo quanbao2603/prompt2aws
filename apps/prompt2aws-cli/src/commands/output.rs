@@ -138,16 +138,12 @@ pub fn confirm_or_require_yes(yes: bool, prompt: &str) -> Result<(), CliFailure>
     }
 }
 
-/// Validates output path safety (no `..`, no control chars, no symlink/reparse components) BEFORE
-/// creating any parent/temp directories, and enforces overwrite / ExternalWrite confirmation.
-pub fn validate_and_confirm_output(
+/// Validates output path safety (no `..`, no control chars, no symlink/reparse components,
+/// and matching target kind) BEFORE creating any parent/temp directories or prompting.
+pub fn preflight_output_path(
     target: &Path,
     cwd: &Path,
-    workspace_dir: &Path,
     kind: OutputTargetKind,
-    yes: bool,
-    always_confirm: bool,
-    action_desc: &str,
 ) -> Result<PathBuf, CliFailure> {
     let raw_str = target.to_string_lossy();
     if raw_str.trim().is_empty() || raw_str.chars().any(|c| c.is_control()) {
@@ -187,8 +183,21 @@ pub fn validate_and_confirm_output(
             _ => {}
         }
     }
+    canonicalize_with_nonexistent_tail(&resolved)
+}
 
-    let canon_target = canonicalize_with_nonexistent_tail(&resolved)?;
+/// Validates output path safety and enforces overwrite / ExternalWrite confirmation.
+pub fn validate_and_confirm_output(
+    target: &Path,
+    cwd: &Path,
+    workspace_dir: &Path,
+    kind: OutputTargetKind,
+    yes: bool,
+    always_confirm: bool,
+    action_desc: &str,
+) -> Result<PathBuf, CliFailure> {
+    let resolved = resolve_and_check_no_reparse(target, cwd)?;
+    let canon_target = preflight_output_path(target, cwd, kind)?;
     let resolved_ws = if workspace_dir.is_absolute() {
         workspace_dir.to_path_buf()
     } else {

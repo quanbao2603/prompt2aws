@@ -509,50 +509,53 @@ async fn profile_tuned_ai_provider_injects_reasoning_effort_and_max_output_token
     let captured_srv = Arc::clone(&captured_body);
 
     tokio::spawn(async move {
-        if let Ok((mut sock, _)) = listener.accept().await {
-            let mut buf = Vec::new();
-            let mut tmp = [0u8; 4096];
-            let mut header_end = None;
-            let mut content_len = 0usize;
-            loop {
-                let n = sock.read(&mut tmp).await.unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                buf.extend_from_slice(&tmp[..n]);
-                if header_end.is_none() {
-                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let hdr = String::from_utf8_lossy(&buf[..pos]);
-                        for line in hdr.lines() {
-                            if let Some((k, v)) = line.split_once(':') {
-                                if k.trim().eq_ignore_ascii_case("content-length") {
-                                    content_len = v.trim().parse().unwrap_or(0);
-                                }
-                            }
-                        }
-                        header_end = Some(pos + 4);
-                    }
-                }
-                if let Some(he) = header_end {
-                    if buf.len() >= he + content_len {
-                        let body = String::from_utf8_lossy(&buf[he..he + content_len]).to_string();
-                        *captured_srv.lock().unwrap_or_else(|p| p.into_inner()) = body;
+        for _ in 0..2 {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
                         break;
                     }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&buf[..pos]);
+                            for line in hdr.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            header_end = Some(pos + 4);
+                        }
+                    }
+                    if let Some(he) = header_end {
+                        if buf.len() >= he + content_len {
+                            let body =
+                                String::from_utf8_lossy(&buf[he..he + content_len]).to_string();
+                            *captured_srv.lock().unwrap_or_else(|p| p.into_inner()) = body;
+                            break;
+                        }
+                    }
                 }
+                let reply_json = serde_json::json!({
+                    "model": "deepseek-v4.1-flash-req",
+                    "choices": [{ "finish_reason": "stop", "message": { "content": "{\"ok\":true}" } }],
+                    "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
+                })
+                .to_string();
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    reply_json.len(),
+                    reply_json
+                );
+                let _ = sock.write_all(http.as_bytes()).await;
             }
-            let reply_json = serde_json::json!({
-                "model": "deepseek-v4.1-flash-req",
-                "choices": [{ "finish_reason": "stop", "message": { "content": "{\"ok\":true}" } }],
-                "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
-            })
-            .to_string();
-            let http = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                reply_json.len(),
-                reply_json
-            );
-            let _ = sock.write_all(http.as_bytes()).await;
         }
     });
 
@@ -604,7 +607,7 @@ async fn profile_tuned_ai_provider_injects_reasoning_effort_and_max_output_token
                 model: None,
                 system_prompt: "Return JSON".to_string(),
                 user_prompt: "Draw VPC".to_string(),
-                max_output_tokens: 4096,
+                max_output_tokens: 32_768,
                 temperature_tenths: 1,
                 expect_json: true,
                 image_attachments: Vec::new(),
@@ -626,5 +629,36 @@ async fn profile_tuned_ai_provider_injects_reasoning_effort_and_max_output_token
     assert_eq!(wire_json["model"], "deepseek-v4.1-flash-req");
     assert_eq!(wire_json["max_tokens"], 12_288);
     assert_eq!(wire_json["reasoning_effort"], "none");
+
+    // Verify lower caller budget (4096) is never inflated up to profile cap (12288).
+    let resp_low = resolved
+        .provider
+        .complete_structured_with_observer(
+            AiCompletionRequest {
+                request_id: "req-tuned-2".to_string(),
+                model: None,
+                system_prompt: "Return JSON".to_string(),
+                user_prompt: "Draw VPC".to_string(),
+                max_output_tokens: 4096,
+                temperature_tenths: 1,
+                expect_json: true,
+                image_attachments: Vec::new(),
+                reasoning_effort: None,
+            },
+            &NeverCancelled,
+            None,
+        )
+        .await?;
+    assert_eq!(resp_low.content, "{\"ok\":true}");
+
+    let wire_json_low: serde_json::Value = {
+        let raw = captured_body
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        serde_json::from_str(&raw)?
+    };
+    assert_eq!(wire_json_low["max_tokens"], 4096);
+    assert_eq!(wire_json_low["reasoning_effort"], "none");
     Ok(())
 }

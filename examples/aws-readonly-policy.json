@@ -28,7 +28,16 @@
         "cognito-idp:ListUserPools",
         "events:ListEventBuses",
         "states:ListStateMachines",
-        "appsync:ListGraphqlApis"
+        "appsync:ListGraphqlApis",
+        "eks:ListClusters",
+        "elasticache:DescribeCacheClusters",
+        "route53:ListHostedZones",
+        "wafv2:ListWebACLs",
+        "kms:ListKeys",
+        "secretsmanager:ListSecrets",
+        "elasticfilesystem:DescribeFileSystems",
+        "ecr:DescribeRepositories",
+        "es:ListDomainNames"
       ],
       "Resource": "*"
     },

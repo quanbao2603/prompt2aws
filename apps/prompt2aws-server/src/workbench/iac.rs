@@ -7,7 +7,8 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use p2a_application::{
-    ApplicationError, IacTargetFormat, PricingEstimateOptions, PricingWhatIfNodeOverride,
+    evaluate_budget_against_pricing, resolve_effective_monthly_budget_usd, ApplicationError,
+    IacTargetFormat, PricingEstimateOptions, PricingWhatIfNodeOverride,
 };
 use serde::Deserialize;
 
@@ -23,7 +24,7 @@ pub struct WorkbenchIacQuery {
     pub page_id: Option<String>,
 }
 
-fn parse_iac_target_format(raw: Option<&str>) -> Result<IacTargetFormat, ApiError> {
+pub(crate) fn parse_iac_target_format(raw: Option<&str>) -> Result<IacTargetFormat, ApiError> {
     match raw
         .unwrap_or("terraform")
         .trim()
@@ -89,6 +90,8 @@ pub struct WorkbenchPricingQuery {
     pub region: Option<String>,
     #[serde(default)]
     pub page_id: Option<String>,
+    #[serde(default, alias = "monthly_budget_usd")]
+    pub budget: Option<f64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -97,6 +100,8 @@ pub struct PricingWhatIfRequestDto {
     pub region: Option<String>,
     #[serde(default)]
     pub page_id: Option<String>,
+    #[serde(default, alias = "monthly_budget_usd")]
+    pub budget: Option<f64>,
     #[serde(default)]
     pub overrides: BTreeMap<String, PricingWhatIfNodeOverride>,
 }
@@ -112,7 +117,7 @@ pub async fn workbench_pricing_handler(
         page_id: q.page_id,
         what_if_overrides: BTreeMap::new(),
     };
-    run_pricing_what_if(state, id, opts, false).await
+    run_pricing_what_if(state, id, opts, q.budget, false).await
 }
 
 /// `POST /api/v1/documents/{id}/workbench/pricing` — RAM-only What-If offline pricing (never mutates doc).
@@ -126,17 +131,22 @@ pub async fn workbench_pricing_what_if_handler(
         page_id: req.page_id,
         what_if_overrides: req.overrides,
     };
-    run_pricing_what_if(state, id, opts, true).await
+    run_pricing_what_if(state, id, opts, req.budget, true).await
 }
 
 async fn run_pricing_what_if(
     state: Arc<ServerState>,
     id: String,
     opts: PricingEstimateOptions,
+    request_budget: Option<f64>,
     what_if_mode: bool,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let services = Arc::clone(&state.services);
-    let report = tokio::task::spawn_blocking(move || {
+    let state_for_policy = Arc::clone(&state);
+    let (report, budget_eval) = tokio::task::spawn_blocking(move || {
+        let policy_budget = state_for_policy.resolve_policy_budget_usd()?;
+        let effective_budget = resolve_effective_monthly_budget_usd(policy_budget, request_budget)
+            .map_err(ApiError::from_app)?;
         let Some(doc) = services
             .workspace()
             .open_document(&id)
@@ -144,10 +154,12 @@ async fn run_pricing_what_if(
         else {
             return Err(doc_not_found_error());
         };
-        services
+        let report = services
             .pricing
             .estimate_offline_with_options(&doc, &opts)
-            .map_err(ApiError::from_app)
+            .map_err(ApiError::from_app)?;
+        let budget_eval = evaluate_budget_against_pricing(&report, effective_budget);
+        Ok((report, budget_eval))
     })
     .await
     .map_err(server_join_error)??;
@@ -155,6 +167,11 @@ async fn run_pricing_what_if(
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
         "what_if_mode": what_if_mode,
-        "pricing": report
+        "pricing": report,
+        "budget_evaluation": budget_eval,
+        "effective_monthly_budget_usd": budget_eval.effective_monthly_budget_usd,
+        "estimate_status": budget_eval.estimate_status,
+        "monthly_budget_estimate_enforced": budget_eval.monthly_budget_estimate_enforced,
+        "monthly_budget_enforced": budget_eval.monthly_budget_enforced
     })))
 }

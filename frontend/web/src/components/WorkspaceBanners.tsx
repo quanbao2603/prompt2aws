@@ -6,9 +6,10 @@ import type { ExternalUpdateNotice } from "../hooks/useMcpInbox";
 
 interface WorkspaceBannersProps {
   browserOffline: boolean;
-  banner: { kind: "info" | "error"; text: string } | null;
+  banner: { kind: "info" | "error"; text: string; code?: string } | null;
   externalUpdate?: ExternalUpdateNotice | null;
   onRetry: () => void;
+  onReloadSession?: () => void;
   onDismiss: () => void;
   onReloadExternalUpdate?: () => void;
   onDismissExternalUpdate?: () => void;
@@ -46,6 +47,7 @@ export const WorkspaceBanners: React.FC<WorkspaceBannersProps> = ({
   banner,
   externalUpdate,
   onRetry,
+  onReloadSession,
   onDismiss,
   onReloadExternalUpdate,
   onDismissExternalUpdate
@@ -67,8 +69,11 @@ export const WorkspaceBanners: React.FC<WorkspaceBannersProps> = ({
           live: "assertive",
           testId: "status-banner",
           text: banner.text,
-          actionLabel: "Retry",
-          onAction: onRetry,
+          actionLabel: banner.code === "SESSION_EXPIRED" ? "Reload Session" : "Retry",
+          onAction:
+            banner.code === "SESSION_EXPIRED"
+              ? onReloadSession ?? (() => window.location.reload())
+              : onRetry,
           dismissLabel: "Dismiss notification",
           onDismiss
         })

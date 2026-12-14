@@ -21,12 +21,15 @@ function Invoke-Importer {
     param([hashtable]$NamedArgs)
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
+    $global:LASTEXITCODE = 0
     try {
         $out = & $scriptPath @NamedArgs 2>&1 | Out-String
-        return [PSCustomObject]@{ ExitCode = $LASTEXITCODE; Output = $out }
+        $code = $LASTEXITCODE
+        return [PSCustomObject]@{ ExitCode = $code; Output = $out }
     } catch {
         return [PSCustomObject]@{ ExitCode = 1; Output = $_.Exception.Message }
     } finally {
+        $global:LASTEXITCODE = 0
         $ErrorActionPreference = $prevEap
     }
 }
@@ -133,6 +136,7 @@ try {
     $leftovers = @(Get-ChildItem -Path $tmpRoot -Filter "rollback_ini.*" | Where-Object { $_.Extension -in @('.tmp', '.bak') })
     Assert-True ($leftovers.Count -eq 0) "Leftover temp/backup files after rollback"
 
+    $global:LASTEXITCODE = 0
     Write-Output "PASS: import-aws-csv-profile.tests.ps1 (all 7 test groups passed, 0 secrets echoed)"
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-use p2a_catalog::validate_archive_entry_path;
+use p2a_catalog::{validate_archive_entry_path, CatalogAssetMode};
 use p2a_ports::{
     port_error_codes, CancellationCheck, CatalogSyncPort, CatalogSyncResult, IconAssetResolverPort,
     PortError, PortErrorCategory,
@@ -13,39 +13,68 @@ use p2a_security::OutboundNetPolicy;
 
 use crate::icon_sync::{
     default_icon_cache_dir, load_catalog_with_assets_from_dir, sync_official_aws_icons_with_policy,
-    GENERATED_CATALOG_FILENAME,
+    SvgAssetMap, GENERATED_CATALOG_FILENAME,
 };
 use crate::wiring::InfraError;
 
 const MAX_SINGLE_ICON_BYTES: u64 = 2 * 1024 * 1024;
 
-/// Path-safe filesystem SVG icon resolver shared across Server, CLI, MCP, and Desktop.
+/// Path-safe SVG icon resolver backed by an in-memory SHA-256 verified `SvgAssetMap` cache
+/// (with path-safe filesystem fallback when uncached) shared across Server, CLI, and MCP (`CORE-P0-5`).
 #[derive(Debug, Clone)]
 pub struct FsIconAssetResolver {
     catalog_root: Arc<RwLock<Option<PathBuf>>>,
+    verified_assets: Arc<RwLock<Option<SvgAssetMap>>>,
 }
 
 impl FsIconAssetResolver {
     pub fn new(initial_root: Option<PathBuf>) -> Self {
         Self {
             catalog_root: Arc::new(RwLock::new(initial_root)),
+            verified_assets: Arc::new(RwLock::new(None)),
         }
     }
 
     pub fn from_shared_root(catalog_root: Arc<RwLock<Option<PathBuf>>>) -> Self {
-        Self { catalog_root }
+        Self {
+            catalog_root,
+            verified_assets: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    pub fn from_shared_state(
+        catalog_root: Arc<RwLock<Option<PathBuf>>>,
+        verified_assets: Arc<RwLock<Option<SvgAssetMap>>>,
+    ) -> Self {
+        Self {
+            catalog_root,
+            verified_assets,
+        }
     }
 
     pub fn shared_root(&self) -> Arc<RwLock<Option<PathBuf>>> {
         Arc::clone(&self.catalog_root)
     }
 
+    pub fn shared_verified_assets(&self) -> Arc<RwLock<Option<SvgAssetMap>>> {
+        Arc::clone(&self.verified_assets)
+    }
+
     pub fn set_root(&self, next: Option<PathBuf>) {
-        let mut guard = self
+        self.set_verified_assets(next, None);
+    }
+
+    pub fn set_verified_assets(&self, next_root: Option<PathBuf>, assets: Option<SvgAssetMap>) {
+        let mut root_guard = self
             .catalog_root
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard = next;
+        let mut asset_guard = self
+            .verified_assets
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *root_guard = next_root;
+        *asset_guard = assets.filter(|m| !m.is_empty());
     }
 
     pub fn current_root(&self) -> Option<PathBuf> {
@@ -62,6 +91,30 @@ impl IconAssetResolverPort for FsIconAssetResolver {
         let safe_rel = validate_archive_entry_path(asset_path).map_err(|err| {
             PortError::policy_denied(format!("invalid icon asset path '{asset_path}': {err}"))
         })?;
+        let cached_lookup = {
+            let guard = self
+                .verified_assets
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.as_ref().map(|map| map.get(&safe_rel).cloned())
+        };
+        if let Some(maybe_bytes) = cached_lookup {
+            let Some(bytes) = maybe_bytes else {
+                return Ok(None);
+            };
+            let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            if len > MAX_SINGLE_ICON_BYTES {
+                return Err(PortError::new(
+                    port_error_codes::SIZE_LIMIT,
+                    PortErrorCategory::SizeLimit,
+                    format!(
+                        "SVG icon '{asset_path}' exceeds size limit ({len} > {MAX_SINGLE_ICON_BYTES} bytes)"
+                    ),
+                    false,
+                ));
+            }
+            return Ok(Some(bytes));
+        }
         let Some(root) = self.current_root() else {
             return Ok(None);
         };
@@ -114,6 +167,15 @@ impl IconAssetResolverPort for FsIconAssetResolver {
     }
 
     fn asset_mode_str(&self) -> &'static str {
+        let has_cached = self
+            .verified_assets
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|m| !m.is_empty());
+        if has_cached {
+            return "with-assets";
+        }
         match self.current_root() {
             Some(root) if root.join("icons").is_dir() => "with-assets",
             _ => "metadata-only",
@@ -127,6 +189,7 @@ impl IconAssetResolverPort for FsIconAssetResolver {
 pub struct OfficialCatalogSyncAdapter {
     explicit_dir: Option<PathBuf>,
     shared_icon_root: Arc<RwLock<Option<PathBuf>>>,
+    shared_verified_assets: Option<Arc<RwLock<Option<SvgAssetMap>>>>,
     policy_override: Arc<RwLock<Option<OutboundNetPolicy>>>,
 }
 
@@ -138,8 +201,17 @@ impl OfficialCatalogSyncAdapter {
         Self {
             explicit_dir,
             shared_icon_root,
+            shared_verified_assets: None,
             policy_override: Arc::new(RwLock::new(None)),
         }
+    }
+
+    pub fn with_verified_assets(
+        mut self,
+        verified_assets: Arc<RwLock<Option<SvgAssetMap>>>,
+    ) -> Self {
+        self.shared_verified_assets = Some(verified_assets);
+        self
     }
 
     pub fn with_policy_override(
@@ -148,6 +220,16 @@ impl OfficialCatalogSyncAdapter {
     ) -> Self {
         self.policy_override = policy_override;
         self
+    }
+
+    fn update_verified_cache(&self, mode: CatalogAssetMode, assets: &SvgAssetMap) {
+        if let Some(ref shared) = self.shared_verified_assets {
+            let mut guard = shared
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = (mode == CatalogAssetMode::WithAssets && !assets.is_empty())
+                .then(|| assets.clone());
+        }
     }
 
     fn active_policy_override(&self) -> Option<OutboundNetPolicy> {
@@ -204,7 +286,7 @@ impl CatalogSyncPort for OfficialCatalogSyncAdapter {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             *guard = Some(target_dir);
         }
-
+        self.update_verified_cache(registry.asset_mode(), &assets);
         let catalog = registry.catalog().clone();
         Ok(CatalogSyncResult {
             total_icons: catalog.icons.len(),
@@ -237,6 +319,7 @@ impl CatalogSyncPort for OfficialCatalogSyncAdapter {
                     false,
                 ),
             })?;
+        self.update_verified_cache(registry.asset_mode(), &assets);
         let catalog = registry.catalog().clone();
         Ok(Some(CatalogSyncResult {
             total_icons: catalog.icons.len(),

@@ -10,7 +10,7 @@ use p2a_ports::{ApprovalActor, ProposalQueryFilter};
 use p2a_schema::parse_yaml;
 use prompt2aws_mcp::{
     parse_toolset_spec, registered_tools, ExportWriteFn, McpSession, McpSessionConfig,
-    MCP_PROTOCOL_VERSION, MCP_RESULT_VERSION, TARGET_PREVIEW_BYTES,
+    MCP_INITIALIZE_2025_06_18, MCP_RESULT_VERSION, TARGET_PREVIEW_BYTES,
 };
 use serde_json::{json, Value};
 
@@ -83,7 +83,7 @@ fn setup_mcp3(
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "initialize",
-                "params": { "protocolVersion": MCP_PROTOCOL_VERSION, "clientInfo": { "name": "mcp3-test" } }
+                "params": { "protocolVersion": MCP_INITIALIZE_2025_06_18, "clientInfo": { "name": "mcp3-test" } }
             })
             .to_string(),
         )
@@ -91,7 +91,7 @@ fn setup_mcp3(
     let init: Value = serde_json::from_str(&init_raw)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(init["result"]["protocolVersion"], MCP_PROTOCOL_VERSION);
+    assert_eq!(init["result"]["protocolVersion"], MCP_INITIALIZE_2025_06_18);
     assert!(session
         .handle_line(
             &json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} })
@@ -331,6 +331,139 @@ fn mcp3_exact_32_tools_pages_diff_duplicate_proposals_and_delete_receipt() {
         after_del["result"]["structuredContent"]["proposal"]["status"],
         "deleted"
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn m_p0_4_prompt_rel_path_readonly_zero_audit_and_proposal_payload_parity() {
+    let (mut session, services, dir) = setup_mcp3("m_p0_4", McpSessionConfig::default());
+    let now = now_secs();
+    let doc = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    services
+        .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+
+    // 1. iac_drift_triage emits rel_path='...' matching p2a_compare_workspace_drift.
+    let (_, prompt_res) = call_raw(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "prompts/get",
+            "params": {
+                "name": "iac_drift_triage",
+                "arguments": { "document_id": doc.meta.id, "source_rel_path": "main.tf" }
+            }
+        }),
+    );
+    let prompt_txt = prompt_res["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(prompt_txt.contains("rel_path='main.tf'"));
+    assert!(!prompt_txt.contains("source_rel_path='main.tf'"));
+
+    // 2. ReadOnlyCompute tools (`p2a_review_architecture`, `p2a_generate_terraform`) write 0 audit_events.
+    let audit_before = services
+        .workspace()
+        .list_audit_events(None, 200)
+        .map(|v| v.len())
+        .unwrap_or(0);
+    let (_, rev_res) = call_raw(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": { "name": "p2a_review_architecture", "arguments": { "document_id": doc.meta.id } }
+        }),
+    );
+    assert_eq!(rev_res["result"]["isError"], false);
+    assert!(rev_res["result"]["structuredContent"]["policy_guardrail_passed"].is_boolean());
+    assert!(rev_res["result"]["structuredContent"]["governance_fail_on"].is_string());
+    assert!(rev_res["result"]["structuredContent"]["monthly_budget_advisory_mode"].is_string());
+    assert!(rev_res["result"]["structuredContent"]["monthly_budget_enforced"].is_boolean());
+
+    let (_, tf_res) = call_raw(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "tools/call",
+            "params": { "name": "p2a_generate_terraform", "arguments": { "document_id": doc.meta.id } }
+        }),
+    );
+    assert_eq!(tf_res["result"]["isError"], false);
+    let audit_after = services
+        .workspace()
+        .list_audit_events(None, 200)
+        .map(|v| v.len())
+        .unwrap_or(0);
+    assert_eq!(
+        audit_before, audit_after,
+        "ReadOnlyCompute tools must never write audit_events"
+    );
+
+    // 3. Proposal payload parity on p2a_propose_topology_patch, p2a_request_restore_version, p2a_get_proposal.
+    let (_, ver_list) = call_raw(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 103,
+            "method": "tools/call",
+            "params": { "name": "p2a_list_versions", "arguments": { "document_id": doc.meta.id } }
+        }),
+    );
+    let vid = ver_list["result"]["structuredContent"]["versions"][0]["version_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let (_, rst_res) = call_raw(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 104,
+            "method": "tools/call",
+            "params": {
+                "name": "p2a_request_restore_version",
+                "arguments": {
+                    "document_id": doc.meta.id,
+                    "version_id": vid,
+                    "expected_document_revision": 0
+                }
+            }
+        }),
+    );
+    assert_eq!(rst_res["result"]["isError"], false);
+    let rsc = &rst_res["result"]["structuredContent"];
+    assert_eq!(rsc["status"], "pending_approval");
+    assert_eq!(rsc["kind"], "mcp_restore_request");
+    assert_eq!(rsc["state_revision"], 0);
+    assert!(rsc["expires_at_epoch_secs"].is_u64());
+    assert!(rsc["review_handoff"].is_object());
+    let rst_pid = rsc["proposal_id"].as_str().unwrap_or_default().to_string();
+
+    let (_, gp_res) = call_raw(
+        &mut session,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 105,
+            "method": "tools/call",
+            "params": { "name": "p2a_get_proposal", "arguments": { "proposal_id": rst_pid } }
+        }),
+    );
+    assert_eq!(gp_res["result"]["isError"], false);
+    let gsc = &gp_res["result"]["structuredContent"];
+    assert_eq!(gsc["proposal"]["status"], "pending_approval");
+    assert_eq!(gsc["status"], "pending_approval");
+    assert_eq!(gsc["proposal_id"], rst_pid);
+    assert_eq!(gsc["kind"], "mcp_restore_request");
+    assert_eq!(gsc["state_revision"], 0);
+    assert!(gsc["expires_at_epoch_secs"].is_u64());
+    assert!(gsc["review_handoff"].is_object());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

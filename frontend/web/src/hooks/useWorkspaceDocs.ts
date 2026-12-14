@@ -1,12 +1,13 @@
 /**
  * Workspace document state, bootstrap hydration, CAS serial write queue, SSE sync,
- * and live online/offline listeners (zero stale closure).
+ * deep-link/hashchange coordination, and live online/offline listeners (`W-P0-1`, `W-P0-3`, `W-P0-6`).
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { LocalCanvasApiPort } from "../api/client";
 import type {
+  AiDeltaEvent,
   AiProgressEvent,
   ArchitectureDocument,
   CatalogIconEntry,
@@ -17,7 +18,6 @@ import type {
   LayoutResult,
   NetworkState,
   ResolvedTheme,
-  SessionModelProfile,
   SseEnvelope,
   VersionSummary,
   WorkbenchTab
@@ -27,14 +27,27 @@ import {
   buildIconAssetIndex,
   isExampleDocument,
   isExampleDocumentId,
-  readDocIdFromHash,
+  readDeepLinkFromLocation,
   readPageIdFromHash,
+  readProposalIdFromHash,
   useDocumentActions,
   writeDocIdToHash
 } from "./useDocumentActions";
 import { useToastQueue } from "./useToastQueue";
 
 export { isExampleDocument, isExampleDocumentId };
+
+const INTERNAL_SSE_MUTATIONS = new Set([
+  "connected",
+  "mcp_proposals_changed",
+  "mcp_proposal_decided",
+  "external_workspace_changed",
+  "layout_updated",
+  "topology_updated",
+  "document_undone",
+  "document_redone",
+  "version_restored"
+]);
 
 export interface LatestDocSnapshot {
   docId: string;
@@ -51,13 +64,20 @@ export interface CommitDocOptions {
   pageId?: string;
   fit?: boolean;
   clearSelection?: boolean;
+  summary?: DocumentSummary | null;
+}
+
+export interface WorkspaceBannerState {
+  kind: "info" | "error";
+  text: string;
+  code?: string;
 }
 
 export interface UseWorkspaceDocsOptions {
   api: LocalCanvasApiPort;
   resolvedTheme: ResolvedTheme;
-  onSessionModelsLoaded: (models: SessionModelProfile[]) => void;
   onAiProgressEvent: (event: AiProgressEvent) => void;
+  onAiDeltaEvent?: (event: AiDeltaEvent) => void;
   onSseEvent?: (event: SseEnvelope) => void;
   onSseStatusChange?: (connected: boolean) => void;
   onClearProposal: () => void;
@@ -66,11 +86,18 @@ export interface UseWorkspaceDocsOptions {
   onRevisionConflict?: CaptureConflictFn;
 }
 
+function extractErrorCode(err: unknown): string | undefined {
+  if (err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string") {
+    return (err as { code: string }).code;
+  }
+  return undefined;
+}
+
 export function useWorkspaceDocs({
   api,
   resolvedTheme,
-  onSessionModelsLoaded,
   onAiProgressEvent,
+  onAiDeltaEvent,
   onSseEvent,
   onSseStatusChange,
   onClearProposal,
@@ -99,7 +126,9 @@ export function useWorkspaceDocs({
   const [browserOffline, setBrowserOffline] = useState(
     typeof navigator !== "undefined" ? !navigator.onLine : false
   );
-  const [banner, setBanner] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+  const [banner, setBanner] = useState<WorkspaceBannerState | null>(null);
+  const [deepLinkProposalId, setDeepLinkProposalId] = useState<string>(() => readProposalIdFromHash());
+  const pendingProposalIdRef = useRef<string>(readProposalIdFromHash());
   const { toasts, pushToast, dismissToast, pauseToast, resumeToast } = useToastQueue();
 
   const showInfo = useCallback(
@@ -109,11 +138,11 @@ export function useWorkspaceDocs({
     },
     [pushToast]
   );
-  const showError = useCallback(
-    (err: unknown) =>
-      setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) }),
-    []
-  );
+  const showError = useCallback((err: unknown) => {
+    const code = extractErrorCode(err);
+    const text = err instanceof Error ? err.message : String(err);
+    setBanner({ kind: "error", text, ...(code ? { code } : {}) });
+  }, []);
   const triggerFit = useCallback(() => setFitSignal((s) => s + 1), []);
 
   const latestDocRef = useRef<LatestDocSnapshot>({
@@ -126,12 +155,8 @@ export function useWorkspaceDocs({
     layout: null
   });
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const aiProgressCallbackRef = useRef(onAiProgressEvent);
-  aiProgressCallbackRef.current = onAiProgressEvent;
-  const sseEventCallbackRef = useRef(onSseEvent);
-  sseEventCallbackRef.current = onSseEvent;
-  const sseStatusCallbackRef = useRef(onSseStatusChange);
-  sseStatusCallbackRef.current = onSseStatusChange;
+  const cbRef = useRef({ onAiProgressEvent, onAiDeltaEvent, onSseEvent, onSseStatusChange });
+  cbRef.current = { onAiProgressEvent, onAiDeltaEvent, onSseEvent, onSseStatusChange };
 
   const syncLatestDocState = useCallback(
     (docId: string, doc: ArchitectureDocument | null, rev: number, nextTopoFp: string, nextFullFp: string, nextLayout: LayoutResult | null, explicitPageId?: string) => {
@@ -151,14 +176,29 @@ export function useWorkspaceDocs({
       setActivePageId(pid);
       if (opts?.selectDoc || opts?.pageId) {
         const first = doc.pages[0]?.id;
-        writeDocIdToHash(docId, first && pid !== first ? pid : undefined);
+        writeDocIdToHash(docId, first && pid !== first ? pid : undefined, pendingProposalIdRef.current || undefined);
       }
       setActiveDoc(doc); setRevision(rev); setTopoFp(nextTopoFp); setLayout(nextLayout);
+      setDocuments((prev) =>
+        prev.map((d) =>
+          d.id === docId
+            ? opts?.summary ?? { ...d, document_revision: rev, title: doc.meta.title, page_count: doc.pages.length }
+            : d
+        )
+      );
       if (opts?.clearSelection) onClearSelection();
       if (opts?.fit) setFitSignal((s) => s + 1);
     },
     [syncLatestDocState, onClearSelection]
   );
+
+  const clearDeepLinkProposal = useCallback(() => {
+    pendingProposalIdRef.current = "";
+    setDeepLinkProposalId("");
+    const cur = latestDocRef.current;
+    const first = cur.doc?.pages[0]?.id;
+    writeDocIdToHash(cur.docId, cur.docId && first && cur.pageId !== first ? cur.pageId : undefined, null);
+  }, []);
 
   const syncVersions = useCallback(
     (next: React.SetStateAction<VersionSummary[]>) => {
@@ -186,7 +226,8 @@ export function useWorkspaceDocs({
   const clearDocState = useCallback(() => {
     syncLatestDocState("", null, 0, "", "", null);
     setActiveDocId(""); setActivePageId("page_main"); setActiveDoc(null);
-    setRevision(0); setTopoFp(""); setLayout(null); setVersions([]); setHistoryCursor(null); writeDocIdToHash("");
+    setRevision(0); setTopoFp(""); setLayout(null); setVersions([]); setHistoryCursor(null);
+    writeDocIdToHash("", undefined, pendingProposalIdRef.current || null);
   }, [syncLatestDocState]);
 
   const loadDocument = useCallback(
@@ -234,57 +275,102 @@ export function useWorkspaceDocs({
   const refreshAll = useCallback(
     async (preferredDocId?: string, opts?: { autoResetExample?: boolean }) => {
       try {
-      const [health, docs, models, catalog, metadata] = await Promise.all([
-        api.getHealth(),
-        api.listDocuments(),
-        api.listSessionModels().catch(() => []),
-        api.searchCatalog("", 1000).catch(() => null),
-        api.getCatalogMetadata().catch(() => null)
-      ]);
-      setNetworkState(health.network_state);
-      const resolvedCatalogMode = catalog?.asset_mode ?? health.catalog_asset_mode ?? "metadata-only";
-      setCatalogMode(resolvedCatalogMode);
-      if (health.capabilities) setCapabilities(health.capabilities);
-      setDocuments(docs);
-      onSessionModelsLoaded(models);
-      if (metadata) setCatalogMetadata(metadata);
-      if (catalog) {
-        setCatalogEntries(catalog.results);
-        setIconAssetBySlug(
-          resolvedCatalogMode === "with-assets" ? buildIconAssetIndex(catalog.results) : {}
-        );
-      }
-      const hashDocId = readDocIdFromHash(), curId = latestDocRef.current.docId;
-      const targetId = preferredDocId ?? (curId && docs.some((d) => d.id === curId) ? curId : hashDocId && docs.some((d) => d.id === hashDocId) ? hashDocId : docs.find((d) => !isExampleDocumentId(d.id))?.id ?? "");
-      if (targetId) await loadDocument(targetId, { autoResetExample: opts?.autoResetExample });
-      else clearDocState();
+        const deepLink = readDeepLinkFromLocation();
+        if (deepLink.proposalId) {
+          pendingProposalIdRef.current = deepLink.proposalId;
+          setDeepLinkProposalId(deepLink.proposalId);
+        }
+        const [health, docs, catalog, metadata] = await Promise.all([
+          api.getHealth(),
+          api.listDocuments(),
+          api.searchCatalog("", 1000).catch(() => null),
+          api.getCatalogMetadata().catch(() => null)
+        ]);
+        setNetworkState(health.network_state);
+        const resolvedCatalogMode = catalog?.asset_mode ?? health.catalog_asset_mode ?? "metadata-only";
+        setCatalogMode(resolvedCatalogMode);
+        if (health.capabilities) setCapabilities(health.capabilities);
+        setDocuments(docs);
+        if (metadata) setCatalogMetadata(metadata);
+        if (catalog) {
+          setCatalogEntries(catalog.results);
+          setIconAssetBySlug(
+            resolvedCatalogMode === "with-assets" ? buildIconAssetIndex(catalog.results) : {}
+          );
+        }
+        const curId = latestDocRef.current.docId;
+        const targetId =
+          preferredDocId ??
+          (curId && docs.some((d) => d.id === curId)
+            ? curId
+            : deepLink.docId && docs.some((d) => d.id === deepLink.docId)
+              ? deepLink.docId
+              : docs.find((d) => !isExampleDocumentId(d.id))?.id ?? "");
+        if (targetId) {
+          await loadDocument(targetId, {
+            autoResetExample: opts?.autoResetExample,
+            pageId: targetId === deepLink.docId && deepLink.pageId ? deepLink.pageId : undefined
+          });
+        } else {
+          clearDocState();
+        }
       } catch (err) {
         showError(err);
       }
     },
-    [api, clearDocState, loadDocument, onSessionModelsLoaded, showError]
+    [api, clearDocState, loadDocument, showError]
   );
 
-  const refreshAllRef = useRef(refreshAll);
-  refreshAllRef.current = refreshAll;
+  const fnRef = useRef({ refreshAll, loadDocument, handleSwitchPage });
+  fnRef.current = { refreshAll, loadDocument, handleSwitchPage };
 
   useEffect(() => {
-    void refreshAllRef.current(undefined, { autoResetExample: true });
+    void fnRef.current.refreshAll(undefined, { autoResetExample: true });
   }, [api]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const next = readDeepLinkFromLocation();
+      if (next.proposalId) {
+        pendingProposalIdRef.current = next.proposalId;
+        setDeepLinkProposalId(next.proposalId);
+      }
+      const cur = latestDocRef.current;
+      if (next.docId && next.docId !== cur.docId) {
+        void fnRef.current.loadDocument(next.docId, { pageId: next.pageId || undefined }).catch(() => undefined);
+      } else if (next.pageId && next.pageId !== cur.pageId && cur.doc?.pages.some((p) => p.id === next.pageId)) {
+        void fnRef.current.handleSwitchPage(next.pageId);
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
 
   useEffect(() => {
     return api.subscribeEvents(
       (env) => {
         if (env.event === "ai_progress") {
-          aiProgressCallbackRef.current(env.data as unknown as AiProgressEvent);
+          cbRef.current.onAiProgressEvent(env.data as unknown as AiProgressEvent);
           return;
         }
-        sseEventCallbackRef.current?.(env);
-        if (env.event !== "connected" && env.event !== "mcp_proposals_changed" && env.event !== "mcp_proposal_decided") {
+        if (env.event === "ai_delta") {
+          cbRef.current.onAiDeltaEvent?.(env.data as unknown as AiDeltaEvent);
+          return;
+        }
+        cbRef.current.onSseEvent?.(env);
+        if (!INTERNAL_SSE_MUTATIONS.has(env.event)) {
           void api.listDocuments().then(setDocuments).catch(() => undefined);
         }
       },
-      { onStatusChange: (ok) => sseStatusCallbackRef.current?.(ok) }
+      {
+        onStatusChange: (ok) => cbRef.current.onSseStatusChange?.(ok),
+        onSessionExpired: () =>
+          setBanner({
+            kind: "error",
+            code: "SESSION_EXPIRED",
+            text: "Session expired. Reload page to refresh token."
+          })
+      }
     );
   }, [api]);
 
@@ -323,46 +409,14 @@ export function useWorkspaceDocs({
   });
 
   return {
-    networkState,
-    catalogMode,
-    capabilities,
-    documents,
-    setDocuments,
-    activeDocId,
-    activePageId,
-    activeDoc,
-    layout,
-    revision,
-    topoFp,
-    versions,
-    setVersions: syncVersions,
-    historyCursor,
-    setHistoryCursor,
-    iconAssetBySlug,
-    catalogEntries,
-    catalogMetadata,
-    catalogRevision,
-    fitSignal,
-    triggerFit,
-    busy,
-    setBusy,
-    browserOffline,
-    banner,
-    setBanner,
-    toasts,
-    pushToast,
-    dismissToast,
-    pauseToast,
-    resumeToast,
-    showInfo,
-    showError,
-    latestDocRef,
-    enqueueWrite,
-    commitDocState,
-    refreshDocLists,
-    loadDocument,
-    handleSwitchPage,
-    refreshAll,
-    ...actions
+    networkState, catalogMode, capabilities, documents, setDocuments,
+    activeDocId, activePageId, activeDoc, layout, revision, topoFp,
+    versions, setVersions: syncVersions, historyCursor, setHistoryCursor,
+    iconAssetBySlug, catalogEntries, catalogMetadata, catalogRevision,
+    fitSignal, triggerFit, busy, setBusy, browserOffline, banner, setBanner,
+    deepLinkProposalId, clearDeepLinkProposal,
+    toasts, pushToast, dismissToast, pauseToast, resumeToast,
+    showInfo, showError, latestDocRef, enqueueWrite, commitDocState,
+    refreshDocLists, loadDocument, handleSwitchPage, refreshAll, ...actions
   };
 }

@@ -282,9 +282,15 @@ pub fn fingerprint_full(doc: &ArchitectureDocument) -> Result<String, SchemaErro
 /// Serializes a document deterministically to canonical YAML.
 pub fn to_canonical_yaml(doc: &ArchitectureDocument) -> Result<String, SchemaError> {
     let canonical = canonicalize_document(doc);
-    serde_yaml_ng::to_string(&canonical).map_err(|err| SchemaError::Serialization {
-        code: error_codes::PARSE_YAML_FAILED,
-        message: err.to_string(),
+    let opts = serde_saphyr::ser_options! {
+        yaml_12: true,
+        no_lang_directive: true,
+    };
+    serde_saphyr::to_string_with_options(&canonical, opts).map_err(|err| {
+        SchemaError::Serialization {
+            code: error_codes::PARSE_YAML_FAILED,
+            message: err.to_string(),
+        }
     })
 }
 

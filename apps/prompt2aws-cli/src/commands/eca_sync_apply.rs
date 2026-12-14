@@ -9,7 +9,9 @@ use p2a_application::{
 };
 use p2a_ports::ApprovalActor;
 
-use crate::commands::eca_iac::{read_source_concat_bounded, IacSourceKindArg};
+use crate::commands::eca_iac::{
+    load_hcl_files_bounded, read_source_concat_bounded, IacSourceKindArg,
+};
 use crate::commands::eca_sync::{load_diagram_or_doc, DriftPolicyArg, SyncDirectionArg};
 use crate::commands::input::{is_reparse_or_symlink, resolve_and_check_no_reparse};
 use crate::commands::output::confirm_or_require_yes;
@@ -47,6 +49,8 @@ fn generate_sync_nonce() -> Result<String, CliFailure> {
 fn workspace_relative_source_path(
     workspace_dir: &Path,
     source: &Path,
+    kind: IacSourceKindArg,
+    suppress_stderr: bool,
 ) -> Result<String, CliFailure> {
     if source
         .components()
@@ -71,9 +75,9 @@ fn workspace_relative_source_path(
             source.display()
         ))
     })?;
-    if is_reparse_or_symlink(&meta) || !meta.is_file() {
+    if is_reparse_or_symlink(&meta) {
         return Err(CliFailure::runtime(format!(
-            "--source '{}' must be a regular non-symlink file",
+            "--source '{}' must not be a symlink or reparse point",
             source.display()
         )));
     }
@@ -96,6 +100,42 @@ fn workspace_relative_source_path(
             workspace_dir.display()
         ))
     })?;
+    if meta.is_dir() {
+        if kind != IacSourceKindArg::Terraform {
+            return Err(CliFailure::runtime(format!(
+                "--source '{}' must be a regular non-symlink file",
+                source.display()
+            )));
+        }
+        let files = load_hcl_files_bounded(&canon_src)?;
+        let selected_key =
+            if files.contains_key("main.tf") {
+                "main.tf".to_string()
+            } else {
+                files.keys().next().cloned().ok_or_else(|| {
+                    CliFailure::runtime("no .tf files found in --source directory")
+                })?
+            };
+        if files.len() > 1 && !suppress_stderr {
+            eprintln!(
+                "WARNING: workspace --doc sync tracks single Terraform entry '{selected_key}' out of {} .tf file(s) in directory",
+                files.len()
+            );
+        }
+        let rel_dir = rel.to_string_lossy().replace('\\', "/");
+        let combined = if rel_dir.is_empty() {
+            selected_key
+        } else {
+            format!("{}/{}", rel_dir.trim_end_matches('/'), selected_key)
+        };
+        return Ok(combined);
+    }
+    if !meta.is_file() {
+        return Err(CliFailure::runtime(format!(
+            "--source '{}' must be a regular non-symlink file",
+            source.display()
+        )));
+    }
     let rel_str = rel.to_string_lossy().replace('\\', "/");
     if rel_str.is_empty() {
         return Err(CliFailure::runtime(
@@ -124,7 +164,12 @@ pub(super) fn run_sync_propose(
         }
         let now = unix_now_secs();
         let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-        let rel_path = workspace_relative_source_path(runtime.workspace_dir(), &args.source)?;
+        let rel_path = workspace_relative_source_path(
+            runtime.workspace_dir(),
+            &args.source,
+            args.kind,
+            global.suppress_stderr_text(),
+        )?;
         let nonce = generate_sync_nonce()?;
         let outcome = runtime
             .services
@@ -195,20 +240,68 @@ pub(super) fn run_sync_propose(
             &format!("epoch:{}", unix_now_secs()),
         )
         .map_err(|err| CliFailure::from_application_error(&err))?;
-    let _ = args.json;
-    match args.direction {
-        SyncDirectionArg::IacToDiagram => {
+    if args.json {
+        match args.direction {
+            SyncDirectionArg::IacToDiagram => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&bundle.source_to_diagram_proposal)
+                        .map_err(|err| CliFailure::runtime(err.to_string()))?
+                );
+            }
+            SyncDirectionArg::DiagramToIac => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&bundle.diagram_to_iac_proposal)
+                        .map_err(|err| CliFailure::runtime(err.to_string()))?
+                );
+            }
+        }
+    } else {
+        println!(
+            "Sync Proposal Preview ({}) | in_sync={} drift_items={} stale_candidates={} requires_approval={}",
+            args.direction.to_app_direction().as_str(),
+            bundle.drift.in_sync_count,
+            bundle.drift.items.len(),
+            bundle.drift.stale_candidates.len(),
+            bundle.drift.requires_approval,
+        );
+        match args.direction {
+            SyncDirectionArg::IacToDiagram => {
+                println!(
+                    "  Summary   : {}",
+                    bundle.source_to_diagram_proposal.topology_patch.summary
+                );
+                println!(
+                    "  Operations: {}",
+                    bundle
+                        .source_to_diagram_proposal
+                        .topology_patch
+                        .operations
+                        .len()
+                );
+            }
+            SyncDirectionArg::DiagramToIac => {
+                println!(
+                    "  Operations: {}",
+                    bundle.diagram_to_iac_proposal.operations.len()
+                );
+            }
+        }
+        for item in bundle.drift.items.iter().take(20) {
+            let kind_label = serde_json::to_value(item.kind)
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s.replace('_', "-")))
+                .unwrap_or_else(|| "unknown".to_string());
             println!(
-                "{}",
-                serde_json::to_string_pretty(&bundle.source_to_diagram_proposal)
-                    .map_err(|err| CliFailure::runtime(err.to_string()))?
+                "  [{}] {} ({}) -> {}",
+                kind_label, item.identity_key, item.resource_type, item.recommended_action
             );
         }
-        SyncDirectionArg::DiagramToIac => {
+        if bundle.drift.items.len() > 20 {
             println!(
-                "{}",
-                serde_json::to_string_pretty(&bundle.diagram_to_iac_proposal)
-                    .map_err(|err| CliFailure::runtime(err.to_string()))?
+                "  ... ({} more drift item(s); pass --json for full proposal)",
+                bundle.drift.items.len() - 20
             );
         }
     }

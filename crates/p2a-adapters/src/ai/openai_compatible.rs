@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
-    AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState, PortError,
-    PortErrorCategory, SecretKey, SecretStore,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiDeltaSink,
+    AiProviderCapabilities, AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck,
+    NetworkState, PortError, PortErrorCategory, SecretKey, SecretStore,
 };
 use p2a_security::OutboundNetPolicy;
 
@@ -161,9 +161,19 @@ impl AiProviderPort for OpenAiCompatibleAdapter {
         cancel: &'a dyn CancellationCheck,
         observer: Option<Arc<dyn AiRetryObserver>>,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        self.complete_structured_streaming(request, cancel, observer, None)
+    }
+
+    fn complete_structured_streaming<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
+        delta_sink: Option<Arc<dyn AiDeltaSink>>,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
             self.wire
-                .complete_structured_with_observer(request, cancel, observer)
+                .complete_structured_streaming(request, cancel, observer, delta_sink)
                 .await
         })
     }

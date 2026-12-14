@@ -1,6 +1,5 @@
 //! SQLite pragma setup and forward-only schema migrations with pre-migration backup.
 
-use std::fs;
 use std::path::Path;
 
 use rusqlite::{params, Connection};
@@ -25,7 +24,9 @@ pub(super) fn configure_pragmas(conn: &Connection) -> Result<(), PersistenceErro
         "PRAGMA journal_mode = WAL;
          PRAGMA foreign_keys = ON;
          PRAGMA synchronous = NORMAL;
-         PRAGMA busy_timeout = 5000;",
+         PRAGMA busy_timeout = 5000;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -16000;",
     )?;
     Ok(())
 }
@@ -70,10 +71,8 @@ pub(super) fn run_migrations(
 }
 
 fn backup_before_migration(conn: &Connection, path: &Path) -> Result<(), PersistenceError> {
-    // Flush & truncate WAL first so the copied SQLite file is self-contained, and propagate I/O errors.
-    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
     let backup = path.with_extension(format!("sqlite.bak-pre-v{CURRENT_DB_MIGRATION_VERSION}"));
-    fs::copy(path, &backup).map_err(|err| {
+    super::backup::vacuum_into_atomic(conn, &backup).map_err(|err| {
         PersistenceError::coded(
             persistence_error_codes::IO_FAILED,
             format!(
@@ -81,8 +80,7 @@ fn backup_before_migration(conn: &Connection, path: &Path) -> Result<(), Persist
                 backup.display()
             ),
         )
-    })?;
-    Ok(())
+    })
 }
 
 fn apply_pending_migrations(conn: &Connection, current_ver: i64) -> Result<(), PersistenceError> {

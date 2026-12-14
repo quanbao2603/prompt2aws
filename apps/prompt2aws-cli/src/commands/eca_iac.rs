@@ -5,9 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::{Subcommand, ValueEnum};
-use p2a_ports::NeverCancelled;
-use p2a_schema::to_canonical_yaml;
+use p2a_application::redact_chat_text;
 
+use crate::commands::eca_iac_list::{run_iac_list, run_iac_validate};
+use crate::commands::format_utils::serialize_canonical_for_path;
+use crate::commands::iac_sim::{run_terraform, TerraformArgs};
 use crate::commands::input::{
     current_dir_canonical, is_reparse_or_symlink, read_bounded_file_bytes,
     resolve_and_check_no_reparse,
@@ -43,13 +45,28 @@ impl IacSourceKindArg {
 
 #[derive(Debug, Subcommand)]
 pub enum IacCommands {
-    /// Validate Terraform HCL files offline (and optionally via allowlisted sandboxed terraform/tofu CLI).
+    /// List allowlisted IaC files in the workspace (`C-P1-3`).
+    List {
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Generate offline deterministic IaC bundle (alias for `prompt2aws terraform`, `C-P1-4`).
+    Generate(TerraformArgs),
+    /// Validate Terraform HCL files (or a `.p2a.yaml` / `--doc <ID>` bundle) offline and optionally via sandboxed terraform/tofu CLI.
     Validate {
-        /// Path to a `.tf` file or directory containing `.tf` files.
-        path: PathBuf,
+        /// Path to a `.tf` file, directory containing `.tf` files, or `.p2a.yaml`/`.p2a.json` file.
+        #[arg(required_unless_present = "doc", conflicts_with = "doc")]
+        path: Option<PathBuf>,
+        /// Workspace document ID to project and validate as Terraform HCL.
+        #[arg(long, value_name = "ID", conflicts_with = "path")]
+        doc: Option<String>,
         /// Optional allowlisted path to `terraform` or `tofu` binary for sandboxed `validate -json`.
         #[arg(long)]
         terraform_cli: Option<PathBuf>,
+        /// Optional read-only local Terraform plugin mirror directory (`-plugin-dir`, requires `--terraform-cli`).
+        #[arg(long, value_name = "DIR")]
+        plugin_dir: Option<PathBuf>,
         /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,
@@ -146,10 +163,23 @@ pub fn load_hcl_files_bounded(path: &Path) -> Result<BTreeMap<String, String>, C
                 continue;
             };
             if is_reparse_or_symlink(&meta) {
-                return Err(CliFailure::runtime(format!(
-                    "refusing symlink/reparse point inside IaC directory: '{}'",
-                    entry_path.display()
-                )));
+                let is_tf_target = name.to_ascii_lowercase().ends_with(".tf");
+                if is_tf_target {
+                    return Err(CliFailure::runtime(format!(
+                        "refusing symlink/reparse point inside IaC directory: '{}'",
+                        entry_path.display()
+                    )));
+                }
+                let next_rel_label = if rel_dir.as_os_str().is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{}/{}", rel_dir.to_string_lossy().replace('\\', "/"), name)
+                };
+                eprintln!(
+                    "WARNING: skipping symlink/reparse entry '{}'",
+                    redact_chat_text(&next_rel_label)
+                );
+                continue;
             }
             let next_rel = if rel_dir.as_os_str().is_empty() {
                 PathBuf::from(name)
@@ -244,76 +274,29 @@ pub fn read_source_concat_bounded(
 }
 
 pub fn run_iac(command: IacCommands, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let iac_cli_binary = match &command {
-        IacCommands::Validate { terraform_cli, .. } => terraform_cli.clone(),
-        IacCommands::Import { .. } => None,
-    };
-    let runtime =
-        composition::build_cli_runtime(CliRuntimeOptions::for_iac(global, iac_cli_binary))?;
-
     match command {
+        IacCommands::List { json } => run_iac_list(json, global),
+        IacCommands::Generate(args) => run_terraform(args, global),
         IacCommands::Validate {
             path,
+            doc,
             terraform_cli,
+            plugin_dir,
             json,
         } => {
-            let files = load_hcl_files_bounded(&path)?;
-            if terraform_cli.is_some() {
-                let res = runtime
-                    .services
-                    .iac
-                    .validate_hcl_with_sandbox(&files, None, &NeverCancelled)
-                    .map_err(|err| CliFailure::from_application_error(&err))?;
-                let passed = res.offline.valid && res.cli.valid;
-                if json {
-                    let payload = serde_json::json!({
-                        "offline": res.offline,
-                        "cli": res.cli,
-                        "passed": passed
-                    });
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&payload)
-                            .map_err(|err| CliFailure::runtime(err.to_string()))?
-                    );
-                } else {
-                    println!(
-                        "IaC Validate (offline + CLI): {} | blocks={} | cli_exit={}",
-                        if passed { "PASS" } else { "FAIL" },
-                        res.offline.block_count,
-                        res.cli.exit_code
-                    );
-                }
-                if !passed {
-                    return Err(CliFailure::validation("IaC validation failed"));
-                }
-                Ok(())
-            } else {
-                let rep = runtime.services.iac.validate_hcl_offline(&files);
-                if json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&rep)
-                            .map_err(|err| CliFailure::runtime(err.to_string()))?
-                    );
-                } else {
-                    println!(
-                        "IaC Validate (offline): {} | files={} blocks={} resources={} diagnostics={}",
-                        if rep.valid { "PASS" } else { "FAIL" },
-                        rep.files_hashes.len(),
-                        rep.block_count,
-                        rep.resource_addresses.len(),
-                        rep.diagnostics.len()
-                    );
-                    for d in &rep.diagnostics {
-                        println!("  [{}] {}:{} {}", d.code, d.file, d.line, d.message);
-                    }
-                }
-                if !rep.valid {
-                    return Err(CliFailure::validation("IaC validation failed"));
-                }
-                Ok(())
-            }
+            let runtime = composition::build_cli_runtime(CliRuntimeOptions::for_iac(
+                global,
+                terraform_cli.clone(),
+            ))?;
+            run_iac_validate(
+                &runtime,
+                path.as_deref(),
+                doc.as_deref(),
+                terraform_cli.as_ref(),
+                plugin_dir.as_deref(),
+                json,
+                global,
+            )
         }
         IacCommands::Import {
             path,
@@ -323,49 +306,74 @@ pub fn run_iac(command: IacCommands, global: &GlobalCliArgs) -> Result<(), CliFa
             yes,
             json,
         } => {
-            let approved_out = if !dry_run {
-                match out.as_deref() {
-                    Some(target) => Some(runtime.prepare_output_file(
-                        target,
-                        yes,
-                        false,
-                        "write imported IaC preview",
-                    )?),
-                    None => None,
-                }
-            } else {
-                None
-            };
-            let (source_id, content) = read_source_concat_bounded(&path, kind)?;
-            let preview = runtime
-                .services
-                .governance
-                .import_iac_preview(kind.as_str(), &source_id, &content)
-                .map_err(|err| CliFailure::from_application_error(&err))?;
-
-            if let Some(target) = approved_out.as_deref() {
-                let yaml = to_canonical_yaml(&preview.document)
-                    .map_err(|err| CliFailure::runtime(err.to_string()))?;
-                runtime.write_file_atomic(target, yaml.as_bytes())?;
-            }
-
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&preview)
-                        .map_err(|err| CliFailure::runtime(err.to_string()))?
-                );
-            } else {
-                println!(
-                    "IaC Import Preview ({}): mapped={} unknown={} warnings={} requires_approval={}",
-                    preview.source_kind,
-                    preview.mapped_count,
-                    preview.unknown_resources.len(),
-                    preview.warnings.len(),
-                    preview.requires_approval
-                );
-            }
-            Ok(())
+            let runtime = composition::build_cli_runtime(CliRuntimeOptions::for_iac(global, None))?;
+            run_iac_import_with_runtime(&runtime, &path, kind, dry_run, out.as_deref(), yes, json)
         }
     }
+}
+
+pub fn run_iac_import_args(
+    path: &Path,
+    kind: IacSourceKindArg,
+    dry_run: bool,
+    out: Option<&Path>,
+    yes: bool,
+    json: bool,
+    global: &GlobalCliArgs,
+) -> Result<(), CliFailure> {
+    let runtime = composition::build_cli_runtime(CliRuntimeOptions::for_iac(global, None))?;
+    run_iac_import_with_runtime(&runtime, path, kind, dry_run, out, yes, json)
+}
+
+fn run_iac_import_with_runtime(
+    runtime: &composition::CliRuntime,
+    path: &Path,
+    kind: IacSourceKindArg,
+    dry_run: bool,
+    out: Option<&Path>,
+    yes: bool,
+    json: bool,
+) -> Result<(), CliFailure> {
+    let approved_out = if !dry_run {
+        match out {
+            Some(target) => Some(runtime.prepare_output_file(
+                target,
+                yes,
+                false,
+                "write imported IaC preview",
+            )?),
+            None => None,
+        }
+    } else {
+        None
+    };
+    let (source_id, content) = read_source_concat_bounded(path, kind)?;
+    let preview = runtime
+        .services
+        .governance
+        .import_iac_preview(kind.as_str(), &source_id, &content)
+        .map_err(|err| CliFailure::from_application_error(&err))?;
+
+    if let Some(target) = approved_out.as_deref() {
+        let serialized = serialize_canonical_for_path(&preview.document, target)?;
+        runtime.write_file_atomic(target, serialized.as_bytes())?;
+    }
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&preview)
+                .map_err(|err| CliFailure::runtime(err.to_string()))?
+        );
+    } else {
+        println!(
+            "IaC Import Preview ({}): mapped={} unknown={} warnings={} requires_approval={}",
+            preview.source_kind,
+            preview.mapped_count,
+            preview.unknown_resources.len(),
+            preview.warnings.len(),
+            preview.requires_approval
+        );
+    }
+    Ok(())
 }

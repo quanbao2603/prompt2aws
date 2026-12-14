@@ -278,7 +278,8 @@ describe("WLP-5 useConflictRecovery & ConflictResolutionModal", () => {
     await screen.findByTestId("architecture-canvas");
 
     fireEvent.click(screen.getByTestId("dock-ai"));
-    fireEvent.click(await screen.findByText("Propose Semantic Patch"));
+    fireEvent.change(await screen.findByLabelText("AI Prompt"), { target: { value: "Retry conflict test" } });
+    fireEvent.click(screen.getByText("Propose Semantic Patch"));
     await screen.findByTestId("ai-proposal-card");
 
     // 1) Commit hits 409 -> opens modal -> click Reload & Re-run AI Prompt -> awaits refreshAll BEFORE proposeAiEdit.
@@ -340,7 +341,8 @@ describe("WLP-5 useConflictRecovery & ConflictResolutionModal", () => {
 
     // PROPOSAL_ALREADY_COMMITTED -> clear banner, NO conflict modal
     fireEvent.click(screen.getByTestId("dock-ai"));
-    fireEvent.click(await screen.findByText("Propose Semantic Patch"));
+    fireEvent.change(await screen.findByLabelText("AI Prompt"), { target: { value: "Already committed test" } });
+    fireEvent.click(screen.getByText("Propose Semantic Patch"));
     fireEvent.click(await screen.findByText("Approve & Commit"));
 
     const banner = await screen.findByTestId("status-banner");

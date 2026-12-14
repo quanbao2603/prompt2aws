@@ -32,6 +32,21 @@ fn cli_failure_preserves_error_code_and_retryable_across_app_and_port_errors() {
     assert_eq!(cas.code, 3);
     assert_eq!(cas.error_code, "APP_EDIT_GATE_CONFLICT");
     assert!(!cas.retryable);
+    assert!(cas.hint.is_some());
+    assert_eq!(
+        cas.next_command.as_deref(),
+        Some("prompt2aws docs pull <id>")
+    );
+
+    let hinted = CliFailure::runtime("missing credential")
+        .with_hint("Run auth set with sk-proj-SecretHintValue1234567890")
+        .with_next_command("prompt2aws auth set openai");
+    let hinted_line = hinted.to_json_envelope_line();
+    assert!(!hinted_line.contains("SecretHintValue1234567890"));
+    let hinted_parsed: serde_json::Value =
+        serde_json::from_str(&hinted_line).ok().unwrap_or_default();
+    assert!(hinted_parsed["hint"].is_string());
+    assert_eq!(hinted_parsed["next_command"], "prompt2aws auth set openai");
 
     let global = GlobalCliArgs {
         error_format: ErrorFormatArg::Json,

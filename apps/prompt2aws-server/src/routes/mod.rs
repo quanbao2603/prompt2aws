@@ -19,6 +19,7 @@ pub mod export_bundle;
 pub mod export_bundle_zip;
 #[cfg(feature = "mcp-http")]
 pub mod mcp_http;
+pub mod mcp_token;
 pub mod pages;
 pub mod versions;
 
@@ -255,6 +256,10 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
             "/documents/{id}/iac/validate",
             post(validate_document_iac_handler),
         )
+        .route(
+            "/documents/{id}/iac/bundle.zip",
+            get(crate::workbench::iac_bundle::workbench_iac_bundle_zip_handler),
+        )
         .route("/documents/{id}/drift/compare", post(drift_compare_handler))
         .route(
             "/documents/{id}/drift/compare-path",
@@ -293,6 +298,11 @@ fn build_api_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
         .route("/discovery/targets", get(discovery_targets_handler))
         .route("/discovery/preview", post(discovery_preview_handler))
         .route("/mcp-proposals", get(list_workspace_mcp_proposals_handler))
+        .route("/mcp/token", get(mcp_token::get_mcp_token_handler))
+        .route(
+            "/mcp/token/rotate",
+            post(mcp_token::rotate_mcp_token_handler),
+        )
         .route(
             "/mcp-proposals/{pid}/preview",
             get(preview_workspace_mcp_proposal_handler),
@@ -314,6 +324,7 @@ fn build_api_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
             "/catalog/icons/{*asset_path}",
             get(catalog::catalog_icon_handler),
         )
+        .merge(crate::eca_routes::waiver_routes())
         .layer(middleware::from_fn_with_state(state, security_guard))
         .layer(DefaultBodyLimit::max(DEFAULT_API_MAX_BODY_BYTES))
 }
@@ -324,9 +335,17 @@ fn attach_mcp_http_route(
     state: &Arc<ServerState>,
 ) -> Router<Arc<ServerState>> {
     if state.is_mcp_http_enabled() {
+        let legacy_enabled = state.mcp_bridge().is_some_and(|b| b.is_legacy_enabled());
+        let method_router = if legacy_enabled {
+            post(mcp_http::mcp_http_post_handler)
+                .get(mcp_http::mcp_http_get_handler)
+                .delete(mcp_http::mcp_http_delete_handler)
+        } else {
+            post(mcp_http::mcp_http_post_handler)
+        };
         router.route(
             "/mcp",
-            post(mcp_http::mcp_http_post_handler).layer(DefaultBodyLimit::max(
+            method_router.layer(DefaultBodyLimit::max(
                 prompt2aws_mcp::MAX_MCP_HTTP_BODY_BYTES,
             )),
         )

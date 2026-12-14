@@ -61,3 +61,23 @@ fn fuzz_resilience_malformed_and_hostile_yaml_json_never_panics() {
         let _ = parse_json(payload);
     }
 }
+
+#[test]
+fn rejects_duplicate_yaml_keys_and_excessive_yaml_nesting_depth() {
+    let dup_key_yaml =
+        "schema_version: 1\nschema_version: 1\nmeta:\n  id: d1\n  title: Dup\npages: []\n";
+    assert!(
+        parse_yaml(dup_key_yaml).is_err(),
+        "duplicate YAML mapping keys must be rejected deterministically"
+    );
+
+    let nested_map = format!(
+        "schema_version: 1\nmeta:\n  id: d2\n  title: Deep\npages: []\nextensions:\n  x-deep: {}1{}",
+        "{a:".repeat(40),
+        "}".repeat(40)
+    );
+    assert!(
+        parse_yaml(&nested_map).is_err(),
+        "excessive YAML AST nesting depth beyond budget must be rejected"
+    );
+}

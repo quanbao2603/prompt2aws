@@ -13,35 +13,23 @@ import { TestResultBanner } from "./ModelCard";
 import { errText, formatProtocolBadge, PROVIDER_PRESETS } from "./providerPresets";
 import { ProviderPresetPicker } from "./ProviderPresetPicker";
 
-const MIN_OUTPUT_TOKENS = 512;
-const MAX_OUTPUT_TOKENS = 65536;
+const MIN_OUTPUT_TOKENS = 512, MAX_OUTPUT_TOKENS = 65536;
 
-const REASONING_EFFORT_OPTIONS: ReadonlyArray<{ value: ReasoningEffort; label: string }> = [
-  { value: "auto", label: "Auto (provider default)" },
-  { value: "none", label: "Off / Non-thinking (none)" },
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "High" }
+const EFFORT_OPTS: ReadonlyArray<[ReasoningEffort, string]> = [
+  ["auto", "Auto"],
+  ["none", "Off (none)"],
+  ["low", "Low"],
+  ["medium", "Medium"],
+  ["high", "High"]
 ];
 
-function parseMaxOutputTokens(
-  raw: string
-): { ok: true; value: number | null } | { ok: false; error: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { ok: true, value: null };
-  const parsed = Number(trimmed);
-  if (
-    !Number.isFinite(parsed) ||
-    !Number.isInteger(parsed) ||
-    parsed < MIN_OUTPUT_TOKENS ||
-    parsed > MAX_OUTPUT_TOKENS
-  ) {
-    return {
-      ok: false,
-      error: `Max Output Tokens must be an integer between ${MIN_OUTPUT_TOKENS} and ${MAX_OUTPUT_TOKENS}.`
-    };
-  }
-  return { ok: true, value: parsed };
+function parseMaxOutputTokens(raw: string): { ok: true; value: number | null } | { ok: false; error: string } {
+  const t = raw.trim();
+  if (!t) return { ok: true, value: null };
+  const n = Number(t);
+  return !Number.isInteger(n) || n < MIN_OUTPUT_TOKENS || n > MAX_OUTPUT_TOKENS
+    ? { ok: false, error: `Max Output Tokens must be an integer between ${MIN_OUTPUT_TOKENS} and ${MAX_OUTPUT_TOKENS}.` }
+    : { ok: true, value: n };
 }
 
 interface AddModelFormProps {
@@ -149,38 +137,17 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
     setSaving(true);
     onStatusMessage(null);
     try {
-      const effortPayload =
-        reasoningEffort !== "auto"
-          ? { reasoning_effort: reasoningEffort }
-          : editingProfile?.reasoning_effort != null
-            ? { reasoning_effort: null }
-            : {};
-      const tokensPayload =
-        parsedTokens.value !== null
-          ? { max_output_tokens: parsedTokens.value }
-          : editingProfile?.max_output_tokens != null
-            ? { max_output_tokens: null }
-            : {};
+      const opt = <T,>(val: T | null, cur: T | null | undefined, key: string) =>
+        val !== null ? { [key]: val } : cur != null ? { [key]: null } : {};
       const saved = await onSaveModel({
         ...(editingProfile ? { id: editingProfile.id } : {}),
-        provider_preset: activePreset.label,
-        protocol: activePreset.protocol,
-        model_id: trimmedModel,
-        ...(!editingProfile
-          ? { api_key: isOllama ? null : apiKey.trim() || null }
-          : !isOllama && replaceKeyMode && apiKey.trim()
-            ? { api_key: apiKey.trim() }
-            : {}),
+        provider_preset: activePreset.label, protocol: activePreset.protocol, model_id: trimmedModel,
+        ...(!editingProfile ? { api_key: isOllama ? null : apiKey.trim() || null } : !isOllama && replaceKeyMode && apiKey.trim() ? { api_key: apiKey.trim() } : {}),
         base_url: baseUrl.trim() || null,
-        ...effortPayload,
-        ...tokensPayload
+        ...opt(reasoningEffort === "auto" ? null : reasoningEffort, editingProfile?.reasoning_effort, "reasoning_effort"),
+        ...opt(parsedTokens.value, editingProfile?.max_output_tokens, "max_output_tokens")
       });
-      setApiKey("");
-      setShowApiKey(false);
-      setReplaceKeyMode(false);
-      setReasoningEffort("auto");
-      setMaxOutputTokens("");
-      setFormTestResult(null);
+      setApiKey(""); setShowApiKey(false); setReplaceKeyMode(false); setReasoningEffort("auto"); setMaxOutputTokens(""); setFormTestResult(null);
       if (editingProfile) onCancelEdit?.();
       onStatusMessage({ kind: "ok", text: `${editingProfile ? "Updated" : "Added"} "${saved.model_id}" (${saved.storage_mode === "keyring" ? "OS Keyring" : "server RAM"}).` });
     } catch (err) {
@@ -244,7 +211,7 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
           ) : (
             <div className="relative">
               <input id="p2a-model-api-key" aria-label="API Key" data-testid="model-apikey-input" type={showApiKey && !isOllama ? "text" : "password"} autoComplete="off" disabled={isOllama} value={isOllama ? "" : apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={isOllama ? "Not required" : "Paste API key"} className={`${inpCls} pr-8 text-xs disabled:opacity-40`} />
-              {!isOllama ? <button type="button" aria-label={showApiKey ? "Hide secret" : "Reveal secret"} onClick={() => setShowApiKey((v) => !v)} className="absolute top-1/2 right-1.5 -translate-y-1/2 p-1 p2a-muted"><IcoEye className={`h-3.5 w-3.5${showApiKey ? " opacity-50" : ""}`} /></button> : null}
+              {!isOllama ? <button type="button" aria-label={showApiKey ? "Hide secret" : "Reveal secret"} onClick={() => setShowApiKey((v) => !v)} style={{ transform: "translateY(-50%)" }} className="absolute top-1/2 right-1.5 p-1 p2a-muted"><IcoEye className={`h-3.5 w-3.5${showApiKey ? " opacity-50" : ""}`} /></button> : null}
             </div>
           )}
         </div>
@@ -260,17 +227,8 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
           <div className="p2a-s2 mt-2">
             <div>
               <label htmlFor="p2a-model-reasoning-effort" className={lblCls}>Reasoning Effort</label>
-              <select
-                id="p2a-model-reasoning-effort"
-                aria-label="Reasoning Effort"
-                data-testid="model-reasoning-effort-select"
-                value={reasoningEffort}
-                onChange={(e) => setReasoningEffort(e.target.value as ReasoningEffort)}
-                className={`${inpCls} p2a-sm`}
-              >
-                {REASONING_EFFORT_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value} className="p2a-option">{opt.label}</option>
-                ))}
+              <select id="p2a-model-reasoning-effort" aria-label="Reasoning Effort" data-testid="model-reasoning-effort-select" value={reasoningEffort} onChange={(e) => setReasoningEffort(e.target.value as ReasoningEffort)} className={`${inpCls} p2a-sm`}>
+                {EFFORT_OPTS.map(([v, l]) => <option key={v} value={v} className="p2a-option">{l}</option>)}
               </select>
             </div>
             <div>
@@ -289,7 +247,7 @@ export const AddModelForm: React.FC<AddModelFormProps> = ({
                 className={`${inpCls} font-mono p2a-sm`}
               />
               <p className="mt-1 p2a-xs p2a-muted">
-                Optional token cap ({MIN_OUTPUT_TOKENS}–{MAX_OUTPUT_TOKENS}). Empty uses provider default.
+                {MIN_OUTPUT_TOKENS}–{MAX_OUTPUT_TOKENS} (blank = default).
               </p>
             </div>
           </div>

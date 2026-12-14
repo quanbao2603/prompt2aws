@@ -3,17 +3,22 @@
 use std::sync::Arc;
 
 use p2a_ai::NoopProgressSink;
-use p2a_ports::AtomicCancelFlag;
+use p2a_ports::ApprovalActor;
 use serde_json::{json, Value};
 
 use crate::protocol::budget::MAX_RESPONSE_BYTES;
 use crate::protocol::era::{
-    handle_legacy_initialize, handle_server_discover, resolve_request_era, ProtocolEra,
+    extract_modern_client_name, handle_legacy_initialize, handle_server_discover,
+    resolve_request_era, ProtocolEra,
 };
 use crate::protocol::logging::apply_logging_set_level;
 use crate::protocol::rpc_framing::{is_valid_request_id, json_rpc_error, json_rpc_error_value};
-use crate::protocol::tool_router::{execute_work_async, execute_work_sync, wrap_tool_reply};
-use crate::protocol::{McpExecutionContext, McpSession, McpSharedState, SessionLifecycleState};
+use crate::protocol::tool_router::{
+    execute_work_async, execute_work_sync, wrap_tool_reply_for_era,
+};
+use crate::protocol::{
+    McpCancelSignal, McpExecutionContext, McpSession, McpSharedState, SessionLifecycleState,
+};
 
 /// Maximum JSON-RPC 2.0 request objects accepted in a single batch array.
 pub const MAX_BATCH_ITEMS: usize = 16;
@@ -25,7 +30,7 @@ pub(crate) struct QueuedWorkItem {
     pub method: String,
     pub params: Value,
     pub protocol_era: ProtocolEra,
-    pub cancel_flag: Arc<AtomicCancelFlag>,
+    pub cancel_signal: McpCancelSignal,
     pub progress_token: Option<Value>,
     pub ctx: McpExecutionContext,
 }
@@ -46,6 +51,16 @@ pub(crate) fn extract_progress_token(params: &Value) -> Option<Value> {
 }
 
 pub(crate) fn is_async_work(item: &QueuedWorkItem) -> bool {
+    if item.method == "resources/read" {
+        return item
+            .params
+            .get("uri")
+            .and_then(Value::as_str)
+            .is_some_and(|u| {
+                let base = u.split_once('?').map_or(u, |(b, _)| b);
+                base.ends_with("/preview.png")
+            });
+    }
     if item.method != "tools/call" {
         return false;
     }
@@ -57,6 +72,7 @@ pub(crate) fn is_async_work(item: &QueuedWorkItem) -> bool {
                 | "p2a_ask_architecture"
                 | "p2a_propose_ai_edit"
                 | "p2a_distill_spec"
+                | "p2a_render_preview_image"
         )
     )
 }
@@ -151,9 +167,9 @@ pub(crate) fn classify_rpc_item(
     };
 
     let req_key = crate::protocol::rpc_framing::request_id_key(&req_id);
-    let cancel_flag = Arc::new(AtomicCancelFlag::new());
+    let cancel_signal = McpCancelSignal::new();
     if shared.remove_pre_cancelled(&req_key) {
-        cancel_flag.cancel();
+        cancel_signal.cancel();
     }
     {
         let Ok(mut active) = shared.active_cancellations.lock() else {
@@ -170,19 +186,27 @@ pub(crate) fn classify_rpc_item(
                 "duplicate active JSON-RPC request id",
             ));
         }
-        active.insert(req_key.clone(), Arc::clone(&cancel_flag));
+        active.insert(req_key.clone(), cancel_signal.clone());
     }
 
     let progress_token = extract_progress_token(&params);
+    let mut ctx = shared.exec_ctx();
+    if protocol_era == ProtocolEra::Modern20260728 {
+        if let Some(modern_client) = extract_modern_client_name(&params) {
+            ctx.actor = ApprovalActor::McpAgent {
+                client: modern_client,
+            };
+        }
+    }
     ClassifiedRpcItem::Work(QueuedWorkItem {
         req_id,
         req_key,
         method: method.to_string(),
         params,
         protocol_era,
-        cancel_flag,
+        cancel_signal,
         progress_token,
-        ctx: shared.exec_ctx(),
+        ctx,
     })
 }
 
@@ -328,14 +352,34 @@ impl McpSession {
             ClassifiedRpcItem::ImmediateReply(v) => Some(v),
             ClassifiedRpcItem::Work(work) => {
                 if is_async_work(&work) {
+                    let req_id = work.req_id.clone();
+                    let req_key = work.req_key.clone();
+                    let era = work.protocol_era;
                     let handle = match self.resolve_runtime_handle() {
                         Ok(h) => h,
                         Err(err) => {
-                            finish_active_request(&self.shared, &work.req_key);
-                            return Some(wrap_tool_reply(&work.req_id, Err(err)));
+                            finish_active_request(&self.shared, &req_key);
+                            return Some(wrap_tool_reply_for_era(&req_id, era, Err(err)));
                         }
                     };
-                    Some(handle.block_on(execute_work_async(&work, &NoopProgressSink)))
+                    if tokio::runtime::Handle::try_current().is_ok() {
+                        let out = std::thread::scope(|s| {
+                            s.spawn(move || {
+                                handle.block_on(execute_work_async(&work, &NoopProgressSink))
+                            })
+                            .join()
+                            .unwrap_or_else(|_| {
+                                json_rpc_error_value(
+                                    req_id,
+                                    -32603,
+                                    "internal MCP async dispatch join error",
+                                )
+                            })
+                        });
+                        Some(out)
+                    } else {
+                        Some(handle.block_on(execute_work_async(&work, &NoopProgressSink)))
+                    }
                 } else {
                     Some(execute_work_sync(&work))
                 }

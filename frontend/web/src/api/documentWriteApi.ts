@@ -6,7 +6,6 @@ import { ApiClientError, docUrl, postJson, type TransportPort } from "./transpor
 import type { DocumentApiPort, DocumentMutationResult } from "./documentApi";
 import type {
   AddElementResponse,
-  ArchitectureDocument,
   AutoLayoutResponse,
   DeleteApprovalResponseDto,
   DeleteDocumentResponseDto,
@@ -14,6 +13,7 @@ import type {
   ExportArtifactResponse,
   ExportThemePreset,
   PageMutationResponse,
+  RestoreVersionResponse,
   UndoRedoResponse,
   VersionDiffResponseDto,
   VersionSummary
@@ -30,6 +30,8 @@ export function createDocumentWriteApi(transport: TransportPort): DocumentWriteA
       method,
       ...(body !== undefined ? { body: JSON.stringify(body) } : {})
     });
+  const normTheme = (t?: string): ExportThemePreset =>
+    t === "aws_official" || t === "minimal_bw" || t === "dark" ? t : t === "light" ? "aws_official" : "dark";
   const postDoc = <T>(docId: string, sub: string, body?: unknown) =>
     postJson<T>(transport, docUrl(docId, sub), body);
 
@@ -59,27 +61,34 @@ export function createDocumentWriteApi(transport: TransportPort): DocumentWriteA
     autoLayoutAtomic: (docId, p) => postDoc<AutoLayoutResponse>(docId, "/commands/auto-layout", p),
     duplicateElementsAtomic: (docId, p) => postDoc<DuplicateElementsResponse>(docId, "/commands/duplicate", p),
     getVersionDiff: (docId, vid) => transport.requestJson<VersionDiffResponseDto>(docUrl(docId, `/versions/${encodeURIComponent(vid)}/diff`)),
-    restoreVersion: (docId, vid, rev) => postDoc<{ document: ArchitectureDocument; version: VersionSummary }>(docId, `/versions/${encodeURIComponent(vid)}/restore`, { expected_document_revision: rev, approved: true }),
-    undoDocument: (docId, rev) => postDoc<UndoRedoResponse>(docId, "/undo", { expected_document_revision: rev }),
-    redoDocument: (docId, rev) => postDoc<UndoRedoResponse>(docId, "/redo", { expected_document_revision: rev }),
+    restoreVersion: (docId, vid, rev, activePageId) =>
+      postDoc<RestoreVersionResponse>(docId, `/versions/${encodeURIComponent(vid)}/restore`, {
+        expected_document_revision: rev,
+        approved: true,
+        ...(activePageId ? { active_page_id: activePageId } : {})
+      }),
+    undoDocument: (docId, rev, activePageId) =>
+      postDoc<UndoRedoResponse>(docId, "/undo", {
+        expected_document_revision: rev,
+        ...(activePageId ? { active_page_id: activePageId } : {})
+      }),
+    redoDocument: (docId, rev, activePageId) =>
+      postDoc<UndoRedoResponse>(docId, "/redo", {
+        expected_document_revision: rev,
+        ...(activePageId ? { active_page_id: activePageId } : {})
+      }),
     exportArtifact: (docId, format, o) => postDoc<ExportArtifactResponse>(docId, "/export", {
       format,
-      theme: o?.theme === "aws_official" || o?.theme === "minimal_bw" || o?.theme === "dark" ? o.theme : o?.theme === "light" ? "aws_official" : "dark",
+      theme: normTheme(o?.theme),
       scale: o?.scale ?? 1,
       strict_aws: o?.strictAws ?? false,
       ...(o?.pageId ? { page_id: o.pageId } : {})
     }),
     async exportBundle(docId, o): Promise<Blob> {
       if (!transport.requestArrayBuffer) throw new ApiClientError(501, "TRANSPORT_BINARY_UNSUPPORTED", "Binary export unsupported");
-      const theme: ExportThemePreset =
-        o?.theme === "aws_official" || o?.theme === "minimal_bw" || o?.theme === "dark"
-          ? o.theme
-          : o?.theme === "light"
-            ? "aws_official"
-            : "dark";
       const buffer = await transport.requestArrayBuffer(docUrl(docId, "/export-bundle"), {
         method: "POST",
-        body: JSON.stringify({ format: o?.format ?? "svg_zip", theme, scale: o?.scale ?? 1, strict_aws: o?.strictAws ?? false })
+        body: JSON.stringify({ format: o?.format ?? "svg_zip", theme: normTheme(o?.theme), scale: o?.scale ?? 1, strict_aws: o?.strictAws ?? false })
       });
       return new Blob([buffer], { type: "application/zip" });
     }

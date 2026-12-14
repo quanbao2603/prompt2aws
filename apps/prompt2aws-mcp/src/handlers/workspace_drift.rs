@@ -14,8 +14,8 @@ use crate::protocol::rpc_framing::{
 };
 use crate::protocol::McpExecutionContext;
 use crate::tools::{
-    CompareWorkspaceDriftArgs, ListAuditEventsArgs, ListWorkspaceIacFilesArgs,
-    ProposeDiagramToIacArgs, ProposeIacToDiagramArgs,
+    CompareSourceKindArg, CompareWorkspaceDriftArgs, DriftDirectionArg, ListAuditEventsArgs,
+    ListWorkspaceIacFilesArgs, ProposeDiagramToIacArgs, ProposeIacToDiagramArgs,
 };
 
 impl McpExecutionContext {
@@ -48,24 +48,10 @@ impl McpExecutionContext {
         &self,
         args: CompareWorkspaceDriftArgs,
     ) -> Result<Value, ToolExecError> {
-        let direction = match args
-            .direction
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            None => None,
-            Some("iac_to_diagram") => Some(DriftSyncDirection::IacToDiagram),
-            Some("diagram_to_iac") => Some(DriftSyncDirection::DiagramToIac),
-            Some(other) => {
-                return Err(ToolExecError::invalid_input(
-                    "INVALID_DIRECTION",
-                    format!("unknown drift direction '{other}'; expected iac_to_diagram or diagram_to_iac"),
-                ));
-            }
-        };
+        let direction = args.direction.map(|d| match d {
+            DriftDirectionArg::IacToDiagram => DriftSyncDirection::IacToDiagram,
+            DriftDirectionArg::DiagramToIac => DriftSyncDirection::DiagramToIac,
+        });
 
         if direction == Some(DriftSyncDirection::DiagramToIac) {
             let write_target = args.target_rel_path.as_deref().unwrap_or(&args.rel_path);
@@ -85,8 +71,8 @@ impl McpExecutionContext {
                 base: DriftComparePathRequest {
                     document_id: args.document_id,
                     rel_path: args.rel_path,
-                    source_kind: args.source_kind,
-                    policy: args.policy,
+                    source_kind: args.source_kind.map(|k| k.as_str().to_string()),
+                    policy: args.policy.map(|p| p.as_str().to_string()),
                     actor: self.actor.clone(),
                     nonce,
                     now_epoch_secs: now,
@@ -169,16 +155,16 @@ impl McpExecutionContext {
         &self,
         args: ProposeDiagramToIacArgs,
     ) -> Result<Value, ToolExecError> {
-        let norm_kind = args.source_kind.trim().to_ascii_lowercase();
-        if !matches!(norm_kind.as_str(), "terraform" | "hcl" | "terraform_hcl") {
+        if args.source_kind != CompareSourceKindArg::Terraform {
             return Err(ToolExecError::invalid_input(
                 "UNSUPPORTED_FORMAT",
                 format!(
                     "p2a_propose_diagram_to_iac supports only 'terraform' source_kind (got '{}')",
-                    args.source_kind
+                    args.source_kind.as_str()
                 ),
             ));
         }
+        let norm_kind = args.source_kind.as_str();
         let doc = self.open_document_or_not_found(&args.document_id)?;
         let source_rel = match args
             .source_id
@@ -206,7 +192,7 @@ impl McpExecutionContext {
         };
         let (doc_id, comparison) = self.compare_document_with_iac(
             &args.document_id,
-            &args.source_kind,
+            norm_kind,
             Some(source_rel.clone()),
             &args.content,
             None,
@@ -234,7 +220,7 @@ impl McpExecutionContext {
                     &fp,
                     &self.actor,
                     &source_rel,
-                    &norm_kind,
+                    norm_kind,
                     &comparison.drift.source_fingerprint,
                     &comparison.diagram_to_iac_proposal.proposed_hcl_preview,
                     now,
@@ -279,7 +265,7 @@ impl McpExecutionContext {
         let doc = self.open_document_or_not_found(&args.document_id)?;
         let (doc_id, comparison) = self.compare_document_with_iac(
             &args.document_id,
-            &args.source_kind,
+            args.source_kind.as_str(),
             args.source_id,
             &args.content,
             None,
@@ -315,7 +301,7 @@ impl McpExecutionContext {
                         &fp,
                         *document,
                         json!({
-                            "source_kind": args.source_kind,
+                            "source_kind": args.source_kind.as_str(),
                             "stale_candidates": comparison.source_to_diagram_proposal.stale_candidates_preserved
                         }),
                         "IaC -> Diagram topology patch proposal",

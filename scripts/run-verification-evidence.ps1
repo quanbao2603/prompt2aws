@@ -59,6 +59,31 @@ try {
         -CommandDisplay "powershell ./scripts/check-architecture-gates.ps1" `
         -Action { & (Join-Path $PSScriptRoot "check-architecture-gates.ps1") }
 
+    $results += Invoke-Gate -Name "release-manifest-check" -LogFile "release-manifest.log" `
+        -CommandDisplay "powershell ./scripts/generate-release-manifest.ps1 -CheckOnly" `
+        -Action { & (Join-Path $PSScriptRoot "generate-release-manifest.ps1") -CheckOnly }
+
+    $results += Invoke-Gate -Name "ps-contract-tests" -LogFile "ps-contract-tests.log" `
+        -CommandDisplay "powershell ./scripts/tests/*.ps1" `
+        -Action {
+            $testFiles = Get-ChildItem -Path (Join-Path $PSScriptRoot "tests") -Filter "*.ps1" | Sort-Object Name
+            foreach ($f in $testFiles) {
+                $global:LASTEXITCODE = 0
+                & $f.FullName
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Contract test failed: $($f.Name) (exit $LASTEXITCODE)"
+                }
+            }
+        }
+
+    $results += Invoke-Gate -Name "pure-core-no-default-features" -LogFile "no-default-features.log" `
+        -CommandDisplay "cargo check -p p2a-export --no-default-features -j 1 && cargo check -p p2a-catalog --no-default-features -j 1" `
+        -Action {
+            cargo check -p p2a-export --no-default-features -j 1
+            if ($LASTEXITCODE -ne 0) { return }
+            cargo check -p p2a-catalog --no-default-features -j 1
+        }
+
     $results += Invoke-Gate -Name "cargo-fmt" -LogFile "fmt.log" `
         -CommandDisplay "cargo fmt --all -- --check" `
         -Action { cargo fmt --all -- --check }
@@ -80,11 +105,13 @@ try {
         -Action { cargo deny check }
 
     $results += Invoke-Gate -Name "frontend-test" -LogFile "frontend-test.log" `
-        -CommandDisplay "cd frontend/web && npm run typecheck && npm test -- --run" `
+        -CommandDisplay "cd frontend/web && npm run typecheck && npm run lint && npm test -- --run" `
         -Action {
             Push-Location (Join-Path $repoRoot "frontend\web")
             try {
                 npm run typecheck
+                if ($LASTEXITCODE -ne 0) { return }
+                npm run lint
                 if ($LASTEXITCODE -ne 0) { return }
                 npm test -- --run
             } finally {

@@ -1,63 +1,106 @@
 //! Async HTTP work execution, cancellation polling, and SSE subscription streaming (`M3-3`).
 
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use p2a_ai::{AiProgressSink, NoopProgressSink};
+use p2a_ai::{AiProgressEvent, AiProgressSink, NoopProgressSink};
 use p2a_ports::{AtomicCancelFlag, CancellationCheck};
-use serde_json::Value;
+use p2a_security_core::Redactor;
+use serde_json::{json, Value};
 use tokio::sync::{mpsc, Notify, OwnedSemaphorePermit};
 
 use crate::protocol::budget::MAX_RESPONSE_BYTES;
 use crate::protocol::dispatch::{is_async_work, QueuedWorkItem};
+use crate::protocol::era::{ProtocolEra, META_SUBSCRIPTION_ID_KEY};
 use crate::protocol::http_bridge::{McpHttpRejection, McpHttpResponse, McpHttpSseItem};
-use crate::protocol::http_bridge_validate::{
-    cap_http_json_reply, reject, HttpSseProgressSink, ValidatedHttpRpc,
-};
+use crate::protocol::http_bridge_validate::{cap_http_json_reply, reject, ValidatedHttpRpc};
 use crate::protocol::rpc_framing::json_rpc_error_value;
 use crate::protocol::subscriptions::SubscriptionGuard;
-use crate::protocol::subscriptions_wal::{check_subscription_targets_allowed, policy_toolsets};
+use crate::protocol::subscriptions_parse::{check_subscription_targets_allowed, policy_toolsets};
 use crate::protocol::tool_router::{execute_work_async, execute_work_sync};
-use crate::protocol::{McpExecutionContext, McpSharedState, SessionControlState};
+use crate::protocol::{McpCancelSignal, McpExecutionContext, McpSharedState, SessionControlState};
 
-const MAX_UI_CLIENT_CACHE: usize = 64;
 pub(crate) const SSE_CHANNEL_CAPACITY: usize = 32;
+const SSE_PROGRESS_MIN_INTERVAL_MS: u64 = 200;
 
-pub(crate) type InflightCancelMap = BTreeMap<(String, String), Vec<(u64, Arc<AtomicCancelFlag>)>>;
-
-#[derive(Debug, Default)]
-pub(crate) struct UiClientCache {
-    order: VecDeque<String>,
-    entries: BTreeMap<String, bool>,
+pub(crate) struct HttpSseProgressSink {
+    token: Value,
+    seq: AtomicU64,
+    started_at: Instant,
+    last_emit_ms: AtomicU64,
+    finished: Arc<AtomicBool>,
+    cancel: Arc<AtomicCancelFlag>,
+    tx: mpsc::Sender<McpHttpSseItem>,
 }
 
-impl UiClientCache {
-    pub(crate) fn record(&mut self, client: &str, supported: bool) {
-        if !self.entries.contains_key(client) {
-            while self.order.len() >= MAX_UI_CLIENT_CACHE {
-                if let Some(old) = self.order.pop_front() {
-                    self.entries.remove(&old);
-                }
-            }
-            self.order.push_back(client.to_string());
+impl HttpSseProgressSink {
+    pub(crate) fn new(
+        token: Value,
+        finished: Arc<AtomicBool>,
+        cancel: Arc<AtomicCancelFlag>,
+        tx: mpsc::Sender<McpHttpSseItem>,
+    ) -> Self {
+        Self {
+            token,
+            seq: AtomicU64::new(0),
+            started_at: Instant::now(),
+            last_emit_ms: AtomicU64::new(u64::MAX),
+            finished,
+            cancel,
+            tx,
         }
-        self.entries.insert(client.to_string(), supported);
-    }
-
-    pub(crate) fn get(&self, client: &str) -> bool {
-        self.entries.get(client).copied().unwrap_or(false)
     }
 }
 
-pub(crate) struct HttpInflightGuard<'a> {
-    pub(crate) map: &'a Mutex<InflightCancelMap>,
+impl AiProgressSink for HttpSseProgressSink {
+    fn on_progress(&self, event: AiProgressEvent) {
+        if self.finished.load(Ordering::Acquire) || self.cancel.is_cancelled() {
+            return;
+        }
+        let elapsed_ms = self.started_at.elapsed().as_millis() as u64;
+        let prev = self.last_emit_ms.load(Ordering::Acquire);
+        if prev != u64::MAX && elapsed_ms.saturating_sub(prev) < SSE_PROGRESS_MIN_INTERVAL_MS {
+            return;
+        }
+        if self
+            .last_emit_ms
+            .compare_exchange(prev, elapsed_ms, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let progress = self.seq.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+        let (safe_msg, _) = Redactor::new().redact_text(&event.message);
+        let data = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": {
+                "progressToken": self.token,
+                "progress": progress,
+                "message": safe_msg
+            }
+        })
+        .to_string();
+        if data.len() <= MAX_RESPONSE_BYTES {
+            let _ = self.tx.try_send(McpHttpSseItem {
+                event: "message",
+                data,
+            });
+        }
+    }
+}
+
+pub(crate) type InflightCancelMap = BTreeMap<(String, String), Vec<(u64, McpCancelSignal)>>;
+
+pub(crate) struct HttpInflightGuard {
+    pub(crate) map: Arc<Mutex<InflightCancelMap>>,
     pub(crate) key: (String, String),
     pub(crate) uid: u64,
 }
 
-impl Drop for HttpInflightGuard<'_> {
+impl Drop for HttpInflightGuard {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.map.lock() {
             let remove_key = if let Some(list) = guard.get_mut(&self.key) {
@@ -80,7 +123,9 @@ pub(crate) fn clone_scratch_control(
     let ctrl = shared.control.lock().ok()?;
     Some(SessionControlState {
         lifecycle: ctrl.lifecycle,
+        negotiated_initialize_era: ProtocolEra::Modern20260728,
         discovery_seen: true,
+        startup_read_only: ctrl.startup_read_only,
         read_only: ctrl.read_only,
         enabled_toolsets: ctrl.enabled_toolsets.clone(),
         tool_profile: ctrl.tool_profile,
@@ -90,6 +135,7 @@ pub(crate) fn clone_scratch_control(
         effective_policy: ctrl.effective_policy.clone(),
         mcp_apps_enabled: ctrl.mcp_apps_enabled,
         client_supports_mcp_apps: false,
+        client_supports_antigravity_ui: false,
     })
 }
 
@@ -97,27 +143,37 @@ pub(crate) fn spawn_http_sse_work(
     work: QueuedWorkItem,
     deadline: Duration,
     permit: OwnedSemaphorePermit,
-    cancel: Arc<AtomicCancelFlag>,
+    inflight_guard: HttpInflightGuard,
+    cancel: McpCancelSignal,
     progress_token: Option<Value>,
 ) -> McpHttpResponse {
     let (tx, rx) = mpsc::channel(SSE_CHANNEL_CAPACITY);
     tokio::spawn(async move {
         let _permit = permit;
+        let _inflight = inflight_guard;
         let finished = Arc::new(AtomicBool::new(false));
-        let reply = run_http_work_with_deadline(
-            work,
-            deadline,
-            Arc::clone(&cancel),
-            progress_token.map(|tok| {
-                Box::new(HttpSseProgressSink::new(
-                    tok,
-                    Arc::clone(&finished),
-                    cancel,
-                    tx.clone(),
-                )) as Box<dyn AiProgressSink>
-            }),
-        )
-        .await;
+        let cancel_for_close = cancel.clone();
+        let tx_for_close = tx.clone();
+        let reply = tokio::select! {
+            biased;
+            _ = tx_for_close.closed() => {
+                cancel_for_close.cancel();
+                None
+            }
+            res = run_http_work_with_deadline(
+                work,
+                deadline,
+                cancel.clone(),
+                progress_token.map(|tok| {
+                    Box::new(HttpSseProgressSink::new(
+                        tok,
+                        Arc::clone(&finished),
+                        cancel.flag_arc(),
+                        tx.clone(),
+                    )) as Box<dyn AiProgressSink>
+                }),
+            ) => res,
+        };
         finished.store(true, Ordering::Release);
         if let Some(r) = reply {
             let data = cap_http_json_reply(r).to_string();
@@ -139,7 +195,7 @@ pub(crate) async fn handle_http_subscriptions_listen(
     req_id: Value,
     validated: ValidatedHttpRpc,
     permit: OwnedSemaphorePermit,
-    cancel: Arc<AtomicCancelFlag>,
+    cancel: McpCancelSignal,
 ) -> Result<McpHttpResponse, McpHttpRejection> {
     if !validated.accepts_sse {
         return Err(reject(
@@ -168,11 +224,18 @@ pub(crate) async fn handle_http_subscriptions_listen(
     }
 
     let owner_key = format!("http:{client_label}");
+    let lifecycle_enabled = policy.allowed_toolsets.contains("lifecycle");
     let reg = shared
         .subscriptions
-        .register_modern(Arc::clone(&shared.services), owner_key, spec)
+        .register_modern(
+            Arc::clone(&shared.services),
+            owner_key,
+            req_id.clone(),
+            lifecycle_enabled,
+            spec,
+        )
         .await;
-    let (_sub_id, ack_frame, sub_rx, cancel_notify, sub_guard) = match reg {
+    let (ack_frame, sub_rx, cancel_notify, sub_guard) = match reg {
         Ok(v) => v,
         Err((code, msg)) => {
             return Ok(McpHttpResponse::Json(json_rpc_error_value(
@@ -182,6 +245,7 @@ pub(crate) async fn handle_http_subscriptions_listen(
     };
 
     Ok(spawn_subscription_sse_pump(
+        req_id,
         ack_frame,
         sub_rx,
         cancel_notify,
@@ -192,12 +256,13 @@ pub(crate) async fn handle_http_subscriptions_listen(
 }
 
 fn spawn_subscription_sse_pump(
+    req_id: Value,
     ack_frame: String,
     mut sub_rx: mpsc::Receiver<String>,
     cancel_notify: Arc<Notify>,
     sub_guard: SubscriptionGuard,
     permit: OwnedSemaphorePermit,
-    cancel: Arc<AtomicCancelFlag>,
+    cancel: McpCancelSignal,
 ) -> McpHttpResponse {
     let (tx, rx) = mpsc::channel::<McpHttpSseItem>(SSE_CHANNEL_CAPACITY);
     let _ = tx.try_send(McpHttpSseItem {
@@ -214,6 +279,7 @@ fn spawn_subscription_sse_pump(
             tokio::select! {
                 biased;
                 _ = tx.closed() => break,
+                _ = cancel.notified() => break,
                 _ = cancel_notify.notified() => break,
                 maybe_msg = sub_rx.recv() => match maybe_msg {
                     Some(data) if data.len() <= MAX_RESPONSE_BYTES => {
@@ -222,9 +288,23 @@ fn spawn_subscription_sse_pump(
                         }
                     }
                     Some(_) => {}
-                    None => break,
+                    None => {
+                        if !cancel.is_cancelled() && !tx.is_closed() {
+                            let done = json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "result": {
+                                    "resultType": "complete",
+                                    "status": "server_shutdown",
+                                    "_meta": { META_SUBSCRIPTION_ID_KEY: req_id }
+                                }
+                            })
+                            .to_string();
+                            let _ = tx.send(McpHttpSseItem { event: "message", data: done }).await;
+                        }
+                        break;
+                    }
                 },
-                _ = tokio::time::sleep(Duration::from_millis(25)) => {}
             }
         }
     });
@@ -234,7 +314,7 @@ fn spawn_subscription_sse_pump(
 pub(crate) async fn run_http_work_with_deadline(
     work: QueuedWorkItem,
     deadline: Duration,
-    cancel: Arc<AtomicCancelFlag>,
+    cancel: McpCancelSignal,
     progress_sink: Option<Box<dyn AiProgressSink>>,
 ) -> Option<Value> {
     if cancel.is_cancelled() {
@@ -243,7 +323,7 @@ pub(crate) async fn run_http_work_with_deadline(
     let req_id = work.req_id.clone();
     let timed = tokio::select! {
         biased;
-        _ = wait_until_cancelled(&cancel) => return None,
+        _ = cancel.notified() => return None,
         res = async {
             if is_async_work(&work) {
                 let sink: Box<dyn AiProgressSink> =
@@ -273,11 +353,5 @@ pub(crate) async fn run_http_work_with_deadline(
             -32002,
             "MCP HTTP request exceeded execution deadline",
         )),
-    }
-}
-
-async fn wait_until_cancelled(cancel: &AtomicCancelFlag) {
-    while !cancel.is_cancelled() {
-        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }

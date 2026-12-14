@@ -1,0 +1,282 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, test } from "@playwright/test";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webDir = path.resolve(here, "..");
+const repoRoot = path.resolve(webDir, "..", "..");
+const distDir = path.join(webDir, "dist");
+
+function resolveServerBinary(): string {
+  const envOverride = process.env.P2A_SERVER_BIN?.trim();
+  if (envOverride && fs.existsSync(envOverride)) return envOverride;
+  const ext = process.platform === "win32" ? ".exe" : "";
+  const rawTargetDir = process.env.CARGO_TARGET_DIR?.trim();
+  const cargoTargetDir = rawTargetDir
+    ? path.isAbsolute(rawTargetDir)
+      ? rawTargetDir
+      : path.resolve(repoRoot, rawTargetDir)
+    : undefined;
+  const roots = cargoTargetDir ? [cargoTargetDir, path.join(repoRoot, "target")] : [path.join(repoRoot, "target")];
+  const candidates = Array.from(
+    new Set(
+      roots.flatMap((r) => [path.join(r, "debug", `prompt2aws-server${ext}`), path.join(r, "release", `prompt2aws-server${ext}`)])
+    )
+  );
+  const found = candidates.find((p) => fs.existsSync(p));
+  if (!found) throw new Error(`prompt2aws-server not found. Checked:\n${candidates.join("\n")}`);
+  return found;
+}
+
+function allocateFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === "string") return srv.close(() => reject(new Error("No port")));
+      srv.close((err?: Error) => (err ? reject(err) : resolve(addr.port)));
+    });
+  });
+}
+
+async function waitForHealth(baseUrl: string, timeoutMs = 20_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${baseUrl}/`);
+      if (res.ok) return;
+    } catch {
+      // Retry until ready
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`Timed out waiting for ${baseUrl}/`);
+}
+
+test.describe("W-P1 Web Canvas & Server Parity E2E", () => {
+  test("W-P1-1/2/3/5: welcome canvases, catalog drop, annotation resize, description, outline, findings/pricing/simulation/zip", async ({
+    page
+  }) => {
+    test.setTimeout(90_000);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.locator("header")).toBeVisible();
+    await expect(page.getByTestId("welcome-empty-state").or(page.locator(".react-flow__pane"))).toBeVisible();
+    if (!(await page.getByTestId("welcome-empty-state").isVisible())) {
+      await page.getByRole("button", { name: "prompt2aws Home" }).click();
+    }
+    await expect(page.getByTestId("welcome-empty-state")).toBeVisible();
+
+    // 1. Welcome sample picker + Return Home -> Blank Canvas -> Recent Canvases
+    await page.getByTestId("welcome-sample-select").selectOption("ha_three_tier");
+    await page.getByTestId("welcome-load-sample-btn").click();
+    await expect(page.locator(".react-flow__node-awsService").first()).toBeVisible();
+
+    await page.getByRole("button", { name: "prompt2aws Home" }).click();
+    await expect(page.getByTestId("welcome-empty-state")).toBeVisible();
+    await page.getByTestId("welcome-blank-canvas-btn").click();
+    await expect(page.getByTestId("status-banner")).toContainText("Created blank project");
+
+    await page.getByRole("button", { name: "prompt2aws Home" }).click();
+    const recentBox = page.getByTestId("welcome-recent-canvases");
+    await expect(recentBox).toBeVisible();
+    await recentBox.locator("button").first().click();
+    await expect(page.locator(".react-flow__node-awsContainer").first()).toBeVisible();
+
+    // 2. Load ha_three_tier via Sample Picker from toolbar for VPC/Subnet/Findings/Pricing/Simulation
+    await page.getByRole("button", { name: /\+ Sample/i }).click();
+    await page.getByRole("button", { name: /3-Tier HA Web App/i }).click();
+    await expect(page.locator(".react-flow__node-awsService").first()).toBeVisible();
+
+    // 3. Catalog drag-drop directly onto VPC container
+    await page.getByTestId("dock-catalog").click();
+    await page.getByPlaceholder("Search EC2, Lambda, RDS, S3...").fill("Lambda");
+    const lambdaRow = page.locator('[data-testid^="catalog-row-"]').filter({ hasText: /Lambda/i }).first();
+    await expect(lambdaRow).toBeVisible();
+    const vpcNode = page.locator(".react-flow__node-awsContainer").nth(1);
+    const vpcBox = await vpcNode.boundingBox();
+    expect(vpcBox).not.toBeNull();
+    if (vpcBox) {
+      await lambdaRow.dragTo(vpcNode, { force: true, targetPosition: { x: 40, y: 40 } });
+      await expect(page.getByTestId("status-banner")).toContainText(/Added/i);
+    }
+    await page.getByTestId("dock-catalog").click();
+
+    // 4. Annotation add + resize via NodeResizer
+    await page.getByTestId("dock-add-annotation").click();
+    await page.getByTestId("add-annotation-note").click();
+    const annNode = page.locator(".react-flow__node-awsAnnotation").first();
+    await expect(annNode).toBeVisible();
+    await annNode.click();
+    const annResize = annNode.locator(".react-flow__resize-control.handle.bottom.right");
+    await expect(annResize).toBeVisible();
+    const annBox = await annResize.boundingBox();
+    if (annBox) {
+      await page.mouse.move(annBox.x + annBox.width / 2, annBox.y + annBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(annBox.x + 80, annBox.y + 40, { steps: 6 });
+      await page.mouse.up();
+      await expect(page.getByTestId("status-banner")).toContainText(/Saved position|Pinned/i);
+    }
+
+    // 5. Select a service node, edit metadata.description, toggle Inspector
+    const svcNode = page.locator(".react-flow__node-awsService").first();
+    await svcNode.click();
+    const descInput = page.getByTestId("metadata-description-input");
+    await expect(descInput).toBeVisible();
+    await descInput.fill("E2E W-P1 node note");
+    await descInput.blur();
+    await expect(page.getByTestId("status-banner")).toContainText(/Saved changes to/i);
+
+    await page.getByTestId("dock-inspector").click();
+    await expect(descInput).toBeHidden();
+    await page.getByTestId("dock-inspector").click();
+    await expect(descInput).toHaveValue("E2E W-P1 node note");
+
+    // 6. Outline search + focus pan
+    await page.getByTestId("dock-outline").click();
+    await page.getByTestId("outline-search-input").fill("ALB");
+    const outlineBtn = page.locator('[data-testid^="outline-node-"]').first();
+    await expect(outlineBtn).toBeVisible();
+    await outlineBtn.click();
+    await page.getByTestId("dock-outline").click();
+
+    // 7. Findings filters + BudgetEstimateBanner + Highlight -> Clear Highlighted Nodes pill
+    await page.getByTestId("workbench-tools-trigger").click();
+    await page.getByRole("menuitem", { name: /^Findings/i }).click();
+    await expect(page.getByTestId("findings-filter-bar")).toBeVisible();
+    await page.getByLabel("Budget ($/mo)").fill("1");
+    await expect(page.getByTestId("budget-estimate-banner")).toContainText("Offline Estimate Threshold");
+    await expect(page.getByTestId("budget-estimate-banner")).toContainText("not an AWS billing or account spend limit");
+
+    const highlightBtn = page.getByRole("button", { name: /Highlight \(\d+\)/i }).first();
+    if (await highlightBtn.isVisible()) {
+      await highlightBtn.click();
+      const clearPill = page.getByRole("button", { name: /Clear Highlighted Nodes/i });
+      await expect(clearPill).toBeVisible();
+      await clearPill.click();
+      await expect(clearPill).toBeHidden();
+    }
+
+    // 8. Terraform Download All Files (ZIP) -> /iac/bundle.zip
+    await page.getByTestId("workbench-tools-trigger").click();
+    await page.getByRole("menuitem", { name: /^Terraform/i }).click();
+    const zipRespPromise = page.waitForResponse((res) => res.url().includes("/iac/bundle.zip") && res.status() === 200);
+    await page.getByRole("button", { name: /Download All Files \(ZIP\)/i }).click();
+    const zipResp = await zipRespPromise;
+    expect(zipResp.headers()["content-type"]).toContain("application/zip");
+
+    // 9. Pricing batch Save All Pricing Edits + CSV export + budget UI
+    await page.getByTestId("workbench-tools-trigger").click();
+    await page.getByRole("menuitem", { name: /^Pricing/i }).click();
+    await page.getByTestId("pricing-budget-input").fill("10");
+    await expect(page.getByTestId("budget-estimate-banner")).toBeVisible();
+    const qtyInputs = page.locator('[data-testid^="pricing-qty-"]');
+    await expect(qtyInputs.first()).toBeVisible();
+    await qtyInputs.nth(0).fill("3");
+    await qtyInputs.nth(1).fill("2");
+    await page.getByTestId("pricing-save-all-btn").click();
+    await expect(page.getByText(/Saved pricing for/i)).toBeVisible();
+    const dlPromise = page.waitForEvent("download");
+    await page.getByTestId("pricing-export-csv-btn").click();
+    const csvDl = await dlPromise;
+    expect(csvDl.suggestedFilename()).toContain(".pricing.csv");
+
+    // 10. Simulation traces table
+    await page.getByTestId("workbench-tools-trigger").click();
+    await page.getByRole("menuitem", { name: /^Simulation/i }).click();
+    await page.getByRole("button", { name: /Run Bounded Simulation/i }).click();
+    await expect(page.getByTestId("simulation-node-stats-table")).toBeVisible();
+    await expect(page.getByTestId("simulation-traces-table")).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("W-P1-4: --doc and --print-url print loopback deep-link to stderr and open doc directly", async ({ page }) => {
+    const serverBin = resolveServerBinary();
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "p2a-wp1-e2e-"));
+    const dbPath = path.join(tmpDir, "wp1.sqlite");
+
+    const startSrv = async (extraArgs: string[]) => {
+      const port = await allocateFreePort();
+      let stderrOut = "";
+      const child: ChildProcess = spawn(
+        serverBin,
+        ["--host", "127.0.0.1", "--port", String(port), "--auto-port", "--workspace", repoRoot, "--db", dbPath, "--web-dir", distDir, ...extraArgs],
+        { cwd: repoRoot, stdio: ["ignore", "pipe", "pipe"] }
+      );
+      child.stderr?.on("data", (c: Buffer) => {
+        stderrOut += c.toString("utf8");
+      });
+      const stop = async () => {
+        child.kill("SIGTERM");
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(() => {
+            child.kill("SIGKILL");
+            resolve();
+          }, 3000);
+          child.once("exit", () => {
+            clearTimeout(t);
+            resolve();
+          });
+        });
+      };
+      return { port, getStderr: () => stderrOut, stop };
+    };
+
+    // 1. Seed a persistent canvas into dbPath via normal UI flow.
+    let savedDocId = "";
+    const seed = await startSrv([]);
+    try {
+      await waitForHealth(`http://127.0.0.1:${seed.port}`);
+      await page.goto(`http://127.0.0.1:${seed.port}/`);
+      await page.getByTestId("welcome-blank-canvas-btn").click();
+      await expect(page.getByTestId("status-banner")).toContainText("Created blank project");
+      savedDocId = await page.evaluate(() => {
+        const m = window.location.hash.match(/(?:^#|&)doc=([^&]+)/);
+        return m ? decodeURIComponent(m[1]) : "";
+      });
+      expect(savedDocId).toBeTruthy();
+    } finally {
+      await seed.stop();
+    }
+
+    // 2. Restart server with --doc <savedDocId> --print-url and verify deep-link opens doc directly.
+    const deep = await startSrv(["--doc", savedDocId, "--print-url"]);
+    try {
+      const deadline = Date.now() + 20_000;
+      let printedUrl = "";
+      const expectedSuffix = `/#doc=${encodeURIComponent(savedDocId)}`;
+      while (Date.now() < deadline) {
+        const lines = deep.getStderr().split(/\r?\n/);
+        const match = lines.find((l) => l.includes(`http://127.0.0.1:`) && l.includes(expectedSuffix));
+        if (match) {
+          const m = match.match(/http:\/\/127\.0\.0\.1:\d+\/#doc=[^\s]+/);
+          if (m) {
+            printedUrl = m[0];
+            break;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(printedUrl).toContain(expectedSuffix);
+      await waitForHealth(new URL(printedUrl).origin);
+
+      await page.goto(printedUrl);
+      await expect(page.locator("header")).toBeVisible();
+      await expect(page.locator(".react-flow__node-awsContainer").first()).toBeVisible();
+      await expect(page.evaluate(() => window.location.hash)).resolves.toBe(`#doc=${encodeURIComponent(savedDocId)}`);
+    } finally {
+      await deep.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

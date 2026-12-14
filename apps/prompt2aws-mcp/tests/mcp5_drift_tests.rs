@@ -10,7 +10,7 @@ use p2a_ports::ApprovalActor;
 use p2a_schema::parse_yaml;
 use prompt2aws_mcp::{
     parse_toolset_spec, registered_tools, ExportWriteFn, McpSession, McpSessionConfig,
-    MCP_PROTOCOL_VERSION,
+    MCP_INITIALIZE_2025_06_18,
 };
 use serde_json::{json, Value};
 
@@ -88,7 +88,7 @@ fn setup_mcp5(
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "initialize",
-                "params": { "protocolVersion": MCP_PROTOCOL_VERSION, "clientInfo": { "name": "mcp5-test" } }
+                "params": { "protocolVersion": MCP_INITIALIZE_2025_06_18, "clientInfo": { "name": "mcp5-test" } }
             })
             .to_string(),
         )
@@ -96,7 +96,7 @@ fn setup_mcp5(
     let init: Value = serde_json::from_str(&init_raw)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(init["result"]["protocolVersion"], MCP_PROTOCOL_VERSION);
+    assert_eq!(init["result"]["protocolVersion"], MCP_INITIALIZE_2025_06_18);
     assert!(session
         .handle_line(
             &json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} })

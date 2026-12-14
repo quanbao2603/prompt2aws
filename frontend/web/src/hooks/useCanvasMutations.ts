@@ -2,7 +2,7 @@
  * Thin CAS canvas write mutation hook delegating execution to lazy `canvasMutationActions`.
  */
 
-import { useCallback, useEffect, useRef, type MutableRefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, type MutableRefObject } from "react";
 
 import type { DocumentApiPort } from "../api/client";
 import type { AnnotationKind, CatalogIconEntry, DocumentSummary, LayoutResult, VersionSummary } from "../api/types";
@@ -10,6 +10,7 @@ import type { AlignMode } from "../canvas/clipboardAlign";
 import type { CanvasClipboardSnapshot } from "../canvas/clipboardSnapshot";
 import type { PinElementTarget, QuickConnectDirection } from "../canvas/pinPatchBuilder";
 import type { DeleteElementTarget } from "../canvas/topologyPatchBuilder";
+import type { NodeReparentMove } from "../canvas/viewportInteraction";
 import type { MutationExecCtx } from "./canvasMutationActions";
 import { useCanvasEdgeMutations, type SelectedElement } from "./useCanvasEdgeMutations";
 import type { CaptureConflictFn } from "./useConflictRecovery";
@@ -88,19 +89,28 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
     [withBusy, getCtx, latestDocRef]
   );
 
-  const handlePinElements = useCallback((items: PinElementTarget[]) => (items.length ? runMut((m, c, s) => m.execPinElements(c, s, items))() : Promise.resolve()), [runMut]);
+  const staticMut = useMemo(() => {
+    const voidMut = <A extends unknown[]>(
+      fn: (m: typeof import("./canvasMutationActions"), ctx: MutationExecCtx, snap: LatestDocSnapshot, ...a: A) => Promise<void>
+    ) => (...a: A) => { void runMut(fn)(...a); };
+    return {
+      handlePinElements: (items: PinElementTarget[]) => (items.length ? runMut((m, c, s) => m.execPinElements(c, s, items))() : Promise.resolve()),
+      handleQuickConnectService: voidMut((m, c, s, src: string, dir: QuickConnectDirection, entry: CatalogIconEntry) => m.execQuickConnectService(c, s, src, dir, entry)),
+      handleAutoLayout: voidMut((m, c, s) => m.execAutoLayout(c, s, true)),
+      handleClearPinsAutoLayout: voidMut((m, c, s) => m.execAutoLayout(c, s, false)),
+      handleUpdateNode: voidMut((m, c, s, id: string, ch: { label?: string; subtitle?: string | null; parent?: string | null; metadata?: Record<string, unknown> }) => m.execUpdateElementMeta(c, s, "node", id, ch)),
+      handleUpdateContainer: voidMut((m, c, s, id: string, ch: { label?: string; subtitle?: string | null; parent?: string | null; metadata?: Record<string, unknown> }) => m.execUpdateElementMeta(c, s, "container", id, ch)),
+      handleMoveNodeParent: voidMut((m, c, s, nid: string, pid: string | null, pos?: { x: number; y: number }) => m.execMoveNodeParent(c, s, nid, pid, pos)),
+      handleReparentNodes: voidMut((m, c, s, moves: NodeReparentMove[]) => m.execReparentNodesBatch(c, s, moves)),
+      handleDeleteElements: (items: DeleteElementTarget[]) => { if (items.length) void runMut((m, c, s) => m.execDeleteElements(c, s, items))(); },
+      handleDeleteElement: (type: "node" | "container" | "edge" | "annotation", id: string) => void runMut((m, c, s) => m.execDeleteElements(c, s, [{ type, id }]))(),
+      handleAddAnnotation: voidMut((m, c, s, kind: AnnotationKind, text?: string) => m.execAddAnnotation(c, s, kind, text)),
+      handleUpdateAnnotation: voidMut((m, c, s, id: string, ch: { kind?: AnnotationKind; text?: string; attach_to?: string | null; parent?: string | null }) => m.execUpdateAnnotation(c, s, id, ch)),
+      handleAlignSelected: (ids: string[], mode: AlignMode) => runMut((m, c, s) => m.execAlignSelected(c, s, ids, mode))()
+    };
+  }, [runMut]);
   const handleAddCatalogService = useCallback((entry: CatalogIconEntry) => void runMut((m, c, s) => m.execAddCatalogService(c, s, entry, selected, viewportCenterRef.current))(), [runMut, selected, viewportCenterRef]);
-  const handleQuickConnectService = useCallback((src: string, dir: QuickConnectDirection, entry: CatalogIconEntry) => void runMut((m, c, s) => m.execQuickConnectService(c, s, src, dir, entry))(), [runMut]);
-  const handleAutoLayout = useCallback(() => void runMut((m, c, s) => m.execAutoLayout(c, s, true))(), [runMut]);
-  const handleClearPinsAutoLayout = useCallback(() => void runMut((m, c, s) => m.execAutoLayout(c, s, false))(), [runMut]);
-  const handleUpdateNode = useCallback((id: string, ch: { label?: string; subtitle?: string | null; parent?: string | null }) => void runMut((m, c, s) => m.execUpdateElementMeta(c, s, "node", id, ch))(), [runMut]);
-  const handleUpdateContainer = useCallback((id: string, ch: { label?: string; subtitle?: string | null; parent?: string | null }) => void runMut((m, c, s) => m.execUpdateElementMeta(c, s, "container", id, ch))(), [runMut]);
-  const handleMoveNodeParent = useCallback((nid: string, pid: string | null, pos?: { x: number; y: number }) => void runMut((m, c, s) => m.execMoveNodeParent(c, s, nid, pid, pos))(), [runMut]);
-  const handleDeleteElements = useCallback((items: DeleteElementTarget[]) => { if (items.length) void runMut((m, c, s) => m.execDeleteElements(c, s, items))(); }, [runMut]);
-  const handleDeleteElement = useCallback((type: "node" | "container" | "edge" | "annotation", id: string) => handleDeleteElements([{ type, id }]), [handleDeleteElements]);
-  const handleAddAnnotation = useCallback((kind: AnnotationKind, text?: string) => void runMut((m, c, s) => m.execAddAnnotation(c, s, kind, text))(), [runMut]);
-  const handleUpdateAnnotation = useCallback((id: string, ch: { kind?: AnnotationKind; text?: string; attach_to?: string | null; parent?: string | null }) => void runMut((m, c, s) => m.execUpdateAnnotation(c, s, id, ch))(), [runMut]);
-  const handleAlignSelected = useCallback((ids: string[], mode: AlignMode) => runMut((m, c, s) => m.execAlignSelected(c, s, ids, mode))(), [runMut]);
+  const handleAddCatalogServiceAt = useCallback((entry: CatalogIconEntry, parentId: string | null, position: { x: number; y: number }) => void runMut((m, c, s) => m.execAddCatalogService(c, s, entry, selected, viewportCenterRef.current, { parentId, position }))(), [runMut, selected, viewportCenterRef]);
 
   const handleCopySelected = useCallback((ids: string[]) => {
     const snapCur = { ...latestDocRef.current };
@@ -137,11 +147,9 @@ export function useCanvasMutations(opts: UseCanvasMutationsOptions) {
   }, [withBusy, getCtx, latestDocRef]);
 
   return {
-    handlePinElements, handleAddCatalogService, handleQuickConnectService, handleAutoLayout,
-    handleClearPinsAutoLayout, handleUpdateNode, handleUpdateContainer, handleMoveNodeParent,
-    handleDeleteElement, handleDeleteElements, handleAddAnnotation, handleUpdateAnnotation,
-    handleAlignSelected, handleCopySelected,
-    handlePasteClipboard, handleDuplicateSelected,
+    ...staticMut,
+    handleAddCatalogService, handleAddCatalogServiceAt,
+    handleCopySelected, handlePasteClipboard, handleDuplicateSelected,
     ...edgeMutations
   };
 }

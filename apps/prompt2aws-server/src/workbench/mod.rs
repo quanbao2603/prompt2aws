@@ -8,6 +8,7 @@
 pub mod discovery;
 pub mod events;
 pub mod iac;
+pub mod iac_bundle;
 pub mod import;
 pub mod mcp_approvals;
 pub mod models;

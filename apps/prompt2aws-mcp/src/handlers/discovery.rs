@@ -20,7 +20,7 @@ impl McpExecutionContext {
         args: DiscoverPreviewArgs,
         cancel: &dyn CancellationCheck,
     ) -> Result<Value, ToolExecError> {
-        let target = canonicalize_discovery_target(args.target.as_deref())
+        let target = canonicalize_discovery_target(args.target.map(|t| t.as_str()))
             .map_err(ToolExecError::from_app_err)?
             .to_string();
         if let Some(ref p) = args.profile {

@@ -10,6 +10,7 @@ use std::path::Path;
 use clap::Args;
 use p2a_application::ByokStatus;
 
+use crate::commands::doctor_fix::{run_doctor_fix, DoctorFixReport};
 use crate::commands::input::is_reparse_or_symlink;
 use crate::commands::policy_eval::{build_doctor_policy_json, inspect_policy_and_waivers};
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
@@ -22,6 +23,12 @@ pub struct DoctorArgs {
     /// Emit schema-versioned JSON diagnostic report to stdout.
     #[arg(long)]
     pub json: bool,
+    /// Apply opt-in workspace repairs (clean stale server-runtime.json / create missing workspace dirs).
+    #[arg(long)]
+    pub fix: bool,
+    /// Confirm opt-in repairs without interactive TTY prompt (`--fix` only).
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +252,11 @@ pub fn run_doctor(args: DoctorArgs, global: &GlobalCliArgs) -> Result<(), CliFai
     };
     let policy_outcome = inspect_policy_and_waivers(&ro, unix_now_secs());
     let policy_json = build_doctor_policy_json(&policy_outcome);
+    let fix_report: Option<DoctorFixReport> = if args.fix {
+        Some(run_doctor_fix(&ro, args.yes, offline_ready)?)
+    } else {
+        None
+    };
     let policy_status = if policy_json["status"].as_str() == Some("warn") {
         CheckStatus::Warn
     } else {
@@ -269,9 +281,11 @@ pub fn run_doctor(args: DoctorArgs, global: &GlobalCliArgs) -> Result<(), CliFai
     let report = serde_json::json!({
         "schema_version": DOCTOR_SCHEMA_VERSION,
         "overall_status": overall.as_str(),
-        "read_only": true,
+        "read_only": fix_report.is_none(),
         "subprocesses_executed": 0,
         "network_requests": 0,
+        "repairs": fix_report.as_ref().map(|r| &r.repairs),
+        "repairs_skipped": fix_report.as_ref().map(|r| &r.skipped),
         "checks": {
             "workspace": { "status": ws_status.as_str(), "path": ro.workspace_dir(), "details": ws_json },
             "database": {
@@ -333,6 +347,31 @@ pub fn run_doctor(args: DoctorArgs, global: &GlobalCliArgs) -> Result<(), CliFai
             offline_ready,
             snap.catalog().counts.services
         );
+        let mut byok_active = Vec::new();
+        if byok.providers.openai {
+            byok_active.push("openai");
+        }
+        if byok.providers.openai_compatible {
+            byok_active.push("openai_compatible");
+        }
+        if byok.providers.anthropic_compatible {
+            byok_active.push("anthropic_compatible");
+        }
+        if byok.providers.gemini {
+            byok_active.push("gemini");
+        }
+        if byok.providers.bedrock {
+            byok_active.push("bedrock");
+        }
+        if byok.providers.ollama {
+            byok_active.push("ollama");
+        }
+        let byok_label = if byok_active.is_empty() {
+            "none configured".to_string()
+        } else {
+            byok_active.join(", ")
+        };
+        println!("  byok      : {byok_label}");
         println!(
             "  aws       : {} (source={}, profiles={})",
             aws_profiles.redacted_status,
@@ -341,11 +380,15 @@ pub fn run_doctor(args: DoctorArgs, global: &GlobalCliArgs) -> Result<(), CliFai
         );
         println!("  iac tools : terraform={}, tofu={}", tf_state, tofu_state);
         println!("  companions: mcp={}, server={}", mcp_state, server_state);
+        let budget_label = policy_json["monthly_budget_usd"]
+            .as_f64()
+            .map_or_else(|| "none".to_string(), |v| format!("${v:.2}/mo"));
         println!(
-            "  mcp policy: {} (configured={}, waivers={}, budget_mode={}, budget_enforced={})",
+            "  mcp policy: {} (configured={}, waivers={}, monthly_budget_usd={}, budget_mode={}, budget_enforced={})",
             policy_status.as_str(),
             policy_outcome.configured,
             policy_outcome.waivers_file_status,
+            budget_label,
             policy_json["monthly_budget_advisory_mode"]
                 .as_str()
                 .unwrap_or("advisory_only"),
@@ -353,6 +396,14 @@ pub fn run_doctor(args: DoctorArgs, global: &GlobalCliArgs) -> Result<(), CliFai
                 .as_bool()
                 .unwrap_or(false),
         );
+        if let Some(ref fix) = fix_report {
+            for item in &fix.repairs {
+                println!("  fixed     : {item}");
+            }
+            for item in &fix.skipped {
+                println!("  fix skip  : {item}");
+            }
+        }
     }
 
     if overall == CheckStatus::Block {

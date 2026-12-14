@@ -59,7 +59,7 @@ const ServiceGridTile: React.FC<{
           </div>
         )}
       </div>
-      <span className="line-clamp-2 w-full break-words p2a-sm font-medium leading-tight">
+      <span className="line-clamp-2 w-full break-words p2a-sm font-medium leading-snug">
         {shortLabel}
       </span>
     </button>

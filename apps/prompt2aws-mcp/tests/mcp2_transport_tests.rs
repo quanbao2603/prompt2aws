@@ -19,7 +19,7 @@ use p2a_ports::{
 use p2a_schema::catalog::CapabilityMatrix;
 use prompt2aws_mcp::{
     run_transport_with_io, ExportWriteFn, McpSession, McpSessionConfig, McpTransportConfig,
-    MCP_PROTOCOL_VERSION,
+    MCP_INITIALIZE_2025_06_18,
 };
 use serde_json::{json, Value};
 
@@ -284,7 +284,7 @@ fn mcp2_barrier_inflight_cancel_within_500ms_and_pool_full_ping_plus_busy_overlo
     // Handshake
     send_line(
         &in_tx,
-        &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": MCP_PROTOCOL_VERSION, "clientInfo": { "name": "mcp2-test" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": MCP_INITIALIZE_2025_06_18, "clientInfo": { "name": "mcp2-test" } } }),
     );
     let init_r = recv_json(&out_rx, Duration::from_secs(2));
     assert_eq!(init_r["id"], 1);

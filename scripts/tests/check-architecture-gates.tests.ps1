@@ -363,7 +363,6 @@ Assert-HasViolation -TestName "Gate11-Negative-CiDesktopBuild" `
     -ExpectedPattern 'retired Desktop/Tauri build steps'
 
 $riskRegOk = @'
-RUSTSEC-2024-0449 unsafe-libyaml 0.2.11
 RUSTSEC-2026-0206 rustybuzz 0.20.1
 RUSTSEC-2026-0192 ttf-parser 0.25.1
 base64 0.22.1
@@ -382,10 +381,6 @@ skip = [
 ]
 '@
 $lockOk = @'
-[[package]]
-name = "unsafe-libyaml"
-version = "0.2.11"
-
 [[package]]
 name = "rustybuzz"
 version = "0.20.1"
@@ -414,15 +409,15 @@ Assert-HasViolation -TestName "Gate11-Negative-RiskRegisterTauriRef" `
     -ExpectedPattern 'retired Desktop/Tauri'
 
 Assert-HasViolation -TestName "Gate11-Negative-RiskRegisterMissingAdvisory" `
-    -Violations @(Test-DependencyRiskRegisterParity -RiskRegisterContent ($riskRegOk.Replace("RUSTSEC-2024-0449", "RUSTSEC-0000-0000")) -DenyTomlContent $denyOk -CargoLockContent $lockOk) `
-    -ExpectedPattern 'missing tracked advisory.*RUSTSEC-2024-0449'
+    -Violations @(Test-DependencyRiskRegisterParity -RiskRegisterContent ($riskRegOk.Replace("RUSTSEC-2026-0206", "RUSTSEC-0000-0000")) -DenyTomlContent $denyOk -CargoLockContent $lockOk) `
+    -ExpectedPattern 'missing tracked advisory.*RUSTSEC-2026-0206'
 
 Assert-HasViolation -TestName "Gate11-Negative-DenyTomlStaleSkip" `
     -Violations @(Test-DependencyRiskRegisterParity -RiskRegisterContent $riskRegOk -DenyTomlContent ($denyOk.Replace("base64@0.22.1", "base64@0.21.0")) -CargoLockContent $lockOk) `
     -ExpectedPattern 'deny\.toml skip entry.*base64@0\.21\.0.*stale'
 
 Assert-HasViolation -TestName "Gate11-Negative-DenyTomlSilentIgnore" `
-    -Violations @(Test-DependencyRiskRegisterParity -RiskRegisterContent $riskRegOk -DenyTomlContent ($denyOk.Replace("ignore = []", 'ignore = ["RUSTSEC-2024-0449"]')) -CargoLockContent $lockOk) `
+    -Violations @(Test-DependencyRiskRegisterParity -RiskRegisterContent $riskRegOk -DenyTomlContent ($denyOk.Replace("ignore = []", 'ignore = ["RUSTSEC-2026-0206"]')) -CargoLockContent $lockOk) `
     -ExpectedPattern '\[advisories\]\.ignore must be empty'
 
 if ($script:FailedCases.Count -gt 0) {

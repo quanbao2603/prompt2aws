@@ -68,7 +68,7 @@ export const DocumentMenu: React.FC<DocumentMenuProps> = ({
         aria-expanded={open}
         disabled={busy}
         onClick={onToggle}
-        className="inline-flex h-7 min-w-32 max-w-52 items-center justify-between gap-1.5 rounded border border-slate-600 bg-slate-800 px-2 text-xs text-white hover:border-slate-500 hover:bg-slate-700 focus:border-amber-500 focus:outline-none disabled:opacity-40"
+        className="p2a-tbtn-slate inline-flex h-7 min-w-32 max-w-52 items-center justify-between gap-1.5 rounded border px-2 text-xs focus:outline-none disabled:opacity-40"
       >
         <span className="flex min-w-0 items-center gap-1.5">
           <IcoLayers className="h-3.5 w-3.5 shrink-0 p2a-aws" />

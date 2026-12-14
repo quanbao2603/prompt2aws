@@ -11,33 +11,24 @@ use super::SqliteRepository;
 
 impl ModelProfileMetadataRepository for SqliteRepository {
     fn list_metadata(&self) -> Result<Vec<ModelProfileMetadataRecord>, PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        let mut stmt = guard
-            .prepare(
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare(
                 "SELECT id, provider_preset, protocol, model_id, base_url, reasoning_effort, max_output_tokens, sort_order, created_at_ms, updated_at_ms
                  FROM model_profiles
                  ORDER BY sort_order ASC, created_at_ms ASC, id ASC",
-            )
-            .map_err(PersistenceError::from)
-            .map_err(PortError::from)?;
-        let rows = stmt
-            .query_map([], map_model_profile_row)
-            .map_err(PersistenceError::from)
-            .map_err(PortError::from)?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(
-                row.map_err(PersistenceError::from)
-                    .map_err(PortError::from)?,
-            );
-        }
-        Ok(out)
+            )?;
+            let rows = stmt.query_map([], map_model_profile_row)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok::<_, PersistenceError>(out)
+        })
     }
 
     fn get_metadata(&self, id: &str) -> Result<Option<ModelProfileMetadataRecord>, PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        guard
-            .query_row(
+        self.with_read_conn(|conn| {
+            conn.query_row(
                 "SELECT id, provider_preset, protocol, model_id, base_url, reasoning_effort, max_output_tokens, sort_order, created_at_ms, updated_at_ms
                  FROM model_profiles
                  WHERE id = ?1",
@@ -46,7 +37,7 @@ impl ModelProfileMetadataRepository for SqliteRepository {
             )
             .optional()
             .map_err(PersistenceError::from)
-            .map_err(PortError::from)
+        })
     }
 
     fn upsert_metadata(&self, record: &ModelProfileMetadataRecord) -> Result<(), PortError> {

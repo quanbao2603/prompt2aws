@@ -6,7 +6,7 @@ interface SampleDropdownProps {
   onCreateSample: (sampleId: SampleId, title?: string) => void;
 }
 
-const EXAMPLE_ITEMS: ReadonlyArray<{ id: Exclude<SampleId, "blank">; title: string; subtitle: string }> = [
+export const EXAMPLE_ITEMS: ReadonlyArray<{ id: Exclude<SampleId, "blank">; title: string; subtitle: string }> = [
   {
     id: "aws_workload_discovery",
     title: "AWS Workload (VPC + ALB + ECS + RDS)",

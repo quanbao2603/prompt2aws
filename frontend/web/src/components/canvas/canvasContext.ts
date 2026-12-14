@@ -26,8 +26,8 @@ export const PREVIEW_BADGE_LABEL: Record<string, string> = {
 };
 
 export const PREVIEW_RING: Record<string, string> = {
-  added: "p2a-ring outline-emerald-400",
-  updated: "p2a-ring outline-amber-400",
+  added: "p2a-ring outline-emerald-500",
+  updated: "p2a-ring outline-amber-500",
   deleted: "p2a-del-ring"
 };
 
@@ -37,6 +37,9 @@ export const CanvasThemeContext = createContext<CanvasThemeState>({
   resolvedTheme: "dark"
 });
 export const CanvasResizeContext = createContext<
+  ((id: string, x: number, y: number, w: number, h: number) => void) | null
+>(null);
+export const CanvasAnnotationResizeContext = createContext<
   ((id: string, x: number, y: number, w: number, h: number) => void) | null
 >(null);
 export const CanvasQuickConnectContext = createContext<{
@@ -57,3 +60,17 @@ export const CanvasServiceMetadataContext = createContext<
 >(null);
 export const CanvasInlineRenameContext = createContext<CanvasInlineRenameState | null>(null);
 export const CanvasEdgeSelectContext = createContext<((edgeId: string) => void) | null>(null);
+
+export function memoPropsEqual(
+  prev: { id: string; selected?: boolean; data?: unknown },
+  next: { id: string; selected?: boolean; data?: unknown }
+): boolean {
+  if (prev.id !== next.id || prev.selected !== next.selected) return false;
+  if (prev.data === next.data) return true;
+  const a = (prev.data ?? {}) as Record<string, unknown>;
+  const b = (next.data ?? {}) as Record<string, unknown>;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const k of keys) if (!Object.is(a[k], b[k])) return false;
+  return true;
+}

@@ -1,0 +1,381 @@
+use p2a_ports::{
+    ApprovalActor, ApprovalToken, DocumentRepository, ProposalRecord, RuntimeRunRecord,
+    RuntimeRunRepository,
+};
+use p2a_schema::{fingerprint_topology, ArchitectureDocument};
+use p2a_validator::{ArchitectureValidator, ValidatorOptions};
+use serde_json::Value;
+
+use crate::catalog_service::CatalogService;
+use crate::workspace_service::WorkspaceDocumentService;
+use crate::ApplicationError;
+
+pub(crate) fn ensure_human_reviewer(reviewer: &ApprovalActor) -> Result<(), ApplicationError> {
+    if matches!(
+        reviewer,
+        ApprovalActor::McpAgent { .. } | ApprovalActor::AiAssistant
+    ) {
+        return Err(ApplicationError::ApprovalRejected {
+            reason: format!(
+                "actor '{}' cannot act as a human reviewer",
+                reviewer.audit_label()
+            ),
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn is_terminal_status(status: &str) -> bool {
+    matches!(status, "committed" | "applied" | "rejected" | "deleted")
+}
+
+pub(crate) fn compute_effective_status(
+    status: &str,
+    expires_at_epoch_secs: Option<u64>,
+    now_epoch_secs: u64,
+) -> String {
+    if is_terminal_status(status) {
+        return status.to_string();
+    }
+    if status == "expired" || expires_at_epoch_secs.is_some_and(|exp| now_epoch_secs >= exp) {
+        "expired".to_string()
+    } else {
+        status.to_string()
+    }
+}
+
+pub(crate) fn extract_actor_label_from_artifact(artifact: &Value) -> Option<String> {
+    if let Some(s) = artifact.get("proposer_actor").and_then(|v| v.as_str()) {
+        return Some(s.to_string());
+    }
+    let raw = artifact
+        .get("approval_binding")
+        .and_then(|t| t.get("actor"))
+        .or_else(|| artifact.get("actor"))?;
+    if let Ok(actor) = serde_json::from_value::<ApprovalActor>(raw.clone()) {
+        return Some(actor.audit_label());
+    }
+    raw.as_str().map(str::to_string)
+}
+
+pub(crate) fn extract_patch_summary(artifact: &Value, fallback: &str) -> String {
+    artifact
+        .get("diff")
+        .and_then(|d| d.get("patch_summary"))
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            artifact
+                .get("preview")
+                .and_then(|p| p.get("diff"))
+                .and_then(|d| d.get("patch_summary"))
+                .and_then(|s| s.as_str())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or(fallback)
+        .to_string()
+}
+
+pub(crate) fn extract_diff_flags(artifact: &Value) -> (bool, usize) {
+    let diff = artifact
+        .get("diff")
+        .or_else(|| artifact.get("preview").and_then(|p| p.get("diff")));
+    let has_destructive = diff
+        .and_then(|d| d.get("has_destructive_deletes"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let affected = diff
+        .and_then(|d| d.get("affected_elements"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize;
+    (has_destructive, affected)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_pending_proposal_record(
+    proposal_id: String,
+    document_id: String,
+    is_pre_document_draft: bool,
+    kind: &str,
+    document_revision: u64,
+    fingerprint: String,
+    engine_version: String,
+    artifact: Value,
+    created_at_epoch_secs: u64,
+    ttl_secs: u64,
+) -> ProposalRecord {
+    let ttl = ttl_secs.clamp(60, 86_400);
+    ProposalRecord {
+        run_id: proposal_id,
+        target_document_id: document_id.clone(),
+        document_id: (!is_pre_document_draft).then_some(document_id),
+        is_pre_document_draft,
+        kind: kind.to_string(),
+        document_revision,
+        fingerprint,
+        engine_version,
+        status: "pending_approval".to_string(),
+        state_revision: 0,
+        artifact,
+        created_at_epoch_secs,
+        expires_at_epoch_secs: Some(created_at_epoch_secs.saturating_add(ttl)),
+        updated_at_epoch_secs: None,
+    }
+}
+
+pub(crate) fn committed_proposal_context_json(
+    runs: &dyn RuntimeRunRepository,
+    docs: &dyn DocumentRepository,
+    proposal_id: &str,
+    document_id: &str,
+) -> Value {
+    let receipt = runs.get_terminal_receipt(proposal_id).ok().flatten();
+    let live_doc = docs.get_document(document_id).ok().flatten();
+    let live_fp = live_doc.as_ref().and_then(|d| fingerprint_topology(d).ok());
+    serde_json::json!({
+        "proposal_id": proposal_id,
+        "document_id": document_id,
+        "status": "committed",
+        "terminal_receipt": receipt,
+        "live_document_revision": live_doc.as_ref().map(|d| d.document_revision),
+        "live_topology_fingerprint": live_fp,
+    })
+}
+
+pub(crate) fn check_approved_proposal_status(
+    runs: &dyn RuntimeRunRepository,
+    docs: &dyn DocumentRepository,
+    run: &ProposalRecord,
+    document_id: &str,
+    now_epoch_secs: u64,
+) -> Result<(), ApplicationError> {
+    if run.status == "pending_approval" {
+        return Err(ApplicationError::ApprovalRejected {
+            reason: "proposal is pending_approval and requires explicit human approval via Local Web UI or CLI before MCP commit (self-approval is forbidden)".to_string(),
+        });
+    }
+    if run.status == "committed" {
+        let ctx = committed_proposal_context_json(runs, docs, &run.run_id, document_id);
+        let rev_txt = ctx["live_document_revision"]
+            .as_u64()
+            .map(|r| r.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        let live_fp = ctx["live_topology_fingerprint"].as_str().unwrap_or("");
+        let rcpt_txt = ctx["terminal_receipt"]
+            .as_object()
+            .map(|r| {
+                format!(
+                    "decided_at={}, summary='{}'",
+                    r.get("decided_at_epoch_secs")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0),
+                    r.get("summary_redacted")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                )
+            })
+            .unwrap_or_else(|| "receipt=unavailable".to_string());
+        return Err(ApplicationError::Conflict {
+            code: "PROPOSAL_ALREADY_COMMITTED",
+            message: format!(
+                "proposal '{}' is already committed ({rcpt_txt}; live_document_revision={rev_txt}, live_topology_fingerprint={live_fp})",
+                run.run_id
+            ),
+        });
+    }
+    if run.status == "rejected" {
+        return Err(ApplicationError::ApprovalRejected {
+            reason: format!(
+                "proposal '{}' was rejected by a human reviewer (status='rejected')",
+                run.run_id
+            ),
+        });
+    }
+    if run.status != "approved_by_human" {
+        return Err(ApplicationError::Conflict {
+            code: "PROPOSAL_ALREADY_DECIDED",
+            message: format!(
+                "proposal '{}' is already decided (status='{}')",
+                run.run_id, run.status
+            ),
+        });
+    }
+    if run
+        .expires_at_epoch_secs
+        .is_some_and(|exp| now_epoch_secs >= exp)
+    {
+        return Err(ApplicationError::ApprovalRejected {
+            reason: "proposal approval token has expired".to_string(),
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn extract_proposal_approval_token(
+    run: &ProposalRecord,
+) -> Result<ApprovalToken, ApplicationError> {
+    let raw_tok = run
+        .artifact
+        .get("approval_binding")
+        .or_else(|| run.artifact.get("token"))
+        .cloned()
+        .ok_or_else(|| ApplicationError::InvalidInput {
+            code: "CORRUPT_PROPOSAL",
+            message: "missing approval_binding in persisted proposal".to_string(),
+        })?;
+    serde_json::from_value(raw_tok).map_err(|e| ApplicationError::InvalidInput {
+        code: "CORRUPT_PROPOSAL",
+        message: format!("invalid approval_binding in persisted proposal: {e}"),
+    })
+}
+
+pub(crate) fn insert_approval_binding(
+    artifact: &mut Value,
+    approval_binding: Option<ApprovalToken>,
+) -> Result<(), ApplicationError> {
+    if let (Some(tok), Some(obj)) = (approval_binding, artifact.as_object_mut()) {
+        let tok_val = serde_json::to_value(tok).map_err(|e| ApplicationError::InvalidInput {
+            code: "SERIALIZE_ERROR",
+            message: e.to_string(),
+        })?;
+        obj.insert("approval_binding".to_string(), tok_val);
+    }
+    Ok(())
+}
+
+pub(crate) fn count_doc_elements(doc: &ArchitectureDocument) -> Value {
+    let mut node_count = 0usize;
+    let mut container_count = 0usize;
+    let mut edge_count = 0usize;
+    for page in &doc.pages {
+        node_count = node_count.saturating_add(page.topology.nodes.len());
+        container_count = container_count.saturating_add(page.topology.containers.len());
+        edge_count = edge_count.saturating_add(page.topology.edges.len());
+    }
+    serde_json::json!({
+        "page_count": doc.pages.len(),
+        "node_count": node_count,
+        "container_count": container_count,
+        "edge_count": edge_count,
+    })
+}
+
+pub(crate) fn load_proposal_for_decision(
+    runs: &dyn RuntimeRunRepository,
+    proposal_id: &str,
+    document_id: Option<&str>,
+) -> Result<ProposalRecord, ApplicationError> {
+    let record = match runs.get_proposal(proposal_id) {
+        Ok(Some(rec)) => rec,
+        Ok(None) => {
+            return Err(ApplicationError::NotFound {
+                code: "PROPOSAL_NOT_FOUND",
+                message: format!("proposal '{proposal_id}' not found"),
+            });
+        }
+        Err(_) => {
+            // Fallback for legacy in-memory mock repositories implementing only `get_run`.
+            let Some(legacy) = runs.get_run(proposal_id)? else {
+                return Err(ApplicationError::NotFound {
+                    code: "PROPOSAL_NOT_FOUND",
+                    message: format!("proposal '{proposal_id}' not found"),
+                });
+            };
+            legacy_run_to_proposal(legacy)
+        }
+    };
+    if let Some(doc_id) = document_id {
+        if record.target_document_id != doc_id {
+            return Err(ApplicationError::NotFound {
+                code: "PROPOSAL_NOT_FOUND",
+                message: "proposal does not match document".to_string(),
+            });
+        }
+    }
+    Ok(record)
+}
+
+pub(crate) fn legacy_run_to_proposal(run: RuntimeRunRecord) -> ProposalRecord {
+    ProposalRecord {
+        run_id: run.run_id,
+        target_document_id: run.document_id.clone(),
+        document_id: Some(run.document_id),
+        is_pre_document_draft: false,
+        kind: run.kind,
+        document_revision: run.document_revision,
+        fingerprint: run.fingerprint,
+        engine_version: run.engine_version,
+        status: run.status,
+        state_revision: 0,
+        artifact: run.artifact,
+        created_at_epoch_secs: run.created_at_epoch_secs,
+        expires_at_epoch_secs: run.expires_at_epoch_secs,
+        updated_at_epoch_secs: None,
+    }
+}
+
+pub(crate) fn load_and_check_edit_gate(
+    ws: &WorkspaceDocumentService<'_>,
+    document_id: &str,
+    run: &ProposalRecord,
+    expected_revision: Option<u64>,
+) -> Result<(ArchitectureDocument, String), ApplicationError> {
+    let Some(live_doc) = ws.open_document(document_id)? else {
+        return Err(ApplicationError::NotFound {
+            code: "DOC_NOT_FOUND",
+            message: format!("document '{document_id}' not found"),
+        });
+    };
+    let live_fp = fingerprint_topology(&live_doc)?;
+    if let Some(exp_rev) = expected_revision {
+        if live_doc.document_revision != exp_rev {
+            return Err(ApplicationError::EditGateConflict {
+                expected_revision: exp_rev,
+                actual_revision: live_doc.document_revision,
+                expected_fingerprint: run.fingerprint.clone(),
+                actual_fingerprint: live_fp,
+            });
+        }
+    }
+    if live_doc.document_revision != run.document_revision || live_fp != run.fingerprint {
+        return Err(ApplicationError::EditGateConflict {
+            expected_revision: run.document_revision,
+            actual_revision: live_doc.document_revision,
+            expected_fingerprint: run.fingerprint.clone(),
+            actual_fingerprint: live_fp,
+        });
+    }
+    Ok((live_doc, live_fp))
+}
+
+pub(crate) fn extract_and_validate_proposed_doc(
+    catalog: &CatalogService,
+    run: &ProposalRecord,
+) -> Result<ArchitectureDocument, ApplicationError> {
+    let proposed_val = run
+        .artifact
+        .get("proposed_doc")
+        .cloned()
+        .or_else(|| {
+            run.artifact
+                .get("preview")
+                .and_then(|p| p.get("proposed_document"))
+                .cloned()
+        })
+        .ok_or_else(|| ApplicationError::InvalidInput {
+            code: "CORRUPT_PROPOSAL",
+            message: "missing proposed_doc in persisted proposal".to_string(),
+        })?;
+    let next_doc: ArchitectureDocument =
+        serde_json::from_value(proposed_val).map_err(|e| ApplicationError::InvalidInput {
+            code: "CORRUPT_PROPOSAL",
+            message: e.to_string(),
+        })?;
+    let snap = catalog.snapshot();
+    let validation =
+        ArchitectureValidator::new(&snap).validate(&next_doc, ValidatorOptions::default());
+    if validation.has_errors() {
+        return Err(ApplicationError::ValidationBlocked { report: validation });
+    }
+    Ok(next_doc)
+}

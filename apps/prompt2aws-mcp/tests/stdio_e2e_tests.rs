@@ -134,7 +134,7 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": { "protocolVersion": "2025-03-26", "clientInfo": { "name": "cursor-e2e" } }
+            "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "cursor-e2e" } }
         }),
         init_notif(),
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
@@ -509,7 +509,18 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
     assert!(resps[1]["result"]["tools"]
         .as_array()
         .is_some_and(|a| a.len() >= 26));
-    assert_eq!(resps[2]["result"]["structuredContent"]["status"], "created");
+    assert!(
+        resps[2]["result"].get("structuredContent").is_none(),
+        "legacy 2025-03-26 must omit structuredContent"
+    );
+    let legacy_created: Value = serde_json::from_str(
+        resps[2]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("{}"),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert_eq!(legacy_created["status"], "created");
     assert!(resps[3]["result"]["resources"].is_array());
     assert!(resps[4]["result"]["contents"].is_array());
     assert!(resps[5].get("result").is_some());
@@ -759,7 +770,7 @@ fn stdio_e2e_ministack_live_discover_preview_completes_under_watchdog() {
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": { "protocolVersion": "2025-03-26", "clientInfo": { "name": "stdio-async-e2e" } }
+            "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "stdio-async-e2e" } }
         }),
         init_notif(),
         json!({

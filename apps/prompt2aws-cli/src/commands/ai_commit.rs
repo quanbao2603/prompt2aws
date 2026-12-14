@@ -1,6 +1,6 @@
 //! CLI AI proposal approval, Edit Gate verification, and commit/audit helpers.
 
-use std::io::{self, Write as _};
+use std::io::{self, IsTerminal as _, Write as _};
 use std::path::Path;
 
 use p2a_ai::SemanticHealStatus;
@@ -12,6 +12,7 @@ use p2a_ports::{ApprovalActor, AtomicCancelFlag, ProposedAction};
 use p2a_schema::{fingerprint_topology, to_canonical_yaml, ArchitectureDocument};
 
 use crate::commands::ai_long_spec::attach_long_spec_report_fields;
+use crate::commands::format_utils::serialize_canonical_for_path;
 use crate::commands::input::is_stdin_consumed;
 use crate::commands::output::{
     build_ai_starter_document, load_document, print_proposal_diagnostics,
@@ -104,9 +105,14 @@ fn evaluate_policy_and_confirm(
         eprint!("Apply this AI proposal? [y/N]: ");
         let _ = io::stderr().flush();
         let mut answer = String::new();
-        io::stdin()
+        let bytes_read = io::stdin()
             .read_line(&mut answer)
             .map_err(|err| CliFailure::runtime(format!("failed reading confirmation: {err}")))?;
+        if bytes_read == 0 && !io::stdin().is_terminal() {
+            return Err(CliFailure::approval_required(
+                "AI proposal commit requires explicit --yes in non-interactive mode",
+            ));
+        }
         matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
     };
     if !approved {
@@ -263,6 +269,41 @@ pub(super) fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Resu
             let pretty = serde_json::to_string_pretty(&report)
                 .map_err(|err| CliFailure::runtime(err.to_string()))?;
             println!("{pretty}");
+        } else if ctx.target_doc_id.is_none() {
+            if let Some(doc) = ctx.preview.proposed_document.as_ref() {
+                let serialized = match ctx.out_path {
+                    Some(path) => serialize_canonical_for_path(doc, path)?,
+                    None => to_canonical_yaml(doc).map_err(|err| {
+                        CliFailure::runtime(format!("failed serializing document: {err}"))
+                    })?,
+                };
+                print!("{serialized}");
+            } else {
+                println!(
+                    "Dry-run generate preview (nothing committed): validation errors={} warnings={}",
+                    ctx.preview.validation.errors().count(),
+                    ctx.preview.validation.warnings().count()
+                );
+            }
+        } else if let Some(diff) = &ctx.preview.diff {
+            println!(
+                "Dry-run edit preview (nothing committed): {}",
+                diff.patch_summary
+            );
+            for line in &diff.bullet_lines {
+                println!("  {line}");
+            }
+            println!(
+                "Validation: errors={} warnings={}",
+                ctx.preview.validation.errors().count(),
+                ctx.preview.validation.warnings().count()
+            );
+        } else {
+            println!(
+                "Dry-run edit preview (nothing committed): validation errors={} warnings={}",
+                ctx.preview.validation.errors().count(),
+                ctx.preview.validation.warnings().count()
+            );
         }
         return Ok(());
     }
@@ -327,11 +368,13 @@ pub(super) fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Resu
         c
     };
 
-    let yaml = to_canonical_yaml(&committed.document)
-        .map_err(|err| CliFailure::runtime(format!("failed serializing document: {err}")))?;
     if let Some(target) = ctx.out_path {
-        ctx.runtime.write_file_atomic(target, yaml.as_bytes())?;
+        let serialized = serialize_canonical_for_path(&committed.document, target)?;
+        ctx.runtime
+            .write_file_atomic(target, serialized.as_bytes())?;
     } else if ctx.save_doc_id.is_none() && ctx.target_doc_id.is_none() && !ctx.json_report {
+        let yaml = to_canonical_yaml(&committed.document)
+            .map_err(|err| CliFailure::runtime(format!("failed serializing document: {err}")))?;
         print!("{yaml}");
     }
 

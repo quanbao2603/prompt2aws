@@ -2,7 +2,7 @@
 //! to obey Gate 9 LOC limits).
 
 use p2a_ai::AiProgressSink;
-use p2a_ports::{AiProviderPort, CancellationCheck, CloudPricingPort};
+use p2a_ports::{AiProviderPort, CancellationCheck, CloudPricingPort, PortError};
 use p2a_schema::ArchitectureDocument;
 
 use crate::ai_service::{AiArchitectureService, DistillSpecRequest, DistillSpecResponse};
@@ -69,6 +69,18 @@ impl AppServices {
         self.pricing
             .estimate_online_cost_with_options(doc, options, pricing_port, cancel)
             .await
+    }
+
+    /// Returns the O(1) WAL/SQLite change watermark `(external_data_version, local_write_epoch)`
+    /// without scanning tables (`M-P1-4`), failing cleanly if no watermark port is wired.
+    pub fn workspace_change_watermark(&self) -> Result<(u64, u64), ApplicationError> {
+        let port = self.watermark.as_ref().ok_or_else(|| {
+            ApplicationError::Port(PortError::not_supported(
+                "workspace change watermark port is not configured",
+            ))
+        })?;
+        port.workspace_change_watermark()
+            .map_err(ApplicationError::Port)
     }
 
     /// Distills a raw specification into a concise Markdown Architecture Brief read-only (`Wave U8 / P1-5`).

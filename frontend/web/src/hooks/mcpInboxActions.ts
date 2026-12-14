@@ -42,14 +42,17 @@ export interface McpActionCtx {
   showError: (err: unknown) => void;
   onClearOtherPreviews: () => void;
   onRevisionConflict?: CaptureConflictFn;
+  onClearDeepLinkProposal?: (proposalId: string) => void;
 }
 
 export async function execMcpSseEvent(
   env: { event: string; data?: Record<string, unknown> },
   ctx: {
+    api: LocalCanvasApiPort;
     latestDocRef: React.MutableRefObject<LatestDocSnapshot>;
     setExternalUpdate: React.Dispatch<React.SetStateAction<{ docId: string; fromRevision: number; toRevision: number } | null>>;
     setMcpPreview: React.Dispatch<React.SetStateAction<McpProposalPreviewDto | null>>;
+    onDocumentsReconciled?: (docs: import("../api/types").DocumentSummary[]) => void;
     refreshAll: (preferredDocId?: string) => Promise<void>;
     refreshProposals: () => Promise<void>;
     scheduleProposalReload: () => void;
@@ -57,15 +60,26 @@ export async function execMcpSseEvent(
 ) {
   const data = env.data ?? {};
   const eventDocId = typeof data.document_id === "string" ? data.document_id : "";
-  if (env.event === "external_doc_updated") {
-    const rev = Number(data.revision ?? 0);
-    const cur = ctx.latestDocRef.current;
-    if (eventDocId && eventDocId === cur.docId && Number.isFinite(rev) && rev > cur.revision) {
-      ctx.setExternalUpdate((prev) => ({
-        docId: eventDocId,
-        fromRevision: prev && prev.docId === eventDocId ? prev.fromRevision : cur.revision,
-        toRevision: prev && prev.docId === eventDocId ? Math.max(prev.toRevision, rev) : rev
-      }));
+  if (env.event === "connected" || env.event === "external_workspace_changed") {
+    void ctx.refreshProposals();
+    if (typeof ctx.api.listDocuments === "function") {
+      try {
+        const docs = await ctx.api.listDocuments();
+        ctx.onDocumentsReconciled?.(docs);
+        const cur = ctx.latestDocRef.current;
+        if (cur.docId) {
+          const match = docs.find((d) => d.id === cur.docId);
+          if (match && match.document_revision > cur.revision) {
+            ctx.setExternalUpdate((prev) => ({
+              docId: cur.docId,
+              fromRevision: prev && prev.docId === cur.docId ? prev.fromRevision : cur.revision,
+              toRevision: prev && prev.docId === cur.docId ? Math.max(prev.toRevision, match.document_revision) : match.document_revision
+            }));
+          }
+        }
+      } catch {
+        // Ignore transient reconciliation failure.
+      }
     }
   } else if (env.event === "document_deleted") {
     if (eventDocId && eventDocId === ctx.latestDocRef.current.docId) {
@@ -79,7 +93,11 @@ export async function execMcpSseEvent(
   }
 }
 
-export async function execPreviewMcpProposal(ctx: McpActionCtx, proposalId: string) {
+export async function execPreviewMcpProposal(
+  ctx: McpActionCtx,
+  proposalId: string,
+  opts?: { keepInboxOpen?: boolean }
+) {
   const item = ctx.proposals.find((p) => p.proposal_id === proposalId);
   const targetDoc =
     item && !item.is_pre_document_draft && item.document_id === ctx.activeDocId ? item.document_id : null;
@@ -89,7 +107,7 @@ export async function execPreviewMcpProposal(ctx: McpActionCtx, proposalId: stri
     ctx.onClearOtherPreviews();
     ctx.setMcpPreview(res);
     if (res.proposed_document && res.preview_kind !== "delete_impact") {
-      ctx.setInboxOpen(false);
+      if (!opts?.keepInboxOpen) ctx.setInboxOpen(false);
       ctx.setActiveTab("canvas");
       ctx.triggerFit();
     }
@@ -112,6 +130,7 @@ export async function execDecideMcpProposal(ctx: McpActionCtx, proposalId: strin
     if (kind === "reject") {
       await ctx.api.decideMcpProposal(targetDoc, proposalId, { decision: "reject", expected_document_revision: expectedRev });
       ctx.setMcpPreview((prev) => (prev?.proposal_id === proposalId ? null : prev));
+      ctx.onClearDeepLinkProposal?.(proposalId);
       await ctx.refreshProposals();
       ctx.showInfo(`Rejected MCP proposal "${proposalId}".`);
       return;
@@ -122,6 +141,7 @@ export async function execDecideMcpProposal(ctx: McpActionCtx, proposalId: strin
     }
     const res = await ctx.api.decideMcpProposal(targetDoc, proposalId, { decision: "approve", expected_document_revision: expectedRev });
     ctx.setMcpPreview(null); ctx.setInboxOpen(false); ctx.setExternalUpdate(null);
+    ctx.onClearDeepLinkProposal?.(proposalId);
     const nextId = res.deleted ? (itemDocId === activeId ? undefined : activeId || undefined) : (res.summary?.id ?? res.document?.meta?.id ?? res.document_id ?? (activeId || undefined));
     await ctx.refreshAll(nextId);
     await ctx.refreshProposals();

@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const PR_COMMENT_MARKER = "<!-- prompt2aws-pr-review -->";
+export const PR_COMMENT_MARKER = "<!-- prompt2aws-review-summary -->";
+export const LEGACY_PR_COMMENT_MARKER = "<!-- prompt2aws-pr-review -->";
 const MAX_FINDING_ROWS = 20;
 const MAX_DRIFT_ROWS = 20;
 

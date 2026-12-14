@@ -258,8 +258,11 @@ fn run_policy_check(args: PolicyCheckArgs, global: &GlobalCliArgs) -> Result<(),
                 outcome.waivers_file_status, outcome.waivers_count, outcome.expired_waivers_count
             );
         }
+        if let Some(budget) = spec.and_then(|s| s.governance.monthly_budget_usd) {
+            println!("  monthly_budget_usd={budget:.2}");
+        }
         println!(
-            "  monthly_budget_advisory_mode: {MONTHLY_BUDGET_ADVISORY_MODE} | monthly_budget_enforced: {MONTHLY_BUDGET_ENFORCED}"
+            "  monthly_budget_advisory_mode: {MONTHLY_BUDGET_ADVISORY_MODE} (offline estimates evaluated via price/review/guardrails; live cloud spend is never enforced) | monthly_budget_enforced: {MONTHLY_BUDGET_ENFORCED}"
         );
         if let Some(note) = spec.and_then(WorkspacePolicySpec::monthly_budget_advisory_note) {
             println!("  note: {note}");

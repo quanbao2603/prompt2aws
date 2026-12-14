@@ -17,8 +17,9 @@ pub use crate::workspace_policy_catalog::{
 };
 pub use crate::workspace_policy_glob::export_path_matches_globs;
 pub use crate::workspace_policy_intersect::{
-    build_policy_preset_spec, enforce_governance_fail_on, intersect_mcp_policy,
-    render_policy_preset_yaml, EffectiveMcpPolicy, McpPolicyRequest,
+    build_policy_preset_spec, effective_monthly_budget_usd, enforce_governance_fail_on,
+    intersect_mcp_policy, render_policy_preset_yaml, resolve_effective_monthly_budget_usd,
+    validate_monthly_budget_usd, EffectiveMcpPolicy, McpPolicyRequest,
 };
 
 use crate::workspace_policy_glob::{
@@ -197,12 +198,22 @@ impl WorkspacePolicySpec {
             });
         }
 
-        let yaml_val: serde_yaml_ng::Value =
-            serde_yaml_ng::from_str(trimmed).map_err(|err| ApplicationError::InvalidInput {
-                code: "INVALID_POLICY_FORMAT",
-                message: format!("failed parsing workspace policy YAML: {err}"),
+        let yaml_opts = serde_saphyr::options! {
+            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
+            strict_booleans: true,
+            budget: serde_saphyr::budget! {
+                max_depth: 32,
+                max_documents: 1,
+            },
+        };
+        let yaml_val: serde_json::Value =
+            serde_saphyr::from_str_with_options(trimmed, yaml_opts.clone()).map_err(|err| {
+                ApplicationError::InvalidInput {
+                    code: "INVALID_POLICY_FORMAT",
+                    message: format!("failed parsing workspace policy YAML: {err}"),
+                }
             })?;
-        if !yaml_val.is_mapping() {
+        if !yaml_val.is_object() {
             return Err(ApplicationError::InvalidInput {
                 code: "INVALID_POLICY_FORMAT",
                 message: "workspace policy root must be a YAML mapping".to_string(),
@@ -210,9 +221,11 @@ impl WorkspacePolicySpec {
         }
 
         let mut spec: Self =
-            serde_yaml_ng::from_str(trimmed).map_err(|err| ApplicationError::InvalidInput {
-                code: "INVALID_POLICY_FORMAT",
-                message: format!("invalid workspace policy fields: {err}"),
+            serde_saphyr::from_str_with_options(trimmed, yaml_opts).map_err(|err| {
+                ApplicationError::InvalidInput {
+                    code: "INVALID_POLICY_FORMAT",
+                    message: format!("invalid workspace policy fields: {err}"),
+                }
             })?;
         spec.validate_and_normalize()?;
         Ok(spec)

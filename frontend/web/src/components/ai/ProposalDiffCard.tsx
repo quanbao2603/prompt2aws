@@ -75,14 +75,14 @@ export const ProposalDiffCard: React.FC<ProposalDiffCardProps> = ({
           ) : null}
           {diff.has_destructive_deletes ? (
             <div className="p2a-badge-danger flex items-center gap-1.5 rounded-lg border px-2 py-1 p2a-sm font-medium">
-              <IcoAlert className="h-3.5 w-3.5 shrink-0" /> Contains destructive deletes.
+              <IcoAlert className="h-3.5 w-3.5 shrink-0" /> Destructive deletes.
             </div>
           ) : null}
           {diffBullets.length > 0 ? (
-            <ul className="p2a-s1 max-h-36 overflow-y-auto rounded-lg border border-slate-800 p2a-code p-2 font-mono p2a-xs text-slate-200">
+            <ul className="p2a-s1 max-h-36 overflow-y-auto rounded-lg border p2a-bdr p2a-code p-2 font-mono p2a-xs text-slate-100">
               {diffBullets.map((line, i) => {
                 const t = line.trim().toLowerCase();
-                return <li key={i} className={t.startsWith("+") || t.includes("add") ? "text-emerald-400" : t.startsWith("-") || t.includes("delete") ? "text-red-400" : "text-amber-300"}>{line}</li>;
+                return <li key={i} className={t.startsWith("+") || t.includes("add") ? "p2a-tok" : t.startsWith("-") || t.includes("delete") ? "p2a-terr" : "p2a-twarn"}>{line}</li>;
               })}
             </ul>
           ) : null}
@@ -118,7 +118,7 @@ export const ProposalDiffCard: React.FC<ProposalDiffCardProps> = ({
 
       {isEmptyNoOp ? (
         <div data-testid="ai-empty-proposal-warning" className="p2a-btn-accent mt-2.5 rounded-lg border px-2 py-1.5 p2a-xs font-medium">
-          AI returned 0 diagram changes (empty preview). Click Discard and retry, or switch to Generate / another model.
+          AI returned 0 diagram changes (empty preview). Discard and retry, or switch mode/model.
         </div>
       ) : null}
 
@@ -129,7 +129,7 @@ export const ProposalDiffCard: React.FC<ProposalDiffCardProps> = ({
       ) : null}
 
       <div className="mt-2.5 flex gap-1.5 pt-0.5">
-        <button type="button" disabled={!canCommit || isEmptyNoOp || busy} onClick={onApproveCommit} className="flex-1 rounded-lg bg-emerald-600 py-1.5 text-xs font-semibold text-white disabled:opacity-40">
+        <button type="button" disabled={!canCommit || isEmptyNoOp || busy} onClick={onApproveCommit} className="p2a-btn-emerald flex-1 justify-center py-1.5">
           Approve &amp; Commit
         </button>
         <button type="button" disabled={busy} onClick={onDiscardProposal} className="p2a-card rounded-lg border px-3 py-1.5 text-xs font-medium p2a-sub disabled:opacity-40">

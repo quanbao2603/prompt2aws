@@ -29,13 +29,29 @@ pub const MIN_PREVIEW_PNG_SCALE: f32 = 0.5;
 pub const MAX_PREVIEW_PNG_SCALE: f32 = 2.0;
 
 static SYSTEM_FONTDB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+const EMBEDDED_FALLBACK_FONT: &[u8] = include_bytes!("../assets/fonts/Roboto-Regular.ttf");
+
+fn build_fontdb_with_fallback(load_system: bool) -> Arc<usvg::fontdb::Database> {
+    let mut db = usvg::fontdb::Database::new();
+    if load_system {
+        db.load_system_fonts();
+    }
+    let has_system_sans = load_system
+        && db
+            .query(&usvg::fontdb::Query {
+                families: &[usvg::fontdb::Family::SansSerif],
+                ..Default::default()
+            })
+            .is_some();
+    db.load_font_data(EMBEDDED_FALLBACK_FONT.to_vec());
+    if !has_system_sans {
+        db.set_sans_serif_family("Roboto");
+    }
+    Arc::new(db)
+}
 
 fn cached_system_fontdb() -> Arc<usvg::fontdb::Database> {
-    Arc::clone(SYSTEM_FONTDB.get_or_init(|| {
-        let mut db = usvg::fontdb::Database::new();
-        db.load_system_fonts();
-        Arc::new(db)
-    }))
+    Arc::clone(SYSTEM_FONTDB.get_or_init(|| build_fontdb_with_fallback(true)))
 }
 
 /// Options for PNG rasterization.
@@ -97,6 +113,29 @@ fn rasterize_svg_to_png_bounded(
     max_pixels: u64,
     max_svg_bytes: usize,
 ) -> Result<(Vec<u8>, u32, u32), ExportError> {
+    rasterize_svg_to_png_with_fontdb(
+        svg,
+        scale,
+        min_scale,
+        max_scale,
+        scale_error_reason,
+        max_pixels,
+        max_svg_bytes,
+        cached_system_fontdb(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_svg_to_png_with_fontdb(
+    svg: &str,
+    scale: f32,
+    min_scale: f32,
+    max_scale: f32,
+    scale_error_reason: &str,
+    max_pixels: u64,
+    max_svg_bytes: usize,
+    fontdb: Arc<usvg::fontdb::Database>,
+) -> Result<(Vec<u8>, u32, u32), ExportError> {
     if !scale.is_finite() || !(min_scale..=max_scale).contains(&scale) {
         return Err(ExportError::InvalidInput {
             reason: scale_error_reason.to_string(),
@@ -111,7 +150,7 @@ fn rasterize_svg_to_png_bounded(
     }
 
     let opt = usvg::Options {
-        fontdb: cached_system_fontdb(),
+        fontdb,
         ..usvg::Options::default()
     };
 
@@ -334,5 +373,45 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn embedded_fallback_font_renders_text_pixels_without_system_fonts() {
+        let svg_with_text = r##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"><rect width="160" height="60" fill="#ffffff"/><text x="20" y="38" font-family="sans-serif" font-size="24" fill="#111111">AWS</text></svg>"##;
+        let fontdb = super::build_fontdb_with_fallback(false);
+        assert!(fontdb.faces().next().is_some());
+        let (png_bytes, w, h) = super::rasterize_svg_to_png_with_fontdb(
+            svg_with_text,
+            1.0,
+            1.0,
+            4.0,
+            "scale",
+            1_000_000,
+            1_000_000,
+            fontdb,
+        )
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+        assert_eq!((w, h), (160, 60));
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // Compare against blank white SVG of same size — rendered text MUST produce distinct bytes!
+        let blank_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"><rect width="160" height="60" fill="#ffffff"/></svg>"##;
+        let (blank_bytes, _, _) = super::rasterize_svg_to_png_with_fontdb(
+            blank_svg,
+            1.0,
+            1.0,
+            4.0,
+            "scale",
+            1_000_000,
+            1_000_000,
+            super::build_fontdb_with_fallback(false),
+        )
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+        assert_ne!(
+            png_bytes, blank_bytes,
+            "embedded fallback font must rasterize visible text glyphs without system fonts"
+        );
     }
 }

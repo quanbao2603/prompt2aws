@@ -5,9 +5,10 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 
+use super::enums::{DiscoveryTargetArg, DocumentFormatArg, IacFormatArg};
 use super::output_schemas::{
     CreateDocumentOutput, DiscoverPreviewOutput, EstimatePricingOutput, GenerateTerraformOutput,
-    RenderLayoutSummaryOutput, RunSimulationOutput,
+    ImportPreviewOutput, RenderLayoutSummaryOutput, RunSimulationOutput,
 };
 use super::types::{
     build_tool, McpToolAnnotations, RegisteredTool, ToolExecutionPolicy, ToolToolset,
@@ -30,20 +31,25 @@ pub struct CreateDocumentArgs {
 /// Generate deterministic offline IaC baseline preview (`terraform | cloudformation | cdk`).
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GenerateTerraformArgs {
+    /// Target architecture document ID.
     pub document_id: String,
+    /// Optional page ID scope (defaults to the first page).
     #[serde(default)]
     pub page_id: Option<String>,
+    /// Enforce strict AWS scope checks prior to generation.
     #[serde(default)]
     pub strict_aws: bool,
-    /// Target format: `terraform | cloudformation | cdk` (default `terraform`).
+    /// Target IaC output format (defaults to `terraform`).
     #[serde(default)]
-    pub format: Option<String>,
+    pub format: Option<IacFormatArg>,
 }
 
 /// Optional per-node What-If SKU or quantity override for `p2a_estimate_pricing`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PricingWhatIfArg {
+    /// Target topology node ID.
     pub node_id: String,
+    /// Optional SKU / instance-type override (e.g. `t3.medium`).
     #[serde(default)]
     pub sku: Option<String>,
     /// Non-negative finite quantity in `0.0..=10_000.0`.
@@ -54,25 +60,41 @@ pub struct PricingWhatIfArg {
 /// Run offline AWS monthly cost estimate with optional page filter and What-If overrides.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct EstimatePricingArgs {
-    pub document_id: String,
+    /// Target live architecture document ID (mutually exclusive with `proposal_id`).
+    #[serde(default)]
+    pub document_id: Option<String>,
+    /// Optional pending/approved proposal ID to estimate candidate cost read-only (mutually exclusive with `document_id`).
+    #[serde(default)]
+    pub proposal_id: Option<String>,
+    /// Optional AWS region override (defaults to document AWS profile or `us-east-1`).
     #[serde(default)]
     pub region: Option<String>,
+    /// Optional page ID filter.
     #[serde(default)]
     pub page_id: Option<String>,
+    /// Optional RAM-only per-node What-If SKU/quantity overrides.
     #[serde(default)]
     pub what_if_overrides: Vec<PricingWhatIfArg>,
+    /// Optional monthly USD budget threshold (tightened fail-closed against workspace policy ceiling).
+    #[serde(default)]
+    pub monthly_budget_usd: Option<f64>,
 }
 
 /// Run bounded discrete-event simulation.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunSimulationArgs {
+    /// Target architecture document ID.
     pub document_id: String,
+    /// Optional page ID scope (defaults to the first page).
     #[serde(default)]
     pub page_id: Option<String>,
+    /// Deterministic PRNG seed (default `42`).
     #[serde(default)]
     pub seed: Option<u64>,
+    /// Initial synthetic request volume (`1..=50_000`, default `200`).
     #[serde(default)]
     pub initial_requests: Option<u32>,
+    /// Hard discrete-event step cap (`1..=500_000`, default `50_000`).
     #[serde(default)]
     pub max_events: Option<u64>,
 }
@@ -80,9 +102,10 @@ pub struct RunSimulationArgs {
 /// Read-only cloud discovery preview (`requires_approval: true`).
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DiscoverPreviewArgs {
-    /// Target: `mock | ministack | ministack-live | aws-live`.
+    /// Discovery target source (defaults to `mock`).
     #[serde(default)]
-    pub target: Option<String>,
+    pub target: Option<DiscoveryTargetArg>,
+    /// AWS region to scan (defaults to `us-east-1`).
     #[serde(default)]
     pub region: Option<String>,
     /// Optional AWS CLI profile name (`[A-Za-z0-9_.-]{1,64}`) for `aws-live` discovery.
@@ -94,8 +117,10 @@ pub struct DiscoverPreviewArgs {
     /// Optional loopback MiniStack HTTP endpoint (`http://127.0.0.1:4566`, `localhost`, or `[::1]`).
     #[serde(default)]
     pub ministack_endpoint: Option<String>,
+    /// Target document ID for pre-document discovery preview.
     #[serde(default)]
     pub document_id: Option<String>,
+    /// Existing document ID to merge discovered resources into without removing pinned nodes.
     #[serde(default)]
     pub merge_into_document_id: Option<String>,
 }
@@ -103,11 +128,43 @@ pub struct DiscoverPreviewArgs {
 /// Compute layout quality summary (bounds + hard/soft metrics).
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RenderLayoutSummaryArgs {
+    /// Target architecture document ID.
     pub document_id: String,
+    /// Optional page ID scope (defaults to all pages).
     #[serde(default)]
     pub page_id: Option<String>,
+    /// Enable strict AWS profile validation prior to layout.
     #[serde(default)]
     pub strict_aws: bool,
+}
+
+/// Preview-only Draw.io `mxfile` XML import (`requires_approval: true`; persists `pending_approval` proposal only).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ImportDrawioPreviewArgs {
+    /// Draw.io `mxfile` XML payload (bounded <= 2 MiB).
+    pub xml: String,
+    /// Optional target document ID (creates pre-doc draft or overwrite proposal when existing).
+    #[serde(default)]
+    pub document_id: Option<String>,
+    /// Optional default page name when importing single-page XML.
+    #[serde(default)]
+    pub page_name: Option<String>,
+    /// Enable strict AWS scope/profile validation rules on imported nodes.
+    #[serde(default)]
+    pub strict_aws: bool,
+}
+
+/// Preview-only canonical `.p2a.yaml` or `.p2a.json` import (`requires_approval: true`; persists `pending_approval` proposal only).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ImportDocumentPreviewArgs {
+    /// Canonical `.p2a.yaml` or `.p2a.json` document content (bounded <= 2 MiB).
+    pub content: String,
+    /// Optional explicit format (`yaml` or `json`, defaults to `yaml`).
+    #[serde(default)]
+    pub format: Option<DocumentFormatArg>,
+    /// Optional target document ID override.
+    #[serde(default)]
+    pub document_id: Option<String>,
 }
 
 pub(super) fn workbench_registered_tools() -> Vec<RegisteredTool> {
@@ -117,7 +174,7 @@ pub(super) fn workbench_registered_tools() -> Vec<RegisteredTool> {
     let mut create_doc = build_tool::<CreateDocumentArgs>(
         "p2a_create_document",
         format!(
-            "Create a new blank or Golden AWS sample architecture document in the local SQLite workspace (samples: {sample_list_str})."
+            "Create a new blank or Golden AWS sample architecture document in the local workspace (samples: {sample_list_str})."
         ),
         vec![ToolToolset::Workbench],
         ToolExecutionPolicy::MutatesWorkspaceOrDb,
@@ -140,7 +197,7 @@ pub(super) fn workbench_registered_tools() -> Vec<RegisteredTool> {
             "description".to_string(),
             json!(format!("Built-in sample template key: {sample_list_str}")),
         );
-        sample_prop.insert("x-p2a-sample-keys".to_string(), json!(sample_keys));
+        sample_prop.insert("enum".to_string(), json!(sample_keys));
     }
 
     vec![
@@ -215,5 +272,33 @@ pub(super) fn workbench_registered_tools() -> Vec<RegisteredTool> {
             },
         )
         .with_output_schema::<RenderLayoutSummaryOutput>(),
+        build_tool::<ImportDrawioPreviewArgs>(
+            "p2a_import_drawio_preview",
+            "Parse and validate Draw.io mxfile XML into a canonical preview with fidelity report, persisting ONLY a pending_approval proposal (requires_approval=true; never auto-commits).",
+            vec![ToolToolset::Workbench],
+            ToolExecutionPolicy::MutatesWorkspaceOrDb,
+            McpToolAnnotations {
+                title: "Import Draw.io Preview".to_string(),
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+        )
+        .with_output_schema::<ImportPreviewOutput>(),
+        build_tool::<ImportDocumentPreviewArgs>(
+            "p2a_import_document_preview",
+            "Parse and validate canonical .p2a.yaml/.p2a.json content into a preview with fidelity report, persisting ONLY a pending_approval proposal (requires_approval=true; never auto-commits).",
+            vec![ToolToolset::Workbench],
+            ToolExecutionPolicy::MutatesWorkspaceOrDb,
+            McpToolAnnotations {
+                title: "Import Document Preview".to_string(),
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+        )
+        .with_output_schema::<ImportPreviewOutput>(),
     ]
 }

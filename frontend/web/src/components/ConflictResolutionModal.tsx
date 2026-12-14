@@ -39,7 +39,7 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
       closeLabel="Close conflict resolution dialog"
       testId="conflict-resolution-modal"
       maxWidth="max-w-lg"
-      icon={<IcoAlert className="h-4 w-4 shrink-0 text-amber-500" />}
+      icon={<IcoAlert className="h-4 w-4 shrink-0 p2a-twarn" />}
       title={<h2 id="conflict-modal-title" className="text-sm font-bold p2a-txt">Revision Conflict Detected</h2>}
       footer={
         <>
@@ -61,8 +61,7 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
     >
       <div className="p2a-s3 px-4 py-3 text-xs">
           <p className="p2a-sub">
-            Another edit updated this document before your change was committed. Reload the latest
-            canvas before retrying, or dismiss this dialog to keep inspecting your current view.
+            Another edit updated this document. Reload latest canvas before retrying, or dismiss to keep inspecting.
           </p>
 
           <div className="p2a-card p2a-s1 rounded-lg border p-3">
@@ -92,8 +91,7 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
               data-testid="conflict-image-warning"
               className="p2a-btn-accent rounded-lg border px-3 py-2 p2a-sm"
             >
-              Warning: the attached reference image is unavailable in memory and will be omitted if
-              you re-run the AI prompt.
+              Warning: attached reference image is unavailable in memory and will be omitted on retry.
             </div>
           ) : null}
       </div>

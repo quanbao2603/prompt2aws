@@ -5,12 +5,13 @@ use std::path::{Path, PathBuf};
 
 use p2a_application::{
     enforce_governance_fail_on, intersect_mcp_policy, parse_trusted_waivers_str, redact_chat_text,
-    GovernanceFailOn, McpPolicyRequest, PolicyWaiver, WorkspacePolicySpec, MAX_WAIVERS_FILE_BYTES,
-    MAX_WORKSPACE_POLICY_BYTES, MONTHLY_BUDGET_ADVISORY_MODE, MONTHLY_BUDGET_ENFORCED,
-    WORKSPACE_POLICY_REL_PATH,
+    resolve_effective_monthly_budget_usd, GovernanceFailOn, McpPolicyRequest, PolicyWaiver,
+    WorkspacePolicySpec, MAX_WAIVERS_FILE_BYTES, MAX_WORKSPACE_POLICY_BYTES,
+    MONTHLY_BUDGET_ADVISORY_MODE, MONTHLY_BUDGET_ENFORCED, WORKSPACE_POLICY_REL_PATH,
 };
 
 use crate::commands::eca_batch::FailOnThreshold;
+use crate::commands::policy_budget::{load_workspace_policy_with_snapshot, PolicyFileSnapshot};
 use crate::commands::waivers::load_waivers_file;
 use crate::commands::CliFailure;
 use crate::composition::CliRuntime;
@@ -241,11 +242,13 @@ pub struct ResolvedGovernancePolicy {
     pub fail_on_expired_waivers: bool,
     pub waivers: Vec<PolicyWaiver>,
     pub advisory_budget_note: Option<&'static str>,
+    pub policy_budget_usd: Option<f64>,
+    pub policy_snapshot: Option<PolicyFileSnapshot>,
 }
 
 /// Resolves effective governance settings for `review` and `guardrails`, failing closed on
 /// malformed policy, missing policy when `--use-workspace-policy` is set, `--fail-on` downgrade,
-/// or `--waivers` overriding `governance.default_waivers_file`.
+/// invalid `--budget`, or `--waivers` overriding `governance.default_waivers_file`.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_governance_policy(
     runtime: &CliRuntime,
@@ -255,27 +258,25 @@ pub fn resolve_governance_policy(
     guardrails_strict: bool,
     cli_fail_on_expired_waivers: bool,
     cli_waivers_path: Option<&Path>,
+    cli_budget_usd: Option<f64>,
 ) -> Result<ResolvedGovernancePolicy, CliFailure> {
-    let raw_opt = runtime.read_workspace_rel_bounded(
-        WORKSPACE_POLICY_REL_PATH,
-        MAX_WORKSPACE_POLICY_BYTES,
-        "workspace policy",
-    )?;
-    let parsed_spec = match raw_opt {
-        Some(raw) => Some(
-            WorkspacePolicySpec::parse_yaml(&raw)
-                .map_err(|err| CliFailure::from_application_error(&err))?,
-        ),
-        None => {
-            if use_workspace_policy {
-                return Err(CliFailure::runtime(
-                    "WORKSPACE_POLICY_MISSING: --use-workspace-policy requested, but '.prompt2aws/mcp-policy.yaml' does not exist",
-                )
-                .with_error_code("WORKSPACE_POLICY_MISSING"));
-            }
-            None
-        }
-    };
+    let loaded = load_workspace_policy_with_snapshot(runtime)?;
+    let parsed_spec = loaded.spec;
+    let policy_snapshot = loaded.snapshot;
+    if parsed_spec.is_none() && use_workspace_policy {
+        return Err(CliFailure::runtime(
+            "WORKSPACE_POLICY_MISSING: --use-workspace-policy requested, but '.prompt2aws/mcp-policy.yaml' does not exist",
+        )
+        .with_error_code("WORKSPACE_POLICY_MISSING"));
+    }
+    let policy_budget_usd = parsed_spec
+        .as_ref()
+        .and_then(|s| s.governance.monthly_budget_usd);
+    let _ = resolve_effective_monthly_budget_usd(policy_budget_usd, cli_budget_usd)
+        .map_err(|err| CliFailure::from_application_error(&err))?;
+    let advisory_budget_note = parsed_spec
+        .as_ref()
+        .and_then(WorkspacePolicySpec::monthly_budget_advisory_note);
 
     let active_spec = if use_workspace_policy {
         parsed_spec.as_ref()
@@ -310,7 +311,9 @@ pub fn resolve_governance_policy(
             strict_engine,
             fail_on_expired_waivers: cli_fail_on_expired_waivers,
             waivers,
-            advisory_budget_note: None,
+            advisory_budget_note,
+            policy_budget_usd,
+            policy_snapshot,
         });
     };
 
@@ -361,7 +364,9 @@ pub fn resolve_governance_policy(
         strict_engine,
         fail_on_expired_waivers,
         waivers,
-        advisory_budget_note: spec.monthly_budget_advisory_note(),
+        advisory_budget_note,
+        policy_budget_usd,
+        policy_snapshot,
     })
 }
 

@@ -354,14 +354,19 @@ mod mcp_http_enabled_tests {
                     .header("host", "127.0.0.1:49123")
                     .header("authorization", format!("Bearer {mcp_tok}"))
                     .header("content-type", "application/json")
-                    .header("accept", "application/json")
+                    .header("accept", "application/json, text/event-stream")
+                    .header("mcp-protocol-version", MCP_MODERN_PROTOCOL_VERSION)
+                    .header("mcp-method", "server/discover")
                     .body(Body::from(
-                        json!({
-                            "jsonrpc": "2.0",
-                            "id": 1,
-                            "method": "server/discover",
-                            "params": { "clientInfo": { "name": "cm3-client" } }
-                        })
+                        modern_rpc(
+                            1,
+                            "server/discover",
+                            json!({
+                                "_meta": {
+                                    "io.modelcontextprotocol/clientInfo": { "name": "cm3-client" }
+                                }
+                            }),
+                        )
                         .to_string(),
                     ))?,
             )
@@ -391,19 +396,23 @@ mod mcp_http_enabled_tests {
                     .header("x-p2a-mcp-token", &mcp_tok)
                     .header("x-p2a-mcp-client", "cursor-ui")
                     .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream")
+                    .header("mcp-protocol-version", MCP_MODERN_PROTOCOL_VERSION)
+                    .header("mcp-method", "server/discover")
                     .body(Body::from(
-                        json!({
-                            "jsonrpc": "2.0",
-                            "id": 2,
-                            "method": "server/discover",
-                            "params": {
-                                "clientCapabilities": {
-                                    "extensions": {
-                                        MCP_APPS_EXTENSION_ID: { "mimeTypes": [MCP_APP_MIME_TYPE] }
+                        modern_rpc(
+                            2,
+                            "server/discover",
+                            json!({
+                                "_meta": {
+                                    "io.modelcontextprotocol/clientCapabilities": {
+                                        "extensions": {
+                                            MCP_APPS_EXTENSION_ID: { "mimeTypes": [MCP_APP_MIME_TYPE] }
+                                        }
                                     }
                                 }
-                            }
-                        })
+                            }),
+                        )
                         .to_string(),
                     ))?,
             )
@@ -424,6 +433,7 @@ mod mcp_http_enabled_tests {
                     .header("host", "127.0.0.1:49123")
                     .header("authorization", format!("Bearer {mcp_tok}"))
                     .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream")
                     .header("mcp-protocol-version", MCP_MODERN_PROTOCOL_VERSION)
                     .header("mcp-method", "tools/call")
                     .header("mcp-name", "p2a_create_document")
@@ -468,6 +478,10 @@ mod mcp_http_enabled_tests {
                     .header("host", "127.0.0.1:49123")
                     .header("x-p2a-mcp-token", &mcp_tok)
                     .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream")
+                    .header("mcp-protocol-version", MCP_MODERN_PROTOCOL_VERSION)
+                    .header("mcp-method", "tools/call")
+                    .header("mcp-name", "p2a_propose_page_change")
                     .body(Body::from(
                         modern_rpc(
                             4,
@@ -510,6 +524,10 @@ mod mcp_http_enabled_tests {
                     .header("host", "127.0.0.1:49123")
                     .header("authorization", format!("Bearer {mcp_tok}"))
                     .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream")
+                    .header("mcp-protocol-version", MCP_MODERN_PROTOCOL_VERSION)
+                    .header("mcp-method", "tools/call")
+                    .header("mcp-name", "p2a_commit_proposal")
                     .body(Body::from(
                         modern_rpc(
                             5,
@@ -554,6 +572,8 @@ mod mcp_http_enabled_tests {
                     .header("host", "127.0.0.1:49123")
                     .header("authorization", format!("Bearer {mcp_tok}"))
                     .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream")
+                    .header("mcp-protocol-version", MCP_MODERN_PROTOCOL_VERSION)
                     .body(Body::from(
                         json!({
                             "jsonrpc": "2.0",
@@ -585,13 +605,7 @@ mod mcp_http_enabled_tests {
         state.enable_mcp_http(Arc::clone(&bridge), mcp_tok.clone());
         let app = build_router(Arc::clone(&state));
 
-        let discover_body = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "server/discover",
-            "params": {}
-        })
-        .to_string();
+        let discover_body = modern_rpc(1, "server/discover", json!({})).to_string();
 
         // Cross-scope token rejections -> 401.
         for (hdr, val) in [
@@ -755,6 +769,8 @@ mod mcp_http_enabled_tests {
                     .header("host", "127.0.0.1:47831")
                     .header("authorization", format!("Bearer {mcp_tok}"))
                     .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream")
+                    .header("mcp-protocol-version", MCP_MODERN_PROTOCOL_VERSION)
                     .header("mcp-method", "tools/list")
                     .body(Body::from(
                         modern_rpc(
@@ -781,6 +797,9 @@ mod mcp_http_enabled_tests {
                     .header("host", "127.0.0.1:47831")
                     .header("authorization", format!("Bearer {mcp_tok}"))
                     .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream")
+                    .header("mcp-protocol-version", MCP_MODERN_PROTOCOL_VERSION)
+                    .header("mcp-method", "server/discover")
                     .body(Body::from(discover_body.clone()))?,
             )
             .await?;
@@ -796,6 +815,9 @@ mod mcp_http_enabled_tests {
                     .header("host", "127.0.0.1:47831")
                     .header("authorization", format!("Bearer {mcp_tok2}"))
                     .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream")
+                    .header("mcp-protocol-version", MCP_MODERN_PROTOCOL_VERSION)
+                    .header("mcp-method", "server/discover")
                     .body(Body::from(discover_body))?,
             )
             .await?;
@@ -834,8 +856,10 @@ mod mcp_http_enabled_tests {
             7,
             "subscriptions/listen",
             json!({
-                "uris": ["p2a://documents"],
-                "notificationTypes": ["notifications/resources/list_changed"]
+                "notifications": {
+                    "resourcesListChanged": true,
+                    "resourceSubscriptions": ["p2a://documents"]
+                }
             }),
         )
         .to_string();
@@ -850,6 +874,7 @@ mod mcp_http_enabled_tests {
              Content-Type: application/json\r\n\
              Accept: text/event-stream\r\n\
              MCP-Protocol-Version: {MCP_MODERN_PROTOCOL_VERSION}\r\n\
+             Mcp-Method: subscriptions/listen\r\n\
              Content-Length: {}\r\n\
              Connection: close\r\n\r\n\
              {payload}",
@@ -916,9 +941,10 @@ mod mcp_http_enabled_tests {
             ack_json["method"],
             "notifications/subscriptions/acknowledged"
         );
-        assert!(ack_json["params"]["subscriptionId"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty()));
+        assert_eq!(
+            ack_json["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
+            json!(7)
+        );
         assert_eq!(bridge.subscriptions().active_subscriber_count(), 1);
         assert!(bridge.subscriptions().is_watcher_running());
 

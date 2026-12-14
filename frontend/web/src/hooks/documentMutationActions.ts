@@ -59,10 +59,8 @@ export async function execResetExample(
   ctx: Pick<DocMutationCtx, "api" | "commitDocState" | "refreshDocLists" | "showInfo">,
   docId: string
 ) {
-  const res = await ctx.api.resetSample(docId), nextLayout = res.layouts[0] ?? null;
-  ctx.commitDocState(docId, res.document, res.summary.document_revision, res.topology_fingerprint || nextLayout?.topology_fingerprint || "", res.full_fingerprint || nextLayout?.full_fingerprint || "", nextLayout, { selectDoc: true, clearSelection: true, fit: true });
-  await ctx.refreshDocLists(docId);
-  ctx.showInfo(`Reset AWS example "${res.summary.title}" to its original layout.`);
+  const res = await ctx.api.resetSample(docId);
+  await commitNewDocRes(ctx as DocMutationCtx, res, `Reset AWS example "${res.summary.title}".`);
 }
 
 export async function execSyncCatalog(
@@ -72,7 +70,7 @@ export async function execSyncCatalog(
   const res = await api.syncCatalog();
   setCatalogMode(res.sync.asset_mode); setCatalogRevision((r) => r + 1);
   await refreshAll();
-  showInfo(`Synced official AWS Architecture Icons (${res.sync.total_icons} icons, release ${res.sync.release_date ?? "latest"}).`);
+  showInfo(`Synced ${res.sync.total_icons} AWS icons (${res.sync.release_date ?? "latest"}).`);
 }
 
 export async function execApproveDiscoveredDoc(
@@ -88,7 +86,7 @@ export async function execApproveDiscoveredDoc(
     : await api.saveDocument(docToSave, null, "Approved AWS discovery preview");
   await refreshAll(saved.document.id);
   onSwitchTab("canvas");
-  showInfo(`Saved discovered architecture "${saved.document.title}" (rev ${saved.document.document_revision}).`);
+  showInfo(`Saved "${saved.document.title}" (r${saved.document.document_revision}).`);
 }
 
 function commitNewDocRes(
@@ -97,7 +95,7 @@ function commitNewDocRes(
   msg: string
 ) {
   ctx.commitDocState(res.summary.id, res.document, res.summary.document_revision, res.topology_fingerprint, res.full_fingerprint, res.layouts[0] ?? null, { selectDoc: true, clearSelection: true, fit: true });
-  ctx.onSwitchTab("canvas");
+  ctx.onSwitchTab?.("canvas");
   return ctx.refreshDocLists(res.summary.id).then(() => ctx.showInfo(msg));
 }
 
@@ -202,51 +200,81 @@ async function runBusySafe(
   finally { setBusy(false); }
 }
 
+function activePageArg(cur: LatestDocSnapshot): string | undefined {
+  const firstPageId = cur.doc?.pages?.[0]?.id;
+  return cur.pageId && firstPageId && cur.pageId !== firstPageId ? cur.pageId : undefined;
+}
+
+async function execHistoryStep<R extends {
+  document: ArchitectureDocument;
+  layouts?: LayoutResult[];
+  topology_fingerprint?: string;
+  full_fingerprint?: string;
+  summary?: DocumentSummary | null;
+}>(
+  args: {
+    api: DocumentApiPort; cur: LatestDocSnapshot;
+    commitDocState?: DocMutationCtx["commitDocState"];
+    refreshAll: (preferredDocId?: string) => Promise<void>; setBusy: (busy: boolean) => void;
+    showInfo: (msg: string) => void; showError: (err: unknown) => void; onRevisionConflict?: CaptureConflictFn;
+  },
+  call: (pageArg?: string) => Promise<R>,
+  formatMsg: (res: R) => string
+) {
+  const { cur, commitDocState, refreshAll, setBusy, showInfo, showError, onRevisionConflict } = args;
+  if (!cur.docId) return;
+  await runBusySafe(setBusy, showError, async () => {
+    const res = await call(activePageArg(cur));
+    if (res.layouts && commitDocState) {
+      const nextLayout = res.layouts.find((l) => l.page_id === cur.pageId) ?? res.layouts[0] ?? null;
+      commitDocState(
+        cur.docId, res.document, res.document.document_revision,
+        res.topology_fingerprint || nextLayout?.topology_fingerprint || "",
+        res.full_fingerprint || nextLayout?.full_fingerprint || "",
+        nextLayout, { pageId: nextLayout?.page_id, fit: false, summary: res.summary ?? undefined }
+      );
+    } else {
+      await refreshAll(cur.docId);
+    }
+    showInfo(formatMsg(res));
+  }, (err) => Boolean(onRevisionConflict?.(err, { source: "version_restore", docId: cur.docId, expectedRevision: cur.revision })));
+}
+
 export async function execRestoreVersion(args: {
   api: DocumentApiPort; versionId: string; cur: LatestDocSnapshot;
+  commitDocState?: DocMutationCtx["commitDocState"];
   refreshAll: (preferredDocId?: string) => Promise<void>; setBusy: (busy: boolean) => void;
   showInfo: (msg: string) => void; showError: (err: unknown) => void; onRevisionConflict?: CaptureConflictFn;
 }) {
-  const { api, versionId, cur, refreshAll, setBusy, showInfo, showError, onRevisionConflict } = args;
-  if (!cur.docId) return;
-  await runBusySafe(setBusy, showError, async () => {
-    await api.restoreVersion(cur.docId, versionId, cur.revision);
-    await refreshAll(cur.docId);
-    showInfo(`Restored snapshot ${versionId} as a new non-destructive revision.`);
-  }, (err) => Boolean(onRevisionConflict?.(err, { source: "version_restore", docId: cur.docId, expectedRevision: cur.revision })));
+  await execHistoryStep(
+    args,
+    (p) => (p ? args.api.restoreVersion(args.cur.docId, args.versionId, args.cur.revision, p) : args.api.restoreVersion(args.cur.docId, args.versionId, args.cur.revision)),
+    () => `Restored ${args.versionId}.`
+  );
 }
 
-export async function execUndoDocument(args: {
+type CursorMoveArgs = {
   api: DocumentApiPort; cur: LatestDocSnapshot;
+  commitDocState?: DocMutationCtx["commitDocState"];
   setHistoryCursor?: Dispatch<SetStateAction<HistoryCursorDto | null>>;
   refreshAll: (preferredDocId?: string) => Promise<void>; setBusy: (busy: boolean) => void;
   showInfo: (msg: string) => void; showError: (err: unknown) => void; onRevisionConflict?: CaptureConflictFn;
-}) {
-  const { api, cur, setHistoryCursor, refreshAll, setBusy, showInfo, showError, onRevisionConflict } = args;
-  if (!cur.docId) return;
-  await runBusySafe(setBusy, showError, async () => {
-    const res = await api.undoDocument(cur.docId, cur.revision);
-    setHistoryCursor?.(res.history_cursor);
-    await refreshAll(cur.docId);
-    showInfo(`Undid to revision ${res.target_version_revision} (r${res.document.document_revision}).`);
-  }, (err) => Boolean(onRevisionConflict?.(err, { source: "version_restore", docId: cur.docId, expectedRevision: cur.revision })));
-}
+};
 
-export async function execRedoDocument(args: {
-  api: DocumentApiPort; cur: LatestDocSnapshot;
-  setHistoryCursor?: Dispatch<SetStateAction<HistoryCursorDto | null>>;
-  refreshAll: (preferredDocId?: string) => Promise<void>; setBusy: (busy: boolean) => void;
-  showInfo: (msg: string) => void; showError: (err: unknown) => void; onRevisionConflict?: CaptureConflictFn;
-}) {
-  const { api, cur, setHistoryCursor, refreshAll, setBusy, showInfo, showError, onRevisionConflict } = args;
-  if (!cur.docId) return;
-  await runBusySafe(setBusy, showError, async () => {
-    const res = await api.redoDocument(cur.docId, cur.revision);
-    setHistoryCursor?.(res.history_cursor);
-    await refreshAll(cur.docId);
-    showInfo(`Redid to revision ${res.target_version_revision} (r${res.document.document_revision}).`);
-  }, (err) => Boolean(onRevisionConflict?.(err, { source: "version_restore", docId: cur.docId, expectedRevision: cur.revision })));
-}
+const execCursorMove = (args: CursorMoveArgs, dir: "undo" | "redo") =>
+  execHistoryStep(
+    args,
+    async (p) => {
+      const fn = dir === "undo" ? args.api.undoDocument : args.api.redoDocument;
+      const r = p ? await fn.call(args.api, args.cur.docId, args.cur.revision, p) : await fn.call(args.api, args.cur.docId, args.cur.revision);
+      args.setHistoryCursor?.(r.history_cursor);
+      return r;
+    },
+    (r) => `${dir === "undo" ? "Undid" : "Redid"} to revision ${r.target_version_revision} (doc r${r.document.document_revision}).`
+  );
+
+export const execUndoDocument = (args: CursorMoveArgs) => execCursorMove(args, "undo");
+export const execRedoDocument = (args: CursorMoveArgs) => execCursorMove(args, "redo");
 
 export async function execSwitchPage(args: {
   api: DocumentApiPort; curDocId: string; pageId: string; onClearSelection: () => void;

@@ -9,6 +9,7 @@ import {
   CanvasInlineRenameContext,
   CanvasResizeContext,
   CanvasThemeContext,
+  memoPropsEqual,
   PREVIEW_BADGE_BG,
   PREVIEW_BADGE_LABEL,
   PREVIEW_RING
@@ -20,14 +21,11 @@ const InlineRenameInput = React.lazy(() =>
 
 function ContainerFallbackIcon({ kind }: { kind: string }) {
   const k = kind.toLowerCase();
-  if (k.includes("cloud")) return <IcoCloud className="h-3.5 w-3.5 shrink-0" />;
-  if (k.includes("security")) return <IcoShield className="h-3.5 w-3.5 shrink-0" />;
-  if (k.includes("private")) return <IcoLock className="h-3.5 w-3.5 shrink-0" />;
-  if (k.includes("vpc") || k.includes("subnet")) return <IcoLayers className="h-3.5 w-3.5 shrink-0" />;
-  return <IcoLayers className="h-3.5 w-3.5 shrink-0" />;
+  const Icon = k.includes("cloud") ? IcoCloud : k.includes("security") ? IcoShield : k.includes("private") ? IcoLock : IcoLayers;
+  return <Icon className="h-3.5 w-3.5 shrink-0" />;
 }
 
-export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) => {
+const AwsContainerNodeInner: React.FC<NodeProps> = ({ id, data, selected }) => {
   const d = data as AwsContainerNodeData;
   const { resolvedTheme } = useContext(CanvasThemeContext);
   const isDark = resolvedTheme === "dark";
@@ -53,8 +51,8 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
         isVisible={Boolean(selected && onResizeContainer)}
         minWidth={160}
         minHeight={96}
-        lineClassName="border border-sky-400"
-        handleClassName="h-2 w-2 rounded-full border border-sky-500 bg-white"
+        lineClassName="border p2a-bdr-st"
+        handleClassName="h-2 w-2 rounded-full border p2a-bdr-st bg-white"
         onResizeEnd={(_ev, params) => {
           onResizeContainer?.(id, params.x, params.y, params.width, params.height);
         }}
@@ -141,3 +139,5 @@ export const AwsContainerNode: React.FC<NodeProps> = ({ id, data, selected }) =>
     </div>
   );
 };
+
+export const AwsContainerNode = React.memo(AwsContainerNodeInner, memoPropsEqual);

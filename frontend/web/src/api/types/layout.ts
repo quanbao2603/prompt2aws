@@ -235,6 +235,7 @@ export type TopologyOperationPayload =
         label?: string;
         subtitle?: string | null;
         parent?: string | null;
+        metadata?: Record<string, unknown>;
         pricing?: { region?: string; sku?: string; quantity?: number } | null;
       };
     }
@@ -255,6 +256,7 @@ export type TopologyOperationPayload =
         label?: string;
         subtitle?: string | null;
         parent?: string | null;
+        metadata?: Record<string, unknown>;
       };
     }
   | {

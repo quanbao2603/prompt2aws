@@ -52,20 +52,32 @@ pub fn parse_trusted_waivers_str(raw: &str) -> Result<Vec<PolicyWaiver>, Applica
         });
     }
 
-    let yaml_val: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(trimmed).map_err(|err| ApplicationError::InvalidInput {
-            code: "INVALID_WAIVER_FORMAT",
-            message: format!("failed parsing waivers YAML/JSON: {err}"),
+    let yaml_opts = serde_saphyr::options! {
+        duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
+        strict_booleans: true,
+        budget: serde_saphyr::budget! {
+            max_depth: 32,
+            max_documents: 1,
+        },
+    };
+    let json_val: serde_json::Value =
+        serde_saphyr::from_str_with_options(trimmed, yaml_opts.clone()).map_err(|err| {
+            ApplicationError::InvalidInput {
+                code: "INVALID_WAIVER_FORMAT",
+                message: format!("failed parsing waivers YAML/JSON: {err}"),
+            }
         })?;
 
-    let raw_waivers: Vec<PolicyWaiver> = if yaml_val.is_sequence() {
-        serde_yaml_ng::from_value(yaml_val).map_err(|err| ApplicationError::InvalidInput {
-            code: "INVALID_WAIVER_FORMAT",
-            message: format!("invalid waiver array entry: {err}"),
+    let raw_waivers: Vec<PolicyWaiver> = if json_val.is_array() {
+        serde_saphyr::from_str_with_options(trimmed, yaml_opts).map_err(|err| {
+            ApplicationError::InvalidInput {
+                code: "INVALID_WAIVER_FORMAT",
+                message: format!("invalid waiver array entry: {err}"),
+            }
         })?
-    } else if yaml_val.is_mapping() {
-        let envelope: WaiverFileEnvelope =
-            serde_yaml_ng::from_value(yaml_val).map_err(|err| ApplicationError::InvalidInput {
+    } else if json_val.is_object() {
+        let envelope: WaiverFileEnvelope = serde_saphyr::from_str_with_options(trimmed, yaml_opts)
+            .map_err(|err| ApplicationError::InvalidInput {
                 code: "INVALID_WAIVER_FORMAT",
                 message: format!(
                     "invalid waiver envelope (expected schema_version + waivers): {err}"

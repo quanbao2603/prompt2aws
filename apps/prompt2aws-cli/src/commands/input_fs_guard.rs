@@ -5,6 +5,7 @@ use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use p2a_ai::{MAX_INPUT_BYTES, MAX_INPUT_CHARS};
+use p2a_application::redact_chat_text;
 
 use crate::commands::CliFailure;
 
@@ -342,10 +343,22 @@ pub fn scan_p2a_raw_directory(
                 CliFailure::runtime(format!("failed inspecting '{}': {e}", entry_path.display()))
             })?;
             if is_reparse_or_symlink(&meta) {
-                return Err(CliFailure::runtime(format!(
-                    "refusing symlink/reparse point inside directory: '{}'",
-                    entry_path.display()
-                )));
+                if is_p2a_doc_filename(name) {
+                    return Err(CliFailure::runtime(format!(
+                        "refusing symlink/reparse point inside directory: '{}'",
+                        entry_path.display()
+                    )));
+                }
+                let next_rel_label = if rel_dir.as_os_str().is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{}/{}", rel_dir.to_string_lossy().replace('\\', "/"), name)
+                };
+                eprintln!(
+                    "WARNING: skipping symlink/reparse entry '{}'",
+                    redact_chat_text(&next_rel_label)
+                );
+                continue;
             }
             let next_rel = if rel_dir.as_os_str().is_empty() {
                 PathBuf::from(name)

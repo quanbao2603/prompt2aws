@@ -42,7 +42,7 @@ impl McpPolicyRequest {
 }
 
 /// Fail-closed intersected MCP policy ceiling computed by `intersect_mcp_policy`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EffectiveMcpPolicy {
     pub policy_applied: bool,
     pub read_only: bool,
@@ -55,6 +55,8 @@ pub struct EffectiveMcpPolicy {
     /// `None` = unrestricted inside workspace root; `Some(globs)` = must match a glob (`Some([])` denies all).
     pub allowed_export_globs: Option<Vec<String>>,
     pub default_waivers_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub governance_monthly_budget_usd: Option<f64>,
     pub governance_fail_on: Option<GovernanceFailOn>,
     pub fail_on_expired_waivers: bool,
     pub monthly_budget_advisory_only: bool,
@@ -62,6 +64,26 @@ pub struct EffectiveMcpPolicy {
 }
 
 impl EffectiveMcpPolicy {
+    /// Fail-closed empty policy exposing zero tools and disabling mutations (`M-P1-3`).
+    pub fn fail_closed_empty() -> Self {
+        Self {
+            policy_applied: false,
+            read_only: true,
+            allow_mutations: false,
+            allowed_profiles: BTreeSet::new(),
+            allowed_toolsets: BTreeSet::new(),
+            denied_tools: BTreeSet::new(),
+            effective_tools: BTreeSet::new(),
+            allowed_export_globs: Some(Vec::new()),
+            default_waivers_file: None,
+            governance_monthly_budget_usd: None,
+            governance_fail_on: None,
+            fail_on_expired_waivers: true,
+            monthly_budget_advisory_only: true,
+            monthly_budget_enforced: MONTHLY_BUDGET_ENFORCED,
+        }
+    }
+
     /// Returns `true` if `tool_name` is visible in `tools/list` under the intersected policy.
     pub fn is_tool_visible(&self, tool_name: &str) -> bool {
         self.effective_tools.contains(tool_name)
@@ -165,6 +187,7 @@ pub fn intersect_mcp_policy(
         effective_tools,
         allowed_export_globs: policy.and_then(|p| p.mcp.allowed_export_globs.clone()),
         default_waivers_file: policy.and_then(|p| p.governance.default_waivers_file.clone()),
+        governance_monthly_budget_usd: policy.and_then(|p| p.governance.monthly_budget_usd),
         governance_fail_on: policy.and_then(|p| p.governance.fail_on),
         fail_on_expired_waivers: policy.is_some_and(|p| p.governance.fail_on_expired_waivers),
         monthly_budget_advisory_only: true,
@@ -258,6 +281,46 @@ fn intersect_profiles(
     }
 }
 
+/// Validates an optional monthly USD budget ceiling (finite, non-negative; `0.0` is valid).
+pub fn validate_monthly_budget_usd(budget: Option<f64>) -> Result<Option<f64>, ApplicationError> {
+    if let Some(usd) = budget {
+        if !usd.is_finite() || usd < 0.0 {
+            return Err(ApplicationError::InvalidInput {
+                code: "INVALID_POLICY_BUDGET",
+                message: "monthly_budget_usd must be a finite non-negative USD/month number"
+                    .to_string(),
+            });
+        }
+    }
+    Ok(budget)
+}
+
+/// Shared pure ceiling intersection (`CORE-P1-5`): never allows a request to widen `policy_budget`.
+///
+/// Invalid (`NaN`, infinite, negative) inputs are filtered out; callers at ingress boundaries
+/// should use [`resolve_effective_monthly_budget_usd`] to reject invalid inputs explicitly.
+pub fn effective_monthly_budget_usd(
+    policy_budget: Option<f64>,
+    request_budget: Option<f64>,
+) -> Option<f64> {
+    let policy_clean = policy_budget.filter(|v| v.is_finite() && *v >= 0.0);
+    let req_clean = request_budget.filter(|v| v.is_finite() && *v >= 0.0);
+    match (policy_clean, req_clean) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Validates both `policy_budget` and `request_budget` and returns the tightened effective ceiling (`CORE-P1-5`).
+pub fn resolve_effective_monthly_budget_usd(
+    policy_budget: Option<f64>,
+    request_budget: Option<f64>,
+) -> Result<Option<f64>, ApplicationError> {
+    let policy_clean = validate_monthly_budget_usd(policy_budget)?;
+    let req_clean = validate_monthly_budget_usd(request_budget)?;
+    Ok(effective_monthly_budget_usd(policy_clean, req_clean))
+}
+
 /// Enforces `governance.fail_on` ceiling when `--use-workspace-policy` is active:
 /// explicit CLI `--fail-on` must be at least as strict as `policy_min` (`cli >= policy_min`),
 /// while omitted CLI `--fail-on` adopts `policy_min` (or `None` if neither is set).
@@ -347,9 +410,15 @@ pub fn render_policy_preset_yaml(
 ) -> Result<String, ApplicationError> {
     let spec = build_policy_preset_spec(preset);
     spec.validate()?;
-    let body = serde_yaml_ng::to_string(&spec).map_err(|err| ApplicationError::InvalidInput {
-        code: "POLICY_SERIALIZE_ERROR",
-        message: format!("failed serializing workspace policy preset: {err}"),
+    let opts = serde_saphyr::ser_options! {
+        yaml_12: true,
+        no_lang_directive: true,
+    };
+    let body = serde_saphyr::to_string_with_options(&spec, opts).map_err(|err| {
+        ApplicationError::InvalidInput {
+            code: "POLICY_SERIALIZE_ERROR",
+            message: format!("failed serializing workspace policy preset: {err}"),
+        }
     })?;
     Ok(format!(
         "# Local workspace policy for prompt2aws (.prompt2aws/ is gitignored; local-only).\n\

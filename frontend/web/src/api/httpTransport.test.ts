@@ -43,6 +43,7 @@ describe("HttpTransport session token rotation & refresh lifecycle (R17-C2)", ()
     );
     expect(storageSpy.getItem).not.toHaveBeenCalled();
     expect(storageSpy.setItem).not.toHaveBeenCalled();
+    transport.dispose();
   });
 
   it("deduplicates concurrent 401 SECURITY_TOKEN_INVALID errors into one single-flight POST /api/v1/session/refresh and retries once", async () => {
@@ -88,6 +89,7 @@ describe("HttpTransport session token rotation & refresh lifecycle (R17-C2)", ()
     expect(a.tokenUsed).toBe("tok-fresh-9");
     expect(b.tokenUsed).toBe("tok-fresh-9");
     expect(transport.headers()["X-P2A-Token"]).toBe("tok-fresh-9");
+    transport.dispose();
   });
 
   it("throws SESSION_EXPIRED reload error when /api/v1/session/refresh fails beyond grace", async () => {
@@ -110,5 +112,43 @@ describe("HttpTransport session token rotation & refresh lifecycle (R17-C2)", ()
     // Exactly 1 initial request + 1 refresh attempt (never infinite retry).
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1]?.[0]).toBe("http://127.0.0.1:47831/api/v1/session/refresh");
+    transport.dispose();
+  });
+
+  it("performs proactive refresh on 10h timer and >=8h visibilitychange before 12h expiry (W-P0-3)", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-14T00:00:00Z"));
+    let seq = 0;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/v1/session/refresh")) {
+        seq += 1;
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ api_token: `tok-proactive-${seq}` })
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({ ok: true })
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const transport = new HttpTransport("http://127.0.0.1:47831", "tok-boot");
+    await vi.advanceTimersByTimeAsync(10 * 3600 * 1000 + 100);
+    expect(transport.getSessionToken()).toBe("tok-proactive-1");
+
+    await vi.advanceTimersByTimeAsync(8 * 3600 * 1000 + 100);
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => {
+      expect(transport.getSessionToken()).toBe("tok-proactive-2");
+    });
+    transport.dispose();
+    vi.useRealTimers();
   });
 });

@@ -93,11 +93,12 @@ pub use p2a_well_architected::{AutoFixPlan, PolicyWaiver};
 pub use policy::DefaultApprovalPolicy;
 pub use pricing_service::{
     compare_pricing_reports, compute_cost_delta, compute_cost_delta_with_options,
-    estimate_architecture_cost_offline, estimate_offline_for_page, estimate_online_cost,
-    estimate_online_cost_with_options, CostDeltaReport, NodeCostLine, OnlinePricingOutcome,
-    PricingDiscrepancy, PricingEstimateOptions, PricingReport, PricingService,
-    PricingWhatIfNodeOverride, OFFLINE_PRICE_SNAPSHOT_DATE, OFFLINE_PRICE_TTL_DAYS,
-    PRICING_ENGINE_VERSION,
+    compute_estimate_coverage, estimate_architecture_cost_offline, estimate_offline_for_page,
+    estimate_online_cost, estimate_online_cost_with_options, evaluate_budget_against_pricing,
+    evaluate_budget_estimate, BudgetEstimateEvaluation, BudgetEvaluationStatus, CostDeltaReport,
+    EstimateCoverage, EstimateStatus, NodeCostLine, OnlinePricingOutcome, PricingDiscrepancy,
+    PricingEstimateOptions, PricingReport, PricingService, PricingWhatIfNodeOverride,
+    OFFLINE_PRICE_SNAPSHOT_DATE, OFFLINE_PRICE_TTL_DAYS, PRICING_ENGINE_VERSION,
 };
 pub use render_export_service::{
     CanonicalExportFormat, DocumentExportRequest, DocumentExportResult, ExportArchitectureRequest,
@@ -130,9 +131,10 @@ pub use waivers::{
     validate_and_redact_waivers, MAX_WAIVERS_COUNT, MAX_WAIVERS_FILE_BYTES, WAIVERS_SCHEMA_VERSION,
 };
 pub use workspace_policy::{
-    build_policy_preset_spec, enforce_governance_fail_on, export_path_matches_globs,
-    intersect_mcp_policy, is_known_mcp_profile, is_known_mcp_tool, is_known_mcp_toolset,
-    mcp_tool_meta, profile_allows_tool, profile_tool_ids, render_policy_preset_yaml,
+    build_policy_preset_spec, effective_monthly_budget_usd, enforce_governance_fail_on,
+    export_path_matches_globs, intersect_mcp_policy, is_known_mcp_profile, is_known_mcp_tool,
+    is_known_mcp_toolset, mcp_tool_meta, profile_allows_tool, profile_tool_ids,
+    render_policy_preset_yaml, resolve_effective_monthly_budget_usd, validate_monthly_budget_usd,
     CliWorkspacePolicy, EffectiveMcpPolicy, GovernanceFailOn, GovernanceWorkspacePolicy,
     McpPolicyRequest, McpToolPolicyMeta, McpWorkspacePolicy, WorkspacePolicyPreset,
     WorkspacePolicySpec, ARCHITECT_PROFILE_TOOL_IDS, IAC_PROFILE_TOOL_IDS, KNOWN_MCP_PROFILES,

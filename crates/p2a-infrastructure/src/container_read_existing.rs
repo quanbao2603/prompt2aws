@@ -23,7 +23,7 @@ use p2a_ports::{
     DocumentRepository, DriftIntentRepository, EntropySourcePort, IacCliValidatorPort,
     IconAssetResolverPort, ModelProfileMetadataRepository, ModelProfileStore, ModelStorageMode,
     PolicyPort, RuntimeRunRepository, SecretStore, VersionRepository, WorkspaceIacFilePort,
-    WorkspaceLeasePort,
+    WorkspaceLeasePort, WorkspaceWatermarkPort,
 };
 use p2a_security::{
     new_random_approval_guard, ApprovalTokenGuard, EnvSecretStore, InMemorySecretStore,
@@ -91,8 +91,17 @@ impl AppContainer {
         container_cfg: AppContainerConfig,
     ) -> Result<ReadExistingContainer, InfraError> {
         let config = container_cfg.config;
-        let (db_state, docs, versions, audit, chat_history, runs, drift_intents, model_meta_repo) =
-            open_read_existing_repos(&config.db_path, container_cfg.use_in_memory_db)?;
+        let (
+            db_state,
+            docs,
+            versions,
+            audit,
+            chat_history,
+            runs,
+            drift_intents,
+            model_meta_repo,
+            watermark,
+        ) = open_read_existing_repos(&config.db_path, container_cfg.use_in_memory_db)?;
 
         let workspace_fs = if config.workspace_dir.is_dir() {
             Some(WorkspaceProjectStore::open_existing(&config.workspace_dir)?)
@@ -249,6 +258,7 @@ impl AppContainer {
             aws_profiles,
             workspace_iac,
             workspace_lease,
+            watermark,
             cloud_pricing,
             secret_store,
             entropy,
@@ -273,6 +283,7 @@ type ReadExistingRepoBundle = (
     Arc<dyn RuntimeRunRepository>,
     Arc<dyn DriftIntentRepository>,
     Arc<dyn ModelProfileMetadataRepository>,
+    Option<Arc<dyn WorkspaceWatermarkPort>>,
 );
 
 fn open_read_existing_repos(
@@ -346,6 +357,7 @@ fn bundle_from_sqlite(
         Arc::clone(&repo) as Arc<dyn RuntimeRunRepository>,
         Arc::clone(&repo) as Arc<dyn DriftIntentRepository>,
         Arc::clone(&repo) as Arc<dyn ModelProfileMetadataRepository>,
+        Some(Arc::clone(&repo) as Arc<dyn WorkspaceWatermarkPort>),
     )
 }
 
@@ -362,5 +374,6 @@ fn bundle_from_stub(
         Arc::clone(&stub) as Arc<dyn RuntimeRunRepository>,
         Arc::clone(&stub) as Arc<dyn DriftIntentRepository>,
         Arc::clone(&stub) as Arc<dyn ModelProfileMetadataRepository>,
+        None,
     )
 }

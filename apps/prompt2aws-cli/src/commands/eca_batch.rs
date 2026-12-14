@@ -3,13 +3,17 @@
 use std::path::Path;
 
 use clap::ValueEnum;
-use p2a_application::{redact_chat_text, ArchitectureReviewBundle, GovernanceFailOn, PolicyWaiver};
+use p2a_application::{
+    effective_monthly_budget_usd, redact_chat_text, ArchitectureReviewBundle, GovernanceFailOn,
+    PolicyWaiver, MONTHLY_BUDGET_ENFORCED,
+};
 use p2a_schema::ArchitectureDocument;
 
 use crate::commands::eca_pr_comment::render_pr_comment;
-use crate::commands::eca_review::{ReviewArgs, ReviewFormat};
+use crate::commands::eca_review::{GuardrailsArgs, ReviewArgs, ReviewFormat};
 use crate::commands::eca_sarif::{build_batch_sarif_report, BatchSarifItem};
 use crate::commands::input::{parse_document_bytes, scan_p2a_raw_directory, MAX_DOC_INPUT_BYTES};
+use crate::commands::policy_budget::verify_policy_snapshot_unchanged;
 use crate::commands::policy_eval::ResolvedGovernancePolicy;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::CliRuntime;
@@ -110,9 +114,11 @@ pub struct BatchEvaluationSummary {
     pub expired_total: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_batch_reviews(
     runtime: &CliRuntime,
     dir: &Path,
+    policy_budget_usd: Option<f64>,
     budget: Option<f64>,
     waivers: &[PolicyWaiver],
     strict_engine: bool,
@@ -126,8 +132,9 @@ pub fn evaluate_batch_reviews(
             Ok(doc) => runtime
                 .services
                 .governance
-                .review_document(
+                .review_document_with_budget_policy(
                     &doc,
+                    policy_budget_usd,
                     budget,
                     waivers.to_vec(),
                     now,
@@ -163,11 +170,13 @@ pub(super) fn run_review_dir(
     let batch = evaluate_batch_reviews(
         runtime,
         dir,
+        policy.policy_budget_usd,
         args.budget,
         &policy.waivers,
         false,
         args.include_na,
     )?;
+    verify_policy_snapshot_unchanged(runtime, policy.policy_snapshot.as_ref())?;
     let evaluated = batch.items;
     let read_errors = batch.read_errors;
     let expired_total = batch.expired_total;
@@ -200,6 +209,7 @@ pub(super) fn run_review_dir(
                 .filter_map(|(_, r)| r.as_ref().ok())
                 .map(|b| b.pricing.total_monthly_usd_est)
                 .sum();
+            let eff_budget = effective_monthly_budget_usd(policy.policy_budget_usd, args.budget);
             let files_json: Vec<_> = item_refs
                 .iter()
                 .map(|&(path, res)| match res {
@@ -213,6 +223,8 @@ pub(super) fn run_review_dir(
                 "files_succeeded": evaluated.len().saturating_sub(read_errors),
                 "files_failed": read_errors,
                 "total_est_monthly_usd": total_usd,
+                "effective_monthly_budget_usd": eff_budget,
+                "monthly_budget_enforced": MONTHLY_BUDGET_ENFORCED,
                 "expired_waivers_count": expired_total,
                 "passed": passed,
                 "files": files_json,
@@ -220,7 +232,8 @@ pub(super) fn run_review_dir(
             .map_err(|e| CliFailure::runtime(e.to_string()))?
         }
         ReviewFormat::PrComment => {
-            render_pr_comment(&item_refs, &dir.to_string_lossy(), args.budget, passed)
+            let eff_budget = effective_monthly_budget_usd(policy.policy_budget_usd, args.budget);
+            render_pr_comment(&item_refs, &dir.to_string_lossy(), eff_budget, passed)
         }
         ReviewFormat::Markdown => item_refs
             .iter()
@@ -260,6 +273,101 @@ pub(super) fn run_review_dir(
             "review failed threshold --fail-on {}",
             policy.fail_on.as_str()
         )));
+    }
+    Ok(())
+}
+
+pub(super) fn run_guardrails_dir(
+    runtime: &CliRuntime,
+    dir: &Path,
+    args: &GuardrailsArgs,
+    policy: &ResolvedGovernancePolicy,
+    approved_out: Option<&Path>,
+) -> Result<(), CliFailure> {
+    let threshold = policy.fail_on;
+    let batch = evaluate_batch_reviews(
+        runtime,
+        dir,
+        policy.policy_budget_usd,
+        args.budget,
+        &policy.waivers,
+        policy.strict_engine,
+        false,
+    )?;
+    verify_policy_snapshot_unchanged(runtime, policy.policy_snapshot.as_ref())?;
+    let mut blocked = 0usize;
+    let mut files_json = Vec::with_capacity(batch.items.len());
+    let mut lines = Vec::new();
+    for (path, res) in &batch.items {
+        match res {
+            Ok(b) => {
+                let fail = bundle_fails_threshold(b, threshold)
+                    || (args.fail_on.is_none() && !b.review.guardrail_passed);
+                if fail {
+                    blocked += 1;
+                }
+                files_json.push(serde_json::json!({
+                    "path": path, "ok": !fail,
+                    "est_monthly_usd": b.pricing.total_monthly_usd_est,
+                    "budget_evaluation": b.budget_evaluation,
+                    "review": b.review,
+                }));
+                lines.push(format!(
+                    "  {path} -> {} (open={}, blocking={}, est=${:.2}/mo, budget={})",
+                    if fail { "BLOCKED" } else { "PASS" },
+                    b.review.summary.open_count,
+                    b.review.summary.blocking_guardrails,
+                    b.pricing.total_monthly_usd_est,
+                    b.budget_evaluation.budget_evaluation.as_str(),
+                ));
+            }
+            Err(err) => {
+                blocked += 1;
+                files_json.push(serde_json::json!({ "path": path, "ok": false, "error": err }));
+                lines.push(format!("  {path} -> ERROR: {err}"));
+            }
+        }
+    }
+    let passed = batch.read_errors == 0
+        && blocked == 0
+        && !(policy.fail_on_expired_waivers && batch.expired_total > 0);
+    let eff_budget = effective_monthly_budget_usd(policy.policy_budget_usd, args.budget);
+    let text = if args.json {
+        serde_json::to_string_pretty(&serde_json::json!({
+            "mode": "batch_dir", "fail_on": threshold.as_str(),
+            "files_scanned": batch.items.len(), "files_failed": blocked,
+            "expired_waivers_count": batch.expired_total, "guardrail_passed": passed,
+            "effective_monthly_budget_usd": eff_budget,
+            "monthly_budget_enforced": MONTHLY_BUDGET_ENFORCED,
+            "files": files_json,
+        }))
+        .map_err(|e| CliFailure::runtime(e.to_string()))?
+    } else {
+        format!(
+            "Guardrails Batch ({}): {} | files={} failed={} expired_waivers={}\n{}",
+            threshold.as_str(),
+            if passed { "PASS" } else { "BLOCKED" },
+            batch.items.len(),
+            blocked,
+            batch.expired_total,
+            lines.join("\n")
+        )
+    };
+    if let Some(p) = approved_out {
+        runtime.write_file_atomic(p, text.as_bytes())?;
+    } else {
+        println!("{text}");
+    }
+    if batch.expired_total > 0 && !runtime.is_quiet() {
+        eprintln!(
+            "WARNING: {} policy waiver(s) have expired and reverted to open",
+            batch.expired_total
+        );
+    }
+    if !passed {
+        return Err(CliFailure::validation(
+            "architecture guardrails batch check blocked due to open findings, expired waivers, or read errors",
+        ));
     }
     Ok(())
 }

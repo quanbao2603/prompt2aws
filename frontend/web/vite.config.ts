@@ -35,41 +35,60 @@ export default defineConfig({
           ) {
             return "react-vendor";
           }
-          if (norm.includes("lucide-react")) return "icons-vendor";
           if (
-            norm.includes("PropertiesPanel") ||
-            norm.includes("EdgePropertiesForm") ||
-            norm.includes("AnnotationPropertiesForm") ||
-            norm.includes("AnnotationAddMenu") ||
+            norm.includes("AwsServiceNode") ||
+            norm.includes("AwsContainerNode") ||
+            norm.includes("AwsAnnotationNode") ||
+            norm.includes("OrthogonalRustEdge") ||
+            norm.includes("CanvasNodes") ||
+            norm.includes("CanvasViewport") ||
+            norm.includes("useViewportControls") ||
+            norm.includes("canvasContext") ||
+            norm.includes("WelcomeEmptyState") ||
+            norm.includes("SampleDropdown")
+          ) {
+            return "canvas-nodes";
+          }
+          if (
             norm.includes("CatalogSidebar") ||
-            norm.includes("OutlinePanel") ||
             norm.includes("LeftPanelDrawer") ||
+            norm.includes("OutlinePanel") ||
             norm.includes("PageTabsBar") ||
             norm.includes("SelectionAlignBar") ||
             norm.includes("QuickConnectPicker") ||
-            norm.includes("WelcomeEmptyState") ||
             norm.includes("DocumentDropdown") ||
-            norm.includes("SampleDropdown") ||
-            norm.includes("ExportDropdown")
+            norm.includes("ExportDropdown") ||
+            norm.includes("SettingsDropdown") ||
+            norm.includes("McpTokenModal") ||
+            norm.includes("PropertiesPanel") ||
+            norm.includes("EdgePropertiesForm") ||
+            norm.includes("AnnotationPropertiesForm") ||
+            norm.includes("AnnotationAddMenu")
           ) {
             return "canvas-panels";
+          }
+          if (norm.includes("CanvasMiniMap")) return "canvas-minimap";
+          if (norm.includes("QuickSearchModal")) return "modal-search";
+          if (norm.includes("VersionHistoryModal")) return "modal-history";
+          if (norm.includes("McpApprovalInboxModal")) return "modal-inbox";
+          if (
+            norm.includes("IacImportPreviewModal") ||
+            norm.includes("importClassifier") ||
+            norm.includes("iacImportWorkflow")
+          ) {
+            return "modal-import";
           }
           if (
             norm.includes("ModalShell") ||
             norm.includes("SpecEditorModal") ||
-            norm.includes("QuickSearchModal") ||
-            norm.includes("VersionHistoryModal") ||
-            norm.includes("importClassifier") ||
-            norm.includes("iacImportWorkflow") ||
-            norm.includes("IacImportPreviewModal") ||
-            norm.includes("McpApprovalInboxModal") ||
+            norm.includes("SpecCoverageSummary") ||
             norm.includes("WorkspaceOverlays") ||
             norm.includes("ConflictResolutionModal") ||
             norm.includes("ShortcutsModal") ||
-            norm.includes("ToastStack") ||
             norm.includes("CanvasPreviewBanner") ||
             norm.includes("InlineRenameInput") ||
-            norm.includes("specTemplates")
+            norm.includes("specTemplates") ||
+            norm.includes("autofixPreview")
           ) {
             return "workspace-overlays";
           }
@@ -87,28 +106,17 @@ export default defineConfig({
             norm.includes("edgeWaypointBuilder") ||
             norm.includes("documentWriteApi") ||
             norm.includes("aiApi") ||
-            norm.includes("sseClient") ||
-            norm.includes("artifactDownload")
+            norm.includes("artifactDownload") ||
+            norm.includes("ToolsDropdown")
           ) {
             return "lazy-mutations";
           }
           if (
-            norm.includes("/src/assets/logo.svg") ||
-            norm.endsWith("/src/hooks/useAwsIcon.ts") ||
-            norm.endsWith("/src/hooks/useOutsideClick.ts") ||
-            norm.endsWith("/src/hooks/useMcpInbox.ts") ||
-            norm.endsWith("/src/hooks/useVersionHistory.ts") ||
-            norm.endsWith("/src/components/SvgIcon.tsx") ||
-            norm.includes("/src/canvas/viewModel") ||
-            norm.includes("/src/canvas/rustEdgePath") ||
-            norm.includes("/src/canvas/containerPresentation") ||
-            norm.includes("/src/canvas/edgeHandles") ||
-            norm.includes("/src/canvas/docHelpers") ||
-            norm.includes("AwsAnnotationNode")
+            norm.includes("/src/api/governanceApi") ||
+            norm.includes("FindingsView") ||
+            norm.includes("WaiverManagerPanel") ||
+            norm.includes("DriftView")
           ) {
-            return "canvas-adapter";
-          }
-          if (norm.includes("/src/api/governanceApi") || norm.includes("FindingsView") || norm.includes("DriftView") || norm.includes("autofixPreview")) {
             return "workbench-governance";
           }
           if (
@@ -118,7 +126,24 @@ export default defineConfig({
           ) {
             return "workbench-views";
           }
-          if (norm.includes("/src/api/")) return "api-client";
+          if (
+            norm.includes("/src/assets/logo.svg") ||
+            norm.endsWith("/src/hooks/useAwsIcon.ts") ||
+            norm.endsWith("/src/hooks/useOutsideClick.ts") ||
+            norm.endsWith("/src/hooks/useMcpInbox.ts") ||
+            norm.endsWith("/src/hooks/useVersionHistory.ts") ||
+            norm.endsWith("/src/components/SvgIcon.tsx") ||
+            norm.endsWith("/src/components/ToastStack.tsx") ||
+            norm.includes("viewportInteraction") ||
+            norm.includes("/src/canvas/viewModel") ||
+            norm.includes("/src/canvas/rustEdgePath") ||
+            norm.includes("/src/canvas/containerPresentation") ||
+            norm.includes("/src/canvas/edgeHandles") ||
+            norm.includes("/src/canvas/docHelpers") ||
+            norm.includes("/src/api/")
+          ) {
+            return "canvas-adapter";
+          }
           if (
             norm.includes("AiModelsSidebar") ||
             norm.includes("AddModelForm") ||

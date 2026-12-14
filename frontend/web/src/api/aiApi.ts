@@ -50,6 +50,7 @@ export interface AskAiQuestionOptions {
   model?: string;
   model_profile_id?: string;
   requestId?: string;
+  stream?: boolean;
   signal?: AbortSignal;
 }
 
@@ -106,16 +107,16 @@ function normalizeProposal(raw: AiProposalDto): AiProposalDto {
   };
 }
 
+const omitU = (o: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== ""));
+
 export function createAiApi(transport: TransportPort): AiApiPort {
   const postAi = <T>(path: string, payload: Record<string, unknown>, signal?: AbortSignal, timeoutMs = AI_REQUEST_TIMEOUT_MS): Promise<T> =>
     postJson<T>(transport, path, payload, { timeoutMs, ...(signal ? { signal } : {}) });
   const runAi = async (path: string, payload: Record<string, unknown>, signal?: AbortSignal): Promise<AiProposalDto> =>
     normalizeProposal(await postAi<AiProposalDto>(path, payload, signal));
-  const optMeta = (o?: { model_profile_id?: string; requestId?: string; image?: AiImageAttachment | null }) => ({
-    ...(o?.model_profile_id?.trim() ? { model_profile_id: o.model_profile_id.trim() } : {}),
-    ...(o?.requestId?.trim() ? { request_id: o.requestId.trim() } : {}),
-    ...(o?.image ? { image: o.image } : {})
-  });
+  const optMeta = (o?: { model_profile_id?: string; requestId?: string; image?: AiImageAttachment | null }) =>
+    omitU({ model_profile_id: o?.model_profile_id?.trim() || undefined, request_id: o?.requestId?.trim() || undefined, image: o?.image || undefined });
 
   return {
     proposeAiEdit: (docId, prompt, provider = "mock", model, opts) =>
@@ -128,86 +129,57 @@ export function createAiApi(transport: TransportPort): AiApiPort {
       runAi("/api/v1/documents/generate", {
         prompt, provider: o?.provider ?? "mock", model: o?.model?.trim() || undefined,
         document_id: o?.documentId, document_title: o?.documentTitle,
-        ...(o?.specMode ? { spec_mode: o.specMode } : {}),
-        ...(o?.maxPages !== undefined ? { max_pages: o.maxPages } : {}),
-        ...optMeta(o)
+        ...omitU({ spec_mode: o?.specMode, max_pages: o?.maxPages }), ...optMeta(o)
       }, o?.signal),
 
     askAiQuestion: (docId, question, opts) =>
       postAi<AskAiResponse>(docUrl(docId, "/ai/ask"), {
-        ...(opts?.pageId !== undefined ? { page_id: opts.pageId } : {}),
-        question,
-        ...(opts?.selection?.selected_nodes?.length ? { selected_nodes: opts.selection.selected_nodes } : {}),
-        ...(opts?.selection?.selected_containers?.length ? { selected_containers: opts.selection.selected_containers } : {}),
-        ...(opts?.model_profile_id?.trim() ? { model_profile_id: opts.model_profile_id.trim() } : {}),
-        ...(opts?.provider ? { provider: opts.provider } : {}),
-        ...(opts?.model?.trim() ? { model: opts.model.trim() } : {}),
-        ...(opts?.requestId?.trim() ? { request_id: opts.requestId.trim() } : {})
+        ...omitU({
+          page_id: opts?.pageId, question,
+          selected_nodes: opts?.selection?.selected_nodes?.length ? opts.selection.selected_nodes : undefined,
+          selected_containers: opts?.selection?.selected_containers?.length ? opts.selection.selected_containers : undefined,
+          model_profile_id: opts?.model_profile_id?.trim() || undefined,
+          provider: opts?.provider || undefined,
+          model: opts?.model?.trim() || undefined,
+          request_id: opts?.requestId?.trim() || undefined
+        }),
+        ...(opts?.stream !== undefined ? { stream: opts.stream } : {})
       }, opts?.signal),
 
     distillSpec: (req, signal) =>
-      postAi<DistillSpecResponse>(
-        "/api/v1/ai/distill-spec",
-        {
-          prompt: req.prompt,
-          ...(req.provider?.trim() ? { provider: req.provider.trim() } : {}),
-          ...(req.model?.trim() ? { model: req.model.trim() } : {}),
-          ...(req.model_profile_id?.trim() ? { model_profile_id: req.model_profile_id.trim() } : {}),
-          ...(req.request_id?.trim() ? { request_id: req.request_id.trim() } : {})
-        },
-        signal
-      ),
+      postAi<DistillSpecResponse>("/api/v1/ai/distill-spec", omitU({
+        prompt: req.prompt, provider: req.provider?.trim() || undefined, model: req.model?.trim() || undefined,
+        model_profile_id: req.model_profile_id?.trim() || undefined, request_id: req.request_id?.trim() || undefined
+      }), signal),
 
     commitAiProposal: (docId, proposal) =>
       postAi<{ document: ArchitectureDocument; version: VersionSummary }>(
         docUrl(proposal.document_id ?? proposal.provenance.document_id ?? docId, "/ai/commit"),
-        {
-          proposal_id: proposal.proposal_id,
-          expected_document_revision: proposal.provenance.base_document_revision,
-          expected_topology_fingerprint: proposal.provenance.base_topology_fingerprint,
-          approved: true
-        }
+        { proposal_id: proposal.proposal_id, expected_document_revision: proposal.provenance.base_document_revision, expected_topology_fingerprint: proposal.provenance.base_topology_fingerprint, approved: true }
       ),
 
     listSessionModels: async () => (await transport.requestJson<{ models: SessionModelProfile[] }>("/api/v1/session/models")).models ?? [],
 
     saveSessionModel: (input) =>
-      postAi("/api/v1/session/models", {
-        ...(input.id ? { id: input.id } : {}),
-        provider_preset: input.provider_preset,
-        protocol: input.protocol as ModelProtocol,
-        model_id: input.model_id,
-        ...(input.api_key !== undefined ? { api_key: input.api_key } : {}),
-        ...(input.clear_api_key !== undefined ? { clear_api_key: input.clear_api_key } : {}),
-        ...(input.base_url !== undefined ? { base_url: input.base_url } : {}),
-        ...(input.reasoning_effort !== undefined ? { reasoning_effort: input.reasoning_effort } : {}),
-        ...(input.max_output_tokens !== undefined ? { max_output_tokens: input.max_output_tokens } : {})
-      }),
+      postAi("/api/v1/session/models", omitU({
+        id: input.id || undefined, provider_preset: input.provider_preset, protocol: input.protocol as ModelProtocol, model_id: input.model_id,
+        api_key: input.api_key, clear_api_key: input.clear_api_key, base_url: input.base_url, reasoning_effort: input.reasoning_effort, max_output_tokens: input.max_output_tokens
+      })),
 
     deleteSessionModel: (id) => transport.requestJson(`/api/v1/session/models/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
     testSessionModel: (input) =>
-      postAi("/api/v1/session/models/test", {
-        ...(input.profile_id ? { profile_id: input.profile_id } : {}),
-        protocol: input.protocol,
-        ...(input.model_id?.trim() ? { model_id: input.model_id.trim() } : {}),
-        ...(input.api_key !== undefined ? { api_key: input.api_key } : {}),
-        ...(input.base_url !== undefined ? { base_url: input.base_url } : {})
-      }, undefined, SIMULATION_TIMEOUT_MS),
+      postAi("/api/v1/session/models/test", omitU({
+        profile_id: input.profile_id || undefined, protocol: input.protocol, model_id: input.model_id?.trim() || undefined, api_key: input.api_key, base_url: input.base_url
+      }), undefined, SIMULATION_TIMEOUT_MS),
 
     getSessionByokStatus: () => transport.requestJson<SessionByokStatus>("/api/v1/session/byok"),
 
     setSessionByok: (provider, apiKey, baseUrl) =>
-      postAi("/api/v1/session/byok", {
-        provider,
-        api_key: apiKey,
-        ...(baseUrl !== undefined ? { base_url: baseUrl } : {})
-      }),
+      postAi("/api/v1/session/byok", omitU({ provider, api_key: apiKey, base_url: baseUrl })),
 
     deleteSessionByok: (provider) =>
-      transport.requestJson<SessionByokStatus>(`/api/v1/session/byok/${encodeURIComponent(provider)}`, {
-        method: "DELETE"
-      }),
+      transport.requestJson<SessionByokStatus>(`/api/v1/session/byok/${encodeURIComponent(provider)}`, { method: "DELETE" }),
 
     listChatMessages: async (docId, limit) =>
       (await transport.requestJson<{ messages?: ChatMessageDto[] }>(docUrl(docId, `/ai/messages${limit !== undefined && Number.isFinite(limit) ? `?limit=${limit}` : ""}`))).messages ?? [],

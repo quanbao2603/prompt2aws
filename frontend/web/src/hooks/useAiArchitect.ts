@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AiApiPort } from "../api/client";
 import type {
+  AiDeltaEvent,
   AiImageAttachment,
   AiProgressEvent,
   AiProposalDto,
@@ -61,6 +62,7 @@ export function useAiArchitect({
   refreshAll, triggerFit, setActiveTab, setBusy, showInfo, showError, onRevisionConflict
 }: UseAiArchitectOptions) {
   const [aiMode, setAiMode] = useState<AiMode>("patch");
+  const [aiBusy, setAiBusy] = useState(false);
   const [proposal, setProposal] = useState<AiProposalDto | null>(null);
   const [proposalDiffSets, setProposalDiffSets] = useState<PreviewDiffSets | undefined>(undefined);
   const [activePreviewPageId, setActivePreviewPageId] = useState("");
@@ -92,12 +94,7 @@ export function useAiArchitect({
       .listChatMessages(activeDocId)
       .then(async (rows) => {
         if (cancelled) return;
-        if (!rows?.length) {
-          setChatHistory([]);
-          return;
-        }
-        const { mapChatRowsToEntries } = await loadAiActions();
-        if (!cancelled) setChatHistory(mapChatRowsToEntries(rows));
+        setChatHistory(rows?.length ? (await loadAiActions()).mapChatRowsToEntries(rows) : []);
       })
       .catch(() => {
         if (!cancelled) setChatHistory([]);
@@ -108,7 +105,13 @@ export function useAiArchitect({
   }, [api, activeDocId]);
 
   const appendChatEntry = useCallback((entry: ChatEntry) => {
-    setChatHistory((prev) => (prev.some((c) => c.id === entry.id) ? prev : [...prev, entry]));
+    setChatHistory((prev) => {
+      const idx = prev.findIndex((c) => c.id === entry.id);
+      if (idx === -1) return [...prev, entry];
+      const next = [...prev];
+      next[idx] = { ...prev[idx], ...entry };
+      return next;
+    });
   }, []);
 
   const clearHistory = useCallback(async () => {
@@ -148,23 +151,44 @@ export function useAiArchitect({
     }
   }, []);
 
+  const handleSseAiDelta = useCallback((ev: AiDeltaEvent) => {
+    const activeReq = aiRequestIdRef.current;
+    if (!ev.request_id || (activeReq && ev.request_id !== activeReq)) return;
+    const entryId = `a-${ev.request_id}`;
+    setChatHistory((prev) => {
+      const idx = prev.findIndex((c) => c.id === entryId);
+      if (idx === -1) {
+        if (!ev.delta) return prev;
+        return [...prev, { id: entryId, role: "assistant", mode: "ask", text: ev.delta, streaming: !ev.done }];
+      }
+      const cur = prev[idx];
+      const next = [...prev];
+      next[idx] = {
+        ...cur,
+        text: `${cur.text}${ev.delta ?? ""}`,
+        streaming: ev.done ? false : cur.streaming ?? true
+      };
+      return next;
+    });
+  }, []);
+
   const handleRunAiProposal = useCallback(
-    async (opts: RunAiProposalInput) => {
+    async (opts: RunAiProposalInput): Promise<boolean> => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
-      const reqId = opts.requestId || `web-ai-${Date.now()}`;
+      const reqId = opts.requestId || `web-${opts.mode === "ask" ? "ask" : "ai"}-${Date.now()}`;
       aiRequestIdRef.current = reqId;
       setAiProgressEvents([]);
-      setBusy(true);
+      setAiBusy(true);
       try {
         const { execRunAiProposal } = aiActionsCache ?? (await loadAiActions());
-        await execRunAiProposal({
+        return await execRunAiProposal({
           api, activeDocId, selected, selectedModelKey, sessionModels, opts, reqId,
           controller,
           isCurrentController: () => abortRef.current === controller,
           onClearReqId: () => { aiRequestIdRef.current = null; },
-          onFinish: () => { abortRef.current = null; setBusy(false); },
+          onFinish: () => { abortRef.current = null; setAiBusy(false); },
           setLastRunInput: (val) => { lastRunInputRef.current = val; },
           appendChatEntry,
           onProposalReady: (res, firstPageId, hasPreview, diffSets) => {
@@ -178,12 +202,13 @@ export function useAiArchitect({
       } catch (err) {
         if (abortRef.current === controller) {
           abortRef.current = null;
-          setBusy(false);
+          setAiBusy(false);
         }
         showError(err);
+        return false;
       }
     },
-    [api, activeDocId, selected, selectedModelKey, sessionModels, appendChatEntry, triggerFit, setBusy, showInfo, showError]
+    [api, activeDocId, selected, selectedModelKey, sessionModels, appendChatEntry, triggerFit, showInfo, showError]
   );
 
   const handleApproveCommit = useCallback(async () => {
@@ -214,9 +239,9 @@ export function useAiArchitect({
   const previewDiff = isVisualPreview ? proposalDiffSets : undefined;
 
   return {
-    aiMode, setAiMode, proposal, activePreviewPageId, setActivePreviewPageId,
+    aiMode, setAiMode, aiBusy, proposal, activePreviewPageId, setActivePreviewPageId,
     visualPreviewActive, setVisualPreviewActive, aiProgressEvents, chatHistory,
-    appendChatEntry, clearHistory, handleSseAiProgress, clearProposal, cancelActiveRequest,
+    appendChatEntry, clearHistory, handleSseAiProgress, handleSseAiDelta, clearProposal, cancelActiveRequest,
     handleRunAiProposal, handleDistillSpec, handleApproveCommit, previewLayout, isVisualPreview,
     canCommitProposal, previewDiff, prefillPrompt, prefillPatchPrompt, clearPrefillPrompt
   };

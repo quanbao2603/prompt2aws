@@ -6,6 +6,7 @@ import type {
   TopologyEdge,
   TopologyNode
 } from "../api/types";
+import { isEditableKeyTarget } from "./viewportInteraction";
 
 export interface CanvasClipboardSnapshot {
   containers: Array<{ container: TopologyContainer; rect: IntRect | null }>;
@@ -13,7 +14,7 @@ export interface CanvasClipboardSnapshot {
   edges: TopologyEdge[];
 }
 
-function deepClone<T>(value: T): T {
+export function deepClone<T>(value: T): T {
   if (typeof structuredClone === "function") return structuredClone(value);
   return JSON.parse(JSON.stringify(value)) as T;
 }
@@ -63,16 +64,7 @@ export function dispatchCanvasClipboardShortcut(
     onDuplicate?: (ids: string[]) => void;
   }
 ): void {
-  const target = e.target as HTMLElement | null;
-  if (
-    target &&
-    (target.tagName === "INPUT" ||
-      target.tagName === "TEXTAREA" ||
-      target.tagName === "SELECT" ||
-      target.isContentEditable)
-  ) {
-    return;
-  }
+  if (isEditableKeyTarget(e.target)) return;
   if (!(e.ctrlKey || e.metaKey)) return;
   const key = e.key.toLowerCase();
   if (key === "c" && selectedIds.length > 0 && handlers.onCopy) {

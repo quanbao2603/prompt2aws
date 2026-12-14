@@ -24,10 +24,10 @@ pub mod policy;
 pub mod secret;
 
 pub use ai::{
-    AiCompletionRequest, AiCompletionResponse, AiImageAttachment, AiProbeRequest, AiProbeResponse,
-    AiProviderBuildRequest, AiProviderCapabilities, AiProviderFactoryPort, AiProviderPort,
-    AiProviderProbePort, AiRetryAttemptEvent, AiRetryObserver, BoxFuture, ReasoningEffort,
-    TokenUsage, ALLOWED_IMAGE_MIME_TYPES, MAX_IMAGE_BASE64_BYTES,
+    AiCompletionRequest, AiCompletionResponse, AiDeltaSink, AiImageAttachment, AiProbeRequest,
+    AiProbeResponse, AiProviderBuildRequest, AiProviderCapabilities, AiProviderFactoryPort,
+    AiProviderPort, AiProviderProbePort, AiRetryAttemptEvent, AiRetryObserver, BoxFuture,
+    ReasoningEffort, TokenUsage, ALLOWED_IMAGE_MIME_TYPES, MAX_IMAGE_BASE64_BYTES,
 };
 pub use cancellation::{AtomicCancelFlag, CancellationCheck, NeverCancelled};
 pub use catalog::{CatalogSyncPort, CatalogSyncResult, IconAssetResolverPort};
@@ -57,8 +57,8 @@ pub use persistence::{
     ProposalTerminalReceipt, RunCasSpec, RunStateCasUpdate, RuntimeRunRecord, RuntimeRunRepository,
     RuntimeRunSyncSummary, VersionRepository, WorkspaceIacFileEntry, WorkspaceIacFilePort,
     WorkspaceLeaseGuard, WorkspaceLeaseHandle, WorkspaceLeaseInfo, WorkspaceLeasePort,
-    DEFAULT_WORKSPACE_LEASE_TTL_SECS, MAX_IAC_DIR_DEPTH, MAX_IAC_FILE_BYTES, MAX_IAC_LIST_FILES,
-    MAX_REDO_STACK,
+    WorkspaceWatermarkPort, DEFAULT_WORKSPACE_LEASE_TTL_SECS, MAX_IAC_DIR_DEPTH,
+    MAX_IAC_FILE_BYTES, MAX_IAC_LIST_FILES, MAX_REDO_STACK,
 };
 pub use policy::{
     ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalToken, ApprovalTokenVerifierPort,

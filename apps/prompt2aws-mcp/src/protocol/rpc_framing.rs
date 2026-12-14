@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use p2a_application::ApplicationError;
 use p2a_ports::{PortError, PortErrorCategory};
 use p2a_security_core::Redactor;
+use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -20,6 +21,16 @@ pub enum BoundedLine {
     TooLong,
 }
 
+/// Structured self-recovery metadata attached to common tool execution errors (`M-P1-2`).
+#[derive(Debug, Clone, Serialize)]
+pub struct ErrorRecovery {
+    pub hint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<Value>,
+}
+
 /// Typed tool execution error mapped into `x-p2a-result-version: 2` (`isError: true`).
 #[derive(Debug, Clone)]
 pub struct ToolExecError {
@@ -27,6 +38,7 @@ pub struct ToolExecError {
     pub message: String,
     pub retryable: bool,
     pub legacy_rpc_code: i32,
+    pub recovery: Option<Box<ErrorRecovery>>,
 }
 
 impl ToolExecError {
@@ -41,18 +53,35 @@ impl ToolExecError {
             message: message.into(),
             retryable,
             legacy_rpc_code,
+            recovery: None,
         }
+    }
+
+    pub fn with_recovery(
+        mut self,
+        hint: impl Into<String>,
+        suggested_tool: Option<&str>,
+        context: Option<Value>,
+    ) -> Self {
+        self.recovery = Some(Box::new(ErrorRecovery {
+            hint: hint.into(),
+            suggested_tool: suggested_tool.map(str::to_string),
+            context,
+        }));
+        self
     }
 
     pub fn from_app_err(err: ApplicationError) -> Self {
         let code = err.error_code().to_string();
         let retryable = err.is_retryable();
         let legacy_rpc_code = map_app_err_to_legacy_code(&err);
+        let recovery = default_recovery_for_app_err(&err).map(Box::new);
         Self {
             code,
             message: err.to_string(),
             retryable,
             legacy_rpc_code,
+            recovery,
         }
     }
 
@@ -100,6 +129,34 @@ impl ToolExecError {
 
     pub fn into_rpc_pair(self) -> (i32, String) {
         (self.legacy_rpc_code, self.message)
+    }
+}
+
+pub(crate) fn default_recovery_for_app_err(err: &ApplicationError) -> Option<ErrorRecovery> {
+    match err {
+        ApplicationError::EditGateConflict {
+            actual_revision,
+            actual_fingerprint,
+            ..
+        } => Some(ErrorRecovery {
+            hint: format!(
+                "Document changed concurrently (live_revision={actual_revision}). Re-read topology via p2a_get_topology and propose a rebased change."
+            ),
+            suggested_tool: Some("p2a_get_topology".to_string()),
+            context: Some(json!({
+                "live_revision": actual_revision,
+                "live_topology_fingerprint": actual_fingerprint,
+            })),
+        }),
+        ApplicationError::InvalidInput {
+            code: "INVALID_POLICY_BUDGET",
+            ..
+        } => Some(ErrorRecovery {
+            hint: "Supply a finite non-negative USD/month number (0.0 or greater) for monthly_budget_usd.".to_string(),
+            suggested_tool: None,
+            context: None,
+        }),
+        _ => None,
     }
 }
 

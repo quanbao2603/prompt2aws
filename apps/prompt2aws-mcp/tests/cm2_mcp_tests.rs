@@ -15,6 +15,10 @@ use p2a_application::{
 use p2a_infrastructure::AppContainer;
 use p2a_ports::{ApprovalActor, AtomicCancelFlag};
 use p2a_schema::{parse_yaml, ArchitectureDocument};
+use prompt2aws_mcp::protocol::{
+    MCP_INITIALIZE_2025_06_18, META_CLIENT_CAPABILITIES_KEY, META_CLIENT_INFO_KEY,
+    META_SERVER_INFO_KEY, SUPPORTED_MODERN_PROTOCOL_VERSIONS,
+};
 use prompt2aws_mcp::tools::{
     ARCHITECT_PROFILE_TOOLS, IAC_PROFILE_TOOLS, MINIMAL_PROFILE_TOOLS, REVIEWER_PROFILE_TOOLS,
 };
@@ -65,10 +69,13 @@ fn setup_legacy_session(
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": { "protocolVersion": MCP_PROTOCOL_VERSION, "clientInfo": { "name": "cm2-legacy" } }
+            "params": { "protocolVersion": MCP_INITIALIZE_2025_06_18, "clientInfo": { "name": "cm2-legacy" } }
         }),
     )?;
-    assert_eq!(init_resp["result"]["protocolVersion"], MCP_PROTOCOL_VERSION);
+    assert_eq!(
+        init_resp["result"]["protocolVersion"],
+        MCP_INITIALIZE_2025_06_18
+    );
     let notif = session.handle_line(
         &json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} })
             .to_string(),
@@ -780,8 +787,9 @@ fn cm2_m2_3_dual_era_discovery_stateless_meta_and_output_schema_validation() -> 
         setup_raw_session("m2_3_dual_era", McpSessionConfig::default())?;
     seed_golden_doc(&services, "era_doc")?;
 
-    // 1. `server/discover` advertises supportedVersions, completions, and NO legacy subscribe / roots.
-    // `clientInfo` cannot escalate privileges (even under read_only later).
+    // 1. `server/discover` advertises `resultType: "complete"`, `supportedVersions` (strictly `2026-07-28`),
+    // `_meta.serverInfo`, completions, and NO legacy subscribe / roots.
+    // `clientInfo` in `_meta` cannot escalate privileges (even under read_only later).
     let discover = call_json(
         &mut session,
         json!({
@@ -789,8 +797,11 @@ fn cm2_m2_3_dual_era_discovery_stateless_meta_and_output_schema_validation() -> 
             "id": 1,
             "method": "server/discover",
             "params": {
-                "clientInfo": { "name": "admin-root-agent", "role": "superuser" },
-                "clientCapabilities": {}
+                "_meta": {
+                    META_PROTOCOL_VERSION_KEY: MCP_MODERN_PROTOCOL_VERSION,
+                    META_CLIENT_INFO_KEY: { "name": "admin-root-agent", "role": "superuser" },
+                    META_CLIENT_CAPABILITIES_KEY: {}
+                }
             }
         }),
     )?;
@@ -798,9 +809,18 @@ fn cm2_m2_3_dual_era_discovery_stateless_meta_and_output_schema_validation() -> 
         session.lifecycle_state(),
         SessionLifecycleState::Uninitialized
     );
+    assert_eq!(discover["result"]["resultType"], "complete");
+    assert_eq!(
+        discover["result"]["supportedVersions"],
+        json!(SUPPORTED_MODERN_PROTOCOL_VERSIONS)
+    );
     assert_eq!(
         discover["result"]["supportedVersions"],
         json!(SUPPORTED_PROTOCOL_VERSIONS)
+    );
+    assert_eq!(
+        discover["result"]["_meta"][META_SERVER_INFO_KEY]["name"],
+        "prompt2aws-mcp"
     );
     assert!(discover["result"]["capabilities"]["completions"].is_object());
     assert!(discover["result"]["capabilities"]["resources"]
@@ -808,46 +828,65 @@ fn cm2_m2_3_dual_era_discovery_stateless_meta_and_output_schema_validation() -> 
         .is_none());
     assert!(discover["result"]["capabilities"].get("roots").is_none());
 
-    // 2. Request missing `_meta` after `server/discover` OR with unsupported version rejects cleanly
-    // with `UnsupportedProtocolVersionError` listing `supportedVersions` (NEVER claims higher version negotiated).
+    // 2. Request missing `_meta` after `server/discover` OR with unsupported version (including `2025-06-18`)
+    // rejects cleanly with `-32022` `UnsupportedProtocolVersionError` listing `supported` (NEVER claims higher version negotiated).
     let missing_meta = call_json(
         &mut session,
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
     )?;
-    assert_eq!(missing_meta["error"]["code"], -32602);
+    assert_eq!(missing_meta["error"]["code"], -32022);
     assert_eq!(
         missing_meta["error"]["data"]["error"],
         "UnsupportedProtocolVersionError"
     );
     assert_eq!(
-        missing_meta["error"]["data"]["supportedVersions"],
-        json!(SUPPORTED_PROTOCOL_VERSIONS)
+        missing_meta["error"]["data"]["supported"],
+        json!(SUPPORTED_MODERN_PROTOCOL_VERSIONS)
     );
 
-    let unsupported_ver = call_json(
+    for bad_ver in ["2099-01-01", MCP_INITIALIZE_2025_06_18] {
+        let unsupported_ver = call_json(
+            &mut session,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "_meta": { META_PROTOCOL_VERSION_KEY: bad_ver },
+                    "name": "p2a_list_documents",
+                    "arguments": {}
+                }
+            }),
+        )?;
+        assert_eq!(unsupported_ver["error"]["code"], -32022);
+        assert_eq!(
+            unsupported_ver["error"]["data"]["error"],
+            "UnsupportedProtocolVersionError"
+        );
+        assert_eq!(
+            unsupported_ver["error"]["data"]["supported"],
+            json!(SUPPORTED_MODERN_PROTOCOL_VERSIONS)
+        );
+        assert_eq!(unsupported_ver["error"]["data"]["requested"], bad_ver);
+        assert_ne!(
+            unsupported_ver["result"]["protocolVersion"],
+            MCP_MODERN_PROTOCOL_VERSION
+        );
+    }
+
+    let bad_discover = call_json(
         &mut session,
         json!({
             "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "_meta": { META_PROTOCOL_VERSION_KEY: "2099-01-01" },
-                "name": "p2a_list_documents",
-                "arguments": {}
-            }
+            "id": 399,
+            "method": "server/discover",
+            "params": { "_meta": { META_PROTOCOL_VERSION_KEY: MCP_INITIALIZE_2025_06_18 } }
         }),
     )?;
+    assert_eq!(bad_discover["error"]["code"], -32022);
     assert_eq!(
-        unsupported_ver["error"]["data"]["error"],
+        bad_discover["error"]["data"]["error"],
         "UnsupportedProtocolVersionError"
-    );
-    assert_eq!(
-        unsupported_ver["error"]["data"]["requestedVersion"],
-        "2099-01-01"
-    );
-    assert_ne!(
-        unsupported_ver["result"]["protocolVersion"],
-        MCP_MODERN_PROTOCOL_VERSION
     );
 
     // 3. Stateless modern `2026-07-28` `tools/list` emits `outputSchema` ONLY on typed tools, bounded <= 512 KiB.
@@ -875,15 +914,24 @@ fn cm2_m2_3_dual_era_discovery_stateless_meta_and_output_schema_validation() -> 
     assert!(schema_map.contains_key("p2a_render_preview_image"));
     assert!(schema_map.contains_key("p2a_list_documents"));
     assert!(schema_map.contains_key("p2a_validate_architecture"));
-    // Polymorphic tools MUST NOT emit outputSchema.
-    for poly in [
+    // All 44 tools (including formerly polymorphic tools) now expose typed outputSchema (`M-P1-1`, `P2-2`).
+    assert_eq!(schema_map.len(), 44);
+    for typed_tool in [
         "p2a_get_topology",
         "p2a_propose_topology_patch",
         "p2a_get_proposal",
+        "p2a_generate_architecture_preview",
+        "p2a_request_restore_version",
+        "p2a_propose_page_change",
+        "p2a_propose_ai_edit",
+        "p2a_compare_sources",
+        "p2a_propose_diagram_to_iac",
+        "p2a_propose_iac_to_diagram",
+        "p2a_preview_finding_autofix",
     ] {
         assert!(
-            !schema_map.contains_key(poly),
-            "{poly} should not expose outputSchema"
+            schema_map.contains_key(typed_tool),
+            "{typed_tool} must expose outputSchema"
         );
     }
 
@@ -1007,25 +1055,60 @@ fn cm2_m2_3_dual_era_discovery_stateless_meta_and_output_schema_validation() -> 
             .map_err(|e| format!("schema validation failed for {tname}: {e}"))?;
     }
 
-    // 5. Legacy `initialize` rejects unsupported version cleanly without mutating lifecycle,
-    // and accepts `2025-03-26` where `tools/list` omits `outputSchema`.
-    let bad_init = call_json(
+    // 5. Legacy `initialize` rejects invalid format/type with `-32602` without mutating lifecycle,
+    // gracefully downgrades valid unsupported versions (e.g. `2025-11-25`, `2099-01-01`) to `2025-06-18`,
+    // and accepts `2025-03-26` (strips `outputSchema`) vs `2025-06-18` (emits `outputSchema`).
+    let bad_init_fmt = call_json(
         &mut session,
         json!({
             "jsonrpc": "2.0",
             "id": 300,
             "method": "initialize",
-            "params": { "protocolVersion": "2099-01-01" }
+            "params": { "protocolVersion": "bad version!" }
         }),
     )?;
-    assert_eq!(
-        bad_init["error"]["data"]["error"],
-        "UnsupportedProtocolVersionError"
-    );
+    assert_eq!(bad_init_fmt["error"]["code"], -32602);
     assert_eq!(
         session.lifecycle_state(),
         SessionLifecycleState::Uninitialized
     );
+
+    // Graceful downgrade on fresh session for `2099-01-01` -> `2025-06-18` (emits `outputSchema` & `structuredContent`).
+    let (mut dg_sess, _, dg_dir) =
+        setup_raw_session("m2_3_downgrade", McpSessionConfig::default())?;
+    let dg_init = call_json(
+        &mut dg_sess,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 300,
+            "method": "initialize",
+            "params": { "protocolVersion": "2099-01-01", "clientInfo": { "name": "future-client" } }
+        }),
+    )?;
+    assert_eq!(
+        dg_init["result"]["protocolVersion"],
+        MCP_INITIALIZE_2025_06_18
+    );
+    assert_eq!(
+        dg_sess.lifecycle_state(),
+        SessionLifecycleState::Initializing
+    );
+    assert!(dg_sess
+        .handle_line(
+            &json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} })
+                .to_string(),
+        )
+        .is_none());
+    let dg_list = call_json(
+        &mut dg_sess,
+        json!({ "jsonrpc": "2.0", "id": 301, "method": "tools/list", "params": { "limit": 50 } }),
+    )?;
+    assert!(dg_list["result"]["tools"]
+        .as_array()
+        .ok_or("dg tools")?
+        .iter()
+        .any(|t| t.get("outputSchema").is_some()));
+    let _ = std::fs::remove_dir_all(&dg_dir);
 
     let ok_init = call_json(
         &mut session,
@@ -1069,7 +1152,12 @@ fn cm2_m2_3_dual_era_discovery_stateless_meta_and_output_schema_validation() -> 
             "jsonrpc": "2.0",
             "id": 1,
             "method": "server/discover",
-            "params": { "clientInfo": { "name": "superadmin", "isAdmin": true } }
+            "params": {
+                "_meta": {
+                    META_PROTOCOL_VERSION_KEY: MCP_MODERN_PROTOCOL_VERSION,
+                    META_CLIENT_INFO_KEY: { "name": "superadmin", "isAdmin": true }
+                }
+            }
         }),
     )?;
     let ro_create = call_json(

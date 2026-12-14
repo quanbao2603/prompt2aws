@@ -7,7 +7,9 @@
 mod builder;
 mod edge;
 mod genai_containers;
+mod hcl_context;
 mod mapping;
+mod module_mapper;
 mod serverless;
 
 use std::collections::BTreeMap;
@@ -17,16 +19,24 @@ use p2a_schema::model::{
     ArchitectureDocument, ArchitecturePage, Container, DocumentMeta, Edge, FlowDirection, Node,
     Topology,
 };
-use p2a_schema::profiles::DocumentProfiles;
+use p2a_schema::profiles::{DocumentProfiles, IacProfileConfig};
 use p2a_schema::projection::PageProjections;
+use p2a_security_core::Redactor;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::hcl_validate::{parse_hcl_blocks, validate_hcl_files, HclValidationReport};
+use crate::hcl_validate::{
+    parse_hcl_blocks, validate_hcl_files, HclValidationReport, ParsedHclBlock,
+};
 use crate::IacWarning;
 use builder::{ParsedTfResource, TfImportBuilder};
+use hcl_context::{
+    expand_body_with_aliases, extract_hcl_context, redacted_iac_variables, register_data_source,
+    resolve_attrs_with_context, strip_quotes, ParsedTfModule, TfHclContext,
+};
+use module_mapper::{register_tf_module, wire_module_references};
 
 pub(crate) use mapping::{map_terraform_resource_type, TfMapping};
 
@@ -75,15 +85,44 @@ pub(crate) fn sanitize_stable_id(prefix: &str, raw: &str) -> String {
 /// Imports one or more Terraform `.tf` source files offline into a preview `ArchitectureDocument`.
 pub fn import_terraform_hcl(source_id: &str, files: &BTreeMap<String, String>) -> IacImportPreview {
     let validation = validate_hcl_files(files);
-    let (parsed_resources, addr_to_id) = collect_parsed_tf_resources(files);
+    let mut all_blocks: Vec<ParsedHclBlock> = Vec::new();
+    for (fname, content) in files {
+        let (blocks, _) = parse_hcl_blocks(fname, content);
+        all_blocks.extend(blocks);
+    }
+    let ctx = extract_hcl_context(&all_blocks);
+    let (parsed_resources, parsed_modules, mut addr_to_id) =
+        collect_parsed_tf_blocks(&all_blocks, &ctx);
 
     let mut builder = TfImportBuilder::new(source_id);
+    let mut module_node_ids = BTreeMap::new();
+    let redactor = Redactor::new();
+    for m in &parsed_modules {
+        register_tf_module(
+            m,
+            &mut builder,
+            &mut addr_to_id,
+            &mut module_node_ids,
+            &redactor,
+        );
+    }
     for res in &parsed_resources {
         if let Some(stable_id) = addr_to_id.get(&res.addr).cloned() {
-            builder.register_resource(res, stable_id);
+            if res.is_data {
+                register_data_source(res, stable_id, &mut builder);
+            } else {
+                builder.register_resource(res, stable_id);
+            }
         }
     }
-    builder.wire_references(&parsed_resources, &addr_to_id);
+    let mut edge_seen = builder.wire_references(&parsed_resources, &addr_to_id);
+    wire_module_references(
+        &parsed_modules,
+        &module_node_ids,
+        &addr_to_id,
+        &mut builder,
+        &mut edge_seen,
+    );
 
     let mapped_count = builder.containers.len().saturating_sub(1) + builder.nodes.len();
     let doc = build_tf_document(
@@ -92,6 +131,8 @@ pub fn import_terraform_hcl(source_id: &str, files: &BTreeMap<String, String>) -
         builder.nodes,
         builder.edges,
         &builder.unknown_resources,
+        &ctx,
+        &redactor,
     );
 
     IacImportPreview {
@@ -106,17 +147,19 @@ pub fn import_terraform_hcl(source_id: &str, files: &BTreeMap<String, String>) -
     }
 }
 
-fn collect_parsed_tf_resources(
-    files: &BTreeMap<String, String>,
-) -> (Vec<ParsedTfResource>, BTreeMap<String, String>) {
+fn collect_parsed_tf_blocks(
+    blocks: &[ParsedHclBlock],
+    ctx: &TfHclContext,
+) -> (
+    Vec<ParsedTfResource>,
+    Vec<ParsedTfModule>,
+    BTreeMap<String, String>,
+) {
     let mut addr_to_id = BTreeMap::new();
     let mut parsed_resources = Vec::new();
-    for (fname, content) in files {
-        let (blocks, _) = parse_hcl_blocks(fname, content);
-        for b in blocks {
-            if b.block_type != "resource" || b.labels.len() < 2 {
-                continue;
-            }
+    let mut parsed_modules = Vec::new();
+    for b in blocks {
+        if b.block_type == "resource" && b.labels.len() >= 2 {
             let rtype = b.labels[0].clone();
             let rname = b.labels[1].clone();
             let addr = format!("{rtype}.{rname}");
@@ -126,12 +169,42 @@ fn collect_parsed_tf_resources(
                 addr,
                 rtype,
                 rname,
-                attrs: b.attributes,
-                body: b.raw_body,
+                is_data: false,
+                attrs: resolve_attrs_with_context(&b.attributes, ctx),
+                body: expand_body_with_aliases(&b.raw_body, ctx),
+            });
+        } else if b.block_type == "data" && b.labels.len() >= 2 {
+            let rtype = b.labels[0].clone();
+            let rname = b.labels[1].clone();
+            let addr = format!("data.{rtype}.{rname}");
+            let stable_id = sanitize_stable_id("tf_data_", &format!("{rtype}.{rname}"));
+            addr_to_id.insert(addr.clone(), stable_id);
+            parsed_resources.push(ParsedTfResource {
+                addr,
+                rtype,
+                rname,
+                is_data: true,
+                attrs: resolve_attrs_with_context(&b.attributes, ctx),
+                body: expand_body_with_aliases(&b.raw_body, ctx),
+            });
+        } else if b.block_type == "module" && !b.labels.is_empty() {
+            let name = b.labels[0].clone();
+            let addr = format!("module.{name}");
+            let attrs = resolve_attrs_with_context(&b.attributes, ctx);
+            let source = attrs
+                .get("source")
+                .map(|s| strip_quotes(s))
+                .unwrap_or_default();
+            parsed_modules.push(ParsedTfModule {
+                addr,
+                name,
+                source,
+                attrs,
+                body: expand_body_with_aliases(&b.raw_body, ctx),
             });
         }
     }
-    (parsed_resources, addr_to_id)
+    (parsed_resources, parsed_modules, addr_to_id)
 }
 
 fn build_tf_document(
@@ -140,6 +213,8 @@ fn build_tf_document(
     nodes: Vec<Node>,
     edges: Vec<Edge>,
     unknown_resources: &[OpaqueIacResource],
+    ctx: &TfHclContext,
+    redactor: &Redactor,
 ) -> ArchitectureDocument {
     let mut extensions: BTreeMap<String, Value> = BTreeMap::new();
     if !unknown_resources.is_empty() {
@@ -147,6 +222,14 @@ fn build_tf_document(
             "x-iac-opaque-resources".to_string(),
             serde_json::to_value(unknown_resources).unwrap_or_else(|_| json!([])),
         );
+    }
+    let mut profiles = DocumentProfiles::default();
+    if !ctx.variables.is_empty() {
+        profiles.iac = Some(IacProfileConfig {
+            target: Some("terraform".to_string()),
+            provider_version: None,
+            variables: redacted_iac_variables(&ctx.variables, redactor),
+        });
     }
 
     ArchitectureDocument {
@@ -162,7 +245,7 @@ fn build_tf_document(
             catalog_ref: None,
             tags: vec!["terraform".to_string(), "import".to_string()],
         },
-        profiles: DocumentProfiles::default(),
+        profiles,
         pages: vec![ArchitecturePage {
             id: "page_main".to_string(),
             name: "Imported Terraform".to_string(),

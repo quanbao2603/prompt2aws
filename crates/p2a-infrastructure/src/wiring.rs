@@ -11,7 +11,7 @@ use p2a_adapters::{
 };
 use p2a_persistence::PersistenceError;
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
+    AiCompletionRequest, AiCompletionResponse, AiDeltaSink, AiProviderCapabilities, AiProviderPort,
     AiRetryObserver, BoxFuture, CancellationCheck, CloudDiscoveryPort, PortError, ReasoningEffort,
     SecretStore,
 };
@@ -187,7 +187,12 @@ impl ProfileTunedAiProvider {
             req.reasoning_effort = self.reasoning_effort;
         }
         if let Some(max_tok) = self.max_output_tokens {
-            req.max_output_tokens = max_tok.clamp(512, 65_536);
+            let profile_cap = max_tok.clamp(512, 65_536);
+            req.max_output_tokens = if req.max_output_tokens == 0 {
+                profile_cap
+            } else {
+                req.max_output_tokens.min(profile_cap)
+            };
         }
         req
     }
@@ -201,7 +206,7 @@ impl AiProviderPort for ProfileTunedAiProvider {
     fn capabilities(&self) -> AiProviderCapabilities {
         let mut caps = self.inner.capabilities();
         if let Some(max_tok) = self.max_output_tokens {
-            caps.max_output_tokens = max_tok.clamp(512, 65_536);
+            caps.max_output_tokens = caps.max_output_tokens.min(max_tok.clamp(512, 65_536));
         }
         caps
     }
@@ -225,6 +230,21 @@ impl AiProviderPort for ProfileTunedAiProvider {
             self.apply_profile_controls(request),
             cancel,
             observer,
+        )
+    }
+
+    fn complete_structured_streaming<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
+        delta_sink: Option<Arc<dyn AiDeltaSink>>,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        self.inner.complete_structured_streaming(
+            self.apply_profile_controls(request),
+            cancel,
+            observer,
+            delta_sink,
         )
     }
 }
@@ -252,4 +272,145 @@ pub(crate) fn build_iac_cli_validator(
     Ok(Box::new(p2a_adapters::SandboxedIacCliValidator::new(
         binary_path,
     )?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_tuned_provider_clamps_output_tokens_without_inflating_budget() {
+        let wrapper = ProfileTunedAiProvider {
+            inner: Arc::new(MockAiAdapter::deterministic_offline()),
+            reasoning_effort: Some(ReasoningEffort::Medium),
+            max_output_tokens: Some(16_384),
+        };
+        let low_budget_req = AiCompletionRequest {
+            max_output_tokens: 4096,
+            ..Default::default()
+        };
+        let tuned_low = wrapper.apply_profile_controls(low_budget_req);
+        assert_eq!(tuned_low.max_output_tokens, 4096);
+        assert_eq!(tuned_low.reasoning_effort, Some(ReasoningEffort::Medium));
+
+        let high_budget_req = AiCompletionRequest {
+            max_output_tokens: 32_768,
+            ..Default::default()
+        };
+        let tuned_high = wrapper.apply_profile_controls(high_budget_req);
+        assert_eq!(tuned_high.max_output_tokens, 16_384);
+    }
+
+    #[test]
+    fn wrap_profile_tuned_provider_forwards_streaming_deltas_and_caps_capabilities() {
+        use std::sync::Mutex;
+        use std::task::{Context, Poll, Waker};
+
+        use p2a_ports::{NetworkState, NeverCancelled, TokenUsage};
+
+        struct RecordingDeltaSink(Mutex<Vec<String>>);
+        impl AiDeltaSink for RecordingDeltaSink {
+            fn on_delta(&self, delta: &str) {
+                if let Ok(mut guard) = self.0.lock() {
+                    guard.push(delta.to_string());
+                }
+            }
+        }
+
+        struct FakeStreamingProvider {
+            inner_cap: u32,
+            seen_req: Mutex<Option<AiCompletionRequest>>,
+        }
+        impl AiProviderPort for FakeStreamingProvider {
+            fn provider_id(&self) -> &str {
+                "fake-streaming"
+            }
+            fn capabilities(&self) -> AiProviderCapabilities {
+                AiProviderCapabilities {
+                    provider_id: "fake-streaming".to_string(),
+                    model_id: "fake-m".to_string(),
+                    supports_structured_json: true,
+                    supports_vision: false,
+                    supports_tool_calls: false,
+                    max_context_bytes: 32_768,
+                    max_output_tokens: self.inner_cap,
+                    network_state: NetworkState::LocalOnly,
+                    data_residency: "local".to_string(),
+                }
+            }
+            fn complete_structured<'a>(
+                &'a self,
+                _request: AiCompletionRequest,
+                _cancel: &'a dyn CancellationCheck,
+            ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+                Box::pin(async {
+                    Err(PortError::not_supported(
+                        "non-streaming path must not be called",
+                    ))
+                })
+            }
+            fn complete_structured_streaming<'a>(
+                &'a self,
+                request: AiCompletionRequest,
+                _cancel: &'a dyn CancellationCheck,
+                _observer: Option<Arc<dyn AiRetryObserver>>,
+                delta_sink: Option<Arc<dyn AiDeltaSink>>,
+            ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+                Box::pin(async move {
+                    if let Ok(mut guard) = self.seen_req.lock() {
+                        *guard = Some(request.clone());
+                    }
+                    if let Some(sink) = delta_sink {
+                        sink.on_delta("{\"hello\":");
+                        sink.on_delta("\"world\"}");
+                    }
+                    Ok(AiCompletionResponse {
+                        provider_id: "fake-streaming".to_string(),
+                        model_id: "fake-m".to_string(),
+                        request_id: request.request_id,
+                        content: "{\"hello\":\"world\"}".to_string(),
+                        usage: TokenUsage::default(),
+                    })
+                })
+            }
+        }
+
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+
+        let inner = Arc::new(FakeStreamingProvider {
+            inner_cap: 8192,
+            seen_req: Mutex::new(None),
+        });
+        let tuned =
+            wrap_profile_tuned_provider(inner.clone(), Some(ReasoningEffort::High), Some(32_768));
+        // Capability must be min(inner=8192, profile=32768) == 8192 (never inflated).
+        assert_eq!(tuned.capabilities().max_output_tokens, 8192);
+
+        let sink = Arc::new(RecordingDeltaSink(Mutex::new(Vec::new())));
+        let mut fut = tuned.complete_structured_streaming(
+            AiCompletionRequest {
+                request_id: "req-stream-1".to_string(),
+                max_output_tokens: 0,
+                ..Default::default()
+            },
+            &NeverCancelled,
+            None,
+            Some(sink.clone()),
+        );
+        let res = match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(out) => out,
+            Poll::Pending => Err(PortError::not_supported("unexpected pending future")),
+        };
+        assert!(res.is_ok(), "streaming call failed: {res:?}");
+        let chunks = sink.0.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(chunks, vec!["{\"hello\":", "\"world\"}"]);
+
+        let recorded = inner.seen_req.lock().ok().and_then(|g| g.clone());
+        assert_eq!(
+            recorded.as_ref().and_then(|r| r.reasoning_effort),
+            Some(ReasoningEffort::High)
+        );
+        assert_eq!(recorded.map(|r| r.max_output_tokens), Some(32_768));
+    }
 }

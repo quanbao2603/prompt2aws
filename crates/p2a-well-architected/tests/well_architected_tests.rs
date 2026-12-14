@@ -292,7 +292,7 @@ fn rule_registry_supports_ocp_custom_rule_registration_without_modifying_evaluat
         .ok()
         .unwrap_or_else(|| unreachable!());
     let base_count = RuleRegistry::default_aws_rules().rules().len();
-    assert_eq!(base_count, 32);
+    assert_eq!(base_count, 38);
     let registry = RuleRegistry::default_aws_rules().with_rule(CustomTaggingRule);
     assert_eq!(registry.rules().len(), base_count + 1);
 

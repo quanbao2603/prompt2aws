@@ -2,7 +2,7 @@
  * Pure HTTP transport abstraction (`TransportPort`) plus shared error/timeout primitives.
  */
 
-import type { AiProgressEvent, SseEnvelope } from "./types";
+import type { AiDeltaEvent, AiProgressEvent, SseEnvelope } from "./types";
 
 export const CRUD_TIMEOUT_MS = 15_000;
 export const SIMULATION_TIMEOUT_MS = 30_000;
@@ -60,7 +60,9 @@ export interface TransportRequestInit extends RequestInit {
 
 export interface SseSubscriptionOptions {
   onAiProgress?: (event: AiProgressEvent) => void;
+  onAiDelta?: (event: AiDeltaEvent) => void;
   onStatusChange?: (connected: boolean) => void;
+  onSessionExpired?: () => void;
 }
 
 export interface TransportPort {

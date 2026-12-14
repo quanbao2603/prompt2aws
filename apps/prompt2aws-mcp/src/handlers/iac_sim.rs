@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use p2a_application::{
-    IacTargetFormat, PricingEstimateOptions, PricingWhatIfNodeOverride, ProposalSubtype,
-    RenderArchitectureRequest,
+    evaluate_budget_against_pricing, resolve_effective_monthly_budget_usd, IacTargetFormat,
+    PricingEstimateOptions, PricingWhatIfNodeOverride, ProposalSubtype, RenderArchitectureRequest,
 };
 use p2a_ports::CancellationCheck;
 use p2a_schema::fingerprint_topology;
@@ -15,7 +15,7 @@ use crate::protocol::budget::whitelist_provenance;
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
 use crate::protocol::McpExecutionContext;
 use crate::tools::{
-    EstimatePricingArgs, GenerateTerraformArgs, ImportCloudFormationPreviewArgs,
+    EstimatePricingArgs, GenerateTerraformArgs, IacFormatArg, ImportCloudFormationPreviewArgs,
     ImportIacPreviewArgs, RunSimulationArgs, ValidateIacArgs,
 };
 
@@ -27,40 +27,15 @@ impl McpExecutionContext {
         let doc = self.open_document_or_not_found(&args.document_id)?;
         let mut vopts = RenderArchitectureRequest::default().validator_options;
         vopts.strict_aws = args.strict_aws;
-        let target_format = match args
+        let target_format = args
             .format
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            None | Some("terraform" | "hcl") => IacTargetFormat::Terraform,
-            Some("cloudformation" | "cfn") => IacTargetFormat::CloudFormation,
-            Some("cdk" | "cdk_typescript") => IacTargetFormat::CdkTypeScript,
-            Some(other) => {
-                return Err(ToolExecError::invalid_input(
-                    "UNSUPPORTED_FORMAT",
-                    format!("unsupported IaC target format '{other}'; expected terraform, cloudformation, or cdk"),
-                ));
-            }
-        };
+            .map_or(IacTargetFormat::Terraform, IacFormatArg::into_target_format);
         let bundle = self
             .shared
             .services
             .iac
             .generate_iac_bundle(&doc, args.page_id.as_deref(), target_format, vopts)
             .map_err(ToolExecError::from_app_err)?;
-        self.audit(
-            Some(&doc.meta.id),
-            "mcp_generate_terraform",
-            "preview_ready",
-            json!({
-                "format": format!("{target_format:?}"),
-                "mapped_count": bundle.mapped_resources.len()
-            }),
-            unix_now_secs(),
-        )?;
         Ok(json!({
             "requires_approval": bundle.requires_approval,
             "format": format!("{target_format:?}"),
@@ -72,7 +47,16 @@ impl McpExecutionContext {
         &self,
         args: EstimatePricingArgs,
     ) -> Result<Value, ToolExecError> {
-        let doc = self.open_document_or_not_found(&args.document_id)?;
+        let (doc, source_kind, proposal_id) = self.resolve_document_or_proposal_target(
+            args.document_id.as_deref(),
+            args.proposal_id.as_deref(),
+        )?;
+        let policy = self.effective_policy();
+        let eff_budget = resolve_effective_monthly_budget_usd(
+            policy.governance_monthly_budget_usd,
+            args.monthly_budget_usd,
+        )
+        .map_err(ToolExecError::from_app_err)?;
         let mut overrides = BTreeMap::new();
         for item in args.what_if_overrides {
             let nid = item.node_id.trim().to_string();
@@ -111,7 +95,18 @@ impl McpExecutionContext {
                 },
             )
             .map_err(ToolExecError::from_app_err)?;
-        Ok(json!({ "pricing": report }))
+        let budget_eval = evaluate_budget_against_pricing(&report, eff_budget);
+        Ok(json!({
+            "document_id": doc.meta.id,
+            "source_kind": source_kind,
+            "proposal_id": proposal_id,
+            "pricing": report,
+            "effective_monthly_budget_usd": budget_eval.effective_monthly_budget_usd,
+            "estimate_status": budget_eval.estimate_status,
+            "budget_evaluation": budget_eval,
+            "monthly_budget_estimate_enforced": budget_eval.monthly_budget_estimate_enforced,
+            "monthly_budget_enforced": budget_eval.monthly_budget_enforced
+        }))
     }
 
     pub(crate) fn tool_run_simulation(
@@ -178,7 +173,7 @@ impl McpExecutionContext {
             .shared
             .services
             .governance
-            .import_iac_preview(&args.source_kind, &source_id, &args.content)
+            .import_iac_preview(args.source_kind.as_str(), &source_id, &args.content)
             .map_err(ToolExecError::from_app_err)?;
         let preview_val = serde_json::to_value(&preview).unwrap_or(Value::Null);
         let source_kind = preview.source_kind.clone();

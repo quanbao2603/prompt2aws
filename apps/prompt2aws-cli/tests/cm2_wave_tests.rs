@@ -82,17 +82,20 @@ fn c2_2_watch_rejects_invalid_targets_and_updates_svg_live() -> TestResult {
     let out_svg = ws.join("live.svg");
     let out_svg_s = ws_str(&out_svg)?;
 
-    // Reject stdin, --doc, missing --out, --dir, and out-of-range --interval-ms
+    // Reject stdin, missing --out, --dir, and out-of-range --interval-ms (while --doc --watch now runs and reports DB_NOT_INITIALIZED = exit 4 when uninitialized)
     for (bad_args, expected_code) in [
         (vec!["render", "-", "--watch", "--out", out_svg_s], 2),
         (
             vec!["render", "--doc", "d1", "--watch", "--out", out_svg_s],
-            2,
+            4,
         ),
         (vec!["render", golden_s, "--watch"], 2),
         (vec!["validate", "-", "--watch"], 2),
         (vec!["validate", "--doc", "d1", "--watch"], 2),
-        (vec!["validate", "--dir", ws_str(&ws)?, "--watch"], 2),
+        (
+            vec!["validate", golden_s, "--watch", "--interval-ms", "50"],
+            2,
+        ),
         (
             vec![
                 "render",
@@ -589,6 +592,7 @@ fn c2_5_doctor_companions_policy_and_mcp_config_presets_verify() -> TestResult {
     assert_eq!(dbpj["checks"]["mcp_policy"]["configured"], true);
     assert_eq!(dbpj["checks"]["mcp_policy"]["valid"], false);
     assert_eq!(dbpj["checks"]["mcp_policy"]["status"], "warn");
+    let _ = fs::remove_file(ws.join(".prompt2aws").join("mcp-policy.yaml"));
 
     // 2. mcp-config vscode + claude-code + --profile + --toolsets + --binary-path + --verify
     let vs = run_cli(
@@ -634,7 +638,9 @@ fn c2_5_doctor_companions_policy_and_mcp_config_presets_verify() -> TestResult {
     let cc_args = ccj["mcpServers"]["prompt2aws"]["args"]
         .as_array()
         .ok_or("missing claude-code args")?;
-    assert!(!cc_args.iter().any(|v| v == "--profile"));
+    assert!(cc_args
+        .windows(2)
+        .any(|w| w == ["reviewer", "nope"] || w == ["--profile", "architect"]));
 
     // --binary-path auto + --verify (zero subprocesses, filesystem_check_only)
     let verify_ok = Command::new(bin)

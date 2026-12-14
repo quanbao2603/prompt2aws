@@ -516,8 +516,8 @@ describe("DQA-4 Parity: Rust Geometry, Edge.description, Inspector & Clipboard",
       />
     );
 
-    const ro = screen.getByTestId("metadata-description-readonly");
-    expect(ro.textContent).toContain("Reads SSM & invokes Bedrock Converse API");
+    const descField = screen.getByTestId("metadata-description-input") as HTMLTextAreaElement;
+    expect(descField.value).toBe("Reads SSM & invokes Bedrock Converse API");
 
     rerender(
       <PropertiesPanel
@@ -531,7 +531,7 @@ describe("DQA-4 Parity: Rust Geometry, Edge.description, Inspector & Clipboard",
         onDelete={noop}
       />
     );
-    expect(screen.queryByTestId("metadata-description-readonly")).toBeNull();
+    expect(screen.queryByTestId("metadata-description-input")).toBeNull();
     expect(screen.getByTestId("metadata-description-nonstring")).toBeTruthy();
     expect(document.body.textContent).not.toContain("[object Object]");
   });

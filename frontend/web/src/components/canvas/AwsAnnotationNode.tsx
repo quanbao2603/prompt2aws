@@ -1,13 +1,14 @@
 import React, { useContext, useState } from "react";
-import type { NodeProps } from "@xyflow/react";
+import { NodeResizer, type NodeProps } from "@xyflow/react";
 
 import type { AwsAnnotationNodeData } from "../../canvas/viewModel";
-import { CanvasInlineRenameContext, CanvasThemeContext } from "./canvasContext";
+import { CanvasAnnotationResizeContext, CanvasInlineRenameContext, CanvasThemeContext, memoPropsEqual } from "./canvasContext";
 
-export const AwsAnnotationNode: React.FC<NodeProps> = ({ id, data, selected }) => {
+const AwsAnnotationNodeInner: React.FC<NodeProps> = ({ id, data, selected }) => {
   const d = data as AwsAnnotationNodeData;
   const { resolvedTheme } = useContext(CanvasThemeContext);
   const inlineRename = useContext(CanvasInlineRenameContext);
+  const onResizeAnnotation = useContext(CanvasAnnotationResizeContext);
   const isDark = resolvedTheme === "dark";
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(d.text);
@@ -31,52 +32,37 @@ export const AwsAnnotationNode: React.FC<NodeProps> = ({ id, data, selected }) =
   };
 
   const kindCls =
-    d.kind === "legend"
-      ? isDark
-        ? "border border-slate-600 bg-slate-900/95 text-slate-100"
-        : "border border-slate-300 bg-white/95 text-slate-800"
-      : d.kind === "callout"
-        ? isDark
-          ? "border border-sky-500/60 border-l-4 border-l-sky-400 bg-sky-950/75 text-sky-100"
-          : "border border-sky-300 border-l-4 border-l-sky-600 bg-sky-50/95 text-slate-900"
-        : isDark
-          ? "border border-amber-500/70 bg-amber-950/75 text-amber-100"
-          : "border border-amber-400 bg-amber-50/95 text-amber-950";
+    d.kind === "legend" ? "p2a-panel"
+      : d.kind === "callout" ? "p2a-inf border-l-4"
+      : isDark ? "p2a-b-aws bg-amber-950 text-slate-100" : "p2a-btn-accent p2a-txt";
 
   return (
     <div
       data-testid={`annotation-node-${id}`}
       data-annotation-kind={d.kind}
       onDoubleClick={startEdit}
-      className={`relative flex h-full w-full cursor-grab flex-col overflow-hidden rounded p2a-sh active:cursor-grabbing ${kindCls} ${
-        selected ? "p2a-ring outline-amber-500" : ""
-      }`}
+      className={`relative flex h-full w-full cursor-grab flex-col overflow-hidden rounded border p2a-sh active:cursor-grabbing ${kindCls} ${selected ? "p2a-ring outline-amber-500" : ""}`}
     >
+      <NodeResizer
+        isVisible={Boolean(selected && onResizeAnnotation)}
+        minWidth={120}
+        minHeight={60}
+        lineClassName="border p2a-b-aws"
+        handleClassName="h-2 w-2 rounded-full border p2a-b-aws bg-white"
+        onResizeEnd={(_ev, params) => {
+          onResizeAnnotation?.(id, params.x, params.y, params.width, params.height);
+        }}
+      />
       {d.kind === "note" ? (
-        <span
-          aria-hidden="true"
-          className={`pointer-events-none absolute top-0 right-0 h-2.5 w-2.5 border-b border-l ${
-            isDark ? "border-amber-500/70 bg-amber-900/80" : "border-amber-400 bg-amber-200/80"
-          }`}
-        />
+        <span aria-hidden="true" className="p2a-btn-accent pointer-events-none absolute top-0 right-0 h-2.5 w-2.5 border-b border-l" />
       ) : null}
 
       {d.kind === "legend" ? (
-        <div
-          className={`border-b px-2 py-0.5 text-[9px] font-bold tracking-wider uppercase ${
-            isDark ? "border-slate-700 bg-slate-800/80 text-slate-200" : "border-slate-200 bg-slate-100 text-slate-700"
-          }`}
-        >
+        <div className="border-b p2a-bdr p2a-bg-s px-2 py-0.5 text-[9px] font-bold tracking-wider uppercase p2a-sub">
           LEGEND
         </div>
       ) : d.kind === "callout" ? (
-        <div
-          className={`px-2 pt-1 text-[9px] font-bold tracking-wider uppercase ${
-            isDark ? "text-sky-300" : "text-sky-700"
-          }`}
-        >
-          CALLOUT
-        </div>
+        <div className="px-2 pt-1 text-[9px] font-bold tracking-wider uppercase">CALLOUT</div>
       ) : null}
 
       <div className={`flex-1 px-2 py-1 text-[10px] leading-snug ${d.kind === "legend" ? "text-left font-mono" : "text-left"}`}>
@@ -99,7 +85,7 @@ export const AwsAnnotationNode: React.FC<NodeProps> = ({ id, data, selected }) =
                 commitEdit();
               }
             }}
-            className="nodrag nowheel h-full w-full resize-none rounded border border-amber-400 bg-transparent p-0.5 text-[10px] leading-snug focus:outline-none"
+            className="nodrag nowheel p2a-b-aws h-full w-full resize-none rounded border bg-transparent p-0.5 text-[10px] leading-snug focus:outline-none"
           />
         ) : (
           <div className="whitespace-pre-wrap break-words">
@@ -113,15 +99,18 @@ export const AwsAnnotationNode: React.FC<NodeProps> = ({ id, data, selected }) =
       {d.attach_to ? (
         <div
           data-testid={`annotation-attach-${id}`}
+          title={d.attach_to}
           className={`truncate border-t px-2 py-0.5 text-[9px] ${
-            isDark ? "border-white/10 text-slate-300" : "border-black/10 text-slate-600"
+            "p2a-bdr p2a-sub"
           }`}
         >
-          → {d.attach_to}
+          → {d.attachLabel || d.attach_to}
         </div>
       ) : null}
     </div>
   );
 };
+
+export const AwsAnnotationNode = React.memo(AwsAnnotationNodeInner, memoPropsEqual);
 
 export default AwsAnnotationNode;

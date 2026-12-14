@@ -305,7 +305,10 @@ pub async fn apply_topology_patch_handler(
         let layout = services
             .render_architecture(
                 &res.document,
-                &RenderArchitectureRequest::default(),
+                &RenderArchitectureRequest {
+                    page_id: Some(req.patch.target_page_id.clone()),
+                    ..Default::default()
+                },
                 cancel.as_ref(),
             )
             .map_err(ApiError::from_app)?;

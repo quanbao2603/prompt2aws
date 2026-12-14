@@ -252,15 +252,17 @@ pub fn percent_encode_rfc3986(input: &str) -> String {
     out
 }
 
-/// Builds a validated RFC 3986 Local Web Canvas deep-link URL (`http://127.0.0.1:<port>/#doc=...&proposal=...`).
+/// Builds a validated RFC 3986 Local Web Canvas deep-link URL (`http://127.0.0.1:<port>/#doc=...&page=...&proposal=...`).
 ///
 /// Enforces:
 /// - full validation of `descriptor` (loopback-only host, non-zero port, schema_version == 1)
-/// - percent-encoding of `doc_id` and `proposal_id` (RFC 3986 unreserved-safe)
+/// - `page_id` requires `doc_id` (`PAGE_REQUIRES_DOC`)
+/// - percent-encoding of `doc_id`, `page_id`, and `proposal_id` (RFC 3986 unreserved-safe)
 /// - zero secret/token material and zero filesystem paths in the generated URL
-pub fn build_web_canvas_handoff_url(
+pub fn build_web_canvas_handoff_url_with_page(
     descriptor: &LoopbackRuntimeDescriptor,
     doc_id: Option<&str>,
+    page_id: Option<&str>,
     proposal_id: Option<&str>,
 ) -> Result<String, ApplicationError> {
     descriptor.validate()?;
@@ -269,20 +271,54 @@ pub fn build_web_canvas_handoff_url(
     let clean_doc = doc_id
         .map(|id| validate_handoff_id(id, "doc_id"))
         .transpose()?;
+    let clean_page = page_id
+        .map(|id| validate_handoff_id(id, "page_id"))
+        .transpose()?;
     let clean_prop = proposal_id
         .map(|id| validate_handoff_id(id, "proposal_id"))
         .transpose()?;
 
-    match (clean_doc, clean_prop) {
-        (Some(d), Some(p)) => Ok(format!(
+    if clean_doc.is_none() && clean_page.is_some() {
+        return Err(ApplicationError::InvalidInput {
+            code: "PAGE_REQUIRES_DOC",
+            message: "page_id requires doc_id in Web Canvas handoff URL".to_string(),
+        });
+    }
+
+    match (clean_doc, clean_page, clean_prop) {
+        (Some(d), Some(pg), Some(p)) => Ok(format!(
+            "{base}/#doc={}&page={}&proposal={}",
+            percent_encode_rfc3986(d),
+            percent_encode_rfc3986(pg),
+            percent_encode_rfc3986(p)
+        )),
+        (Some(d), Some(pg), None) => Ok(format!(
+            "{base}/#doc={}&page={}",
+            percent_encode_rfc3986(d),
+            percent_encode_rfc3986(pg)
+        )),
+        (Some(d), None, Some(p)) => Ok(format!(
             "{base}/#doc={}&proposal={}",
             percent_encode_rfc3986(d),
             percent_encode_rfc3986(p)
         )),
-        (Some(d), None) => Ok(format!("{base}/#doc={}", percent_encode_rfc3986(d))),
-        (None, Some(p)) => Ok(format!("{base}/#proposal={}", percent_encode_rfc3986(p))),
-        (None, None) => Ok(format!("{base}/")),
+        (Some(d), None, None) => Ok(format!("{base}/#doc={}", percent_encode_rfc3986(d))),
+        (None, None, Some(p)) => Ok(format!("{base}/#proposal={}", percent_encode_rfc3986(p))),
+        (None, None, None) => Ok(format!("{base}/")),
+        (None, Some(_), _) => Err(ApplicationError::InvalidInput {
+            code: "PAGE_REQUIRES_DOC",
+            message: "page_id requires doc_id in Web Canvas handoff URL".to_string(),
+        }),
     }
+}
+
+/// Builds a validated RFC 3986 Local Web Canvas deep-link URL (`http://127.0.0.1:<port>/#doc=...&proposal=...`).
+pub fn build_web_canvas_handoff_url(
+    descriptor: &LoopbackRuntimeDescriptor,
+    doc_id: Option<&str>,
+    proposal_id: Option<&str>,
+) -> Result<String, ApplicationError> {
+    build_web_canvas_handoff_url_with_page(descriptor, doc_id, None, proposal_id)
 }
 
 fn validate_handoff_id<'a>(raw: &'a str, label: &str) -> Result<&'a str, ApplicationError> {
@@ -334,4 +370,58 @@ fn validate_instance_id(instance_id: &str) -> Result<(), ApplicationError> {
 
 fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_descriptor() -> LoopbackRuntimeDescriptor {
+        let ws_hash = compute_workspace_id_hash("/tmp/ws");
+        LoopbackRuntimeDescriptor::new(
+            ws_hash,
+            1234,
+            "srv-test-1".to_string(),
+            "127.0.0.1".to_string(),
+            47831,
+            false,
+            1_700_000_000,
+        )
+        .ok()
+        .unwrap_or_else(|| unreachable!())
+    }
+
+    #[test]
+    fn handoff_url_with_page_formats_order_encodes_and_enforces_page_requires_doc() {
+        let desc = sample_descriptor();
+        let url_all =
+            build_web_canvas_handoff_url_with_page(&desc, Some("d1"), Some("p2/sub"), Some("pr1"))
+                .ok()
+                .unwrap_or_else(|| unreachable!());
+        assert_eq!(
+            url_all,
+            "http://127.0.0.1:47831/#doc=d1&page=p2%2Fsub&proposal=pr1"
+        );
+
+        let url_doc_page =
+            build_web_canvas_handoff_url_with_page(&desc, Some("d1"), Some("p2"), None)
+                .ok()
+                .unwrap_or_else(|| unreachable!());
+        assert_eq!(url_doc_page, "http://127.0.0.1:47831/#doc=d1&page=p2");
+
+        let url_pre_doc = build_web_canvas_handoff_url_with_page(&desc, None, None, Some("pr1"))
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(url_pre_doc, "http://127.0.0.1:47831/#proposal=pr1");
+
+        let url_compat = build_web_canvas_handoff_url(&desc, Some("d1"), Some("pr1"))
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(url_compat, "http://127.0.0.1:47831/#doc=d1&proposal=pr1");
+
+        let err = build_web_canvas_handoff_url_with_page(&desc, None, Some("p2"), Some("pr1"))
+            .err()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(err.error_code(), "PAGE_REQUIRES_DOC");
+    }
 }

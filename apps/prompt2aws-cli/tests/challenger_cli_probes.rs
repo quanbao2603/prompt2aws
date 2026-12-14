@@ -112,9 +112,9 @@ impl McpProc {
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": { "protocolVersion": "2025-03-26", "clientInfo": { "name": "challenger-probe" } }
+            "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "challenger-probe" } }
         }));
-        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
         self.send_raw(
             &json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} })
                 .to_string(),
@@ -947,7 +947,7 @@ fn challenger_mcp_workspace_flag_derives_db_path_when_db_omitted() {
         "jsonrpc": "2.0",
         "id": 1,
         "method": "initialize",
-        "params": { "protocolVersion": "2025-03-26", "clientInfo": { "name": "ws-probe" } }
+        "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "ws-probe" } }
     })
     .to_string();
     assert!(writeln!(stdin, "{init_line}").is_ok());

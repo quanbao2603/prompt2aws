@@ -1,8 +1,28 @@
 import { useCallback, useEffect, useState } from "react";
 
 import type { LocalCanvasApiPort } from "../api/client";
-import type { ArchitectureDocument, DiscoveryPreviewResponse, FindingAutoFixPreview, LayoutResult, WorkbenchTab } from "../api/types";
+import type { AiProposalDiff, ArchitectureDocument, DiscoveryPreviewResponse, FindingAutoFixPreview, LayoutResult, WorkbenchTab } from "../api/types";
 import type { PreviewDiffSets } from "../canvas/layoutAdapter";
+
+export interface DriftCanvasPreviewRequest {
+  docId: string;
+  revision: number;
+  baseFp: string;
+  proposalId: string;
+  topologyPatch: unknown;
+  approvalToken: unknown;
+  summary?: string;
+}
+
+function toDiffSets(d?: AiProposalDiff | null): PreviewDiffSets | undefined {
+  if (!d) return undefined;
+  const s = (a?: string[]) => new Set(a ?? []);
+  return {
+    addedNodes: s(d.added_nodes), updatedNodes: new Set([...(d.updated_nodes ?? []), ...(d.moved_nodes ?? [])]), deletedNodes: s(d.deleted_nodes),
+    addedContainers: s(d.added_containers), updatedContainers: s(d.updated_containers), deletedContainers: s(d.deleted_containers),
+    addedEdges: s(d.added_edges), updatedEdges: s(d.updated_edges), deletedEdges: s(d.deleted_edges)
+  };
+}
 import type { CanvasPreviewOverlay } from "../components/canvas/CanvasPreviewBanner";
 import type { useAiArchitect } from "./useAiArchitect";
 import type { useConflictRecovery } from "./useConflictRecovery";
@@ -108,6 +128,43 @@ export function usePreviewCoordinator(opts: {
     }, slot.layouts[0]?.page_id ?? slot.document.pages[0]?.id ?? "");
   }, [openAux]);
 
+  const handlePreviewDriftToDiagram = useCallback(async (req: DriftCanvasPreviewRequest) => {
+    if (!api.previewDriftToDiagram) return;
+    setBusy(true);
+    try {
+      const res = await api.previewDriftToDiagram(req.docId, req.topologyPatch);
+      openAux({
+        document: res.proposed_document,
+        layouts: res.page_layouts,
+        diff: toDiffSets(res.diff),
+        title: "Drift Sync Preview (IaC -> Diagram)",
+        summary: req.summary ?? res.diff?.patch_summary ?? "IaC -> Diagram proposal",
+        approveLabel: "Approve & Apply Sync",
+        onApprove: () => {
+          setBusy(true);
+          void api.applyDriftSync(req.docId, {
+            direction: "iac_to_diagram",
+            proposal_id: req.proposalId,
+            expected_document_revision: req.revision,
+            base_topology_fingerprint: req.baseFp,
+            approval_token: req.approvalToken,
+            request_id: `web-sync-${Date.now()}`
+          }).then(async () => {
+            clearNonAiMcp();
+            await refreshAll(req.docId);
+            showInfo("Synced IaC -> Diagram.");
+          }).catch((err) => {
+            if (!conflictRecovery.captureConflict(err, { source: "canvas_mutation", docId: req.docId, expectedRevision: req.revision })) showError(err);
+          }).finally(() => setBusy(false));
+        }
+      }, res.page_layouts[0]?.page_id ?? res.proposed_document.pages[0]?.id ?? "");
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy(false);
+    }
+  }, [api, openAux, setBusy, clearNonAiMcp, refreshAll, showInfo, showError, conflictRecovery]);
+
   let previewDocument = ws.activeDoc, previewLayout = ws.layout, previewDiff: PreviewDiffSets | undefined, activePreviewOverlay: CanvasPreviewOverlay | undefined;
 
   if (ai.isVisualPreview && previewOverlay && ai.proposal?.proposed_document) {
@@ -135,6 +192,6 @@ export function usePreviewCoordinator(opts: {
 
   return {
     previewDocument, previewLayout, previewDiff, activePreviewOverlay, isPreviewActive: Boolean(activePreviewOverlay?.active),
-    handlePreviewAutofix, handlePreviewDiscovery, handlePreviewVersion, clearNonAiMcp, clearAllPreviews
+    handlePreviewAutofix, handlePreviewDiscovery, handlePreviewVersion, handlePreviewDriftToDiagram, clearNonAiMcp, clearAllPreviews
   };
 }

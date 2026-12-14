@@ -17,8 +17,8 @@ interface PropertiesPanelProps {
   edgeDescriptionSupported?: boolean;
   maxEdgeDescriptionBytes?: number;
   onClose: () => void;
-  onUpdateNode: (nodeId: string, changes: { label?: string; subtitle?: string | null; parent?: string | null }) => void;
-  onUpdateContainer: (containerId: string, changes: { label?: string; subtitle?: string | null; parent?: string | null }) => void;
+  onUpdateNode: (nodeId: string, changes: { label?: string; subtitle?: string | null; parent?: string | null; metadata?: Record<string, unknown> }) => void;
+  onUpdateContainer: (containerId: string, changes: { label?: string; subtitle?: string | null; parent?: string | null; metadata?: Record<string, unknown> }) => void;
   onUpdateEdge?: (edgeId: string, changes: EdgeChangesPayload) => void;
   onUpdateEdgeRouting?: (edgeId: string, routingStyle: EdgeRoutingStyleValue | null) => void;
   onReverseEdge?: (edgeId: string) => void;
@@ -47,6 +47,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   const [label, setLabel] = useState("");
   const [subtitle, setSubtitle] = useState("");
   const [parent, setParent] = useState("");
+  const [description, setDescription] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
@@ -56,6 +57,8 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
       setLabel(target.label);
       setSubtitle(target.subtitle ?? "");
       setParent(target.parent ?? "");
+      const rawDesc = target.metadata?.description;
+      setDescription(typeof rawDesc === "string" ? rawDesc : "");
     }
   }, [node, ctr]);
 
@@ -69,7 +72,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
     return (
       <div data-testid="properties-page-not-found" className="p2a-panel border-b p-3 text-xs">
         <div className="mb-1 flex items-center justify-between">
-          <span className="font-mono p2a-sm font-semibold text-amber-500">PAGE_NOT_FOUND</span>
+          <span className="font-mono p2a-sm font-semibold p2a-twarn">PAGE_NOT_FOUND</span>
           <button type="button" onClick={onClose} aria-label="Close inspector" className="rounded p-0.5 p2a-muted"><IcoX className="h-3.5 w-3.5" /></button>
         </div>
         <p className="p2a-muted">Page "{activePageId}" not found.</p>
@@ -79,22 +82,19 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
 
   if (!selected || (!node && !ctr && !edge && !ann) || !page) return null;
 
-  const commitIfDirty = (nextLabel: string, nextSubtitle: string, nextParent: string) => {
-    const trimmedLabel = nextLabel.trim();
-    const target = node ?? ctr;
+  const rawMetaDesc = (node ?? ctr)?.metadata?.description;
+  const hasNonStringDesc = rawMetaDesc !== undefined && typeof rawMetaDesc !== "string";
+
+  const commitIfDirty = (nextLabel: string, nextSubtitle: string, nextParent: string, nextDesc: string) => {
+    const trimmedLabel = nextLabel.trim(), target = node ?? ctr;
     if (!trimmedLabel || !target) return;
-    const normalizedSub = nextSubtitle.trim() ? nextSubtitle.trim() : null;
-    const normalizedParent = nextParent ? nextParent : null;
-    const currentSub = target.subtitle ?? null;
-    const currentParent = target.parent ?? null;
-    if (trimmedLabel === target.label && normalizedSub === currentSub && normalizedParent === currentParent) return;
-    const patch = {
-      label: trimmedLabel,
-      subtitle: normalizedSub,
-      ...(normalizedParent !== currentParent ? { parent: normalizedParent } : {})
-    };
-    if (node) onUpdateNode(node.id, patch);
-    else if (ctr) onUpdateContainer(ctr.id, patch);
+    const nSub = nextSubtitle.trim() || null, nPar = nextParent || null, nDesc = nextDesc.trim();
+    const curDesc = typeof target.metadata?.description === "string" ? target.metadata.description : "";
+    const descChanged = !hasNonStringDesc && nDesc !== curDesc.trim();
+    if (trimmedLabel === target.label && nSub === (target.subtitle ?? null) && nPar === (target.parent ?? null) && !descChanged) return;
+    const nextMeta = descChanged ? (() => { const m = { ...(target.metadata ?? {}) }; if (nDesc) m.description = nDesc; else delete m.description; return m; })() : undefined;
+    const patch = { label: trimmedLabel, subtitle: nSub, ...(nPar !== (target.parent ?? null) ? { parent: nPar } : {}), ...(nextMeta ? { metadata: nextMeta } : {}) };
+    (node ? onUpdateNode : onUpdateContainer)(target.id, patch);
   };
 
   const lblCls = "p2a-lbl";
@@ -138,46 +138,54 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               />
             </Suspense>
           ) : (
-            <form onSubmit={(e) => { e.preventDefault(); commitIfDirty(label, subtitle, parent); }} className="p2a-s2">
+            <form onSubmit={(e) => { e.preventDefault(); commitIfDirty(label, subtitle, parent, description); }} className="p2a-s2">
               {([
                 ["Label", label, setLabel, undefined],
-                ["Subtitle", subtitle, setSubtitle, "Optional CIDR, port, tier..."]
+                ["Subtitle", subtitle, setSubtitle, "CIDR, port, tier..."]
               ] as const).map(([lbl, val, setFn, ph]) => (
                 <div key={lbl}>
                   <label className={lblCls}>{lbl}</label>
-                  <input type="text" aria-label={lbl} value={val} onChange={(e) => setFn(e.target.value)} onBlur={() => commitIfDirty(label, subtitle, parent)} placeholder={ph} className={inpCls} />
+                  <input type="text" aria-label={lbl} value={val} onChange={(e) => setFn(e.target.value)} onBlur={() => commitIfDirty(label, subtitle, parent, description)} placeholder={ph} className={inpCls} />
                 </div>
               ))}
               <div>
                 <label className={lblCls}>Parent Container</label>
-                <select aria-label="Parent Container" value={parent} onChange={(e) => { const nextP = e.target.value; setParent(nextP); commitIfDirty(label, subtitle, nextP); }} className={inpCls}>
+                <select aria-label="Parent Container" value={parent} onChange={(e) => { const nextP = e.target.value; setParent(nextP); commitIfDirty(label, subtitle, nextP, description); }} className={inpCls}>
                   <option value="" className="p2a-option">(Top-level)</option>
                   {availableParents.map((c) => <option key={c.id} value={c.id} className="p2a-option">{c.label} ({c.kind})</option>)}
                 </select>
               </div>
-              {typeof (node ?? ctr)?.metadata?.description === "string" && ((node ?? ctr)?.metadata?.description as string).trim() ? (
-                <div data-testid="metadata-description-readonly">
-                  <label className={lblCls}>Description (read-only)</label>
-                  <p className="p2a-bg-s p2a-bdr rounded border px-2 py-1 text-xs whitespace-pre-wrap break-words p2a-sub">
-                    {(node ?? ctr)?.metadata?.description as string}
-                  </p>
-                </div>
-              ) : (node ?? ctr)?.metadata?.description !== undefined ? (
-                <p data-testid="metadata-description-nonstring" className="p2a-xs p2a-muted italic">
+              {hasNonStringDesc ? (
+                <p data-testid="metadata-description-nonstring" className="p2a-xs p2a-muted">
                   Structured metadata description preserved (read-only).
                 </p>
-              ) : null}
+              ) : (
+                <div>
+                  <label className={lblCls}>Description</label>
+                  {description.trim() ? <span data-testid="metadata-description-readonly" className="sr-only">{description}</span> : null}
+                  <textarea
+                    rows={2}
+                    aria-label="Description"
+                    data-testid="metadata-description-input"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    onBlur={() => commitIfDirty(label, subtitle, parent, description)}
+                    placeholder="Architecture notes..."
+                    className={inpCls}
+                  />
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                 <button type="submit" disabled={busy || !label.trim()} className="p2a-btn-navy p2a-sm"><IcoCheck className="h-3 w-3" /> Save</button>
                 {!confirmDelete ? (
-                  <button type="button" disabled={busy} onClick={() => setConfirmDelete(true)} className="p2a-btn-danger ml-auto inline-flex items-center gap-1 rounded border px-2 py-1 p2a-sm font-medium hover:opacity-85">
+                  <button type="button" disabled={busy} onClick={() => setConfirmDelete(true)} className="p2a-btn-danger p2a-ib ml-auto px-2 py-1 p2a-sm hover:opacity-90">
                     <IcoTrash className="h-3 w-3" /> Delete
                   </button>
                 ) : null}
               </div>
               {confirmDelete ? (
                 <div className="p2a-badge-danger rounded-md border p-2 p2a-sm">
-                  <p className="font-semibold">Confirm destructive delete?</p>
+                  <p className="font-semibold">Delete element?</p>
                   <div className="mt-1.5 flex gap-1.5">
                     <button type="button" disabled={busy} onClick={() => { setConfirmDelete(false); onDelete(selected.type, selected.id); }} className="rounded bg-red-600 px-2 py-0.5 font-semibold text-white">Confirm Delete</button>
                     <button type="button" onClick={() => setConfirmDelete(false)} className="p2a-card rounded border px-2 py-0.5">Cancel</button>

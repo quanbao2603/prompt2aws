@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { LocalCanvasApiPort } from "../api/client";
-import type { LayoutResult, McpProposalPreviewDto, McpProposalSummaryDto, SseEnvelope, WorkbenchTab } from "../api/types";
+import type {
+  DocumentSummary,
+  LayoutResult,
+  McpProposalPreviewDto,
+  McpProposalSummaryDto,
+  SseEnvelope,
+  WorkbenchTab
+} from "../api/types";
 import type { PreviewDiffSets } from "../canvas/layoutAdapter";
 import type { McpActionCtx } from "./mcpInboxActions";
 import type { CaptureConflictFn } from "./useConflictRecovery";
@@ -21,6 +28,9 @@ export interface UseMcpInboxOptions {
   fallbackLayout: LayoutResult | null;
   busy: boolean;
   latestDocRef: React.MutableRefObject<LatestDocSnapshot>;
+  deepLinkProposalId?: string;
+  onClearDeepLinkProposal?: () => void;
+  onDocumentsReconciled?: (docs: DocumentSummary[]) => void;
   refreshAll: (preferredDocId?: string) => Promise<void>;
   triggerFit: () => void;
   setActiveTab: (tab: WorkbenchTab) => void;
@@ -34,9 +44,15 @@ export interface UseMcpInboxOptions {
 const loadMcpActions = () => import("./mcpInboxActions");
 
 export function useMcpInbox(opts: UseMcpInboxOptions) {
-  const { api, activeDocId, activeRevision, activePageId, fallbackLayout, busy, latestDocRef, refreshAll, triggerFit, setActiveTab, setBusy, showInfo, showError, onClearOtherPreviews, onRevisionConflict } = opts;
-  const [inboxOpen, setInboxOpen] = useState(false);
+  const {
+    api, activeDocId, activeRevision, activePageId, fallbackLayout, busy, latestDocRef,
+    deepLinkProposalId, onClearDeepLinkProposal, onDocumentsReconciled,
+    refreshAll, triggerFit, setActiveTab, setBusy, showInfo, showError,
+    onClearOtherPreviews, onRevisionConflict
+  } = opts;
+  const [inboxOpen, setInboxOpenState] = useState(false);
   const [proposals, setProposals] = useState<McpProposalSummaryDto[]>([]);
+  const [highlightedProposalId, setHighlightedProposalId] = useState<string | null>(null);
   const [mcpPreview, setMcpPreview] = useState<McpProposalPreviewDto | null>(null);
   const [mcpPreviewDiff, setMcpPreviewDiff] = useState<PreviewDiffSets | undefined>(undefined);
   const [externalUpdate, setExternalUpdate] = useState<ExternalUpdateNotice | null>(null);
@@ -44,6 +60,21 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
   const activeDocIdRef = useRef(activeDocId);
   activeDocIdRef.current = activeDocId;
   const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handledDeepLinkRef = useRef("");
+  const prevActiveDocIdRef = useRef(activeDocId);
+  const pendingProposalIdRef = useRef(deepLinkProposalId?.trim() ?? "");
+  pendingProposalIdRef.current = deepLinkProposalId?.trim() ?? "";
+
+  const setInboxOpen = useCallback(
+    (next: boolean) => {
+      setInboxOpenState(next);
+      if (!next) {
+        setHighlightedProposalId(null);
+        if (deepLinkProposalId) onClearDeepLinkProposal?.();
+      }
+    },
+    [deepLinkProposalId, onClearDeepLinkProposal]
+  );
 
   const refreshProposals = useCallback(async () => {
     if (typeof api.listMcpProposals !== "function") { setProposals([]); return; }
@@ -51,9 +82,21 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
   }, [api]);
 
   useEffect(() => {
-    setMcpPreview(null);
-    setExternalUpdate(null);
-    if (reloadTimerRef.current !== null) { clearTimeout(reloadTimerRef.current); reloadTimerRef.current = null; }
+    const prevDocId = prevActiveDocIdRef.current;
+    prevActiveDocIdRef.current = activeDocId;
+    const isColdBootDocLoad = prevDocId === "" && activeDocId !== "";
+    if (prevDocId !== activeDocId) {
+      setMcpPreview((cur) => {
+        if (!cur) return null;
+        const activeDeepLinkPid = pendingProposalIdRef.current || handledDeepLinkRef.current;
+        if (isColdBootDocLoad && activeDeepLinkPid && cur.proposal_id === activeDeepLinkPid) {
+          return cur;
+        }
+        return null;
+      });
+      setExternalUpdate(null);
+      if (reloadTimerRef.current !== null) { clearTimeout(reloadTimerRef.current); reloadTimerRef.current = null; }
+    }
     void refreshProposals();
   }, [activeDocId, refreshProposals]);
 
@@ -100,9 +143,11 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
     }
     void loadMcpActions().then(({ execMcpSseEvent }) =>
       execMcpSseEvent(env, {
+        api,
         latestDocRef,
         setExternalUpdate,
         setMcpPreview,
+        onDocumentsReconciled,
         refreshAll,
         refreshProposals,
         scheduleProposalReload: () => {
@@ -111,14 +156,44 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
         }
       })
     );
-  }, [latestDocRef, refreshAll, refreshProposals]);
+  }, [api, latestDocRef, onDocumentsReconciled, refreshAll, refreshProposals]);
+
+  const clearMatchedDeepLink = useCallback(
+    (pid: string) => {
+      if (pid === deepLinkProposalId) onClearDeepLinkProposal?.();
+      setHighlightedProposalId((cur) => (cur === pid ? null : cur));
+    },
+    [deepLinkProposalId, onClearDeepLinkProposal]
+  );
 
   const getCtx = useCallback((): McpActionCtx => ({
     api, activeDocId: activeDocIdRef.current, proposals, mcpPreview, latestDocRef,
     setInboxOpen, setMcpPreview, setExternalUpdate: () => setExternalUpdate(null),
     refreshAll, refreshProposals, triggerFit, setActiveTab, setBusy,
-    showInfo, showError, onClearOtherPreviews, onRevisionConflict
-  }), [api, proposals, mcpPreview, latestDocRef, refreshAll, refreshProposals, triggerFit, setActiveTab, setBusy, showInfo, showError, onClearOtherPreviews, onRevisionConflict]);
+    showInfo, showError, onClearOtherPreviews, onRevisionConflict,
+    onClearDeepLinkProposal: clearMatchedDeepLink
+  }), [api, proposals, mcpPreview, latestDocRef, setInboxOpen, refreshAll, refreshProposals, triggerFit, setActiveTab, setBusy, showInfo, showError, onClearOtherPreviews, onRevisionConflict, clearMatchedDeepLink]);
+
+  const getCtxRef = useRef(getCtx);
+  getCtxRef.current = getCtx;
+
+  useEffect(() => {
+    const pid = deepLinkProposalId?.trim() ?? "";
+    if (!pid) {
+      handledDeepLinkRef.current = "";
+      return;
+    }
+    if (handledDeepLinkRef.current === pid) return;
+    handledDeepLinkRef.current = pid;
+    setInboxOpenState(true);
+    setHighlightedProposalId(pid);
+    void refreshProposals();
+    if (typeof api.previewMcpProposal === "function") {
+      void loadMcpActions().then(({ execPreviewMcpProposal }) =>
+        execPreviewMcpProposal(getCtxRef.current(), pid, { keepInboxOpen: true })
+      );
+    }
+  }, [api, deepLinkProposalId, refreshProposals]);
 
   const decide = useCallback(
     (kind: "approve" | "reject") => async (id: string) => (await loadMcpActions()).execDecideMcpProposal(getCtx(), id, kind),
@@ -150,5 +225,10 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
     };
   }, [mcpPreview, mcpPreviewLayout, busy, approveProposal, clearMcpPreview]);
 
-  return { inboxOpen, setInboxOpen, proposals, pendingCount, mcpPreview, mcpPreviewLayout, mcpPreviewOverlay, mcpPreviewDiff, clearMcpPreview, externalUpdate, dismissExternalUpdate, reloadExternalUpdate, refreshProposals, previewProposal, approveProposal, rejectProposal, handleSseEvent, handleSseStatusChange };
+  return {
+    inboxOpen, setInboxOpen, proposals, pendingCount, highlightedProposalId,
+    mcpPreview, mcpPreviewLayout, mcpPreviewOverlay, mcpPreviewDiff, clearMcpPreview,
+    externalUpdate, dismissExternalUpdate, reloadExternalUpdate, refreshProposals,
+    previewProposal, approveProposal, rejectProposal, handleSseEvent, handleSseStatusChange
+  };
 }

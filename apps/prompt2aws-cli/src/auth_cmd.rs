@@ -54,6 +54,9 @@ pub enum AuthCommands {
         /// Target AI provider.
         #[arg(value_enum)]
         provider: AuthProviderArg,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
     },
     /// Report provider credential readiness (`configured` / `not-configured`); never prints secrets.
     Status {
@@ -66,6 +69,9 @@ pub enum AuthCommands {
         /// Target AI provider.
         #[arg(value_enum)]
         provider: AuthProviderArg,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
     },
     /// Probe live network connectivity for a configured BYOK provider (SSRF-guarded).
     Test {
@@ -99,7 +105,7 @@ pub fn run_auth_cli(
     let mut out = io::stdout().lock();
     let mut err = io::stderr().lock();
     match cmd {
-        AuthCommands::Set { provider } => {
+        AuthCommands::Set { provider, json } => {
             let prompt = format!("Enter {} API key (input hidden): ", provider.as_str());
             let secret = read_bounded_secret(&prompt)?;
             let trimmed = secret.trim();
@@ -114,11 +120,22 @@ pub fn run_auth_cli(
                         provider.as_str()
                     ))
                 })?;
-            let _ = writeln!(
-                out,
-                "Stored {} API key securely in OS keyring (service: prompt2aws).",
-                provider.as_str()
-            );
+            if json {
+                let pretty = serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": true,
+                    "action": "set",
+                    "provider": provider.as_str(),
+                    "stored": true,
+                }))
+                .map_err(|e| CliFailure::runtime(e.to_string()))?;
+                let _ = writeln!(out, "{pretty}");
+            } else {
+                let _ = writeln!(
+                    out,
+                    "Stored {} API key securely in OS keyring (service: prompt2aws).",
+                    provider.as_str()
+                );
+            }
             Ok(())
         }
         AuthCommands::Test {
@@ -184,6 +201,20 @@ trait AuthSecretBackend {
     fn is_provider_configured(&self, provider: AuthProviderArg) -> bool;
     fn delete_provider_secret(&self, provider: AuthProviderArg) -> Result<bool, String>;
     fn has_env_override(&self, provider: AuthProviderArg) -> bool;
+    fn provider_source(&self, provider: AuthProviderArg) -> &'static str {
+        match (
+            self.is_provider_configured(provider),
+            self.has_env_override(provider),
+        ) {
+            (true, true) => "keyring+env",
+            (true, false) => "keyring",
+            (false, true) => "env",
+            (false, false) => "none",
+        }
+    }
+    fn ollama_readiness(&self) -> (bool, &'static str) {
+        (true, "local")
+    }
 }
 
 impl AuthSecretBackend for AppServices {
@@ -212,6 +243,36 @@ impl AuthSecretBackend for AppServices {
     fn has_env_override(&self, provider: AuthProviderArg) -> bool {
         has_active_env_override(&provider.secret_key())
     }
+
+    fn provider_source(&self, provider: AuthProviderArg) -> &'static str {
+        let byok = self.models.byok_status();
+        let src_str = match provider {
+            AuthProviderArg::Openai => byok.sources.openai.as_str(),
+            AuthProviderArg::Gemini => byok.sources.gemini.as_str(),
+            AuthProviderArg::Bedrock => byok.sources.bedrock.as_str(),
+            AuthProviderArg::OpenaiCompatible => byok.sources.openai_compatible.as_str(),
+            AuthProviderArg::AnthropicCompatible => byok.sources.anthropic_compatible.as_str(),
+        };
+        let has_env = self.has_env_override(provider);
+        match (src_str, has_env) {
+            ("none", true) | ("env", _) => "env",
+            ("none", false) => "none",
+            (_, true) => "keyring+env",
+            ("memory", false) => "memory",
+            (_, false) => "keyring",
+        }
+    }
+
+    fn ollama_readiness(&self) -> (bool, &'static str) {
+        let byok = self.models.byok_status();
+        let configured = byok.providers.ollama;
+        let src = if byok.sources.ollama == "local" {
+            "local"
+        } else {
+            "none"
+        };
+        (configured, src)
+    }
 }
 
 fn run_auth_with_backend<B: AuthSecretBackend + ?Sized, R: BufRead, W1: Write, W2: Write>(
@@ -222,18 +283,29 @@ fn run_auth_with_backend<B: AuthSecretBackend + ?Sized, R: BufRead, W1: Write, W
     err: &mut W2,
 ) -> Result<(), String> {
     match cmd {
-        AuthCommands::Set { provider } => {
+        AuthCommands::Set { provider, json } => {
             let raw = read_bounded_secret_from_reader(&mut input)?;
             let trimmed = raw.trim();
             if trimmed.is_empty() {
                 return Err("API key must not be empty".to_string());
             }
             backend.set_provider_secret(provider, &SecretString::new(trimmed))?;
-            let _ = writeln!(
-                out,
-                "Stored {} API key securely (never echoed).",
-                provider.as_str()
-            );
+            if json {
+                let pretty = serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": true,
+                    "action": "set",
+                    "provider": provider.as_str(),
+                    "stored": true,
+                }))
+                .map_err(|e| e.to_string())?;
+                let _ = writeln!(out, "{pretty}");
+            } else {
+                let _ = writeln!(
+                    out,
+                    "Stored {} API key securely (never echoed).",
+                    provider.as_str()
+                );
+            }
             Ok(())
         }
         AuthCommands::Status { json } => {
@@ -244,46 +316,72 @@ fn run_auth_with_backend<B: AuthSecretBackend + ?Sized, R: BufRead, W1: Write, W
                 AuthProviderArg::OpenaiCompatible,
                 AuthProviderArg::AnthropicCompatible,
             ];
-            let mut rows = Vec::with_capacity(providers.len());
+            let mut rows: Vec<(&'static str, bool, &'static str)> =
+                Vec::with_capacity(providers.len() + 1);
             for p in providers {
-                rows.push((p.as_str(), backend.is_provider_configured(p)));
+                rows.push((
+                    p.as_str(),
+                    backend.is_provider_configured(p),
+                    backend.provider_source(p),
+                ));
             }
+            let (ollama_ready, ollama_src) = backend.ollama_readiness();
+            rows.push(("ollama", ollama_ready, ollama_src));
             if json {
                 let mut map = serde_json::Map::new();
-                for (name, configured) in rows {
-                    map.insert(
-                        name.to_string(),
-                        serde_json::Value::String(if configured {
-                            "configured".to_string()
-                        } else {
-                            "not-configured".to_string()
-                        }),
-                    );
-                }
-                let pretty = serde_json::to_string_pretty(&serde_json::Value::Object(map))
-                    .map_err(|e| e.to_string())?;
-                let _ = writeln!(out, "{pretty}");
-            } else {
-                for (name, configured) in rows {
+                let mut details = serde_json::Map::new();
+                for &(name, configured, source) in &rows {
                     let status = if configured {
                         "configured"
                     } else {
                         "not-configured"
                     };
-                    let _ = writeln!(out, "{name:<10} {status}");
+                    map.insert(
+                        name.to_string(),
+                        serde_json::Value::String(status.to_string()),
+                    );
+                    details.insert(
+                        name.to_string(),
+                        serde_json::json!({
+                            "configured": configured,
+                            "status": status,
+                            "source": source,
+                        }),
+                    );
+                }
+                map.insert("details".to_string(), serde_json::Value::Object(details));
+                let pretty = serde_json::to_string_pretty(&serde_json::Value::Object(map))
+                    .map_err(|e| e.to_string())?;
+                let _ = writeln!(out, "{pretty}");
+            } else {
+                let width = rows
+                    .iter()
+                    .map(|(n, _, _)| n.len())
+                    .max()
+                    .unwrap_or(20)
+                    .saturating_add(2);
+                for (name, configured, source) in rows {
+                    let status = if configured {
+                        "configured"
+                    } else {
+                        "not-configured"
+                    };
+                    let _ = writeln!(out, "{name:<width$} {status:<15} (source: {source})");
                 }
             }
             Ok(())
         }
-        AuthCommands::Delete { provider } => {
+        AuthCommands::Delete { provider, json } => {
             let still_present = backend.delete_provider_secret(provider)?;
             if still_present {
                 if backend.has_env_override(provider) {
-                    let _ = writeln!(
-                        err,
-                        "Removed {} API key from writable store (environment variable override is still set).",
-                        provider.as_str()
-                    );
+                    if !json {
+                        let _ = writeln!(
+                            err,
+                            "Removed {} API key from writable store (environment variable override is still set).",
+                            provider.as_str()
+                        );
+                    }
                 } else {
                     return Err(format!(
                         "verification failed: {} API key is still present after delete",
@@ -291,7 +389,19 @@ fn run_auth_with_backend<B: AuthSecretBackend + ?Sized, R: BufRead, W1: Write, W
                     ));
                 }
             }
-            let _ = writeln!(out, "Removed {} API key.", provider.as_str());
+            if json {
+                let pretty = serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": true,
+                    "action": "delete",
+                    "provider": provider.as_str(),
+                    "deleted": true,
+                    "still_present_in_store": still_present,
+                }))
+                .map_err(|e| e.to_string())?;
+                let _ = writeln!(out, "{pretty}");
+            } else {
+                let _ = writeln!(out, "Removed {} API key.", provider.as_str());
+            }
             Ok(())
         }
         AuthCommands::Test { .. } => {

@@ -7,12 +7,14 @@ use clap::{Args, ValueEnum};
 
 use crate::commands::eca_autofix::run_autofix_flow;
 use crate::commands::eca_batch::{
-    bundle_fails_threshold, evaluate_batch_reviews, run_review_dir, FailOnThreshold,
+    bundle_fails_threshold, run_guardrails_dir, run_review_dir, FailOnThreshold,
 };
 use crate::commands::eca_pr_comment::render_pr_comment;
 use crate::commands::eca_sarif::{build_sarif_report, sanitize_artifact_uri};
+use crate::commands::iac_sim_tables::attach_budget_evaluation_json;
 use crate::commands::input::{BatchInputTarget, BatchInputTargetArgs, InputTarget};
 use crate::commands::output::load_document_with_global;
+use crate::commands::policy_budget::verify_policy_snapshot_unchanged;
 use crate::commands::policy_eval::resolve_governance_policy;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
@@ -120,6 +122,7 @@ pub fn run_review(args: ReviewArgs, global: &GlobalCliArgs) -> Result<(), CliFai
         false,
         args.fail_on_expired_waivers,
         args.waivers.as_deref(),
+        args.budget,
     )?;
     if let Some(note) = resolved_policy.advisory_budget_note {
         if !runtime.is_quiet() {
@@ -177,8 +180,9 @@ pub fn run_review(args: ReviewArgs, global: &GlobalCliArgs) -> Result<(), CliFai
             let bundle = runtime
                 .services
                 .governance
-                .review_document(
+                .review_document_with_budget_policy(
                     &doc,
+                    resolved_policy.policy_budget_usd,
                     args.budget,
                     resolved_policy.waivers,
                     unix_now_secs(),
@@ -186,6 +190,7 @@ pub fn run_review(args: ReviewArgs, global: &GlobalCliArgs) -> Result<(), CliFai
                     args.include_na,
                 )
                 .map_err(|err| CliFailure::from_application_error(&err))?;
+            verify_policy_snapshot_unchanged(&runtime, resolved_policy.policy_snapshot.as_ref())?;
 
             let threshold_failed = bundle_fails_threshold(&bundle, resolved_policy.fail_on);
             let expired_failed = resolved_policy.fail_on_expired_waivers
@@ -194,8 +199,11 @@ pub fn run_review(args: ReviewArgs, global: &GlobalCliArgs) -> Result<(), CliFai
 
             let rendered = match args.format {
                 ReviewFormat::Markdown => bundle.markdown_report.clone(),
-                ReviewFormat::Json => serde_json::to_string_pretty(&bundle)
-                    .map_err(|err| CliFailure::runtime(err.to_string()))?,
+                ReviewFormat::Json => {
+                    let val = serde_json::to_value(&bundle)
+                        .map_err(|err| CliFailure::runtime(err.to_string()))?;
+                    attach_budget_evaluation_json(val, &bundle.budget_evaluation)?
+                }
                 ReviewFormat::Sarif => {
                     let sarif = build_sarif_report(&bundle, &artifact_uri);
                     serde_json::to_string_pretty(&sarif)
@@ -204,7 +212,7 @@ pub fn run_review(args: ReviewArgs, global: &GlobalCliArgs) -> Result<(), CliFai
                 ReviewFormat::PrComment => render_pr_comment(
                     &[(target_label.as_str(), Ok(&bundle))],
                     &target_label,
-                    args.budget,
+                    bundle.budget_evaluation.effective_monthly_budget_usd,
                     passed,
                 ),
             };
@@ -254,16 +262,13 @@ pub fn run_guardrails(args: GuardrailsArgs, global: &GlobalCliArgs) -> Result<()
         args.strict,
         args.fail_on_expired_waivers,
         args.waivers.as_deref(),
+        args.budget,
     )?;
     if let Some(note) = resolved_policy.advisory_budget_note {
         if !runtime.is_quiet() {
             eprintln!("INFO: {note}");
         }
     }
-    let threshold = resolved_policy.fail_on;
-    let strict_engine = resolved_policy.strict_engine;
-    let fail_on_expired = resolved_policy.fail_on_expired_waivers;
-    let waivers = resolved_policy.waivers;
     let approved_out = match args.out.as_deref() {
         Some(p) => {
             Some(runtime.prepare_output_file(p, args.yes, false, "write guardrails report")?)
@@ -272,79 +277,18 @@ pub fn run_guardrails(args: GuardrailsArgs, global: &GlobalCliArgs) -> Result<()
     };
 
     if let BatchInputTarget::Dir(dir) = target {
-        let batch =
-            evaluate_batch_reviews(&runtime, dir, args.budget, &waivers, strict_engine, false)?;
-        let evaluated = batch.items;
-        let read_errors = batch.read_errors;
-        let expired_total = batch.expired_total;
-        let mut blocked = 0usize;
-        let mut files_json = Vec::with_capacity(evaluated.len());
-        let mut lines = Vec::new();
-        for (path, res) in &evaluated {
-            match res {
-                Ok(b) => {
-                    let fail = bundle_fails_threshold(b, threshold)
-                        || (args.fail_on.is_none() && !b.review.guardrail_passed);
-                    if fail {
-                        blocked += 1;
-                    }
-                    files_json.push(serde_json::json!({
-                        "path": path, "ok": !fail,
-                        "est_monthly_usd": b.pricing.total_monthly_usd_est, "review": b.review,
-                    }));
-                    lines.push(format!(
-                        "  {path} -> {} (open={}, blocking={}, est=${:.2}/mo)",
-                        if fail { "BLOCKED" } else { "PASS" },
-                        b.review.summary.open_count,
-                        b.review.summary.blocking_guardrails,
-                        b.pricing.total_monthly_usd_est
-                    ));
-                }
-                Err(err) => {
-                    blocked += 1;
-                    files_json.push(serde_json::json!({ "path": path, "ok": false, "error": err }));
-                    lines.push(format!("  {path} -> ERROR: {err}"));
-                }
-            }
-        }
-        let passed = read_errors == 0 && blocked == 0 && !(fail_on_expired && expired_total > 0);
-        let text = if args.json {
-            serde_json::to_string_pretty(&serde_json::json!({
-                "mode": "batch_dir", "fail_on": threshold.as_str(),
-                "files_scanned": evaluated.len(), "files_failed": blocked,
-                "expired_waivers_count": expired_total, "guardrail_passed": passed,
-                "files": files_json,
-            }))
-            .map_err(|e| CliFailure::runtime(e.to_string()))?
-        } else {
-            format!(
-                "Guardrails Batch ({}): {} | files={} failed={} expired_waivers={}\n{}",
-                threshold.as_str(),
-                if passed { "PASS" } else { "BLOCKED" },
-                evaluated.len(),
-                blocked,
-                expired_total,
-                lines.join("\n")
-            )
-        };
-        if let Some(p) = approved_out.as_deref() {
-            runtime.write_file_atomic(p, text.as_bytes())?;
-        } else {
-            println!("{text}");
-        }
-        if expired_total > 0 && !runtime.is_quiet() {
-            eprintln!(
-                "WARNING: {expired_total} policy waiver(s) have expired and reverted to open"
-            );
-        }
-        if !passed {
-            return Err(CliFailure::validation(
-                "architecture guardrails batch check blocked due to open findings, expired waivers, or read errors",
-            ));
-        }
-        return Ok(());
+        return run_guardrails_dir(
+            &runtime,
+            dir,
+            &args,
+            &resolved_policy,
+            approved_out.as_deref(),
+        );
     }
 
+    let threshold = resolved_policy.fail_on;
+    let strict_engine = resolved_policy.strict_engine;
+    let fail_on_expired = resolved_policy.fail_on_expired_waivers;
     let BatchInputTarget::Single(input_target) = target else {
         return Err(CliFailure::runtime("expected single document input target"));
     };
@@ -352,39 +296,50 @@ pub fn run_guardrails(args: GuardrailsArgs, global: &GlobalCliArgs) -> Result<()
     let bundle = runtime
         .services
         .governance
-        .review_document(
+        .review_document_with_budget_policy(
             &doc,
+            resolved_policy.policy_budget_usd,
             args.budget,
-            waivers,
+            resolved_policy.waivers,
             unix_now_secs(),
             strict_engine,
             false,
         )
         .map_err(|err| CliFailure::from_application_error(&err))?;
+    verify_policy_snapshot_unchanged(&runtime, resolved_policy.policy_snapshot.as_ref())?;
 
     let threshold_failed = bundle_fails_threshold(&bundle, threshold)
         || (args.fail_on.is_none() && !bundle.review.guardrail_passed);
     let output_text = if args.json {
-        serde_json::to_string_pretty(&bundle.review)
-            .map_err(|err| CliFailure::runtime(err.to_string()))?
+        let val = serde_json::to_value(&bundle.review)
+            .map_err(|err| CliFailure::runtime(err.to_string()))?;
+        attach_budget_evaluation_json(val, &bundle.budget_evaluation)?
     } else {
         let mut s = format!(
-            "Guardrails ({}): {} | open={} unknown={} blocking={} | est=${:.2}/mo",
+            "Guardrails ({}): {} | open={} unknown={} blocking={} | est=${:.2}/mo | budget_evaluation={} estimate_status={} monthly_budget_enforced={}",
             if strict_engine { "strict" } else { "standard" },
             if !threshold_failed { "PASS" } else { "BLOCKED" },
             bundle.review.summary.open_count,
             bundle.review.summary.unknown_count,
             bundle.review.summary.blocking_guardrails,
-            bundle.pricing.total_monthly_usd_est
+            bundle.pricing.total_monthly_usd_est,
+            bundle.budget_evaluation.budget_evaluation.as_str(),
+            bundle.budget_evaluation.estimate_status.as_str(),
+            bundle.budget_evaluation.monthly_budget_enforced,
         );
         for f in &bundle.review.findings {
+            let affected = if f.affected_ids.is_empty() {
+                "-".to_string()
+            } else {
+                f.affected_ids.join(", ")
+            };
             s.push_str(&format!(
-                "\n  [{}] ({}/{}) {} -> {:?}",
+                "\n  [{}] ({}/{}) {} -> {}",
                 f.rule_id,
                 f.severity.as_str(),
                 f.status.as_str(),
                 f.title,
-                f.affected_ids
+                affected
             ));
         }
         s

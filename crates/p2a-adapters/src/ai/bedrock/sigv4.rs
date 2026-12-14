@@ -20,7 +20,16 @@ pub(super) fn resolve_bedrock_target_url(
     base_endpoint: &str,
     model: &str,
 ) -> Result<(String, String, String), PortError> {
-    let url = format!("{base_endpoint}/model/{model}/converse");
+    resolve_bedrock_action_url(policy, base_endpoint, model, "converse")
+}
+
+pub(super) fn resolve_bedrock_action_url(
+    policy: &OutboundNetPolicy,
+    base_endpoint: &str,
+    model: &str,
+    action: &str,
+) -> Result<(String, String, String), PortError> {
+    let url = format!("{base_endpoint}/model/{model}/{action}");
     let validated = policy.validate_url(&url).map_err(|err| {
         bedrock_err(
             port_error_codes::POLICY_DENIED,

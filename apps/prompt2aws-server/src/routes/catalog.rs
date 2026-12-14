@@ -92,7 +92,14 @@ pub async fn catalog_icon_handler(
         tokio::task::spawn_blocking(move || services.catalog.resolve_icon_svg(&asset_path)).await;
 
     match resolved {
-        Ok(Ok(Some(svg))) => ([(header::CONTENT_TYPE, "image/svg+xml")], svg).into_response(),
+        Ok(Ok(Some(svg))) => (
+            [
+                (header::CONTENT_TYPE, "image/svg+xml"),
+                (header::CACHE_CONTROL, "private, max-age=86400"),
+            ],
+            svg,
+        )
+            .into_response(),
         Ok(Ok(None)) => ApiError::new(
             StatusCode::NOT_FOUND,
             "ICON_NOT_FOUND",

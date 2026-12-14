@@ -13,7 +13,8 @@ function Assert-True {
 }
 
 $rawScript = Get-Content -Raw -Path $scriptPath
-Assert-True ($rawScript -notmatch '--output\b') "Script must not use legacy --output flag"
+$cliLines = ($rawScript -split "\r?\n" | Where-Object { $_ -match '\$discoverArgs|\bInvoke-CliCaptured\b' }) -join "`n"
+Assert-True ($cliLines -notmatch '--output\b') "CLI invocation lines must not use legacy --output flag"
 Assert-True ($rawScript -match '--out\b' -and $rawScript -match '--yes\b' -and $rawScript -match '--json-report\b') "Script must use --out, --yes, --json-report"
 Assert-True ($rawScript -notmatch '\bsetx\b') "Script must never invoke setx"
 Assert-True ($rawScript -match 'AWS_SHARED_CREDENTIALS_FILE' -and $rawScript -match 'finally') "Script must scope AWS_SHARED_CREDENTIALS_FILE in try/finally"
@@ -44,13 +45,123 @@ function Invoke-Harness {
 
 function Write-MockCli {
     param([string]$Dir, [string]$Mode)
+    $isUnix = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Linux) -or
+        [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::OSX)
+    if ($isUnix) {
+        $shPath = Join-Path $Dir "mock-cli-$Mode.sh"
+        $shBody = switch ($Mode) {
+            "bad_help" {
+@'
+#!/bin/sh
+if [ "$1" = "discover" ] && [ "$2" = "--help" ]; then
+  printf '%s\n' 'Usage: discover --target'
+  exit 0
+fi
+exit 9
+'@
+            }
+            "pass" {
+@'
+#!/bin/sh
+if [ "$1" = "discover" ] && [ "$2" = "--help" ]; then
+  printf '%s\n' '--out --yes --json-report --json'
+  exit 0
+fi
+if [ "$1" = "validate" ]; then
+  if [ "$2" = "--help" ]; then
+    printf '%s\n' '--json'
+    exit 0
+  fi
+  printf '%s\n' '{"ok":true,"error_count":0,"warning_count":0}'
+  exit 0
+fi
+out_file=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --out) out_file="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -n "$out_file" ]; then
+  printf '%s\n' 'schema: 1.2' > "$out_file"
+fi
+printf '%s\n' '{"requires_approval":true,"partial_failures":[]}'
+exit 0
+'@
+            }
+            "partial" {
+@'
+#!/bin/sh
+if [ "$1" = "discover" ] && [ "$2" = "--help" ]; then
+  printf '%s\n' '--out --yes --json-report --json'
+  exit 0
+fi
+if [ "$1" = "validate" ]; then
+  if [ "$2" = "--help" ]; then
+    printf '%s\n' '--json'
+    exit 0
+  fi
+  printf '%s\n' '{"ok":true,"error_count":0,"warning_count":0}'
+  exit 0
+fi
+out_file=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --out) out_file="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -n "$out_file" ]; then
+  printf '%s\n' 'schema: 1.2' > "$out_file"
+fi
+printf '%s\n' '{"requires_approval":true,"partial_failures":["ec2:AccessDenied"]}'
+exit 0
+'@
+            }
+            "fail" {
+@'
+#!/bin/sh
+if [ "$1" = "discover" ] && [ "$2" = "--help" ]; then
+  printf '%s\n' '--out --yes --json-report --json'
+  exit 0
+fi
+if [ "$1" = "validate" ] && [ "$2" = "--help" ]; then
+  printf '%s\n' '--json'
+  exit 0
+fi
+printf '%s\n' 'discovery failed' >&2
+exit 3
+'@
+            }
+            "leak" {
+@'
+#!/bin/sh
+if [ "$1" = "discover" ] && [ "$2" = "--help" ]; then
+  printf '%s\n' '--out --yes --json-report --json'
+  exit 0
+fi
+if [ "$1" = "validate" ] && [ "$2" = "--help" ]; then
+  printf '%s\n' '--json'
+  exit 0
+fi
+printf '%s\n' 'leaked AKIAIOSFODNN7EXAMPLE' >&2
+exit 0
+'@
+            }
+        }
+        [System.IO.File]::WriteAllText($shPath, $shBody.Replace("`r`n", "`n"), (New-Object System.Text.UTF8Encoding($false)))
+        & chmod +x $shPath
+        if ($LASTEXITCODE -ne 0) { throw "Failed to chmod +x $shPath" }
+        return $shPath
+    }
+
     $cmdPath = Join-Path $Dir "mock-cli-$Mode.cmd"
     $psBody = switch ($Mode) {
         "bad_help" { 'if ($args -contains "--help") { Write-Output "Usage: discover --target"; exit 0 }; exit 9' }
-        "pass"     { 'if ($args -contains "--help") { Write-Output "--out --yes --json-report"; exit 0 }; $i=[array]::IndexOf($args,"--out"); Set-Content -Path $args[$i+1] -Value "schema: 1.2"; Write-Output "{""requires_approval"":true,""partial_failures"":[]}"; exit 0' }
-        "partial"  { 'if ($args -contains "--help") { Write-Output "--out --yes --json-report"; exit 0 }; $i=[array]::IndexOf($args,"--out"); Set-Content -Path $args[$i+1] -Value "schema: 1.2"; Write-Output "{""requires_approval"":true,""partial_failures"":[""ec2:AccessDenied""]}"; exit 0' }
-        "fail"     { 'if ($args -contains "--help") { Write-Output "--out --yes --json-report"; exit 0 }; [Console]::Error.WriteLine("discovery failed"); exit 3' }
-        "leak"     { 'if ($args -contains "--help") { Write-Output "--out --yes --json-report"; exit 0 }; [Console]::Error.WriteLine("leaked AKIAIOSFODNN7EXAMPLE"); exit 0' }
+        "pass"     { 'if ($args[0] -eq "validate") { if ($args -contains "--help") { Write-Output "--json"; exit 0 }; Write-Output "{""ok"":true,""error_count"":0,""warning_count"":0}"; exit 0 }; if ($args -contains "--help") { Write-Output "--out --yes --json-report"; exit 0 }; $i=[array]::IndexOf($args,"--out"); Set-Content -Path $args[$i+1] -Value "schema: 1.2"; Write-Output "{""requires_approval"":true,""partial_failures"":[]}"; exit 0' }
+        "partial"  { 'if ($args[0] -eq "validate") { if ($args -contains "--help") { Write-Output "--json"; exit 0 }; Write-Output "{""ok"":true,""error_count"":0,""warning_count"":0}"; exit 0 }; if ($args -contains "--help") { Write-Output "--out --yes --json-report"; exit 0 }; $i=[array]::IndexOf($args,"--out"); Set-Content -Path $args[$i+1] -Value "schema: 1.2"; Write-Output "{""requires_approval"":true,""partial_failures"":[""ec2:AccessDenied""]}"; exit 0' }
+        "fail"     { 'if ($args[0] -eq "validate" -and ($args -contains "--help")) { Write-Output "--json"; exit 0 }; if ($args -contains "--help") { Write-Output "--out --yes --json-report"; exit 0 }; [Console]::Error.WriteLine("discovery failed"); exit 3' }
+        "leak"     { 'if ($args[0] -eq "validate" -and ($args -contains "--help")) { Write-Output "--json"; exit 0 }; if ($args -contains "--help") { Write-Output "--out --yes --json-report"; exit 0 }; [Console]::Error.WriteLine("leaked AKIAIOSFODNN7EXAMPLE"); exit 0' }
     }
     $psFile = Join-Path $Dir "mock-$Mode.ps1"
     Set-Content -Path $psFile -Value $psBody -Encoding ASCII

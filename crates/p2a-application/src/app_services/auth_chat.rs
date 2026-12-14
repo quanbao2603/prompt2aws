@@ -261,6 +261,18 @@ impl AppServices {
         ApprovalTokenGuard::from_entropy(self.entropy.as_ref()).map_err(ApplicationError::Security)
     }
 
+    /// Acquires the single-owner workspace write lease for top-level mutating entrypoints (`ADR-017`).
+    pub fn acquire_workspace_write_lease(
+        &self,
+        owner: &str,
+        now_epoch_secs: u64,
+        ttl_secs: u64,
+    ) -> Result<WorkspaceLeaseGuard, ApplicationError> {
+        self.workspace_lease
+            .try_acquire_write_lease(owner, now_epoch_secs, ttl_secs)
+            .map_err(ApplicationError::Port)
+    }
+
     /// Acquires the workspace write lease directly for lease-contention tests (`F-R17-03`).
     #[doc(hidden)]
     pub fn try_acquire_write_lease_for_test(

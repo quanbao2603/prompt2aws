@@ -1,9 +1,11 @@
-import React, { useCallback, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useRef, useState } from "react";
 
 import brandLogoUrl from "../../assets/logo.svg?no-inline";
 import { IcoChevron, IcoDownload, IcoHistory, IcoLayers, IcoSliders, IcoSparkles, IcoUndo } from "../SvgIcon";
 
-import { ToolsDropdown } from "./ToolsDropdown";
+const ToolsDropdown = lazy(() =>
+  import("./ToolsDropdown").then((m) => ({ default: m.ToolsDropdown }))
+);
 
 import type {
   DocumentSummary,
@@ -58,9 +60,11 @@ export interface TopToolbarProps {
     scale?: number,
     themeOverride?: ExportThemePreset
   ) => void;
+  onCopyExport?: (format: "svg" | "png" | "mermaid", themeOverride?: ExportThemePreset) => void;
   onOpenVersions: () => void;
   onToggleAiDrawer: () => void;
   onOpenShortcuts?: () => void;
+  onOpenMcpToken?: () => void;
   mcpPendingCount?: number;
   onOpenMcpInbox?: () => void;
   onGoHome?: () => void;
@@ -101,9 +105,11 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onTabChange,
   onExport,
   onExportBundle,
+  onCopyExport,
   onOpenVersions,
   onToggleAiDrawer,
   onOpenShortcuts,
+  onOpenMcpToken,
   mcpPendingCount = 0,
   onOpenMcpInbox,
   onGoHome
@@ -132,7 +138,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   return (
     <header
       ref={headerRef}
-      className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-slate-700 p2a-navy px-3"
+      className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-slate-600 p2a-navy px-3"
     >
       <div className="flex min-w-0 items-center gap-2">
         <button
@@ -141,7 +147,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           onClick={() => { closeMenus(); onGoHome?.(); }}
           title="Return to Home"
           aria-label="prompt2aws Home"
-          className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded px-1.5 py-0.5 text-left transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400 disabled:opacity-60"
+          className="p2a-tr flex shrink-0 cursor-pointer items-center gap-1.5 rounded px-1.5 py-0.5 text-left hover:bg-slate-800 disabled:opacity-40"
         >
           <img src={brandLogoUrl} alt="" aria-hidden="true" className="h-8 w-8 shrink-0" />
           <span className="whitespace-nowrap text-sm font-bold tracking-tight">prompt2aws</span>
@@ -180,8 +186,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             type="button"
             disabled={busy}
             onClick={onSaveCopy}
-            title="Save a persistent copy of this example so edits survive reload"
-            className="p2a-tbtn bg-emerald-600 text-white hover:bg-emerald-500"
+            title="Save persistent copy"
+            className="p2a-tbtn p2a-btn-emerald"
           >
             Save Copy
           </button>
@@ -237,14 +243,16 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             <IcoChevron className="h-3 w-3 shrink-0" />
           </button>
           {openMenu === "tools" ? (
-            <ToolsDropdown activeTab={activeTab} onClose={closeMenus} onTabChange={onTabChange} />
+            <Suspense fallback={null}>
+              <ToolsDropdown activeTab={activeTab} onClose={closeMenus} onTabChange={onTabChange} />
+            </Suspense>
           ) : null}
         </div>
       </nav>
 
       <div className="flex shrink-0 items-center gap-1.5">
-        <button type="button" disabled={busy} onClick={onTriggerImport} title="Import YAML, JSON, Draw.io, Terraform, or CFN" className="p2a-tbtn p2a-tbtn-slate">
-          <IcoDownload className="h-3.5 w-3.5 shrink-0 rotate-180" />
+        <button type="button" disabled={busy} onClick={onTriggerImport} title="Import diagram or IaC" className="p2a-tbtn p2a-tbtn-slate">
+          <IcoDownload className="h-3.5 w-3.5 shrink-0" style={{ transform: "rotate(180deg)" }} />
           <span>Import</span>
         </button>
 
@@ -256,6 +264,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           onClose={closeMenus}
           onExport={onExport}
           onExportBundle={onExportBundle}
+          onCopyExport={onCopyExport}
         />
 
         <SettingsMenu
@@ -269,6 +278,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           onOpenVersions={onOpenVersions}
           onToggleAiDrawer={onToggleAiDrawer}
           onOpenShortcuts={onOpenShortcuts}
+          onOpenMcpToken={onOpenMcpToken}
         />
 
         {onOpenMcpInbox ? (
@@ -280,17 +290,17 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               onOpenMcpInbox();
             }}
             aria-label={`MCP Approval Inbox (${mcpPendingCount} pending)`}
-            title="Review & approve MCP agent proposals"
+            title="MCP approval inbox"
             className={`p2a-tbtn p2a-tr px-2 ${
               mcpPendingCount > 0
-                ? "border border-amber-400/50 bg-amber-500/20 text-amber-300 hover:bg-amber-500/30"
-                : "bg-slate-700 text-slate-200 hover:bg-slate-600"
+                ? "p2a-btn-accent border"
+                : "bg-slate-700 text-slate-200 hover:bg-slate-800"
             }`}
           >
             <IcoHistory className="h-3.5 w-3.5 shrink-0" />
             <span>MCP</span>
             {mcpPendingCount > 0 ? (
-              <span className="rounded-full bg-amber-400 px-1.5 p2a-xs font-bold text-slate-950">
+              <span className="p2a-bg-aws rounded-full px-1.5 p2a-xs font-bold">
                 {mcpPendingCount}
               </span>
             ) : null}
@@ -300,7 +310,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         <button
           type="button"
           onClick={onOpenAiGenerate}
-          className="p2a-tbtn p2a-bg-aws font-semibold hover:bg-amber-400"
+          className="p2a-tbtn p2a-bg-aws font-semibold hover:opacity-90"
         >
           <IcoSparkles className="h-3.5 w-3.5 shrink-0" />
           <span>AI</span>
@@ -308,7 +318,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 
         <span
           title={`Network: ${networkState} | Catalog: ${catalogMode}`}
-          className="inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-full bg-emerald-500/20 px-2.5 p2a-sm font-medium text-emerald-300"
+          className="p2a-badge-success inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 p2a-sm font-medium"
         >
           {networkState}
         </span>

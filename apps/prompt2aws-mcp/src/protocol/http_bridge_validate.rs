@@ -1,23 +1,16 @@
 //! Pure HTTP request/header/JSON-RPC validation and progress sink helpers for `McpHttpBridge` (`M3-3`).
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Instant;
-
-use p2a_ai::{AiProgressEvent, AiProgressSink};
-use p2a_ports::{AtomicCancelFlag, CancellationCheck};
-use p2a_security_core::Redactor;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
 
 use crate::protocol::budget::MAX_RESPONSE_BYTES;
 use crate::protocol::era::{MCP_MODERN_PROTOCOL_VERSION, META_PROTOCOL_VERSION_KEY};
-use crate::protocol::http_bridge::{McpHttpRejection, McpHttpRequest, McpHttpSseItem};
+use crate::protocol::http_bridge::{McpHttpRejection, McpHttpRequest};
 use crate::protocol::rpc_framing::is_valid_request_id;
 
 /// Maximum incoming `POST /mcp` JSON body bytes (`ADR-020`: `<= 1 MiB`).
 pub const MAX_MCP_HTTP_BODY_BYTES: usize = 1024 * 1024;
-const SSE_PROGRESS_MIN_INTERVAL_MS: u64 = 200;
 
 pub(crate) struct ValidatedHttpRpc {
     pub id: Option<Value>,
@@ -50,7 +43,7 @@ pub(crate) fn reject(status_code: u16, code: &str, message: impl Into<String>) -
     }
 }
 
-pub(crate) fn validate_http_request(
+pub(crate) fn validate_http_request_envelope(
     req: &McpHttpRequest,
 ) -> Result<ValidatedHttpRpc, McpHttpRejection> {
     if req.body.len() > MAX_MCP_HTTP_BODY_BYTES {
@@ -111,8 +104,6 @@ pub(crate) fn validate_http_request(
         }
     };
 
-    validate_mcp_headers(req, &method, &params)?;
-
     Ok(ValidatedHttpRpc {
         id,
         method,
@@ -139,7 +130,7 @@ fn validate_content_type(ct: Option<&str>) -> Result<(), McpHttpRejection> {
     Ok(())
 }
 
-fn parse_accept_header(accept: Option<&str>) -> Result<(bool, bool), McpHttpRejection> {
+pub(crate) fn parse_accept_header(accept: Option<&str>) -> Result<(bool, bool), McpHttpRejection> {
     let Some(raw) = accept.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok((true, false));
     };
@@ -171,60 +162,201 @@ fn parse_accept_header(accept: Option<&str>) -> Result<(bool, bool), McpHttpReje
     Ok((accepts_json, accepts_sse))
 }
 
-fn validate_mcp_headers(
+pub(crate) fn validate_mcp_headers(
     req: &McpHttpRequest,
+    is_request: bool,
     method: &str,
     params: &Value,
 ) -> Result<(), McpHttpRejection> {
-    if let Some(raw_ver) = req.mcp_protocol_version.as_deref().map(str::trim) {
+    if req.mcp_session_id.is_some() {
+        return Err(reject(
+            400,
+            "HEADER_MISMATCH",
+            "Mcp-Session-Id is invalid on stateless 2026-07-28 HTTP /mcp",
+        ));
+    }
+    if is_request {
+        let raw_ver = req
+            .mcp_protocol_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                reject(
+                    400,
+                    "HEADER_MISMATCH",
+                    format!(
+                        "missing mandatory MCP-Protocol-Version header (expected '{MCP_MODERN_PROTOCOL_VERSION}')"
+                    ),
+                )
+            })?;
         if raw_ver != MCP_MODERN_PROTOCOL_VERSION {
             return Err(reject(
                 400,
-                "PROTOCOL_HEADER_MISMATCH",
+                "HEADER_MISMATCH",
                 format!(
                     "MCP-Protocol-Version header '{raw_ver}' must match '{MCP_MODERN_PROTOCOL_VERSION}'"
                 ),
             ));
         }
-        if let Some(body_ver) = params
+        if let Some(body_ver_val) = params
             .get("_meta")
             .and_then(|m| m.get(META_PROTOCOL_VERSION_KEY))
-            .and_then(Value::as_str)
         {
-            if body_ver != raw_ver {
+            if body_ver_val.as_str() != Some(raw_ver) {
                 return Err(reject(
                     400,
-                    "PROTOCOL_HEADER_MISMATCH",
+                    "HEADER_MISMATCH",
                     "MCP-Protocol-Version header conflicts with body _meta protocol version",
                 ));
             }
         }
-    }
-    if let Some(hdr_method) = req.mcp_method.as_deref().map(str::trim) {
+
+        let hdr_method = req
+            .mcp_method
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                reject(
+                    400,
+                    "HEADER_MISMATCH",
+                    "missing mandatory Mcp-Method header",
+                )
+            })?;
         if hdr_method != method {
             return Err(reject(
                 400,
-                "METHOD_HEADER_MISMATCH",
+                "HEADER_MISMATCH",
                 format!(
                     "Mcp-Method header '{hdr_method}' conflicts with JSON-RPC method '{method}'"
                 ),
             ));
         }
-    }
-    if let Some(hdr_name) = req.mcp_name.as_deref().map(str::trim) {
-        let body_name = params.get("name").and_then(Value::as_str);
-        if hdr_name.is_empty()
-            || !matches!(method, "tools/call" | "prompts/get")
-            || body_name != Some(hdr_name)
-        {
+
+        match method {
+            "tools/call" | "prompts/get" => {
+                let raw_name = req.mcp_name.as_deref().ok_or_else(|| {
+                    reject(
+                        400,
+                        "HEADER_MISMATCH",
+                        format!("missing mandatory Mcp-Name header for '{method}'"),
+                    )
+                })?;
+                let decoded_name = decode_mcp_name_header(raw_name)?;
+                let body_name = params.get("name").and_then(Value::as_str);
+                if body_name != Some(decoded_name.as_str()) {
+                    return Err(reject(
+                        400,
+                        "HEADER_MISMATCH",
+                        "Mcp-Name header conflicts with JSON-RPC params.name",
+                    ));
+                }
+            }
+            "resources/read" => {
+                let raw_name = req.mcp_name.as_deref().ok_or_else(|| {
+                    reject(
+                        400,
+                        "HEADER_MISMATCH",
+                        "missing mandatory Mcp-Name header for 'resources/read'",
+                    )
+                })?;
+                let decoded_uri = decode_mcp_name_header(raw_name)?;
+                let body_uri = params.get("uri").and_then(Value::as_str);
+                if body_uri != Some(decoded_uri.as_str()) {
+                    return Err(reject(
+                        400,
+                        "HEADER_MISMATCH",
+                        "Mcp-Name header conflicts with JSON-RPC params.uri",
+                    ));
+                }
+            }
+            _ => {
+                if req.mcp_name.is_some() {
+                    return Err(reject(
+                        400,
+                        "HEADER_MISMATCH",
+                        format!("Mcp-Name header is not permitted for method '{method}'"),
+                    ));
+                }
+            }
+        }
+    } else {
+        if let Some(raw_ver) = req.mcp_protocol_version.as_deref().map(str::trim) {
+            if raw_ver != MCP_MODERN_PROTOCOL_VERSION {
+                return Err(reject(
+                    400,
+                    "HEADER_MISMATCH",
+                    format!(
+                        "MCP-Protocol-Version header '{raw_ver}' must match '{MCP_MODERN_PROTOCOL_VERSION}'"
+                    ),
+                ));
+            }
+        }
+        if let Some(hdr_method) = req.mcp_method.as_deref().map(str::trim) {
+            if hdr_method != method {
+                return Err(reject(
+                    400,
+                    "HEADER_MISMATCH",
+                    format!(
+                        "Mcp-Method header '{hdr_method}' conflicts with JSON-RPC notification '{method}'"
+                    ),
+                ));
+            }
+        }
+        if req.mcp_name.is_some() {
             return Err(reject(
                 400,
-                "NAME_HEADER_MISMATCH",
-                "Mcp-Name header conflicts with JSON-RPC params.name or method",
+                "HEADER_MISMATCH",
+                "Mcp-Name header is not permitted on JSON-RPC notifications",
             ));
         }
     }
     Ok(())
+}
+
+fn decode_mcp_name_header(raw: &str) -> Result<String, McpHttpRejection> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return Err(reject(
+            400,
+            "HEADER_MISMATCH",
+            "Mcp-Name header must be non-empty and free of control characters",
+        ));
+    }
+    if let Some(rest) = trimmed.strip_prefix("=?base64?") {
+        let Some(b64) = rest.strip_suffix("?=") else {
+            return Err(reject(
+                400,
+                "HEADER_MISMATCH",
+                "malformed Mcp-Name Base64 sentinel",
+            ));
+        };
+        let bytes = BASE64_STANDARD.decode(b64).map_err(|_| {
+            reject(
+                400,
+                "HEADER_MISMATCH",
+                "malformed Mcp-Name Base64 sentinel payload",
+            )
+        })?;
+        let decoded = String::from_utf8(bytes).map_err(|_| {
+            reject(
+                400,
+                "HEADER_MISMATCH",
+                "Mcp-Name Base64 sentinel did not decode to valid UTF-8",
+            )
+        })?;
+        if decoded.is_empty() || decoded.chars().any(char::is_control) {
+            return Err(reject(
+                400,
+                "HEADER_MISMATCH",
+                "decoded Mcp-Name must be non-empty and free of control characters",
+            ));
+        }
+        Ok(decoded)
+    } else {
+        Ok(trimmed.to_string())
+    }
 }
 
 pub(crate) fn cap_http_json_reply(val: Value) -> Value {
@@ -240,72 +372,5 @@ pub(crate) fn cap_http_json_reply(val: Value) -> Value {
                 "message": "MCP response exceeded bounded byte limit"
             }
         })
-    }
-}
-
-pub(crate) struct HttpSseProgressSink {
-    token: Value,
-    seq: AtomicU64,
-    started_at: Instant,
-    last_emit_ms: AtomicU64,
-    finished: Arc<AtomicBool>,
-    cancel: Arc<AtomicCancelFlag>,
-    tx: mpsc::Sender<McpHttpSseItem>,
-}
-
-impl HttpSseProgressSink {
-    pub(crate) fn new(
-        token: Value,
-        finished: Arc<AtomicBool>,
-        cancel: Arc<AtomicCancelFlag>,
-        tx: mpsc::Sender<McpHttpSseItem>,
-    ) -> Self {
-        Self {
-            token,
-            seq: AtomicU64::new(0),
-            started_at: Instant::now(),
-            last_emit_ms: AtomicU64::new(u64::MAX),
-            finished,
-            cancel,
-            tx,
-        }
-    }
-}
-
-impl AiProgressSink for HttpSseProgressSink {
-    fn on_progress(&self, event: AiProgressEvent) {
-        if self.finished.load(Ordering::Acquire) || self.cancel.is_cancelled() {
-            return;
-        }
-        let elapsed_ms = self.started_at.elapsed().as_millis() as u64;
-        let prev = self.last_emit_ms.load(Ordering::Acquire);
-        if prev != u64::MAX && elapsed_ms.saturating_sub(prev) < SSE_PROGRESS_MIN_INTERVAL_MS {
-            return;
-        }
-        if self
-            .last_emit_ms
-            .compare_exchange(prev, elapsed_ms, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return;
-        }
-        let progress = self.seq.fetch_add(1, Ordering::Relaxed).saturating_add(1);
-        let (safe_msg, _) = Redactor::new().redact_text(&event.message);
-        let data = json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/progress",
-            "params": {
-                "progressToken": self.token,
-                "progress": progress,
-                "message": safe_msg
-            }
-        })
-        .to_string();
-        if data.len() <= MAX_RESPONSE_BYTES {
-            let _ = self.tx.try_send(McpHttpSseItem {
-                event: "message",
-                data,
-            });
-        }
     }
 }

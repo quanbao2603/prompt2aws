@@ -16,7 +16,7 @@ use p2a_ports::{
     DiscoveredResource, DiscoveryRequest, PortError, PortErrorCategory,
 };
 use p2a_schema::catalog::CapabilityMatrix;
-use prompt2aws_mcp::{ExportWriteFn, McpSession};
+use prompt2aws_mcp::{ExportWriteFn, McpSession, MCP_INITIALIZE_2025_06_18};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -286,7 +286,10 @@ fn assert_discover_preview_completes(mut session: McpSession) {
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": { "clientInfo": { "name": "reactor-test", "version": "1.0" } }
+            "params": {
+                "protocolVersion": MCP_INITIALIZE_2025_06_18,
+                "clientInfo": { "name": "reactor-test", "version": "1.0" }
+            }
         }),
     );
     assert!(init.get("result").is_some());

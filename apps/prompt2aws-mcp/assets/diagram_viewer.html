@@ -3,214 +3,209 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-YUyma7UTCilNjRg65cesYT2unAFpCJ7lHZbUAVKqpnE='; style-src 'self' 'sha256-1DpK12zijHbi7Fu5bjcl2UEEPv4qOygmOD9K78b+I8o='; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-nNfaIXoeWJtCtarZD62wT0WqLtLR718nyC1qUeaDLbg='; style-src 'self' 'sha256-zD7sQkntKmS2A66VWKm+gdHxn0l3dUXq3uOFTkBsCGk='; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <title>prompt2aws Diagram Viewer (Read-Only)</title>
 <style>
+:root{--bg:#0f172a;--surface:#1e293b;--panel:#111827;--stage:#020617;--border:#334155;--btn:#334155;--btn-hover:#475569;--btn-border:#475569;--btn-text:#f8fafc;--text:#e2e8f0;--muted:#94a3b8;--empty:#64748b;--accent:#38bdf8;--badge-bg:#0ea5e9;--badge-fg:#082f49}
+:root[data-theme="light"]{--bg:#f8fafc;--surface:#ffffff;--panel:#f1f5f9;--stage:#e2e8f0;--border:#cbd5e1;--btn:#e2e8f0;--btn-hover:#cbd5e1;--btn-border:#94a3b8;--btn-text:#0f172a;--text:#0f172a;--muted:#475569;--empty:#64748b;--accent:#0284c7;--badge-bg:#0284c7;--badge-fg:#f8fafc}
 *{box-sizing:border-box}
-body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;flex-direction:column;height:100vh;overflow:hidden}
-header{display:flex;align-items:center;gap:8px;padding:8px 12px;background:#1e293b;border-bottom:1px solid #334155;font-size:13px;flex-wrap:wrap}
-.badge{background:#0ea5e9;color:#082f49;font-weight:700;padding:2px 8px;border-radius:999px;font-size:11px;text-transform:uppercase}
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);display:flex;flex-direction:column;height:100vh;overflow:hidden}
+header{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--surface);border-bottom:1px solid var(--border);font-size:13px;flex-wrap:wrap}
+.badge{background:var(--badge-bg);color:var(--badge-fg);font-weight:700;padding:2px 8px;border-radius:999px;font-size:11px;text-transform:uppercase}
 .spacer{flex:1}
-button,select{background:#334155;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:4px 9px;font-size:12px;cursor:pointer}
-button:hover{background:#475569}
+button,select{background:var(--btn);color:var(--btn-text);border:1px solid var(--btn-border);border-radius:6px;padding:4px 9px;font-size:12px;cursor:pointer}
+button:hover{background:var(--btn-hover)}
 main{display:flex;flex:1;min-height:0}
-#viewport{flex:1;position:relative;overflow:hidden;background:#020617;cursor:grab}
+#viewport{flex:1;position:relative;overflow:hidden;background:var(--stage);cursor:grab}
 #viewport.dragging{cursor:grabbing}
 #stage{position:absolute;top:0;left:0;transform-origin:0 0;padding:16px}
 #stage img{max-width:none;display:block;border-radius:6px}
-aside{width:280px;background:#111827;border-left:1px solid #334155;padding:10px 12px;overflow-y:auto;font-size:12px}
-h2{margin:8px 0 6px;font-size:12px;color:#94a3b8;text-transform:uppercase;letter-spacing:.04em}
-.item{padding:6px 8px;margin-bottom:6px;background:#1e293b;border:1px solid #334155;border-radius:6px;cursor:pointer}
-.item.active{border-color:#38bdf8}
-.meta{color:#94a3b8;font-size:11px;margin-top:2px;word-break:break-word}
-#status{font-size:11px;color:#94a3b8}
-.empty{color:#64748b;font-style:italic;padding:12px 0}
+.summary-card{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:12px 16px;min-width:280px;max-width:520px;font-size:12px}
+.summary-card h3{margin:0 0 8px;font-size:13px;color:var(--accent)}
+aside{width:280px;background:var(--panel);border-left:1px solid var(--border);padding:10px 12px;overflow-y:auto;font-size:12px}
+h2{margin:8px 0 6px;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.item{padding:6px 8px;margin-bottom:6px;background:var(--surface);border:1px solid var(--border);border-radius:6px;cursor:pointer}
+.item.active{border-color:var(--accent)}
+.meta{color:var(--muted);font-size:11px;margin-top:2px;word-break:break-word}
+#status{font-size:11px;color:var(--muted)}
+.empty{color:var(--empty);font-style:italic;padding:12px 0}
 </style>
 </head>
 <body>
 <header>
-  <span class="badge">Read-Only</span>
-  <strong id="docTitle">AWS Diagram Viewer</strong>
-  <span id="status">Waiting for diagram payload</span>
-  <span class="spacer"></span>
-  <label for="pageSelect">Page:</label>
-  <select id="pageSelect" aria-label="Diagram page"></select>
-  <button id="zoomOutBtn" type="button" title="Zoom out">-</button>
-  <button id="zoomResetBtn" type="button" title="Reset zoom">100%</button>
-  <button id="zoomInBtn" type="button" title="Zoom in">+</button>
+<span class="badge">Read-Only</span>
+<strong id="docTitle">AWS Diagram Viewer</strong>
+<span id="status">Initializing SEP-1865 host bridge</span>
+<span class="spacer"></span>
+<label for="pageSelect">Page:</label>
+<select id="pageSelect" aria-label="Diagram page"></select>
+<button id="zoomOutBtn" type="button" title="Zoom out">-</button>
+<button id="zoomResetBtn" type="button" title="Reset zoom">100%</button>
+<button id="zoomInBtn" type="button" title="Zoom in">+</button>
 </header>
 <main>
-  <section id="viewport" aria-label="Diagram canvas">
-    <div id="stage"><p class="empty">No diagram loaded.</p></div>
-  </section>
-  <aside aria-label="Element inspector">
-    <h2>Inspector</h2>
-    <div id="inspector"><p class="empty">Select an element or load a diagram.</p></div>
-    <h2>Elements</h2>
-    <div id="elementList"></div>
-  </aside>
+<section id="viewport" aria-label="Diagram canvas"><div id="stage"><p class="empty">No diagram loaded.</p></div></section>
+<aside aria-label="Element inspector">
+<h2>Inspector</h2><div id="inspector"><p class="empty">Select an element or load a diagram.</p></div>
+<h2>Elements</h2><div id="elementList"></div>
+</aside>
 </main>
 <script>
-(() => {
-  const ALLOWED_TAGS = new Set([
-    "svg","g","rect","circle","ellipse","line","polyline","polygon","path","text","tspan","defs","marker","title","desc"
-  ]);
-  const ALLOWED_ATTRS = new Set([
-    "viewbox","width","height","x","y","x1","y1","x2","y2","cx","cy","r","rx","ry","d","points",
-    "fill","stroke","stroke-width","stroke-dasharray","stroke-linecap","stroke-linejoin","opacity",
-    "transform","font-size","font-family","font-weight","text-anchor","dominant-baseline","dx","dy",
-    "class","id","data-node-id","marker-end","marker-start","orient","refx","refy","markerwidth","markerheight"
-  ]);
-  const state = { scale: 1, tx: 0, ty: 0, dragging: false, sx: 0, sy: 0, pages: [], selectedId: null };
-  const elTitle = document.getElementById("docTitle");
-  const elStatus = document.getElementById("status");
-  const elSelect = document.getElementById("pageSelect");
-  const elViewport = document.getElementById("viewport");
-  const elStage = document.getElementById("stage");
-  const elInspector = document.getElementById("inspector");
-  const elList = document.getElementById("elementList");
-
-  function applyTransform() {
-    elStage.style.transform = "translate(" + state.tx + "px," + state.ty + "px) scale(" + state.scale + ")";
-    document.getElementById("zoomResetBtn").textContent = Math.round(state.scale * 100) + "%";
-  }
-
-  function clearNode(node) {
-    while (node.firstChild) { node.removeChild(node.firstChild); }
-  }
-
-  function sanitizeSvgNode(src) {
-    if (src.nodeType === 3) { return document.createTextNode(src.nodeValue || ""); }
-    if (src.nodeType !== 1) { return null; }
-    const tag = src.localName ? src.localName.toLowerCase() : "";
-    if (!ALLOWED_TAGS.has(tag)) { return null; }
-    const out = document.createElementNS("http://www.w3.org/2000/svg", tag);
-    for (const attr of Array.from(src.attributes)) {
-      const name = attr.name.toLowerCase();
-      if (name.startsWith("on") || name === "style" || name === "href" || name === "xlink:href") { continue; }
-      if (!ALLOWED_ATTRS.has(name)) { continue; }
-      const val = String(attr.value || "");
-      if (/javascript:|data:text\/html|url\(/i.test(val)) { continue; }
-      out.setAttribute(attr.name, val);
-    }
-    for (const child of Array.from(src.childNodes)) {
-      const clean = sanitizeSvgNode(child);
-      if (clean) { out.appendChild(clean); }
-    }
-    return out;
-  }
-
-  function renderCanvas(page) {
-    clearNode(elStage);
-    if (typeof page.svg === "string" && page.svg.trim().length > 0) {
-      const parsed = new DOMParser().parseFromString(page.svg, "image/svg+xml");
-      const root = parsed.documentElement;
-      if (root && root.localName && root.localName.toLowerCase() === "svg") {
-        const clean = sanitizeSvgNode(root);
-        if (clean) { elStage.appendChild(clean); return; }
-      }
-    }
-    if (typeof page.png_base64 === "string" && /^[A-Za-z0-9+/=]+$/.test(page.png_base64)) {
-      const img = document.createElement("img");
-      img.alt = String(page.name || page.id || "Architecture preview");
-      img.src = "data:image/png;base64," + page.png_base64;
-      elStage.appendChild(img);
-      return;
-    }
-    const p = document.createElement("p");
-    p.className = "empty";
-    p.textContent = "Topology metadata loaded (no raster/SVG image attached).";
-    elStage.appendChild(p);
-  }
-
-  function showInspector(item) {
-    clearNode(elInspector);
-    const box = document.createElement("div");
-    box.className = "item active";
-    const title = document.createElement("strong");
-    title.textContent = String(item.label || item.id || "Element");
-    box.appendChild(title);
-    for (const key of ["kind", "id", "service", "scope", "parent", "from", "to"]) {
-      if (item[key] !== undefined && item[key] !== null && String(item[key]) !== "") {
-        const line = document.createElement("div");
-        line.className = "meta";
-        line.textContent = key + ": " + String(item[key]);
-        box.appendChild(line);
-      }
-    }
-    elInspector.appendChild(box);
-  }
-
-  function renderPage(idx) {
-    const page = state.pages[idx];
-    if (!page) { return; }
-    renderCanvas(page);
-    clearNode(elList);
-    const items = [];
-    for (const c of (Array.isArray(page.containers) ? page.containers : [])) { items.push(Object.assign({ kind: "container" }, c)); }
-    for (const n of (Array.isArray(page.nodes) ? page.nodes : [])) { items.push(Object.assign({ kind: "node" }, n)); }
-    for (const e of (Array.isArray(page.edges) ? page.edges : [])) { items.push(Object.assign({ kind: "edge" }, e)); }
-    if (items.length === 0) {
-      const empty = document.createElement("p");
-      empty.className = "empty";
-      empty.textContent = "No elements on this page.";
-      elList.appendChild(empty);
-      return;
-    }
-    for (const item of items.slice(0, 200)) {
-      const row = document.createElement("div");
-      row.className = "item";
-      const lbl = document.createElement("div");
-      lbl.textContent = String(item.label || item.id || "unnamed");
-      const meta = document.createElement("div");
-      meta.className = "meta";
-      meta.textContent = String(item.kind) + " | " + String(item.id || "");
-      row.appendChild(lbl);
-      row.appendChild(meta);
-      row.addEventListener("click", () => showInspector(item));
-      elList.appendChild(row);
-    }
-  }
-
-  function loadPayload(payload) {
-    if (!payload || typeof payload !== "object") { return; }
-    elTitle.textContent = String(payload.title || payload.document_id || "AWS Diagram Viewer");
-    elStatus.textContent = payload.document_revision !== undefined ? ("rev " + String(payload.document_revision)) : "loaded";
-    const pages = Array.isArray(payload.pages) && payload.pages.length > 0 ? payload.pages : [payload];
-    state.pages = pages;
-    clearNode(elSelect);
-    pages.forEach((pg, i) => {
-      const opt = document.createElement("option");
-      opt.value = String(i);
-      opt.textContent = String(pg.name || pg.id || pg.page_id || ("Page " + (i + 1)));
-      elSelect.appendChild(opt);
-    });
-    state.scale = 1;
-    state.tx = 0;
-    state.ty = 0;
-    applyTransform();
-    renderPage(0);
-  }
-
-  elSelect.addEventListener("change", () => renderPage(Number(elSelect.value) || 0));
-  document.getElementById("zoomInBtn").addEventListener("click", () => { state.scale = Math.min(3, +(state.scale + 0.2).toFixed(2)); applyTransform(); });
-  document.getElementById("zoomOutBtn").addEventListener("click", () => { state.scale = Math.max(0.25, +(state.scale - 0.2).toFixed(2)); applyTransform(); });
-  document.getElementById("zoomResetBtn").addEventListener("click", () => { state.scale = 1; state.tx = 0; state.ty = 0; applyTransform(); });
-  elViewport.addEventListener("mousedown", (e) => { state.dragging = true; state.sx = e.clientX - state.tx; state.sy = e.clientY - state.ty; elViewport.classList.add("dragging"); });
-  window.addEventListener("mousemove", (e) => { if (!state.dragging) { return; } state.tx = e.clientX - state.sx; state.ty = e.clientY - state.sy; applyTransform(); });
-  window.addEventListener("mouseup", () => { state.dragging = false; elViewport.classList.remove("dragging"); });
-
-  window.addEventListener("message", (event) => {
-    if (event.source !== window.parent && event.source !== window) { return; }
-    if (window.location.origin !== "null" && event.origin !== window.location.origin) { return; }
-    const msg = event.data;
-    if (!msg || typeof msg !== "object" || Array.isArray(msg)) { return; }
-    if (msg.type === "p2a:diagram_data" && msg.payload) {
-      loadPayload(msg.payload);
-    } else if (msg.jsonrpc === "2.0" && msg.method === "ui/notifications/tool-result" && msg.params && msg.params.structuredContent) {
-      loadPayload(msg.params.structuredContent);
-    }
-  });
+(()=>{
+const TAGS=new Set(["svg","g","rect","circle","ellipse","line","polyline","polygon","path","text","tspan","defs","marker","title","desc"]);
+const ATTRS=new Set(["viewbox","width","height","x","y","x1","y1","x2","y2","cx","cy","r","rx","ry","d","points","fill","stroke","stroke-width","stroke-dasharray","stroke-linecap","stroke-linejoin","opacity","transform","font-size","font-family","font-weight","text-anchor","dominant-baseline","dx","dy","class","id","data-node-id","marker-end","marker-start","orient","refx","refy","markerwidth","markerheight"]);
+const isEmb=Boolean(window.parent&&window.parent!==window);
+const st={scale:1,tx:0,ty:0,dragging:false,sx:0,sy:0,pages:[],idx:0,init:!isEmb,hostOrigin:null,hostCtx:null,hostCaps:null,w:0,h:0};
+const $=id=>document.getElementById(id);
+const elTitle=$("docTitle"),elStatus=$("status"),elSelect=$("pageSelect"),elVp=$("viewport"),elStage=$("stage"),elInsp=$("inspector"),elList=$("elementList");
+function applyTheme(ctx){const t=ctx&&typeof ctx.theme==="string"?ctx.theme.toLowerCase():"";if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}
+function postHost(m){if(!isEmb)return;window.parent.postMessage(m,st.hostOrigin&&st.hostOrigin!=="null"?st.hostOrigin:"*");}
+function okOrigin(o){
+if(typeof o!=="string"||!o||o==="*"||/[\u0000-\u001f\u007f\s]/.test(o))return false;
+const anc=window.location&&window.location.ancestorOrigins;
+if(anc&&anc.length>0&&anc[0]!=="null"&&o!==anc[0])return false;
+return o==="null"?isEmb:/^(http|https|vscode-webview|cursor):\/\//i.test(o);
+}
+function applyTx(){elStage.style.transform="translate("+st.tx+"px,"+st.ty+"px) scale("+st.scale+")";$("zoomResetBtn").textContent=Math.round(st.scale*100)+"%";}
+function clr(n){while(n.firstChild)n.removeChild(n.firstChild);}
+function addMeta(p,t){const d=document.createElement("div");d.className="meta";d.textContent=t;p.appendChild(d);}
+function cleanSvg(src){
+if(src.nodeType===3)return document.createTextNode(src.nodeValue||"");
+if(src.nodeType!==1)return null;
+const tag=src.localName?src.localName.toLowerCase():"";
+if(!TAGS.has(tag))return null;
+const out=document.createElementNS("http://www.w3.org/2000/svg",tag);
+for(const a of Array.from(src.attributes)){
+const k=a.name.toLowerCase();
+if(k.startsWith("on")||k==="style"||k==="href"||k==="xlink:href"||!ATTRS.has(k))continue;
+const v=String(a.value||"");
+if(/javascript:|data:text\/html|url\(/i.test(v))continue;
+out.setAttribute(a.name,v);
+}
+for(const c of Array.from(src.childNodes)){const n=cleanSvg(c);if(n)out.appendChild(n);}
+return out;
+}
+function isSumPg(p){return Boolean(p&&(p.bounds||p.quality||p.stats)&&!Array.isArray(p.nodes)&&!Array.isArray(p.containers));}
+function renderCanvas(pg){
+clr(elStage);
+if(typeof pg.svg==="string"&&pg.svg.trim()){
+const r=new DOMParser().parseFromString(pg.svg,"image/svg+xml").documentElement;
+if(r&&r.localName&&r.localName.toLowerCase()==="svg"){const c=cleanSvg(r);if(c){elStage.appendChild(c);return;}}
+}
+if(typeof pg.png_base64==="string"&&/^[A-Za-z0-9+/=]+$/.test(pg.png_base64)){
+const img=document.createElement("img");img.alt=String(pg.name||pg.id||pg.page_id||"Architecture preview");
+img.src="data:image/png;base64,"+pg.png_base64;elStage.appendChild(img);return;
+}
+if(isSumPg(pg)){
+const card=document.createElement("div");card.className="summary-card";
+const h=document.createElement("h3");h.textContent="Layout Summary: "+String(pg.page_id||pg.id||"page");card.appendChild(h);
+addMeta(card,"elements: containers="+String(pg.container_count||0)+", nodes="+String(pg.node_count||0)+", edges="+String(pg.edge_count||0));
+if(pg.bounds)addMeta(card,"bounds: "+JSON.stringify(pg.bounds));
+if(pg.quality)addMeta(card,"quality: "+JSON.stringify(pg.quality));
+if(pg.stats)addMeta(card,"stats: "+JSON.stringify(pg.stats));
+elStage.appendChild(card);return;
+}
+const p=document.createElement("p");p.className="empty";p.textContent="Topology metadata loaded (no raster/SVG image attached).";elStage.appendChild(p);
+}
+function showInsp(it){
+clr(elInsp);
+const box=document.createElement("div");box.className="item active";
+const t=document.createElement("strong");t.textContent=String(it.label||it.name||it.id||it.kind||"Element");box.appendChild(t);
+for(const k of ["kind","id","service","scope","parent","from","to","text","attach_to","summary"]){
+if(it[k]!==undefined&&it[k]!==null&&String(it[k])!=="")addMeta(box,k+": "+(typeof it[k]==="object"?JSON.stringify(it[k]):String(it[k])));
+}
+elInsp.appendChild(box);
+}
+function pgItems(pg){
+const out=[];
+for(const [k,arr] of [["container",pg.containers],["node",pg.nodes],["edge",pg.edges],["annotation",pg.annotations]]){
+if(Array.isArray(arr))for(const x of arr)out.push(Object.assign({kind:k},x));
+}
+if(!out.length&&isSumPg(pg)){
+if(pg.bounds)out.push({kind:"layout_bounds",id:String(pg.page_id||"bounds"),label:"Layout Bounds",summary:pg.bounds});
+out.push({kind:"element_counts",id:String(pg.page_id||"counts"),label:"Counts ("+(pg.container_count||0)+"c / "+(pg.node_count||0)+"n / "+(pg.edge_count||0)+"e)",summary:{containers:pg.container_count||0,nodes:pg.node_count||0,edges:pg.edge_count||0}});
+if(pg.quality)out.push({kind:"layout_quality",id:"quality",label:"Layout Quality",summary:pg.quality});
+if(pg.stats)out.push({kind:"layout_stats",id:"stats",label:"Routing Stats",summary:pg.stats});
+}
+return out;
+}
+function renderPg(idx){
+const pg=st.pages[idx];if(!pg)return;
+st.idx=idx;elSelect.value=String(idx);renderCanvas(pg);clr(elList);
+const items=pgItems(pg);
+if(!items.length){const e=document.createElement("p");e.className="empty";e.textContent="No elements on this page.";elList.appendChild(e);return;}
+for(const it of items.slice(0,200)){
+const row=document.createElement("div");row.className="item";
+const lbl=document.createElement("div");lbl.textContent=String(it.label||it.text||it.id||"unnamed");
+row.appendChild(lbl);addMeta(row,String(it.kind)+" | "+String(it.id||""));
+row.addEventListener("click",()=>showInsp(it));elList.appendChild(row);
+}
+if(isSumPg(pg)&&items[0])showInsp(items[0]);
+}
+function normPages(pl){
+const pages=Array.isArray(pl.pages)&&pl.pages.length?pl.pages.map(p=>Object.assign({},p)):[Object.assign({},pl)];
+let idx=0;
+if(pl.page_id){const f=pages.findIndex(p=>p.id===pl.page_id||p.page_id===pl.page_id);if(f>=0)idx=f;}
+const tgt=pages[idx],topo=pl.topology&&typeof pl.topology==="object"?pl.topology:pl;
+for(const k of ["containers","nodes","edges","annotations"])if(Array.isArray(topo[k]))tgt[k]=topo[k];
+if(typeof pl.section==="string"&&Array.isArray(pl.items)&&["containers","nodes","edges","annotations"].includes(pl.section))tgt[pl.section]=pl.items;
+if(typeof pl.png_base64==="string"&&!tgt.png_base64)tgt.png_base64=pl.png_base64;
+if(typeof pl.svg==="string"&&!tgt.svg)tgt.svg=pl.svg;
+return {pages,idx};
+}
+function loadPl(pl){
+if(!pl||typeof pl!=="object")return;
+elTitle.textContent=String(pl.title||pl.document_id||"AWS Diagram Viewer");
+const sp=[];
+if(pl.document_revision!==undefined)sp.push("rev "+String(pl.document_revision));
+if(pl.width&&pl.height)sp.push(pl.width+"x"+pl.height);
+if(pl.scale_used!==undefined)sp.push("scale "+pl.scale_used);
+elStatus.textContent=sp.length?sp.join(" | "):"loaded";
+const n=normPages(pl);st.pages=n.pages;clr(elSelect);
+n.pages.forEach((pg,i)=>{const o=document.createElement("option");o.value=String(i);o.textContent=String(pg.name||pg.id||pg.page_id||("Page "+(i+1)));elSelect.appendChild(o);});
+st.scale=1;st.tx=0;st.ty=0;applyTx();renderPg(n.idx);
+}
+function extractRes(p){
+const sc=p.structuredContent&&typeof p.structuredContent==="object"?Object.assign({},p.structuredContent):{};
+if(Array.isArray(p.content)){
+const img=p.content.find(x=>x&&x.type==="image"&&typeof x.data==="string"&&x.mimeType==="image/png");
+if(img&&!sc.png_base64)sc.png_base64=img.data;
+}
+return Object.keys(sc).length?sc:null;
+}
+function reportSize(){
+if(!isEmb||!st.init)return;
+const r=document.documentElement.getBoundingClientRect(),w=Math.ceil(r.width),h=Math.ceil(r.height);
+if(w>0&&h>0&&(w!==st.w||h!==st.h)){st.w=w;st.h=h;postHost({jsonrpc:"2.0",method:"ui/notifications/size-changed",params:{width:w,height:h}});}
+}
+elSelect.addEventListener("change",()=>renderPg(Number(elSelect.value)||0));
+$("zoomInBtn").addEventListener("click",()=>{st.scale=Math.min(3,+(st.scale+0.2).toFixed(2));applyTx();});
+$("zoomOutBtn").addEventListener("click",()=>{st.scale=Math.max(0.25,+(st.scale-0.2).toFixed(2));applyTx();});
+$("zoomResetBtn").addEventListener("click",()=>{st.scale=1;st.tx=0;st.ty=0;applyTx();});
+elVp.addEventListener("mousedown",e=>{st.dragging=true;st.sx=e.clientX-st.tx;st.sy=e.clientY-st.ty;elVp.classList.add("dragging");});
+window.addEventListener("mousemove",e=>{if(!st.dragging)return;st.tx=e.clientX-st.sx;st.ty=e.clientY-st.sy;applyTx();});
+window.addEventListener("mouseup",()=>{st.dragging=false;elVp.classList.remove("dragging");});
+window.addEventListener("message",ev=>{
+if(ev.source!==(isEmb?window.parent:window))return;
+const m=ev.data;if(!m||typeof m!=="object"||Array.isArray(m)||m.jsonrpc!=="2.0")return;
+if(isEmb&&!st.init){
+if(m.id===1&&m.result&&typeof m.result==="object"&&!Array.isArray(m.result)&&!m.error&&okOrigin(ev.origin)){
+st.hostOrigin=ev.origin;st.hostCtx=m.result.hostContext||null;st.hostCaps=m.result.hostCapabilities||null;st.init=true;
+applyTheme(st.hostCtx);
+elStatus.textContent="Waiting for diagram payload";
+postHost({jsonrpc:"2.0",method:"ui/notifications/initialized",params:{}});reportSize();
+}
+return;
+}
+if(isEmb&&(st.hostOrigin===null||ev.origin!==st.hostOrigin))return;
+if(!isEmb&&ev.origin!==window.location.origin)return;
+if(m.method==="ui/notifications/host-context-changed"&&m.params&&typeof m.params==="object"){st.hostCtx=Object.assign({},st.hostCtx||{},m.params);applyTheme(st.hostCtx);}
+else if(m.method==="ui/notifications/tool-input"&&m.params)elStatus.textContent="Loading tool input...";
+else if(m.method==="ui/notifications/tool-result"&&m.params&&typeof m.params==="object"){const pl=extractRes(m.params);if(pl)loadPl(pl);}
+});
+if(typeof ResizeObserver==="function")new ResizeObserver(()=>reportSize()).observe(document.documentElement);
+if(isEmb)postHost({jsonrpc:"2.0",id:1,method:"ui/initialize",params:{clientInfo:{name:"prompt2aws-diagram-viewer",version:"1.0.0"},appCapabilities:{availableDisplayModes:["inline"]},protocolVersion:"2026-01-26"}});
+else elStatus.textContent="Waiting for diagram payload";
 })();
 </script>
 </body>

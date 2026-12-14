@@ -7,8 +7,10 @@ import type {
   ArchitectureDocument,
   CatalogIconEntry,
   CatalogMetadataResponse,
+  LayoutResult,
   ResolvedTheme
 } from "../api/types";
+import { CATALOG_DRAG_MIME } from "../canvas/viewportInteraction";
 import { useAwsIcon } from "../hooks/useAwsIcon";
 import type { SelectedElement } from "./canvas/ArchitectureCanvas";
 import { OutlinePanel } from "./OutlinePanel";
@@ -16,6 +18,7 @@ import { OutlinePanel } from "./OutlinePanel";
 interface CatalogSidebarProps {
   api: CatalogApiPort;
   document: ArchitectureDocument | null;
+  layout?: LayoutResult | null;
   activePageId?: string;
   selected: SelectedElement | null;
   busy: boolean;
@@ -29,6 +32,7 @@ interface CatalogSidebarProps {
   onClose?: () => void;
   onAddCatalogService: (entry: CatalogIconEntry) => void;
   onSelect: (sel: SelectedElement) => void;
+  onFocusPoint?: (x: number, y: number) => void;
   onSyncCatalog?: () => Promise<void>;
 }
 
@@ -48,7 +52,16 @@ const CatalogRow: React.FC<{
   const isGroup = entry.kind.toLowerCase() === "group";
 
   return (
-    <div className="p2a-card group flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 p2a-hb-aws p2a-hacc">
+    <div
+      draggable={!disabled}
+      onDragStart={(e) => {
+        if (disabled) return;
+        e.dataTransfer.setData(CATALOG_DRAG_MIME, JSON.stringify(entry));
+        e.dataTransfer.effectAllowed = "copy";
+      }}
+      data-testid={`catalog-row-${entry.slug}`}
+      className={`p2a-card group flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 p2a-hb-aws p2a-hacc ${!disabled ? "cursor-grab active:cursor-grabbing" : ""}`}
+    >
       <div className="flex min-w-0 items-center gap-2">
         <div
           className={`flex h-7 w-7 shrink-0 items-center justify-center rounded ${
@@ -95,6 +108,7 @@ const CatalogRow: React.FC<{
 export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
   api,
   document,
+  layout = null,
   activePageId,
   selected,
   busy,
@@ -108,6 +122,7 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
   onClose,
   onAddCatalogService,
   onSelect,
+  onFocusPoint,
   onSyncCatalog
 }) => {
   const [internalTab, setInternalTab] = useState<"catalog" | "outline">("catalog");
@@ -148,10 +163,19 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
   const assetMode = fallbackAssetMode ?? catalogMode;
   const isDark = resolvedTheme === "dark";
 
-  const builtinGroupEntries: CatalogIconEntry[] = (catalogMetadata?.builtin_containers ?? []).map((b) => ({
-    id: b.id, kind: "group", name: b.name, slug: b.slug, aka: b.aka ?? null,
-    asset: isDark && b.asset_dark ? b.asset_dark : b.asset, asset_dark: b.asset_dark ?? null
-  }));
+  const builtinGroupEntries = useMemo<CatalogIconEntry[]>(
+    () =>
+      (catalogMetadata?.builtin_containers ?? []).map((b) => ({
+        id: b.id,
+        kind: "group",
+        name: b.name,
+        slug: b.slug,
+        aka: b.aka ?? null,
+        asset: isDark && b.asset_dark ? b.asset_dark : b.asset,
+        asset_dark: b.asset_dark ?? null
+      })),
+    [catalogMetadata?.builtin_containers, isDark]
+  );
 
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -197,7 +221,7 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
 
   const pageNotFoundNotice = pageNotFound ? (
     <div data-testid="catalog-page-not-found" className="p2a-badge-danger mb-2 rounded border px-2 py-1.5 p2a-sm">
-      <span className="font-mono font-semibold">PAGE_NOT_FOUND</span>: Active page "{activePageId}" not found.
+      <span className="font-mono font-semibold">PAGE_NOT_FOUND</span>: Page "{activePageId}" not found.
     </div>
   ) : null;
 
@@ -277,7 +301,7 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
           {pageNotFoundNotice}
         </div>
       ) : (
-        <OutlinePanel page={page} selected={selected} onSelect={onSelect} />
+        <OutlinePanel page={page} layout={layout} selected={selected} onSelect={onSelect} onFocusPoint={onFocusPoint} />
       )}
     </div>
   );

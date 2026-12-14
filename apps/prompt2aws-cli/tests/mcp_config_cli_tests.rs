@@ -52,10 +52,10 @@ fn mcp_config_prints_valid_json_for_all_four_clients_without_side_effects() {
             "mcp-config --client {client} failed: stderr={}",
             String::from_utf8_lossy(&out.stderr)
         );
+        let stderr_text = String::from_utf8_lossy(&out.stderr);
         assert!(
-            out.stderr.is_empty(),
-            "mcp-config --client {client} emitted unexpected stderr: {}",
-            String::from_utf8_lossy(&out.stderr)
+            stderr_text.contains("Target config ("),
+            "expected OS-aware config path hint on stderr for {client}: {stderr_text}"
         );
 
         let parsed_res = serde_json::from_slice::<Value>(&out.stdout);

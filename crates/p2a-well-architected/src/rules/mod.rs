@@ -25,7 +25,7 @@ pub use helpers::make_finding_id;
 pub use registry::RuleRegistry;
 
 pub const ENGINE_VERSION: &str = "p2a-well-architected/1";
-pub const RULESET_VERSION: &str = "aws-wa-guardrails/1.1";
+pub const RULESET_VERSION: &str = "aws-wa-guardrails/1.2";
 
 /// Alias for `WellArchitectedPillar` exposed on the `WellArchitectedRule` trait.
 pub type Pillar = WellArchitectedPillar;
@@ -127,7 +127,7 @@ pub trait WellArchitectedRule: Send + Sync {
     }
 }
 
-/// Returns the deterministic, versioned catalog of all 32 built-in AWS Well-Architected & Guardrail rules.
+/// Returns the deterministic, versioned catalog of all 38 built-in AWS Well-Architected & Guardrail rules.
 pub fn builtin_rule_catalog() -> Vec<RuleDefinition> {
     RuleRegistry::default_aws_rules().catalog()
 }
@@ -137,7 +137,7 @@ pub fn ruleset_hash() -> String {
     RuleRegistry::default_aws_rules().ruleset_hash()
 }
 
-/// Evaluates all 32 default AWS Well-Architected & Guardrails rules deterministically on a canonical document.
+/// Evaluates all 38 default AWS Well-Architected & Guardrails rules deterministically on a canonical document.
 pub fn evaluate_document(
     doc: &ArchitectureDocument,
     options: &ReviewOptions,

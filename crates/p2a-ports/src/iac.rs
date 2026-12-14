@@ -17,6 +17,8 @@ pub struct IacCliValidationRequest {
     pub files: BTreeMap<String, String>,
     pub timeout_secs: u64,
     pub max_output_bytes: usize,
+    #[serde(default)]
+    pub plugin_dir: Option<String>,
 }
 
 impl Default for IacCliValidationRequest {
@@ -25,6 +27,7 @@ impl Default for IacCliValidationRequest {
             files: BTreeMap::new(),
             timeout_secs: DEFAULT_IAC_CLI_TIMEOUT_SECS,
             max_output_bytes: MAX_IAC_CLI_OUTPUT_BYTES,
+            plugin_dir: None,
         }
     }
 }

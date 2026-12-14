@@ -53,7 +53,21 @@ pub(crate) fn load_trusted_workspace_waivers(
         return handle_unconfigured_waivers(requested_ids);
     };
 
-    let waivers_rel = normalize_relative_export_path(&waivers_rel_raw)?;
+    load_waivers_from_rel_path(
+        workspace_root,
+        &waivers_rel_raw,
+        doc_revision,
+        requested_ids,
+    )
+}
+
+pub(crate) fn load_waivers_from_rel_path(
+    workspace_root: &Path,
+    waivers_rel_raw: &str,
+    doc_revision: u64,
+    requested_ids: Option<&[String]>,
+) -> Result<Vec<PolicyWaiver>, ToolExecError> {
+    let waivers_rel = normalize_relative_export_path(waivers_rel_raw)?;
     let not_found_msg =
         format!("configured governance.default_waivers_file '{waivers_rel}' not found");
     let waivers_text = read_required_workspace_file_bounded(
@@ -69,6 +83,18 @@ pub(crate) fn load_trusted_workspace_waivers(
         .map_err(ToolExecError::from_app_err)
 }
 
+pub(crate) fn handle_unconfigured_waivers(
+    requested_ids: Option<&[String]>,
+) -> Result<Vec<PolicyWaiver>, ToolExecError> {
+    if requested_ids.is_some_and(|ids| !ids.is_empty()) {
+        return Err(ToolExecError::invalid_input(
+            "WAIVERS_NOT_CONFIGURED",
+            "waiver_ids requested, but workspace .prompt2aws/mcp-policy.yaml governance.default_waivers_file is not configured",
+        ));
+    }
+    Ok(Vec::new())
+}
+
 fn map_waiver_io_err(mut err: ToolExecError) -> ToolExecError {
     match err.code.as_str() {
         "WORKSPACE_FILE_TOO_LARGE" => err.code = "WAIVER_FILE_TOO_LARGE".to_string(),
@@ -79,16 +105,41 @@ fn map_waiver_io_err(mut err: ToolExecError) -> ToolExecError {
     err
 }
 
-fn handle_unconfigured_waivers(
+pub(crate) fn resolve_trusted_waivers_for_ctx(
+    ctx: &crate::protocol::McpExecutionContext,
+    doc_revision: u64,
     requested_ids: Option<&[String]>,
 ) -> Result<Vec<PolicyWaiver>, ToolExecError> {
-    if requested_ids.is_some_and(|ids| !ids.is_empty()) {
-        return Err(ToolExecError::invalid_input(
-            "WAIVERS_NOT_CONFIGURED",
-            "waiver_ids requested, but workspace .prompt2aws/mcp-policy.yaml governance.default_waivers_file is not configured",
+    let loader = ctx
+        .shared
+        .trusted_waiver_loader
+        .lock()
+        .map_err(|_| ToolExecError::internal("LOCK_ERROR", "waiver loader lock failed"))?
+        .clone();
+    if let Some(f) = loader {
+        return f(doc_revision, requested_ids);
+    }
+    ctx.shared.refresh_workspace_policy();
+    let diag = ctx.shared.policy_diagnostics();
+    if diag.failed_closed {
+        return Err(ToolExecError::policy_denied(
+            diag.failure_code.unwrap_or("POLICY_FAILED_CLOSED"),
+            "workspace policy is currently fail-closed; waivers cannot be loaded",
         ));
     }
-    Ok(Vec::new())
+    let policy = ctx.effective_policy();
+    let ws_opt = ctx
+        .shared
+        .workspace_root
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    match (ws_opt, policy.default_waivers_file.as_deref()) {
+        (Some(root), Some(waivers_rel)) => {
+            load_waivers_from_rel_path(&root, waivers_rel, doc_revision, requested_ids)
+        }
+        _ => handle_unconfigured_waivers(requested_ids),
+    }
 }
 
 pub(crate) fn evaluate_policy_guardrails<T: serde::Serialize>(

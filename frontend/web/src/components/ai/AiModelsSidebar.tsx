@@ -93,7 +93,7 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
       await onDeleteModel(p.id);
       if (editingProfile?.id === p.id) setEditingProfile(null);
       setCardTestResults((prev) => { const n = { ...prev }; delete n[p.id]; return n; });
-      return `Removed "${p.model_id}".`;
+      return `Removed "${p.model_id}" from configured models.`;
     });
 
   const handleClearCustomModels = async () => {
@@ -136,7 +136,7 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
         <div className="flex min-w-0 items-center gap-1.5">
           {onBack ? (
             <button type="button" data-testid="ai-models-back-btn" onClick={onBack} aria-label="Back to AI Architect" title="Back to AI Architect" className="p2a-card p2a-ib shrink-0 px-2 py-1 p2a-sm">
-              <IcoChevron className="h-3 w-3 rotate-90" />
+              <IcoChevron className="h-3 w-3" style={{ transform: "rotate(90deg)" }} />
               <span>Back</span>
             </button>
           ) : null}
@@ -206,7 +206,7 @@ export const AiModelsSidebar: React.FC<AiModelsSidebarProps> = ({
                     testId={`model-card-builtin-${k}`}
                     deleteTestId={`delete-model-builtin-${k}`}
                     title={title}
-                    subtitle={isMock ? "Deterministic offline engine · zero network" : "http://127.0.0.1:11434"}
+                    subtitle={isMock ? "Offline · zero network" : "http://127.0.0.1:11434"}
                     subtitleMono={!isMock}
                     deleteAriaLabel={`Delete ${title}`}
                     deleteTitle={`Remove ${title}`}

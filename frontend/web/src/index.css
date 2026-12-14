@@ -17,15 +17,15 @@
 @source not "../e2e/**";
 @source not "./api";
 @source not "./hooks";
-@source not "./canvas/topologyPatchBuilder.ts";
-@source not "./canvas/pinPatchBuilder.ts";
-@source not "./canvas/edgeWaypointBuilder.ts";
-@source not "./canvas/clipboardAlign.ts";
-@source not "./canvas/alignDistribute.ts";
-@source not "./canvas/layoutAdapter.ts";
-@source not "./canvas/rustEdgePath.ts";
-@source not "./canvas/docHelpers.ts";
-@source not "./canvas/edgeHandles.ts";
+@source not "./canvas";
+@source not "./main.tsx";
+@source not "./vite-env.d.ts";
+@source not "./components/SvgIcon.tsx";
+@source not "./components/ai/providerPresets.ts";
+@source not "./components/ai/specTemplates.ts";
+@source not "./components/canvas/canvasContext.ts";
+@source not "./components/governance/autofixPreview.ts";
+@source not "./components/canvas/CanvasNodes.tsx";
 
 @layer base {
   :root, [data-theme="light"] { color-scheme: light; }
@@ -309,8 +309,6 @@
 
 @layer xyflow {
   .react-flow { direction: ltr; color-scheme: light dark; background-color: var(--xy-background-color, transparent); }
-  [data-theme='dark'] .react-flow { color-scheme: dark; }
-  [data-theme='light'] .react-flow { color-scheme: light; }
   .react-flow__background { background-color: var(--xy-background-color-props, var(--xy-background-color, transparent)); pointer-events: none; z-index: -1; }
   .react-flow__container, .react-flow__edgelabel-renderer, .react-flow__viewport-portal { position: absolute; width: 100%; height: 100%; top: 0; left: 0; }
   .react-flow__edgelabel-renderer, .react-flow__viewport-portal, .react-flow__node { user-select: none; }

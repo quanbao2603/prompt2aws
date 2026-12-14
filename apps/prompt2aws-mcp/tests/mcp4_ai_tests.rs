@@ -11,7 +11,7 @@ use p2a_schema::layout::NodeLayoutOverride;
 use p2a_schema::parse_yaml;
 use prompt2aws_mcp::{
     parse_toolset_spec, protocol::budget::sanitize_model_url, registered_tools,
-    registered_tools_for, ExportWriteFn, McpSession, McpSessionConfig, MCP_PROTOCOL_VERSION,
+    registered_tools_for, ExportWriteFn, McpSession, McpSessionConfig, MCP_INITIALIZE_2025_06_18,
 };
 use serde_json::{json, Value};
 
@@ -86,7 +86,7 @@ fn setup_mcp4(
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "initialize",
-                "params": { "protocolVersion": MCP_PROTOCOL_VERSION, "clientInfo": { "name": "mcp4-test" } }
+                "params": { "protocolVersion": MCP_INITIALIZE_2025_06_18, "clientInfo": { "name": "mcp4-test" } }
             })
             .to_string(),
         )
@@ -94,7 +94,7 @@ fn setup_mcp4(
     let init: Value = serde_json::from_str(&init_raw)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(init["result"]["protocolVersion"], MCP_PROTOCOL_VERSION);
+    assert_eq!(init["result"]["protocolVersion"], MCP_INITIALIZE_2025_06_18);
     assert!(session
         .handle_line(
             &json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} })

@@ -9,7 +9,8 @@ use p2a_infrastructure::AppContainer;
 use p2a_ports::ApprovalActor;
 use p2a_schema::{fingerprint_topology, parse_yaml};
 use prompt2aws_mcp::{
-    ExportWriteFn, McpSession, MCP_PROTOCOL_VERSION, MCP_RESULT_VERSION, MCP_TOOL_SCHEMA_VERSION,
+    ExportWriteFn, McpSession, MCP_INITIALIZE_2025_06_18, MCP_RESULT_VERSION,
+    MCP_TOOL_SCHEMA_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -63,7 +64,7 @@ fn init_ready(session: &mut McpSession, client_name: &str) -> Value {
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": { "protocolVersion": MCP_PROTOCOL_VERSION, "clientInfo": { "name": client_name, "version": "1.0" } }
+            "params": { "protocolVersion": MCP_INITIALIZE_2025_06_18, "clientInfo": { "name": client_name, "version": "1.0" } }
         }),
     );
     assert!(session
@@ -99,7 +100,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
 
     // 1. Initialize captures clientInfo.name for mcp-agent:<client> audit trail.
     let init = init_ready(&mut session, "claude-code");
-    assert_eq!(init["result"]["protocolVersion"], MCP_PROTOCOL_VERSION);
+    assert_eq!(init["result"]["protocolVersion"], MCP_INITIALIZE_2025_06_18);
 
     // 2. Malformed JSON & unknown method return proper JSON-RPC errors.
     let bad_json = session

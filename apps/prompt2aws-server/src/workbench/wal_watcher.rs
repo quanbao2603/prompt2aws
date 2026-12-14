@@ -92,6 +92,7 @@ pub async fn poll_wal_once(
                 (run.kind, eff, run.state_revision, run.is_pre_document_draft),
             );
     }
+    state.set_workspace_revision_digest(compute_workspace_digest(&next_docs, &next_digests));
 
     if !watcher.initialized {
         watcher.doc_revisions = next_docs;
@@ -174,6 +175,36 @@ fn collect_delta_events(
     ev
 }
 
+fn compute_workspace_digest(
+    docs: &BTreeMap<String, u64>,
+    digests: &BTreeMap<String, BTreeMap<String, ProposalDigestEntry>>,
+) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100000001b3);
+    };
+    for (id, rev) in docs {
+        feed(id.as_bytes());
+        feed(&rev.to_le_bytes());
+    }
+    for (doc_id, runs) in digests {
+        feed(doc_id.as_bytes());
+        for (run_id, (kind, st, srev, pre)) in runs {
+            feed(run_id.as_bytes());
+            feed(kind.as_bytes());
+            feed(st.as_bytes());
+            feed(&srev.to_le_bytes());
+            feed(&[u8::from(*pre)]);
+        }
+    }
+    format!("{hash:016x}")
+}
+
 /// Spawns the bounded WAL polling loop; shuts down promptly when `shutdown_rx` becomes `true`.
 pub fn spawn_wal_watcher(
     state: Arc<ServerState>,
@@ -183,7 +214,8 @@ pub fn spawn_wal_watcher(
         let (mut watcher, mut backoff_ms) = (WalWatcherState::default(), BASE_POLL_MS);
         while !*shutdown_rx.borrow() {
             if state.active_sse_streams.load(Ordering::Relaxed) == 0 {
-                watcher = WalWatcherState::default();
+                // Keep watcher baseline across SSE disconnects so deltas occurring while
+                // clients are offline emit immediately on reconnect (`W-P0-2`).
                 backoff_ms = BASE_POLL_MS;
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_secs(IDLE_SLEEP_SECS)) => {}

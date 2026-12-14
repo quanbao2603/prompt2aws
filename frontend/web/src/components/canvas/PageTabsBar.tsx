@@ -105,7 +105,7 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
                   setEditingPageId(page.id);
                   setDraftName(page.name);
                 }}
-                title="Click to switch page, double-click to rename"
+                title="Click to switch, double-click to rename"
                 className="max-w-36 truncate p2a-sm disabled:opacity-40"
               >
                 {page.name}
@@ -144,7 +144,7 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
           setConfirmDeleteId(null);
           onAddPage(nextDefaultPageName(pages));
         }}
-        title="Add a new diagram page"
+        title="Add page"
         className="p2a-card inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 p2a-sm font-medium p2a-sub p2a-hb-aws p2a-htxt disabled:opacity-40"
       >
         <IcoPlus className="h-3 w-3" />
@@ -158,7 +158,7 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
           data-testid="page-delete-confirm"
           className="p2a-badge-danger ml-2 flex shrink-0 items-center gap-1.5 rounded border px-2 py-0.5 p2a-sm"
         >
-          <span>Delete &ldquo;{confirmPage.name}&rdquo; and its elements?</span>
+          <span>Delete &ldquo;{confirmPage.name}&rdquo;?</span>
           <button
             type="button"
             data-testid="page-delete-confirm-yes"

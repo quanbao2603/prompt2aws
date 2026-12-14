@@ -73,19 +73,22 @@ export function makeTopologyPatch(
   };
 }
 
-/** Builds a semantic `TopologyPatch` updating node label, subtitle, and/or parent container. */
+const rid = (p: string) => `${p}-${Date.now()}`;
+
+/** Builds a semantic `TopologyPatch` updating node label, subtitle, metadata, and/or parent container. */
 export function buildUpdateNodeTopologyPatch(
   pageId: string,
   expectedRevision: number,
   baseTopologyFingerprint: string,
   nodeId: string,
-  changes: { label?: string; subtitle?: string | null; parent?: string | null },
-  requestId = `web-upd-${Date.now()}`
+  changes: { label?: string; subtitle?: string | null; parent?: string | null; metadata?: Record<string, unknown> },
+  requestId = rid("web-upd")
 ): TopologyPatchRequestPayload {
   const operations: TopologyPatchRequestPayload["patch"]["operations"] = [];
-  const metaChanges: { label?: string; subtitle?: string | null } = {};
+  const metaChanges: { label?: string; subtitle?: string | null; metadata?: Record<string, unknown> } = {};
   if (changes.label !== undefined) metaChanges.label = changes.label;
   if (changes.subtitle !== undefined) metaChanges.subtitle = changes.subtitle;
+  if (changes.metadata !== undefined) metaChanges.metadata = changes.metadata;
   if (Object.keys(metaChanges).length > 0) {
     operations.push({ op: "update_node", id: nodeId, changes: metaChanges });
   }
@@ -102,14 +105,14 @@ export function buildUpdateNodeTopologyPatch(
   );
 }
 
-/** Builds a semantic `TopologyPatch` updating container label, subtitle, or parent container. */
+/** Builds a semantic `TopologyPatch` updating container label, subtitle, metadata, or parent container. */
 export function buildUpdateContainerTopologyPatch(
   pageId: string,
   expectedRevision: number,
   baseTopologyFingerprint: string,
   containerId: string,
-  changes: { label?: string; subtitle?: string | null; parent?: string | null },
-  requestId = `web-upd-c-${Date.now()}`
+  changes: { label?: string; subtitle?: string | null; parent?: string | null; metadata?: Record<string, unknown> },
+  requestId = rid("web-upd-c")
 ): TopologyPatchRequestPayload {
   return makeTopologyPatch(
     pageId,
@@ -134,7 +137,7 @@ export function buildBatchDeleteElementsTopologyPatch(
   pageNodes: TopologyNode[],
   pageEdges: TopologyEdge[],
   cascade = true,
-  requestId = `web-del-batch-${Date.now()}`
+  requestId = rid("web-del-batch")
 ): TopologyPatchRequestPayload {
   const cParent = new Map(pageContainers.map((c) => [c.id, c.parent ?? null]));
   const nParent = new Map(pageNodes.map((n) => [n.id, n.parent ?? null]));
@@ -175,23 +178,16 @@ export function buildDeleteElementTopologyPatch(
   elementType: "node" | "container" | "edge" | "annotation",
   id: string,
   cascade = true,
-  requestId = `web-del-${Date.now()}`
+  requestId = rid("web-del")
 ): TopologyPatchRequestPayload {
+  const op = `delete_${elementType}` as "delete_node" | "delete_container" | "delete_annotation" | "delete_edge";
   return makeTopologyPatch(
     pageId,
     expectedRevision,
     baseTopologyFingerprint,
     `Delete ${elementType} ${id}`,
     requestId,
-    [
-      elementType === "node"
-        ? { op: "delete_node", id, cascade }
-        : elementType === "container"
-          ? { op: "delete_container", id, cascade }
-          : elementType === "annotation"
-            ? { op: "delete_annotation", id }
-            : { op: "delete_edge", id }
-    ]
+    [elementType === "node" || elementType === "container" ? { op, id, cascade } : { op: op as "delete_edge" | "delete_annotation", id }]
   );
 }
 
@@ -203,7 +199,7 @@ export function buildConnectNodesTopologyPatch(
   sourceNodeId: string,
   targetNodeId: string,
   existingEdgeIds: ReadonlySet<string>,
-  requestId = `web-conn-${Date.now()}`
+  requestId = rid("web-conn")
 ): { payload: TopologyPatchRequestPayload; newEdgeId: string } {
   let idx = 1;
   let newEdgeId = `edge_${sourceNodeId}_${targetNodeId}`;
@@ -253,7 +249,7 @@ export function buildUpdateEdgeTopologyPatch(
   baseTopologyFingerprint: string,
   edgeId: string,
   changes: EdgeChangesPayload,
-  requestId = `web-upd-e-${Date.now()}`,
+  requestId = rid("web-upd-e"),
   summary = `Update edge ${edgeId}`
 ): TopologyPatchRequestPayload {
   return makeTopologyPatch(pageId, expectedRevision, baseTopologyFingerprint, summary, requestId, [
@@ -266,7 +262,7 @@ export function buildReverseEdgeTopologyPatch(
   expectedRevision: number,
   baseTopologyFingerprint: string,
   edge: Pick<TopologyEdge, "id" | "from" | "to">,
-  requestId = `web-rev-e-${Date.now()}`
+  requestId = rid("web-rev-e")
 ): TopologyPatchRequestPayload {
   return buildUpdateEdgeTopologyPatch(
     pageId, expectedRevision, baseTopologyFingerprint, edge.id,
@@ -279,7 +275,7 @@ export function buildAddAnnotationTopologyPatch(
   expectedRevision: number,
   baseTopologyFingerprint: string,
   annotation: TopologyAnnotation,
-  requestId = `web-add-ann-${Date.now()}`
+  requestId = rid("web-add-ann")
 ): TopologyPatchRequestPayload {
   return makeTopologyPatch(
     pageId, expectedRevision, baseTopologyFingerprint,
@@ -294,7 +290,7 @@ export function buildUpdateAnnotationTopologyPatch(
   baseTopologyFingerprint: string,
   annotationId: string,
   changes: { kind?: AnnotationKind; text?: string; attach_to?: string | null; parent?: string | null },
-  requestId = `web-upd-ann-${Date.now()}`
+  requestId = rid("web-upd-ann")
 ): TopologyPatchRequestPayload {
   return makeTopologyPatch(
     pageId, expectedRevision, baseTopologyFingerprint,

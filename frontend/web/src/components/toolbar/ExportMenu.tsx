@@ -25,6 +25,7 @@ interface ExportMenuProps {
     scale?: number,
     themeOverride?: ExportThemePreset
   ) => void;
+  onCopyExport?: (format: "svg" | "png" | "mermaid", themeOverride?: ExportThemePreset) => void;
 }
 
 export const ExportMenu: React.FC<ExportMenuProps> = ({
@@ -34,7 +35,8 @@ export const ExportMenu: React.FC<ExportMenuProps> = ({
   onToggle,
   onClose,
   onExport,
-  onExportBundle
+  onExportBundle,
+  onCopyExport
 }) => {
   const [selectedTheme, setSelectedTheme] = useState<ExportThemeSelection>("match_canvas");
 
@@ -59,6 +61,7 @@ export const ExportMenu: React.FC<ExportMenuProps> = ({
             onClose={onClose}
             onExport={onExport}
             onExportBundle={onExportBundle}
+            onCopyExport={onCopyExport}
           />
         </Suspense>
       ) : null}

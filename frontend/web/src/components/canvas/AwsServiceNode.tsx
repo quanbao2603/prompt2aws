@@ -1,4 +1,4 @@
-import React, { Suspense, useContext, useRef, useState } from "react";
+import React, { Suspense, useContext, useEffect, useState } from "react";
 import {
   Handle,
   Position,
@@ -18,6 +18,7 @@ import {
   CanvasQuickConnectContext,
   CanvasServiceMetadataContext,
   CanvasThemeContext,
+  memoPropsEqual,
   PREVIEW_BADGE_BG,
   PREVIEW_BADGE_LABEL,
   PREVIEW_RING
@@ -34,7 +35,27 @@ const QC_DIRS: ReadonlyArray<{ dir: QuickConnectDirection; position: Position; o
   [["top", Position.Top, { top: -14 }, "above"], ["right", Position.Right, { right: -14 }, "right"], ["bottom", Position.Bottom, { bottom: -14 }, "below"], ["left", Position.Left, { left: -14 }, "left"]] as const
 ).map(([dir, position, offsetStyle, word]) => ({ dir, position, offsetStyle, label: `Add or connect ${word}` }));
 
-export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
+const ServiceApproachDetector: React.FC<{ id: string; onChange: (hit: boolean) => void }> = ({
+  id,
+  onChange
+}) => {
+  const selfNode = useInternalNode(id);
+  const hit = useConnection((c) => {
+    if (!c.inProgress || c.fromNode?.id === id) return false;
+    if (c.toNode?.id === id) return true;
+    const pos = selfNode?.internals?.positionAbsolute;
+    const w = selfNode?.measured?.width ?? selfNode?.width ?? 0;
+    const h = selfNode?.measured?.height ?? selfNode?.height ?? 0;
+    return Boolean(pos && w > 0 && h > 0 && c.to && c.to.x >= pos.x - 56 && c.to.x <= pos.x + w + 56 && c.to.y >= pos.y - 56 && c.to.y <= pos.y + h + 56);
+  });
+  useEffect(() => {
+    onChange(hit);
+    return () => onChange(false);
+  }, [hit, onChange]);
+  return null;
+};
+
+const AwsServiceNodeInner: React.FC<NodeProps> = ({ id, data, selected }) => {
   const d = data as AwsServiceNodeData;
   const iconLoader = useContext(CanvasIconContext);
   const { resolvedTheme } = useContext(CanvasThemeContext);
@@ -43,20 +64,15 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const inlineRename = useContext(CanvasInlineRenameContext);
   const iconUrl = useAwsIcon(iconLoader, d.iconAsset);
   const [hovered, setHovered] = useState(false);
+  const [flipTipLeft, setFlipTipLeft] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [approachedRaw, setApproachedRaw] = useState(false);
   const canRename = Boolean(inlineRename && !inlineRename.disabled);
-  const handleDownPosRef = useRef<{ x: number; y: number } | null>(null);
+  const wrapRef = React.useRef<HTMLDivElement | null>(null);
+  const handleDownPosRef = React.useRef<{ x: number; y: number } | null>(null);
 
-  const selfNode = useInternalNode(id);
   const isConnecting = useConnection((c) => c.inProgress);
-  const isApproachedTarget = useConnection((c) => {
-    if (!c.inProgress || c.fromNode?.id === id) return false;
-    if (c.toNode?.id === id) return true;
-    const pos = selfNode?.internals?.positionAbsolute;
-    const w = selfNode?.measured?.width ?? selfNode?.width ?? 0;
-    const h = selfNode?.measured?.height ?? selfNode?.height ?? 0;
-    return Boolean(pos && w > 0 && h > 0 && c.to && c.to.x >= pos.x - 56 && c.to.x <= pos.x + w + 56 && c.to.y >= pos.y - 56 && c.to.y <= pos.y + h + 56);
-  });
+  const isApproachedTarget = isConnecting && approachedRaw;
 
   const invertForDark = resolvedTheme === "dark" && (d.iconAsset?.includes("general-icons/") || /^(users?|client|internet)$/i.test(d.slug));
   const pickerOpenHere = quickConnect?.activeNodeId === id;
@@ -88,7 +104,7 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         : "items-center text-center";
   const previewRing =
     d.previewStatus === "deleted"
-      ? "rounded-sm p2a-del-ring outline-2 outline-dashed outline-red-400"
+      ? "rounded-sm p2a-del-ring"
       : d.previewStatus && PREVIEW_RING[d.previewStatus]
         ? `rounded-sm ${PREVIEW_RING[d.previewStatus]}`
         : "";
@@ -117,16 +133,17 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     </div>
   );
 
+  const txtSh = isCardMode ? undefined : { textShadow: "var(--p2a-node-label-shadow)" };
   const labelBlock = (
     <div
       data-node-display-mode={isCardMode ? undefined : "icon"}
-      style={isCardMode ? undefined : labelBoxStyle}
+      style={isCardMode ? undefined : labelBoxStyle ?? { transform: "translateX(-50%)" }}
       className={
         isCardMode
           ? "flex min-w-0 flex-1 flex-col justify-center text-left"
           : hasRustLabelRect
             ? `pointer-events-none absolute flex flex-col ${labelAlignCls}`
-            : "pointer-events-none absolute top-full left-1/2 mt-2 flex w-max max-w-36 -translate-x-1/2 flex-col items-center text-center"
+            : "pointer-events-none absolute top-full left-1/2 mt-2 flex w-max max-w-36 flex-col items-center text-center"
       }
     >
       {editing && canRename ? (
@@ -156,7 +173,7 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               : undefined
           }
           className={`${canRename ? "pointer-events-auto cursor-text " : ""}w-full p2a-nline font-semibold p2a-txt`}
-          style={isCardMode ? undefined : { textShadow: "var(--p2a-node-label-shadow)" }}
+          style={txtSh}
         >
           {renderTextLines(labelLines)}
         </span>
@@ -164,7 +181,7 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       {subtitleLines.length > 0 ? (
         <span
           className="w-full p2a-nsline font-medium p2a-sub"
-          style={isCardMode ? undefined : { textShadow: "var(--p2a-node-label-shadow)" }}
+          style={txtSh}
         >
           {renderTextLines(subtitleLines)}
         </span>
@@ -178,12 +195,17 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   return (
     <div
+      ref={wrapRef}
       data-preview-status={d.previewStatus ?? undefined}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseEnter={() => {
+        setHovered(true);
+        const r = wrapRef.current?.getBoundingClientRect();
+        setFlipTipLeft(Boolean(r && typeof window !== "undefined" && r.right + 286 > window.innerWidth));
+      }}
+      onMouseLeave={() => { setHovered(false); setFlipTipLeft(false); }}
       className={`group relative flex h-full w-full cursor-grab items-center justify-center overflow-visible bg-transparent p2a-tr active:cursor-grabbing ${
         previewRing ||
-        (d.bottleneck ? "rounded-sm p2a-ring outline-red-500" : selected ? "rounded-sm p2a-ring outline-amber-500" : "")
+        (d.bottleneck ? "rounded-sm p2a-del-ring" : selected ? "rounded-sm p2a-ring outline-amber-500" : "")
       }`}
     >
       {d.previewStatus ? (
@@ -263,16 +285,21 @@ export const AwsServiceNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         <div
           role="tooltip"
           data-testid="service-hover-tooltip"
-          className="p2a-drawer p2a-sh pointer-events-none absolute top-1/2 left-[calc(100%+26px)] z-50 w-64 -translate-y-1/2 rounded-lg border px-3 py-2 text-left"
+          style={{ transform: "translateY(-50%)" }}
+          className={`p2a-drawer p2a-sh pointer-events-none absolute top-1/2 z-50 w-64 rounded-lg border px-3 py-2 text-left ${
+            flipTipLeft ? "right-[calc(100%+26px)]" : "left-[calc(100%+26px)]"
+          }`}
         >
           <div className="text-sm font-bold leading-snug p2a-txt">{d.label}</div>
-          <p className="mt-1 text-xs leading-relaxed p2a-sub">
-            {serviceDescription}
-          </p>
+          <p className="mt-1 text-xs leading-relaxed p2a-sub">{d.description?.trim() || serviceDescription}</p>
         </div>
       ) : null}
+
+      {isConnecting ? <ServiceApproachDetector id={id} onChange={setApproachedRaw} /> : null}
 
       {!isCardMode ? labelBlock : null}
     </div>
   );
 };
+
+export const AwsServiceNode = React.memo(AwsServiceNodeInner, memoPropsEqual);

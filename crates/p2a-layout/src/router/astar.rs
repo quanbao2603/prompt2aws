@@ -1,13 +1,16 @@
 //! Deterministic adaptive-grid A* search for orthogonal edge routing.
 
+use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use crate::error::LayoutError;
-use crate::geometry::{IntPoint, IntRect, Segment};
+use crate::geometry::{IntRect, Segment};
 use crate::limits::CancelGuard;
 
-use super::obstacles::{segment_crosses_border, segment_runs_along_border, EdgeObstacleContext};
+use super::obstacles::{
+    segment_crosses_border, segment_runs_along_border, EdgeObstacleContext, PrecomputedGridMasks,
+};
 use super::occupancy::OccupancyGrid;
 use super::{GridDir, GridSpec};
 
@@ -22,6 +25,54 @@ const COST_CONTAINER_BORDER_CROSS: i32 = 4;
 const COST_LEAVE_LCA: i32 = 6;
 const COST_UNRELATED_CONTAINER_INTERIOR: i32 = 24;
 const COST_UNRELATED_CONTAINER_BACKWARD_INTERIOR: i32 = 40;
+
+type OpenEntry = Reverse<(i32, i32, i32, i32, u8)>;
+
+#[derive(Default)]
+pub(super) struct AStarScratch {
+    generation: u32,
+    best_g: Vec<i32>,
+    best_g_gen: Vec<u32>,
+    parent: Vec<u32>,
+    open: BinaryHeap<OpenEntry>,
+    cell_soft_cost: Vec<i32>,
+    soft_cost_gen: Vec<u32>,
+    near_mark_gen: Vec<u32>,
+    header_mark_gen: Vec<u32>,
+    unrelated_mark_gen: Vec<u32>,
+}
+
+impl AStarScratch {
+    fn begin_run(&mut self, num_cells: usize, total_states: usize) -> u32 {
+        if self.best_g.len() < total_states {
+            self.best_g.resize(total_states, i32::MAX);
+            self.best_g_gen.resize(total_states, 0);
+            self.parent.resize(total_states, u32::MAX);
+        }
+        if self.cell_soft_cost.len() < num_cells {
+            self.cell_soft_cost.resize(num_cells, 0);
+            self.soft_cost_gen.resize(num_cells, 0);
+            self.near_mark_gen.resize(num_cells, 0);
+            self.header_mark_gen.resize(num_cells, 0);
+            self.unrelated_mark_gen.resize(num_cells, 0);
+        }
+        self.open.clear();
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.best_g_gen.fill(0);
+            self.soft_cost_gen.fill(0);
+            self.near_mark_gen.fill(0);
+            self.header_mark_gen.fill(0);
+            self.unrelated_mark_gen.fill(0);
+            self.generation = 1;
+        }
+        self.generation
+    }
+}
+
+thread_local! {
+    static ASTAR_SCRATCH: RefCell<AStarScratch> = RefCell::new(AStarScratch::default());
+}
 
 pub(super) struct AStarRequest<'a> {
     pub start: (i32, i32),
@@ -48,23 +99,31 @@ pub(super) fn run_grid_astar(req: &AStarRequest<'_>) -> Result<AStarResult, Layo
             expanded: 0,
         });
     }
+    ASTAR_SCRATCH.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut scratch) => run_grid_astar_with_scratch(req, &mut scratch),
+        Err(_) => run_grid_astar_with_scratch(req, &mut AStarScratch::default()),
+    })
+}
 
+fn run_grid_astar_with_scratch(
+    req: &AStarRequest<'_>,
+    scratch: &mut AStarScratch,
+) -> Result<AStarResult, LayoutError> {
     let gw_usize = req.grid.w as usize;
     let num_cells = req.grid.cell_count();
-    let blocked_cell = build_blocked_bitmap(req.grid, &req.ctx.hard_rects);
-    let cell_soft_cost = build_soft_cost_map(req.grid, req.ctx, req.use_soft_penalties);
-
-    // State index: ((gy * gw + gx) * 4 + dir)
     let total_states = num_cells.saturating_mul(4);
-    let mut best_g: Vec<i32> = vec![i32::MAX; total_states];
-    let mut parent: Vec<u32> = vec![u32::MAX; total_states];
+    let gen_id = scratch.begin_run(num_cells, total_states);
+    let masks = req.ctx.precomputed_masks(req.grid);
+
+    if req.use_soft_penalties {
+        populate_soft_cost_map(req.grid, req.ctx, gen_id, scratch);
+    }
 
     let encode = |x: i32, y: i32, d: GridDir| -> usize {
         (((y as usize) * gw_usize + (x as usize)) * 4) + (d as usize)
     };
     let heuristic = |x: i32, y: i32, dir: GridDir| -> i32 {
-        let dx = req.goal.0 - x;
-        let dy = req.goal.1 - y;
+        let (dx, dy) = (req.goal.0 - x, req.goal.1 - y);
         let manhattan = (dx.abs() + dy.abs()).saturating_mul(COST_STEP);
         if dx == 0 && dy == 0 {
             return 0;
@@ -81,12 +140,11 @@ pub(super) fn run_grid_astar(req: &AStarRequest<'_>) -> Result<AStarResult, Layo
         manhattan.saturating_add(min_bends * COST_BEND)
     };
 
-    // Priority queue: Reverse((f, g, gy, gx, dir_idx)) -> 100% deterministic tie-breaking!
-    type OpenEntry = Reverse<(i32, i32, i32, i32, u8)>;
-    let mut open: BinaryHeap<OpenEntry> = BinaryHeap::new();
     let start_idx = encode(req.start.0, req.start.1, req.start_dir);
-    best_g[start_idx] = 0;
-    open.push(Reverse((
+    scratch.best_g[start_idx] = 0;
+    scratch.best_g_gen[start_idx] = gen_id;
+    scratch.parent[start_idx] = u32::MAX;
+    scratch.open.push(Reverse((
         heuristic(req.start.0, req.start.1, req.start_dir),
         0,
         req.start.1,
@@ -97,13 +155,13 @@ pub(super) fn run_grid_astar(req: &AStarRequest<'_>) -> Result<AStarResult, Layo
     let mut expanded = 0usize;
     let mut goal_state_idx: Option<usize> = None;
 
-    while let Some(Reverse((_f, g, cy, cx, d_u8))) = open.pop() {
+    while let Some(Reverse((_f, g, cy, cx, d_u8))) = scratch.open.pop() {
         if expanded.is_multiple_of(256) {
             req.cancel.check()?;
         }
         let dir = GridDir::ALL[d_u8 as usize];
         let cur_idx = encode(cx, cy, dir);
-        if g > best_g[cur_idx] {
+        if scratch.best_g_gen[cur_idx] == gen_id && g > scratch.best_g[cur_idx] {
             continue;
         }
         if (cx, cy) == req.goal {
@@ -115,7 +173,6 @@ pub(super) fn run_grid_astar(req: &AStarRequest<'_>) -> Result<AStarResult, Layo
             break;
         }
 
-        let cur_pt = req.grid.cell_point(cx, cy);
         for ndir in GridDir::ALL {
             if ndir == dir.opposite() {
                 continue;
@@ -126,51 +183,100 @@ pub(super) fn run_grid_astar(req: &AStarRequest<'_>) -> Result<AStarResult, Layo
                 continue;
             }
             let next_cell = (ny as usize) * gw_usize + (nx as usize);
-            if (nx, ny) != req.goal && blocked_cell[next_cell] {
-                continue;
-            }
-            let next_pt = req.grid.cell_point(nx, ny);
-            if req.ctx.segment_hits_hard(cur_pt, next_pt) {
+            let (cell_blocked, edge_blocked, border_mask) =
+                lookup_step_masks(masks, req, (cx, cy), (nx, ny), ndir, next_cell);
+            if edge_blocked || ((nx, ny) != req.goal && cell_blocked) {
                 continue;
             }
 
             let step = StepTransition {
                 cur: (cx, cy),
                 next: (nx, ny),
-                cur_pt,
-                next_pt,
                 dir,
                 ndir,
                 next_cell,
+                border_mask,
             };
-            let step_cost = compute_step_cost(req, &step, &cell_soft_cost);
+            let step_cost = compute_step_cost(req, &step, gen_id, scratch);
             let ng = g.saturating_add(step_cost);
             let next_idx = encode(nx, ny, ndir);
-            if ng < best_g[next_idx] {
-                best_g[next_idx] = ng;
-                parent[next_idx] = cur_idx as u32;
+            let prev_g = if scratch.best_g_gen[next_idx] == gen_id {
+                scratch.best_g[next_idx]
+            } else {
+                i32::MAX
+            };
+            if ng < prev_g {
+                scratch.best_g[next_idx] = ng;
+                scratch.best_g_gen[next_idx] = gen_id;
+                scratch.parent[next_idx] = cur_idx as u32;
                 let nf = ng.saturating_add(heuristic(nx, ny, ndir));
-                open.push(Reverse((nf, ng, ny, nx, ndir as u8)));
+                scratch.open.push(Reverse((nf, ng, ny, nx, ndir as u8)));
             }
         }
     }
 
     let path = goal_state_idx
-        .map(|goal_idx| reconstruct_path(goal_idx, start_idx, gw_usize, total_states, &parent));
+        .map(|g| reconstruct_path(g, start_idx, gw_usize, total_states, &scratch.parent));
     Ok(AStarResult { path, expanded })
+}
+
+#[inline]
+fn lookup_step_masks(
+    masks: Option<&PrecomputedGridMasks>,
+    req: &AStarRequest<'_>,
+    cur: (i32, i32),
+    next: (i32, i32),
+    ndir: GridDir,
+    next_cell: usize,
+) -> (bool, bool, Option<u32>) {
+    if let Some(m) = masks {
+        let gw = req.grid.w as usize;
+        let cell_blocked = m.blocked_cell[next_cell] != 0;
+        let (edge_blocked, border_mask) = match ndir {
+            GridDir::East => {
+                let idx = (cur.1 as usize) * (gw - 1) + (cur.0 as usize);
+                (m.blocked_edge_h[idx] != 0, m.border_mask_h[idx])
+            }
+            GridDir::West => {
+                let idx = (cur.1 as usize) * (gw - 1) + (next.0 as usize);
+                (m.blocked_edge_h[idx] != 0, m.border_mask_h[idx])
+            }
+            GridDir::South => {
+                let idx = (cur.1 as usize) * gw + (cur.0 as usize);
+                (m.blocked_edge_v[idx] != 0, m.border_mask_v[idx])
+            }
+            GridDir::North => {
+                let idx = (next.1 as usize) * gw + (cur.0 as usize);
+                (m.blocked_edge_v[idx] != 0, m.border_mask_v[idx])
+            }
+        };
+        (cell_blocked, edge_blocked, Some(border_mask))
+    } else {
+        let cur_pt = req.grid.cell_point(cur.0, cur.1);
+        let next_pt = req.grid.cell_point(next.0, next.1);
+        (
+            req.ctx.point_inside_hard(next_pt),
+            req.ctx.segment_hits_hard(cur_pt, next_pt),
+            None,
+        )
+    }
 }
 
 struct StepTransition {
     cur: (i32, i32),
     next: (i32, i32),
-    cur_pt: IntPoint,
-    next_pt: IntPoint,
     dir: GridDir,
     ndir: GridDir,
     next_cell: usize,
+    border_mask: Option<u32>,
 }
 
-fn compute_step_cost(req: &AStarRequest<'_>, step: &StepTransition, cell_soft_cost: &[i32]) -> i32 {
+fn compute_step_cost(
+    req: &AStarRequest<'_>,
+    step: &StepTransition,
+    gen_id: u32,
+    scratch: &AStarScratch,
+) -> i32 {
     let mut step_cost = COST_STEP;
     if step.ndir != step.dir {
         step_cost += COST_BEND;
@@ -187,44 +293,62 @@ fn compute_step_cost(req: &AStarRequest<'_>, step: &StepTransition, cell_soft_co
             COST_ALONG_EDGE,
             COST_CROSS_EDGE,
         );
-        step_cost += cell_soft_cost[step.next_cell];
+        if scratch.soft_cost_gen[step.next_cell] == gen_id {
+            step_cost += scratch.cell_soft_cost[step.next_cell];
+        }
         if let Some(lca) = req.ctx.lca_rect {
-            if !lca.contains_point_inclusive(step.next_pt) {
+            let next_pt = req.grid.cell_point(step.next.0, step.next.1);
+            if !lca.contains_point_inclusive(next_pt) {
                 step_cost += COST_LEAVE_LCA;
             }
         }
-        let seg = Segment::new(step.cur_pt, step.next_pt);
-        for r in &req.ctx.container_outers {
-            if segment_runs_along_border(seg, *r) {
-                step_cost += COST_CONTAINER_BORDER_ALONG;
-            } else if segment_crosses_border(seg, *r) {
-                step_cost += COST_CONTAINER_BORDER_CROSS;
+        if let Some(mask) = step.border_mask {
+            let along = (mask >> 16) as i32;
+            let cross = (mask & 0xFFFF) as i32;
+            step_cost += along * COST_CONTAINER_BORDER_ALONG + cross * COST_CONTAINER_BORDER_CROSS;
+        } else {
+            let seg = Segment::new(
+                req.grid.cell_point(step.cur.0, step.cur.1),
+                req.grid.cell_point(step.next.0, step.next.1),
+            );
+            for r in &req.ctx.container_outers {
+                if segment_runs_along_border(seg, *r) {
+                    step_cost += COST_CONTAINER_BORDER_ALONG;
+                } else if segment_crosses_border(seg, *r) {
+                    step_cost += COST_CONTAINER_BORDER_CROSS;
+                }
             }
         }
     }
     step_cost
 }
 
-fn build_blocked_bitmap(grid: GridSpec, hard_rects: &[IntRect]) -> Vec<bool> {
-    let mut blocked = vec![false; grid.cell_count()];
-    mark_rect_cells(grid, hard_rects, false, &mut blocked);
-    blocked
-}
-
-fn build_soft_cost_map(
+fn populate_soft_cost_map(
     grid: GridSpec,
     ctx: &EdgeObstacleContext,
-    use_soft_penalties: bool,
-) -> Vec<i32> {
-    let num_cells = grid.cell_count();
-    let mut cell_soft_cost = vec![0i32; num_cells];
-    if !use_soft_penalties {
-        return cell_soft_cost;
-    }
-    let mut near_mark = vec![false; num_cells];
-    mark_rect_cells(grid, &ctx.near_rects, true, &mut near_mark);
-    let mut header_mark = vec![false; num_cells];
-    mark_rect_cells(grid, &ctx.header_rects, false, &mut header_mark);
+    gen_id: u32,
+    s: &mut AStarScratch,
+) {
+    stamp_rect_cost(
+        grid,
+        &ctx.near_rects,
+        true,
+        COST_NEAR_OBSTACLE,
+        gen_id,
+        &mut s.near_mark_gen,
+        &mut s.soft_cost_gen,
+        &mut s.cell_soft_cost,
+    );
+    stamp_rect_cost(
+        grid,
+        &ctx.header_rects,
+        false,
+        COST_CONTAINER_HEADER,
+        gen_id,
+        &mut s.header_mark_gen,
+        &mut s.soft_cost_gen,
+        &mut s.cell_soft_cost,
+    );
     let interior_penalty = if ctx.is_long_reverse_flow {
         COST_UNRELATED_CONTAINER_BACKWARD_INTERIOR
     } else if ctx.is_reverse_flow {
@@ -232,61 +356,63 @@ fn build_soft_cost_map(
     } else {
         0
     };
-    let unrelated_mark = if interior_penalty > 0 && !ctx.unrelated_container_rects.is_empty() {
-        let mut mark = vec![false; num_cells];
-        mark_rect_cells(grid, &ctx.unrelated_container_rects, false, &mut mark);
-        mark
-    } else {
-        Vec::new()
-    };
-
-    for idx in 0..num_cells {
-        let mut c = 0i32;
-        if near_mark[idx] {
-            c += COST_NEAR_OBSTACLE;
-        }
-        if header_mark[idx] {
-            c += COST_CONTAINER_HEADER;
-        }
-        if unrelated_mark.get(idx).copied().unwrap_or(false) {
-            c += interior_penalty;
-        }
-        cell_soft_cost[idx] = c;
+    if interior_penalty > 0 && !ctx.unrelated_container_rects.is_empty() {
+        stamp_rect_cost(
+            grid,
+            &ctx.unrelated_container_rects,
+            false,
+            interior_penalty,
+            gen_id,
+            &mut s.unrelated_mark_gen,
+            &mut s.soft_cost_gen,
+            &mut s.cell_soft_cost,
+        );
     }
-    cell_soft_cost
 }
 
-fn mark_rect_cells(grid: GridSpec, rects: &[IntRect], inclusive: bool, mark: &mut [bool]) {
-    let gw_usize = grid.w as usize;
+#[allow(clippy::too_many_arguments)]
+fn stamp_rect_cost(
+    grid: GridSpec,
+    rects: &[IntRect],
+    inclusive: bool,
+    cost: i32,
+    gen_id: u32,
+    seen_gen: &mut [u32],
+    soft_gen: &mut [u32],
+    cell_soft: &mut [i32],
+) {
+    let gw = grid.w as usize;
     for r in rects {
-        let gx0 = ((r.x - grid.ox) / grid.step).max(0).min(grid.w - 1);
-        let gx1 = ((r.right() - grid.ox) / grid.step + 1)
-            .max(0)
-            .min(grid.w - 1);
-        let gy0 = ((r.y - grid.oy) / grid.step).max(0).min(grid.h - 1);
-        let gy1 = ((r.bottom() - grid.oy) / grid.step + 1)
-            .max(0)
-            .min(grid.h - 1);
+        let gx0 = ((r.x - grid.ox) / grid.step).clamp(0, grid.w - 1);
+        let gx1 = ((r.right() - grid.ox) / grid.step + 1).clamp(0, grid.w - 1);
+        let gy0 = ((r.y - grid.oy) / grid.step).clamp(0, grid.h - 1);
+        let gy1 = ((r.bottom() - grid.oy) / grid.step + 1).clamp(0, grid.h - 1);
+        let (y_min, y_max, x_min, x_max) = if inclusive {
+            (r.y, r.bottom(), r.x, r.right())
+        } else {
+            (r.y + 1, r.bottom() - 1, r.x + 1, r.right() - 1)
+        };
         for gy in gy0..=gy1 {
             let py = grid.oy + gy * grid.step;
-            let y_out = if inclusive {
-                py < r.y || py > r.bottom()
-            } else {
-                py <= r.y || py >= r.bottom()
-            };
-            if y_out {
+            if py < y_min || py > y_max {
                 continue;
             }
-            let row_base = (gy as usize) * gw_usize;
+            let row_base = (gy as usize) * gw;
             for gx in gx0..=gx1 {
                 let px = grid.ox + gx * grid.step;
-                let x_in = if inclusive {
-                    px >= r.x && px <= r.right()
-                } else {
-                    px > r.x && px < r.right()
-                };
-                if x_in {
-                    mark[row_base + (gx as usize)] = true;
+                if px < x_min || px > x_max {
+                    continue;
+                }
+                let idx = row_base + (gx as usize);
+                if seen_gen[idx] != gen_id {
+                    seen_gen[idx] = gen_id;
+                    let base = if soft_gen[idx] == gen_id {
+                        cell_soft[idx]
+                    } else {
+                        0
+                    };
+                    soft_gen[idx] = gen_id;
+                    cell_soft[idx] = base + cost;
                 }
             }
         }

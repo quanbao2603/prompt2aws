@@ -8,8 +8,12 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::protocol::era::{ProtocolEra, META_CLIENT_CAPABILITIES_KEY};
+
 /// Canonical MCP Apps extension capability key (`ADR-020` §2.1).
 pub const MCP_APPS_EXTENSION_ID: &str = "io.modelcontextprotocol/ui";
+/// Optional Google Antigravity aux-pane UI extension capability key (`P2-2`).
+pub const ANTIGRAVITY_UI_EXTENSION_ID: &str = "com.google.antigravity/ui";
 /// Canonical MCP Apps UI resource MIME type.
 pub const MCP_APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
 /// Read-only diagram viewer UI resource URI (`ADR-020` §2.1).
@@ -24,28 +28,52 @@ pub const DIAGRAM_VIEWER_HTML: &str = include_str!("../../assets/diagram_viewer.
 /// Embedded self-contained read-only proposal diff & handoff HTML asset (`< 16 KiB`, zero CDN).
 pub const PROPOSAL_DIFF_HTML: &str = include_str!("../../assets/proposal_diff.html");
 
-/// Returns `true` iff `clientCapabilities` explicitly negotiates `io.modelcontextprotocol/ui`
-/// accepting `text/html;profile=mcp-app`.
-pub fn client_advertises_mcp_apps(params: &Value) -> bool {
-    let Some(caps) = params.get("clientCapabilities").and_then(Value::as_object) else {
-        return false;
-    };
-    let candidate = caps
-        .get("extensions")
-        .and_then(|e| e.get(MCP_APPS_EXTENSION_ID))
-        .or_else(|| caps.get(MCP_APPS_EXTENSION_ID))
-        .or_else(|| {
-            caps.get("experimental")
-                .and_then(|e| e.get(MCP_APPS_EXTENSION_ID))
-        });
-    capability_entry_supports_mcp_app(candidate)
+/// Returns `true` iff the request negotiates `io.modelcontextprotocol/ui` for the given `ProtocolEra`.
+/// - Legacy (`2025-03-26` / `2025-06-18`): `initialize.params.capabilities.extensions["io.modelcontextprotocol/ui"]`.
+/// - Modern (`2026-07-28`): `params._meta["io.modelcontextprotocol/clientCapabilities"].extensions["io.modelcontextprotocol/ui"]`.
+pub fn client_advertises_mcp_apps_for_era(era: ProtocolEra, params: &Value) -> bool {
+    client_advertises_extension_for_era(era, params, MCP_APPS_EXTENSION_ID, true)
 }
 
-/// Inspects optional stateless per-request `params._meta["io.modelcontextprotocol/ui"]`.
-pub(crate) fn request_meta_mcp_apps_override(params: &Value) -> Option<bool> {
-    let meta = params.get("_meta").and_then(Value::as_object)?;
-    let entry = meta.get(MCP_APPS_EXTENSION_ID)?;
-    Some(capability_entry_supports_mcp_app(Some(entry)))
+/// Returns `true` iff the host advertises optional `com.google.antigravity/ui` extension (`P2-2`).
+pub fn client_advertises_antigravity_ui_for_era(era: ProtocolEra, params: &Value) -> bool {
+    client_advertises_extension_for_era(era, params, ANTIGRAVITY_UI_EXTENSION_ID, false)
+}
+
+fn client_advertises_extension_for_era(
+    era: ProtocolEra,
+    params: &Value,
+    ext_id: &str,
+    check_mcp_mime: bool,
+) -> bool {
+    let caps = match era {
+        ProtocolEra::Legacy20250326 | ProtocolEra::Initialize20250618 => {
+            params.get("capabilities").and_then(Value::as_object)
+        }
+        ProtocolEra::Modern20260728 => params
+            .get("_meta")
+            .and_then(|m| m.get(META_CLIENT_CAPABILITIES_KEY))
+            .and_then(Value::as_object),
+    };
+    let Some(caps) = caps else {
+        return false;
+    };
+    let candidate = caps.get("extensions").and_then(|e| e.get(ext_id));
+    if check_mcp_mime {
+        capability_entry_supports_mcp_app(candidate)
+    } else {
+        candidate.is_some_and(|v| match v {
+            Value::Bool(b) => *b,
+            Value::Object(_) => true,
+            _ => false,
+        })
+    }
+}
+
+/// Returns `true` iff modern per-request `_meta["io.modelcontextprotocol/clientCapabilities"]`
+/// explicitly negotiates `io.modelcontextprotocol/ui` accepting `text/html;profile=mcp-app`.
+pub fn client_advertises_mcp_apps(params: &Value) -> bool {
+    client_advertises_mcp_apps_for_era(ProtocolEra::Modern20260728, params)
 }
 
 fn capability_entry_supports_mcp_app(entry: Option<&Value>) -> bool {
@@ -86,20 +114,43 @@ pub fn ui_resource_uri_for_tool(tool_name: &str) -> Option<&'static str> {
         | "p2a_propose_diagram_to_iac"
         | "p2a_propose_iac_to_diagram"
         | "p2a_request_restore_version"
-        | "p2a_request_delete_document" => Some(UI_URI_PROPOSAL_DIFF),
+        | "p2a_request_delete_document"
+        | "p2a_import_iac_preview"
+        | "p2a_import_cloudformation_preview"
+        | "p2a_import_drawio_preview"
+        | "p2a_import_document_preview"
+        | "p2a_discover_preview"
+        | "p2a_compare_sources" => Some(UI_URI_PROPOSAL_DIFF),
         _ => None,
     }
 }
 
+/// Returns `_meta` (`ui` and optional `com.google.antigravity/ui` `aux_pane`) for UI-linked tools.
+pub fn tool_ui_meta_for_host(
+    tool_name: &str,
+    include_mcp_apps: bool,
+    include_antigravity_aux_pane: bool,
+) -> Option<Value> {
+    let uri = ui_resource_uri_for_tool(tool_name)?;
+    let mut meta = serde_json::Map::new();
+    if include_mcp_apps {
+        meta.insert("ui".to_string(), json!({ "resourceUri": uri }));
+    }
+    if include_antigravity_aux_pane {
+        meta.insert(
+            ANTIGRAVITY_UI_EXTENSION_ID.to_string(),
+            json!({
+                "displayMode": "aux_pane",
+                "resourceUri": uri
+            }),
+        );
+    }
+    (!meta.is_empty()).then_some(Value::Object(meta))
+}
+
 /// Returns the `_meta` object (`{ "ui": { "resourceUri": ... } }`) for UI-linked tools when active.
 pub fn tool_ui_meta(tool_name: &str) -> Option<Value> {
-    ui_resource_uri_for_tool(tool_name).map(|uri| {
-        json!({
-            "ui": {
-                "resourceUri": uri
-            }
-        })
-    })
+    tool_ui_meta_for_host(tool_name, true, false)
 }
 
 /// Returns `true` when `uri` (without query parameters) names a built-in MCP App UI resource.
@@ -244,10 +295,17 @@ pub fn validate_mcp_app_html_invariants(html: &str) -> Result<(), String> {
         "connect-src 'none'",
         "base-uri 'none'",
         "form-action 'none'",
+        "object-src 'none'",
     ] {
         if !csp.contains(req) {
             return Err(format!("CSP missing required directive '{req}'"));
         }
+    }
+    if csp.to_ascii_lowercase().contains("frame-ancestors") {
+        return Err(
+            "CSP must not declare frame-ancestors (sandbox framing governed by ADR-020 §2.2)"
+                .to_string(),
+        );
     }
     if csp.contains('*') {
         return Err("CSP must not contain wildcard '*'".to_string());

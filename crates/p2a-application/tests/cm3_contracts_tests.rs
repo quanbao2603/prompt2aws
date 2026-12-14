@@ -271,7 +271,7 @@ fn intersect_mcp_policy_enforces_fail_closed_ceilings_and_presets() -> TestResul
     assert!(!eff_none.policy_applied);
     assert!(!eff_none.read_only);
     assert!(eff_none.allow_mutations);
-    assert_eq!(eff_none.effective_tools.len(), 42);
+    assert_eq!(eff_none.effective_tools.len(), 44);
     assert_eq!(eff_none.allowed_export_globs, None);
     assert_eq!(
         eff_none.check_export_path("any/path/out.svg")?,
@@ -446,7 +446,7 @@ governance:
             }
             WorkspacePolicyPreset::CiBalanced => {
                 assert!(!eff_preset.read_only);
-                assert_eq!(eff_preset.effective_tools.len(), 42);
+                assert_eq!(eff_preset.effective_tools.len(), 44);
                 assert_eq!(
                     eff_preset.check_export_path("docs/diagrams/a.svg")?,
                     "docs/diagrams/a.svg"

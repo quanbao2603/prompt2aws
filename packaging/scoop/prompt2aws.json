@@ -1,0 +1,34 @@
+{
+  "version": "0.1.0",
+  "description": "Local-first, AWS-first semantic architecture CLI, Local Web Canvas server, and MCP server",
+  "homepage": "https://github.com/prompt2aws/prompt2aws",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/prompt2aws/prompt2aws/releases/download/v0.1.0/prompt2aws-x86_64-pc-windows-msvc.zip",
+      "hash": "REPLACE_WITH_X86_64_PC_WINDOWS_MSVC_SHA256",
+      "extract_dir": "prompt2aws-x86_64-pc-windows-msvc"
+    },
+    "arm64": {
+      "url": "https://github.com/prompt2aws/prompt2aws/releases/download/v0.1.0/prompt2aws-aarch64-pc-windows-msvc.zip",
+      "hash": "REPLACE_WITH_AARCH64_PC_WINDOWS_MSVC_SHA256",
+      "extract_dir": "prompt2aws-aarch64-pc-windows-msvc"
+    }
+  },
+  "bin": [
+    "prompt2aws.exe",
+    "prompt2aws-server.exe",
+    "prompt2aws-mcp.exe"
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/prompt2aws/prompt2aws/releases/download/v$version/prompt2aws-x86_64-pc-windows-msvc.zip"
+      },
+      "arm64": {
+        "url": "https://github.com/prompt2aws/prompt2aws/releases/download/v$version/prompt2aws-aarch64-pc-windows-msvc.zip"
+      }
+    }
+  }
+}

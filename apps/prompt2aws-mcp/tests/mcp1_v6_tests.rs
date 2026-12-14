@@ -10,7 +10,7 @@ use p2a_application::{
 use p2a_infrastructure::AppContainer;
 use p2a_ports::{ApprovalActor, ProposalQueryFilter};
 use p2a_schema::{fingerprint_topology, parse_yaml};
-use prompt2aws_mcp::{ExportWriteFn, McpSession, MCP_PROTOCOL_VERSION, MCP_RESULT_VERSION};
+use prompt2aws_mcp::{ExportWriteFn, McpSession, MCP_INITIALIZE_2025_06_18, MCP_RESULT_VERSION};
 use serde_json::{json, Value};
 
 const GOLDEN_AWS: &str = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
@@ -32,7 +32,7 @@ fn setup_v6(label: &str) -> (McpSession, Arc<AppServices>, std::path::PathBuf) {
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": { "protocolVersion": MCP_PROTOCOL_VERSION, "clientInfo": { "name": "mcp1-agent" } }
+            "params": { "protocolVersion": MCP_INITIALIZE_2025_06_18, "clientInfo": { "name": "mcp1-agent" } }
         }),
     );
     assert!(session

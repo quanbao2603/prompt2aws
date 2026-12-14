@@ -3,12 +3,15 @@
 //! `composition.rs` remains the SOLE module in `prompt2aws-cli` importing `p2a_infrastructure`.
 
 mod auth_cmd;
+mod browser_launch;
 mod commands;
 mod composition;
 mod composition_opts;
+mod composition_profiles;
 mod composition_ws_fs;
 
 use std::ffi::OsString;
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use clap::{CommandFactory as _, Parser, Subcommand};
@@ -16,6 +19,7 @@ use p2a_application::redact_chat_text;
 
 use crate::commands::ai::{EditArgs, GenerateArgs};
 use crate::commands::ask::AskArgs;
+use crate::commands::ci_check::{run_ci_check, CiCheckArgs};
 use crate::commands::discover::DiscoverArgs;
 use crate::commands::distill::DistillArgs;
 use crate::commands::docs::DocsCommands;
@@ -30,19 +34,34 @@ use crate::commands::import_export::{ExportJsonSchemaArgs, ImportCommands};
 use crate::commands::init::InitArgs;
 use crate::commands::mcp_config::McpConfigArgs;
 use crate::commands::models::ModelsCommands;
+use crate::commands::multicall::{
+    run_mcp_multicall, run_serve_multicall, McpMulticallArgs, ServeMulticallArgs,
+};
+use crate::commands::patch::{run_auto_layout, run_patch, AutoLayoutArgs, PatchArgs};
 use crate::commands::policy::PolicyCommands;
 use crate::commands::proposals::ProposalsCommands;
 use crate::commands::render::{LayoutArgs, RenderArgs};
+use crate::commands::setup::{run_setup, SetupArgs};
 use crate::commands::validate::{FingerprintArgs, FormatArgs, ValidateArgs};
 use crate::commands::vision_score::VisionScoreArgs;
 use crate::commands::{CliFailure, GlobalCliArgs};
 use crate::composition::CliRuntimeOptions;
 
+const HELP_COMMAND_GROUPS: &str = "\
+Command Groups:
+  Core Authoring        init, validate, layout, render, fingerprint, format, patch, auto-layout
+  AI Architect          generate, edit, ask, distill
+  Governance & Review   review, guardrails, price, simulate, ci-check
+  IaC & Drift           terraform, iac, sync, discover
+  Workspace & Proposals docs, proposals, open, import, export-json-schema
+  Setup & Integrations  setup, auth, models, icons, policy, mcp-config, mcp, serve, completions, doctor";
+
 #[derive(Debug, Parser)]
 #[command(
     name = "prompt2aws",
     version,
-    about = "AWS-first semantic architecture CLI (schema, catalog sync, AWS scope validator)"
+    about = "Local-first, AWS-first semantic architecture CLI (topology, layout, Well-Architected review, IaC/drift, MCP/Web handoff)",
+    after_help = HELP_COMMAND_GROUPS
 )]
 struct Cli {
     #[command(flatten)]
@@ -55,6 +74,11 @@ struct Cli {
 enum Commands {
     /// Validate a .p2a.yaml or .p2a.json document across schema, catalog, AWS scope, and best practices.
     Validate(ValidateArgs),
+    /// Apply a deterministic non-AI TopologyPatch or LayoutPatch JSON (enforces CAS + Edit Gate).
+    Patch(PatchArgs),
+    /// Deterministically clear page layout overrides and recompute auto-layout (preserves topology_fingerprint).
+    #[command(name = "auto-layout")]
+    AutoLayout(AutoLayoutArgs),
     /// Validate and compute deterministic compound layout and orthogonal edge routes.
     Layout(LayoutArgs),
     /// Print canonical topology, layout, and full SHA-256 fingerprints.
@@ -145,6 +169,15 @@ enum Commands {
         #[command(subcommand)]
         command: PolicyCommands,
     },
+    /// TTY-only interactive first-run setup wizard (refuses cleanly in non-TTY CI).
+    Setup(SetupArgs),
+    /// Single-command monorepo CI pipeline (validate + review + guardrails + SARIF / PR comment).
+    #[command(name = "ci-check")]
+    CiCheck(CiCheckArgs),
+    /// Multicall MCP stdio JSON-RPC server entrypoint (preserves standalone prompt2aws-mcp).
+    Mcp(McpMulticallArgs),
+    /// Multicall Local Web Canvas server entrypoint (preserves standalone prompt2aws-server).
+    Serve(ServeMulticallArgs),
     /// Internal benchmark scorer aggregating batch JSON outputs into suite JSON and Markdown reports.
     #[command(hide = true)]
     VisionScore(VisionScoreArgs),
@@ -158,11 +191,13 @@ fn run(cli: Cli, tokio_rt: &tokio::runtime::Runtime) -> Result<(), CliFailure> {
             auth_cmd::run_auth_cli(command, runtime.services.as_ref(), tokio_rt)
         }
         Commands::Validate(args) => commands::validate::run_validate(args, global, tokio_rt),
+        Commands::Patch(args) => run_patch(args, global),
+        Commands::AutoLayout(args) => run_auto_layout(args, global),
         Commands::Layout(args) => commands::render::run_layout(args, global),
         Commands::Fingerprint(args) => commands::validate::run_fingerprint(args, global),
         Commands::Format(args) => commands::validate::run_format(args, global),
         Commands::ExportJsonSchema(args) => commands::import_export::run_export_json_schema(args),
-        Commands::Icons { command } => commands::icons::run_icons(command, global),
+        Commands::Icons { command } => commands::icons::run_icons(command, global, tokio_rt),
         Commands::Render(args) => commands::render::run_render(args, global, tokio_rt),
         Commands::Import { command } => commands::import_export::run_import(command, global),
         Commands::Generate(args) => commands::ai::run_generate(args, global, tokio_rt),
@@ -188,6 +223,10 @@ fn run(cli: Cli, tokio_rt: &tokio::runtime::Runtime) -> Result<(), CliFailure> {
         }
         Commands::Open(args) => commands::handoff::run_open(args, global),
         Commands::Policy { command } => commands::policy::run_policy(command, global),
+        Commands::Setup(args) => run_setup(args, global, tokio_rt),
+        Commands::CiCheck(args) => run_ci_check(args, global),
+        Commands::Mcp(args) => run_mcp_multicall(args, global),
+        Commands::Serve(args) => run_serve_multicall(args, global),
         Commands::VisionScore(args) => commands::vision_score::run_vision_score(args, global),
     }
 }
@@ -217,16 +256,37 @@ where
     wants_json
 }
 
+fn color_disabled_by_env(raw_json_errors: bool) -> bool {
+    if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
+    if std::env::var_os("CLICOLOR").is_some_and(|v| v == "0") {
+        return true;
+    }
+    raw_json_errors || (!std::io::stdout().is_terminal() && !std::io::stderr().is_terminal())
+}
+
 fn emit_cli_failure(failure: &CliFailure, json_errors: bool) {
     if json_errors {
         eprintln!("{}", failure.to_json_envelope_line());
     } else {
         eprintln!("error: {}", redact_chat_text(&failure.message));
+        if let Some(hint) = failure.hint.as_deref().filter(|s| !s.trim().is_empty()) {
+            eprintln!("hint: {}", redact_chat_text(hint));
+        }
+        if let Some(next) = failure
+            .next_command
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            eprintln!("next: {}", redact_chat_text(next));
+        }
     }
 }
 
 fn main() -> ExitCode {
     let raw_json_errors = wants_json_errors_from_args(std::env::args_os());
+    let _no_color = color_disabled_by_env(raw_json_errors);
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(clap_err) => {

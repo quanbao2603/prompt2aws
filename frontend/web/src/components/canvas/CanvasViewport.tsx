@@ -1,6 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Background, BackgroundVariant, ConnectionLineType, ConnectionMode, Controls, MiniMap,
+  Background, BackgroundVariant, ConnectionLineType, ConnectionMode, Controls,
   ReactFlow, SelectionMode, useEdgesState, useNodesState, useReactFlow,
   type Edge as RfEdge, type Node as RfNode
 } from "@xyflow/react";
@@ -11,7 +11,15 @@ import type { AlignMode } from "../../canvas/clipboardAlign";
 import { findDropTargetContainer } from "../../canvas/containerPresentation";
 import type { PinElementTarget, QuickConnectDirection } from "../../canvas/pinPatchBuilder";
 import type { DeleteElementTarget } from "../../canvas/topologyPatchBuilder";
+import {
+  buildContainerBoxes,
+  CATALOG_DRAG_MIME,
+  computeMultiReparentMoves,
+  resolveContainerDisplayName,
+  type NodeReparentMove
+} from "../../canvas/viewportInteraction";
 import type { SelectedElement } from "../../hooks/useCanvasMutations";
+import { useViewportControls } from "../../hooks/useViewportControls";
 import { AwsAnnotationNode, AwsContainerNode, AwsServiceNode, CanvasQuickConnectContext, OrthogonalRustEdge } from "./CanvasNodes";
 import { CanvasEdgeSelectContext } from "./canvasContext";
 import type { CanvasPreviewOverlay } from "./CanvasPreviewBanner";
@@ -20,6 +28,7 @@ import type { QuickConnectAnchor } from "./QuickConnectPicker";
 
 const QuickConnectPicker = React.lazy(() => import("./QuickConnectPicker"));
 const SelectionAlignBar = React.lazy(() => import("./SelectionAlignBar"));
+const CanvasMiniMap = React.lazy(() => import("./CanvasMiniMap"));
 const CanvasPreviewBanner = React.lazy(() =>
   import("./CanvasPreviewBanner").then((m) => ({ default: m.CanvasPreviewBanner }))
 );
@@ -30,6 +39,8 @@ const NODE_TYPES = { awsContainer: AwsContainerNode, awsService: AwsServiceNode,
 const EDGE_TYPES = { orthogonalRust: OrthogonalRustEdge };
 const FIT_VIEW_OPTIONS = { padding: { top: "48px", right: "56px", bottom: "56px", left: "92px" } } as const;
 const SNAP_GRID: [number, number] = [20, 20];
+const PRO_OPTIONS = { hideAttribution: true } as const;
+const CONNECTION_LINE_STYLE: React.CSSProperties = { stroke: "#FF9900", strokeWidth: 2, strokeDasharray: "5 4" };
 
 const rfTypeToElementType = (t?: string): "container" | "node" | "annotation" =>
   t === "awsContainer" ? "container" : t === "awsAnnotation" ? "annotation" : "node";
@@ -39,9 +50,6 @@ function toNodeBox(n: RfNode) {
 }
 const toPinTargets = (nodes: RfNode[]): PinElementTarget[] =>
   nodes.map((n) => ({ type: rfTypeToElementType(n.type), id: n.id, x: n.position.x, y: n.position.y }));
-const ptrCap = (el: HTMLDivElement, id: number, on: boolean) => {
-  try { if (on) el.setPointerCapture(id); else if (el.hasPointerCapture(id)) el.releasePointerCapture(id); } catch { /* ignore */ }
-};
 
 export interface CanvasViewportProps {
   api: CatalogApiPort;
@@ -56,6 +64,7 @@ export interface CanvasViewportProps {
   showMiniMap: boolean;
   snapToGrid?: boolean;
   selectedId: string | null;
+  bottleneckCount?: number;
   topologyFingerprint?: string;
   previewOverlay?: CanvasPreviewOverlay;
   viewportCenterRef?: React.MutableRefObject<(() => { x: number; y: number }) | null>;
@@ -63,6 +72,10 @@ export interface CanvasViewportProps {
   onSelect: (sel: SelectedElement | null) => void;
   onPinElements: (items: PinElementTarget[]) => void;
   onMoveNodeParent?: (nodeId: string, newParentId: string | null, pinPosition?: { x: number; y: number }) => void;
+  onReparentNodes?: (moves: NodeReparentMove[]) => void;
+  onDropCatalogEntry?: (entry: CatalogIconEntry, parentId: string | null, position: { x: number; y: number }) => void;
+  onDropFile?: (file: File) => void;
+  onClearBottlenecks?: () => void;
   onDeleteElements: (items: DeleteElementTarget[]) => void;
   onSetEdgeWaypoints?: (edgeId: string, waypoints: IntPoint[]) => void;
   onAlignSelected?: (selectedIds: string[], mode: AlignMode) => void;
@@ -75,27 +88,21 @@ export interface CanvasViewportProps {
 
 export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   api, catalogEntries, catalogMetadata, catalogMode = "metadata-only", rfNodes, rfEdges, theme, resolvedTheme,
-  fitSignal, showMiniMap, snapToGrid = false, selectedId, topologyFingerprint,
+  fitSignal, showMiniMap, snapToGrid = false, selectedId, bottleneckCount = 0, topologyFingerprint,
   previewOverlay, viewportCenterRef, viewportFocusRef, onSelect, onPinElements,
-  onMoveNodeParent, onDeleteElements, onSetEdgeWaypoints, onAlignSelected,
+  onMoveNodeParent, onReparentNodes, onDropCatalogEntry, onDropFile, onClearBottlenecks,
+  onDeleteElements, onSetEdgeWaypoints, onAlignSelected,
   onCopySelected, onPasteClipboard, onDuplicateSelected, onQuickConnectService, onConnectNodes
 }) => {
   const [nodes, setNodes, onNodesChange] = useNodesState<RfNode>(rfNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<RfEdge>(rfEdges);
-  const [ctrlPanning, setCtrlPanning] = useState(false);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [quickConnectAnchor, setQuickConnectAnchor] = useState<QuickConnectAnchor | null>(null);
   const [containerSize, setContainerSize] = useState({ width: 1000, height: 700 });
+  const [zoomPct, setZoomPct] = useState(100);
+  const [trackpadMode, setTrackpadMode] = useState(false);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
-  const panDragRef = useRef<{
-    pointerId: number;
-    startClientX: number;
-    startClientY: number;
-    startVpX: number;
-    startVpY: number;
-    zoom: number;
-  } | null>(null);
-  const { fitView, getViewport, setCenter, setViewport, screenToFlowPosition } = useReactFlow();
+  const { fitView, getViewport, setCenter, setViewport, zoomIn, zoomOut, screenToFlowPosition } = useReactFlow();
 
   useEffect(() => {
     if (!viewportFocusRef) return undefined;
@@ -154,28 +161,22 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     }
   }, [fitSignal, previewFitKey, rfNodes.length, fitView]);
 
-  const stopEv = (ev: React.SyntheticEvent) => { ev.preventDefault(); ev.stopPropagation(); };
-  const panHandlers = {
-    onMouseDownCapture: (ev: React.MouseEvent<HTMLDivElement>) => { if (ev.button === 0 && ev.ctrlKey) stopEv(ev); },
-    onPointerDownCapture: (ev: React.PointerEvent<HTMLDivElement>) => {
-      if (ev.button !== 0 || !ev.ctrlKey) return;
-      stopEv(ev);
-      const vp = getViewport();
-      panDragRef.current = { pointerId: ev.pointerId, startClientX: ev.clientX, startClientY: ev.clientY, startVpX: vp.x, startVpY: vp.y, zoom: vp.zoom };
-      ptrCap(ev.currentTarget, ev.pointerId, true); setCtrlPanning(true);
-    },
-    onPointerMoveCapture: (ev: React.PointerEvent<HTMLDivElement>) => {
-      const d = panDragRef.current;
-      if (!d) return;
-      stopEv(ev);
-      void setViewport({ x: d.startVpX + ev.clientX - d.startClientX, y: d.startVpY + ev.clientY - d.startClientY, zoom: d.zoom }, { duration: 0 });
-    },
-    onPointerUpCapture: (ev: React.PointerEvent<HTMLDivElement>) => {
-      const d = panDragRef.current;
-      if (!d) return;
-      ev.stopPropagation(); panDragRef.current = null; ptrCap(ev.currentTarget, d.pointerId, false); setCtrlPanning(false);
-    }
-  };
+  const previewActive = Boolean(previewOverlay?.active);
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  const cachedContainerBoxesRef = useRef<ReturnType<typeof buildContainerBoxes>>([]);
+  const renderedNodes = useMemo(
+    () => (dropTargetId ? nodes.map((n) => (n.id === dropTargetId ? { ...n, className: "p2a-ring outline-amber-500 rounded-lg" } : n)) : nodes),
+    [nodes, dropTargetId]
+  );
+  const selectedNodeIds = useMemo(() => nodes.filter((n) => n.selected).map((n) => n.id), [nodes]);
+  const selectedIdsRef = useRef<string[]>([]);
+  selectedIdsRef.current = selectedNodeIds;
+
+  const { panningActive, spaceHeld, panHandlers } = useViewportControls({
+    previewActive, nodesRef, selectedIdsRef, setNodes, getViewport, setViewport,
+    zoomIn, zoomOut, onPinElements, onCopySelected, onPasteClipboard, onDuplicateSelected
+  });
 
   const openQuickConnectPicker = useCallback(
     (sourceNodeId: string, direction: QuickConnectDirection, anchorRect: DOMRect) => {
@@ -189,38 +190,6 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     },
     []
   );
-
-  const previewActive = Boolean(previewOverlay?.active);
-  const containerBoxes = useMemo(
-    () => nodes.filter((n) => n.type === "awsContainer").map((n) => ({
-      id: n.id,
-      outer_rect: { x: n.position.x, y: n.position.y, w: Number(n.width ?? n.style?.width ?? 240), h: Number(n.height ?? n.style?.height ?? 160) },
-      depth: n.zIndex ?? 1
-    })),
-    [nodes]
-  );
-  const renderedNodes = useMemo(
-    () => (dropTargetId ? nodes.map((n) => (n.id === dropTargetId ? { ...n, className: "p2a-ring outline-amber-500 rounded-lg" } : n)) : nodes),
-    [nodes, dropTargetId]
-  );
-  const selectedNodeIds = useMemo(() => nodes.filter((n) => n.selected).map((n) => n.id), [nodes]);
-  const selectedIdsRef = useRef<string[]>([]);
-  selectedIdsRef.current = selectedNodeIds;
-
-  useEffect(() => {
-    if (previewActive) return undefined;
-    const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if ((e.target as HTMLElement | null)?.isContentEditable || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !(e.ctrlKey || e.metaKey)) return;
-      const k = e.key.toLowerCase(), ids = selectedIdsRef.current;
-      if (k === "c" && ids.length && onCopySelected) { e.preventDefault(); onCopySelected([...ids]); }
-      else if (k === "v" && onPasteClipboard) { e.preventDefault(); onPasteClipboard(); }
-      else if (k === "d" && ids.length && onDuplicateSelected) { e.preventDefault(); onDuplicateSelected([...ids]); }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [previewActive, onCopySelected, onPasteClipboard, onDuplicateSelected]);
-
   const edgeRouteCtxValue = useMemo(() => (!previewActive && onSetEdgeWaypoints ? onSetEdgeWaypoints : null), [previewActive, onSetEdgeWaypoints]);
   const selectEdgeFromLabel = useCallback((edgeId: string) => {
     lastExternalSelectedRef.current = edgeId;
@@ -247,6 +216,44 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
   const isLight = resolvedTheme === "light";
   const bgHex = isLight ? "#f8fafc" : theme === "dark" ? "#061124" : "#0b1a30";
+  const rfStyle = useMemo(
+    () => ({ colorScheme: resolvedTheme, backgroundColor: bgHex, "--xy-background-color": bgHex }) as React.CSSProperties,
+    [resolvedTheme, bgHex]
+  );
+  const minimapMaskColor = isLight ? "rgba(241, 245, 249, 0.7)" : "rgba(6, 17, 36, 0.72)";
+
+  const dropTargetAtClient = (clientX: number, clientY: number) => {
+    const pt = screenToFlowPosition({ x: clientX, y: clientY });
+    const pos = { x: Math.round(pt.x - 32), y: Math.round(pt.y - 32) };
+    return { pos, parentId: findDropTargetContainer({ ...pos, w: 64, h: 64 }, buildContainerBoxes(nodesRef.current)) };
+  };
+
+  const handleDragOver = (ev: React.DragEvent<HTMLDivElement>) => {
+    const types = Array.from(ev.dataTransfer.types ?? []);
+    if (!types.includes(CATALOG_DRAG_MIME) && !types.includes("Files")) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = "copy";
+    if (!previewActive && types.includes(CATALOG_DRAG_MIME)) {
+      const { parentId } = dropTargetAtClient(ev.clientX, ev.clientY);
+      setDropTargetId((p) => (p === parentId ? p : parentId));
+    }
+  };
+  const handleDrop = (ev: React.DragEvent<HTMLDivElement>) => {
+    setDropTargetId(null);
+    const rawCatalog = ev.dataTransfer.getData(CATALOG_DRAG_MIME);
+    if (rawCatalog && !previewActive && onDropCatalogEntry) {
+      ev.preventDefault();
+      try {
+        const entry = JSON.parse(rawCatalog) as CatalogIconEntry;
+        const { pos, parentId } = dropTargetAtClient(ev.clientX, ev.clientY);
+        onDropCatalogEntry(entry, parentId, pos);
+      } catch { /* ignore malformed drag payload */ }
+      return;
+    }
+    const file = ev.dataTransfer.files?.[0];
+    if (file && onDropFile) { ev.preventDefault(); onDropFile(file); }
+  };
+  const dropTargetLabel = useMemo(() => resolveContainerDisplayName(nodes, dropTargetId), [nodes, dropTargetId]);
 
   return (
     <CanvasQuickConnectContext.Provider value={quickConnectCtxValue}>
@@ -254,25 +261,28 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         <CanvasEdgeSelectContext.Provider value={selectEdgeFromLabel}>
         <div
           ref={canvasWrapRef}
-          className={`relative h-full w-full ${ctrlPanning ? "cursor-grabbing" : ""}`}
+          className={`relative h-full w-full ${panningActive ? "cursor-grabbing" : spaceHeld ? "cursor-grab" : ""}`}
           style={{ backgroundColor: bgHex, colorScheme: resolvedTheme }}
           data-testid="architecture-canvas" data-canvas-theme={theme}
           data-snap-to-grid={snapToGrid ? "true" : "false"} data-topology-fingerprint={topologyFingerprint ?? ""}
+          onDragOver={handleDragOver} onDragLeave={() => setDropTargetId(null)} onDrop={handleDrop}
           {...panHandlers} onPointerCancelCapture={panHandlers.onPointerUpCapture}
         >
         <ReactFlow
-          style={{ colorScheme: resolvedTheme, backgroundColor: bgHex, "--xy-background-color": bgHex } as React.CSSProperties}
+          style={rfStyle}
           nodes={renderedNodes} edges={edges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES}
           onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onSelectionChange={handleSelectionChange}
-          snapToGrid={snapToGrid} snapGrid={SNAP_GRID} selectionOnDrag selectionMode={SelectionMode.Full}
+          nodesDraggable={!spaceHeld && !previewActive}
+          onlyRenderVisibleElements={nodes.length >= 40} snapToGrid={snapToGrid} snapGrid={SNAP_GRID} selectionOnDrag={!spaceHeld} selectionMode={SelectionMode.Full}
           autoPanOnNodeDrag={false} autoPanOnConnect={false} elevateNodesOnSelect={false} elevateEdgesOnSelect={false}
           connectionMode={ConnectionMode.Loose} connectionLineType={ConnectionLineType.SmoothStep}
-          connectionLineStyle={{ stroke: "#FF9900", strokeWidth: 2, strokeDasharray: "5 4" }}
+          connectionLineStyle={CONNECTION_LINE_STYLE}
           onConnect={({ source, target }) => {
             if (!previewActive && source && target && source !== target) { setQuickConnectAnchor(null); onConnectNodes?.(source, target); }
           }}
-          panOnDrag={[1]} panOnScroll={false} zoomOnScroll multiSelectionKeyCode={["Shift"]}
-          deleteKeyCode={previewActive ? null : ["Backspace", "Delete"]} selectionKeyCode={null}
+          panOnDrag={spaceHeld ? [0, 1] : [1]} panOnScroll={trackpadMode} zoomOnScroll={!trackpadMode} zoomOnPinch
+          onMove={(_ev, vp) => setZoomPct(Math.round(vp.zoom * 100))}
+          deleteKeyCode={previewActive ? null : ["Backspace", "Delete"]} selectionKeyCode={null} multiSelectionKeyCode={["Shift", "Control", "Meta"]}
           onDelete={({ nodes: dn, edges: de }) => {
             if (previewActive) return;
             const targets: DeleteElementTarget[] = [
@@ -284,27 +294,55 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           onNodeClick={(ev, n) => { if (!ev.shiftKey) { lastExternalSelectedRef.current = n.id; onSelect({ type: rfTypeToElementType(n.type), id: n.id }); } }}
           onEdgeClick={(_ev, e) => { lastExternalSelectedRef.current = e.id; onSelect({ type: "edge", id: e.id }); }}
           onPaneClick={() => { lastExternalSelectedRef.current = null; setQuickConnectAnchor(null); onSelect(null); }}
-          onNodeDrag={(_ev, n) => { if (!previewActive && n.type === "awsService") { const hit = findDropTargetContainer(toNodeBox(n), containerBoxes); setDropTargetId((p) => (p === hit ? p : hit)); } }}
+          onNodeDragStart={() => { cachedContainerBoxesRef.current = buildContainerBoxes(nodesRef.current); }}
+          onNodeDrag={(_ev, n) => { if (!previewActive && n.type === "awsService") { const hit = findDropTargetContainer(toNodeBox(n), cachedContainerBoxesRef.current); setDropTargetId((p) => (p === hit ? p : hit)); } }}
           onNodeDragStop={(_ev, n, dragged) => {
             setDropTargetId(null);
             if (previewActive) return;
-            if (onMoveNodeParent && n.type === "awsService" && (!dragged || dragged.length <= 1)) {
-              const nextP = findDropTargetContainer(toNodeBox(n), containerBoxes);
-              if (nextP !== ((n.data as { parent?: string | null } | undefined)?.parent ?? null)) { onMoveNodeParent(n.id, nextP, n.position); return; }
-            }
-            onPinElements(toPinTargets(dragged?.length ? dragged : [n]));
+            const boxes = cachedContainerBoxesRef.current.length ? cachedContainerBoxesRef.current : buildContainerBoxes(nodesRef.current);
+            const dragList = dragged?.length ? dragged : [n];
+            const moves = computeMultiReparentMoves(dragList, boxes);
+            if (moves.length === 1 && onMoveNodeParent && dragList.length === 1) onMoveNodeParent(moves[0].id, moves[0].parent, moves[0].position);
+            else if (moves.length > 0 && onReparentNodes) onReparentNodes(moves);
+            else onPinElements(toPinTargets(dragList));
           }}
           onSelectionDragStop={(_ev, dragged) => { if (!previewActive && dragged.length) onPinElements(toPinTargets(dragged)); }}
-          fitView fitViewOptions={FIT_VIEW_OPTIONS} minZoom={0.2} maxZoom={2.5} proOptions={{ hideAttribution: true }}
+          fitView fitViewOptions={FIT_VIEW_OPTIONS} minZoom={0.2} maxZoom={2.5} proOptions={PRO_OPTIONS}
         >
           <Background variant={BackgroundVariant.Dots} bgColor={bgHex} gap={20} size={1.4} color={isLight ? "#1e293b" : "rgba(255, 255, 255, 0.36)"} />
           <Controls position="bottom-right" fitViewOptions={FIT_VIEW_OPTIONS} />
-          {showMiniMap ? <MiniMap position="bottom-right" style={{ marginRight: 44 }} pannable zoomable nodeColor={(n) => (n.type === "awsContainer" ? "#cbd5e1" : "#FF9900")} maskColor={isLight ? "rgba(241, 245, 249, 0.7)" : "rgba(6, 17, 36, 0.72)"} /> : null}
+          {showMiniMap ? <Suspense fallback={null}><CanvasMiniMap maskColor={minimapMaskColor} /></Suspense> : null}
         </ReactFlow>
 
-        {dropTargetId && !previewActive ? (
-          <div data-testid="drop-target-pill" className="p2a-btn-accent p2a-sh pointer-events-none absolute top-3 left-1/2 z-30 -translate-x-1/2 rounded-full border px-3 py-1 p2a-sm font-semibold">
-            Drop into {dropTargetId}
+        <div className="pointer-events-auto absolute bottom-3 left-16 z-20 flex items-center gap-1.5">
+          <span data-testid="canvas-zoom-pct" className="p2a-drawer p2a-sh rounded border px-2 py-0.5 font-mono p2a-xs p2a-sub">
+            {zoomPct}%
+          </span>
+          <button
+            type="button"
+            data-testid="canvas-trackpad-toggle"
+            aria-pressed={trackpadMode}
+            onClick={() => setTrackpadMode((v) => !v)}
+            title="Toggle Trackpad 2-finger Pan + Pinch Zoom"
+            className={`p2a-sh rounded border px-2 py-0.5 p2a-xs font-medium ${trackpadMode ? "p2a-btn-accent" : "p2a-drawer p2a-sub"}`}
+          >
+            Trackpad
+          </button>
+          {bottleneckCount > 0 && onClearBottlenecks ? (
+            <button
+              type="button"
+              data-testid="clear-highlighted-nodes-pill"
+              onClick={onClearBottlenecks}
+              className="p2a-sh rounded-full bg-red-600 px-2 py-0.5 p2a-xs font-semibold text-white hover:bg-red-700"
+            >
+              Clear Highlighted Nodes ({bottleneckCount})
+            </button>
+          ) : null}
+        </div>
+
+        {dropTargetLabel && !previewActive ? (
+          <div data-testid="drop-target-pill" style={{ transform: "translateX(-50%)" }} className="p2a-btn-accent p2a-sh pointer-events-none absolute top-3 left-1/2 z-30 rounded-full border px-3 py-1 p2a-sm font-semibold">
+            Drop into {dropTargetLabel}
           </div>
         ) : null}
 

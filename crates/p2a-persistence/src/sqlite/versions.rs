@@ -134,26 +134,19 @@ impl VersionRepository for SqliteRepository {
     }
 
     fn list_versions(&self, document_id: &str) -> Result<Vec<DocumentVersionSummary>, PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        let mut stmt = guard
-            .prepare(
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare(
                 "SELECT version_id, document_id, document_revision, parent_version_id, actor, summary, topology_fp, full_fp, created_at
                  FROM document_versions WHERE document_id = ?1
                  ORDER BY document_revision DESC, created_at DESC, version_id DESC",
-            )
-            .map_err(PersistenceError::from)
-            .map_err(PortError::from)?;
-
-        let rows = stmt
-            .query_map(params![document_id], map_version_summary_row)
-            .map_err(PersistenceError::from)
-            .map_err(PortError::from)?;
-
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.map_err(PersistenceError::from).map_err(PortError::from)?);
-        }
-        Ok(out)
+            )?;
+            let rows = stmt.query_map(params![document_id], map_version_summary_row)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok::<_, PersistenceError>(out)
+        })
     }
 
     fn get_version_snapshot(
@@ -161,9 +154,8 @@ impl VersionRepository for SqliteRepository {
         document_id: &str,
         version_id: &str,
     ) -> Result<Option<DocumentVersionSnapshot>, PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        let row: Option<(DocumentVersionSummary, String)> = guard
-            .query_row(
+        let row: Option<(DocumentVersionSummary, String)> = self.with_read_conn(|conn| {
+            conn.query_row(
                 "SELECT version_id, document_id, document_revision, parent_version_id, actor, summary, topology_fp, full_fp, created_at, snapshot_json
                  FROM document_versions WHERE document_id = ?1 AND version_id = ?2",
                 params![document_id, version_id],
@@ -171,7 +163,7 @@ impl VersionRepository for SqliteRepository {
             )
             .optional()
             .map_err(PersistenceError::from)
-            .map_err(PortError::from)?;
+        })?;
 
         match row {
             Some((meta, json)) => {
@@ -188,8 +180,7 @@ impl VersionRepository for SqliteRepository {
         &self,
         document_id: &str,
     ) -> Result<Option<DocumentHistoryCursor>, PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        read_history_cursor_row(&guard, document_id).map_err(PortError::from)
+        self.with_read_conn(|conn| read_history_cursor_row(conn, document_id))
     }
 
     fn restore_version(

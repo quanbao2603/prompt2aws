@@ -69,9 +69,8 @@ use crate::quality::{compute_quality_metrics, QualityAuditInput};
 use crate::router::{route_all_edges, RouteRequest};
 use crate::scene::{build_scene, Scene};
 
-struct PreparedPage {
+struct SharedDocMeta {
     canonical: ArchitectureDocument,
-    page_idx: usize,
     topology_fp: String,
     full_fp: String,
     options_hash: String,
@@ -92,8 +91,27 @@ pub fn layout_page(
     let cancel = CancelGuard::new(should_cancel);
     cancel.check()?;
 
-    let prepared = prepare_canonical_page(doc, page_id, options)?;
-    let page = &prepared.canonical.pages[prepared.page_idx];
+    let meta = prepare_canonical_doc(doc, options)?;
+    let page_idx = meta
+        .canonical
+        .pages
+        .iter()
+        .position(|p| p.id == page_id)
+        .ok_or_else(|| LayoutError::PageNotFound {
+            page_id: page_id.to_string(),
+        })?;
+    layout_canonical_page(&meta, page_idx, options, measurer, &cancel)
+}
+
+fn layout_canonical_page(
+    meta: &SharedDocMeta,
+    page_idx: usize,
+    options: &LayoutOptions,
+    measurer: &dyn TextMeasurer,
+    cancel: &CancelGuard<'_>,
+) -> Result<LayoutResult, LayoutError> {
+    cancel.check()?;
+    let page = &meta.canonical.pages[page_idx];
     let mut diagnostics: Vec<ValidationIssue> = Vec::new();
 
     // P1: Parse & quantize layout overrides (sole f64 boundary) and build Scene.
@@ -129,7 +147,7 @@ pub fn layout_page(
         &scene,
         &hierarchy,
         &options.limits,
-        &cancel,
+        cancel,
         &mut diagnostics,
     )?;
 
@@ -140,12 +158,13 @@ pub fn layout_page(
         &mut placed.containers,
         &mut placed.nodes,
         &options.limits,
-        &cancel,
+        cancel,
         &mut diagnostics,
     )?;
 
     route_and_finalize(
-        prepared,
+        meta,
+        page_idx,
         scene,
         &hierarchy,
         placed,
@@ -153,31 +172,22 @@ pub fn layout_page(
             edge_routing: parsed_overrides.edge_routing,
             pin_push_iterations,
             options,
-            cancel: &cancel,
+            cancel,
         },
         diagnostics,
     )
 }
 
-fn prepare_canonical_page(
+fn prepare_canonical_doc(
     doc: &ArchitectureDocument,
-    page_id: &str,
     options: &LayoutOptions,
-) -> Result<PreparedPage, LayoutError> {
+) -> Result<SharedDocMeta, LayoutError> {
     // P0: Structural precondition + deterministic canonicalization (L2, L5).
     let pre_report = validate_document(doc);
     if pre_report.has_errors() {
         return Err(LayoutError::InvalidTopology { report: pre_report });
     }
     let canonical = canonicalize_document(doc);
-    let page_idx = canonical
-        .pages
-        .iter()
-        .position(|p| p.id == page_id)
-        .ok_or_else(|| LayoutError::PageNotFound {
-            page_id: page_id.to_string(),
-        })?;
-
     let topology_fp =
         fingerprint_topology(&canonical).map_err(|_| LayoutError::InternalInvariant {
             detail: "failed to compute canonical topology fingerprint",
@@ -187,9 +197,8 @@ fn prepare_canonical_page(
     })?;
     let options_hash = options.canonical_hash()?;
 
-    Ok(PreparedPage {
+    Ok(SharedDocMeta {
         canonical,
-        page_idx,
         topology_fp,
         full_fp,
         options_hash,
@@ -204,7 +213,8 @@ struct FinalizeInput<'a> {
 }
 
 fn route_and_finalize(
-    prepared: PreparedPage,
+    meta: &SharedDocMeta,
+    page_idx: usize,
     scene: Scene,
     hierarchy: &Hierarchy,
     mut placed: PlacedGeometry,
@@ -308,11 +318,11 @@ fn route_and_finalize(
     };
 
     Ok(LayoutResult {
-        page_id: prepared.canonical.pages[prepared.page_idx].id.clone(),
+        page_id: meta.canonical.pages[page_idx].id.clone(),
         layout_version: LAYOUT_ENGINE_VERSION,
-        options_hash: prepared.options_hash,
-        topology_fingerprint: prepared.topology_fp,
-        full_fingerprint: prepared.full_fp,
+        options_hash: meta.options_hash.clone(),
+        topology_fingerprint: meta.topology_fp.clone(),
+        full_fingerprint: meta.full_fp.clone(),
         bounds,
         containers: placed.containers,
         nodes: placed.nodes,
@@ -333,19 +343,13 @@ pub fn layout_document(
     should_cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<LayoutResult>, LayoutError> {
     options.validate()?;
-    let pre_report = validate_document(doc);
-    if pre_report.has_errors() {
-        return Err(LayoutError::InvalidTopology { report: pre_report });
-    }
-    let canonical = canonicalize_document(doc);
-    let mut results = Vec::with_capacity(canonical.pages.len());
-    for page in &canonical.pages {
-        results.push(layout_page(
-            &canonical,
-            &page.id,
-            options,
-            measurer,
-            should_cancel,
+    let cancel = CancelGuard::new(should_cancel);
+    cancel.check()?;
+    let meta = prepare_canonical_doc(doc, options)?;
+    let mut results = Vec::with_capacity(meta.canonical.pages.len());
+    for page_idx in 0..meta.canonical.pages.len() {
+        results.push(layout_canonical_page(
+            &meta, page_idx, options, measurer, &cancel,
         )?);
     }
     Ok(results)

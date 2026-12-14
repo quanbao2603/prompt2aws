@@ -181,23 +181,19 @@ export function buildStyledRustEdgeSvgPath(
   const style = routingStyle ?? "smooth_step";
   const pts = normalizeOrthogonalPoints(rawPoints);
   if (pts.length < 2) return "";
-  const startPullback = options?.startPullback ?? 0;
-  const endPullback = options?.endPullback ?? 0;
-
-  if (style === "orthogonal") {
-    return buildOrthogonalOrBezierPath(pts, 0, false, startPullback, endPullback);
+  const sp = options?.startPullback ?? 0, ep = options?.endPullback ?? 0;
+  if (style === "orthogonal" || style === "smooth_step" || style === "bezier") {
+    return buildOrthogonalOrBezierPath(
+      pts,
+      style === "orthogonal" ? 0 : options?.cornerRadius ?? (style === "bezier" ? 40 : 8),
+      style === "bezier",
+      sp,
+      ep
+    );
   }
-  if (style === "smooth_step") {
-    return buildOrthogonalOrBezierPath(pts, options?.cornerRadius ?? 8, false, startPullback, endPullback);
-  }
-  if (style === "bezier") {
-    return buildOrthogonalOrBezierPath(pts, options?.cornerRadius ?? 40, true, startPullback, endPullback);
-  }
-  const first = pts[0];
-  const last = pts[pts.length - 1];
-  const start = pullBackAlongSegment(last, first, startPullback);
-  const end = pullBackAlongSegment(first, last, endPullback);
-  return `M ${start.x} ${start.y} L ${end.x} ${end.y}`;
+  const s = pullBackAlongSegment(pts[pts.length - 1], pts[0], sp);
+  const e = pullBackAlongSegment(pts[0], pts[pts.length - 1], ep);
+  return `M ${s.x} ${s.y} L ${e.x} ${e.y}`;
 }
 
 /**

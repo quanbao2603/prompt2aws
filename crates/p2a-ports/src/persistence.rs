@@ -293,3 +293,9 @@ pub trait WorkspaceLeasePort: Send + Sync {
         lease_ttl_secs: u64,
     ) -> Result<WorkspaceLeaseGuard, PortError>;
 }
+
+/// Lightweight O(1) WAL/SQLite change watermark port for watcher loops (`M-P1-4`).
+pub trait WorkspaceWatermarkPort: Send + Sync {
+    /// Returns `(external_data_version, local_write_epoch)` without scanning document or proposal tables.
+    fn workspace_change_watermark(&self) -> Result<(u64, u64), PortError>;
+}

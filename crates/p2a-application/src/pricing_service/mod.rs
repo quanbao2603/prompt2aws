@@ -4,6 +4,9 @@
 
 mod offline;
 mod online;
+mod rates;
+mod rates_baseline;
+mod rates_sku;
 
 pub use offline::{
     compute_cost_delta, compute_cost_delta_with_options, estimate_architecture_cost_offline,
@@ -11,17 +14,177 @@ pub use offline::{
 };
 pub use online::{estimate_online_cost, estimate_online_cost_with_options};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use p2a_ports::{CancellationCheck, CloudPricingPort};
 use p2a_schema::ArchitectureDocument;
 use serde::{Deserialize, Serialize};
 
+use crate::workspace_policy::{MONTHLY_BUDGET_ADVISORY_MODE, MONTHLY_BUDGET_ENFORCED};
 use crate::ApplicationError;
 
 pub const PRICING_ENGINE_VERSION: &str = "p2a-pricing/1";
 pub const OFFLINE_PRICE_SNAPSHOT_DATE: &str = "2026-12-01";
 pub const OFFLINE_PRICE_TTL_DAYS: u32 = 30;
+
+/// Completeness of pricing coverage for an architecture cost estimate (`CORE-P1-5`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EstimateStatus {
+    Complete,
+    Partial,
+    Unavailable,
+}
+
+impl EstimateStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Partial => "partial",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// Shared evaluation outcome comparing an offline monthly cost estimate against `effective_monthly_budget_usd` (`CORE-P1-5`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetEvaluationStatus {
+    UnderLimit,
+    Exceeded,
+    Unavailable,
+}
+
+impl BudgetEvaluationStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnderLimit => "under_limit",
+            Self::Exceeded => "exceeded",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// Machine-readable coverage summary explaining why an estimate is `complete`, `partial`, or `unavailable` (`CORE-P1-5`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EstimateCoverage {
+    pub estimate_status: EstimateStatus,
+    pub priced_node_count: usize,
+    pub unpriced_node_count: usize,
+    pub unknown_sku_node_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_node_ids: Vec<String>,
+    pub price_source: String,
+}
+
+/// Canonical shared budget-estimate evaluation output consumed by Web, CLI, and MCP (`CORE-P1-5`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BudgetEstimateEvaluation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_monthly_budget_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_monthly_usd: Option<f64>,
+    pub estimate_status: EstimateStatus,
+    pub budget_evaluation: BudgetEvaluationStatus,
+    /// True ONLY when `estimate_status == Complete` and a finite non-negative threshold was compared.
+    pub monthly_budget_estimate_enforced: bool,
+    /// Always `false` (`advisory_only` for actual cloud spend; never blocks/reserves live AWS spend).
+    pub monthly_budget_enforced: bool,
+    pub monthly_budget_advisory_mode: String,
+    pub coverage: EstimateCoverage,
+}
+
+/// Computes `EstimateCoverage` from a `PricingReport` without ever treating missing prices as `$0`.
+pub fn compute_estimate_coverage(report: &PricingReport) -> EstimateCoverage {
+    let mut missing: BTreeSet<String> = BTreeSet::new();
+    for id in &report.unpriced_node_ids {
+        missing.insert(id.clone());
+    }
+    for id in &report.unknown_sku_node_ids {
+        missing.insert(id.clone());
+    }
+    let missing_node_ids: Vec<String> = missing.into_iter().collect();
+    let estimate_status = if !report.total_monthly_usd_est.is_finite()
+        || report.total_monthly_usd_est < 0.0
+        || (report.line_items.is_empty() && !missing_node_ids.is_empty())
+    {
+        EstimateStatus::Unavailable
+    } else if missing_node_ids.is_empty() {
+        EstimateStatus::Complete
+    } else {
+        EstimateStatus::Partial
+    };
+    EstimateCoverage {
+        estimate_status,
+        priced_node_count: report.line_items.len(),
+        unpriced_node_count: report.unpriced_node_ids.len(),
+        unknown_sku_node_count: report.unknown_sku_node_ids.len(),
+        missing_node_ids,
+        price_source: report.price_source.clone(),
+    }
+}
+
+/// Shared pure evaluator comparing `(estimated_monthly_cost, coverage, effective_budget)` (`CORE-P1-5`).
+///
+/// Invariants:
+/// - `monthly_budget_estimate_enforced` is `true` ONLY when `estimate_status == Complete` AND
+///   a valid finite non-negative `effective_budget_usd` was actually compared.
+/// - Incomplete (`Partial`/`Unavailable`) pricing NEVER returns `UnderLimit` and NEVER sets
+///   `monthly_budget_estimate_enforced = true`.
+/// - `monthly_budget_enforced` is ALWAYS `false` (`advisory_only` for actual cloud spend).
+pub fn evaluate_budget_estimate(
+    estimated_monthly_usd: Option<f64>,
+    coverage: EstimateCoverage,
+    effective_budget_usd: Option<f64>,
+) -> BudgetEstimateEvaluation {
+    let valid_budget = effective_budget_usd.filter(|b| b.is_finite() && *b >= 0.0);
+    let valid_est = estimated_monthly_usd.filter(|e| e.is_finite() && *e >= 0.0);
+    let (budget_evaluation, estimate_enforced) =
+        match (valid_budget, valid_est, coverage.estimate_status) {
+            (Some(budget), Some(est), EstimateStatus::Complete) => {
+                let status = if est > budget {
+                    BudgetEvaluationStatus::Exceeded
+                } else {
+                    BudgetEvaluationStatus::UnderLimit
+                };
+                (status, true)
+            }
+            (Some(budget), Some(est), EstimateStatus::Partial) => {
+                // Known partial spend already exceeding ceiling is reported as `Exceeded`,
+                // while `<= budget` remains `Unavailable` (never falsely passing partial estimates).
+                let status = if est > budget {
+                    BudgetEvaluationStatus::Exceeded
+                } else {
+                    BudgetEvaluationStatus::Unavailable
+                };
+                (status, false)
+            }
+            _ => (BudgetEvaluationStatus::Unavailable, false),
+        };
+    BudgetEstimateEvaluation {
+        effective_monthly_budget_usd: valid_budget,
+        estimated_monthly_usd: valid_est,
+        estimate_status: coverage.estimate_status,
+        budget_evaluation,
+        monthly_budget_estimate_enforced: estimate_enforced,
+        monthly_budget_enforced: MONTHLY_BUDGET_ENFORCED,
+        monthly_budget_advisory_mode: MONTHLY_BUDGET_ADVISORY_MODE.to_string(),
+        coverage,
+    }
+}
+
+/// Convenience wrapper evaluating an offline/online `PricingReport` against `effective_budget_usd`.
+pub fn evaluate_budget_against_pricing(
+    report: &PricingReport,
+    effective_budget_usd: Option<f64>,
+) -> BudgetEstimateEvaluation {
+    let coverage = compute_estimate_coverage(report);
+    let est = report
+        .total_monthly_usd_est
+        .is_finite()
+        .then_some(report.total_monthly_usd_est);
+    evaluate_budget_estimate(est, coverage, effective_budget_usd)
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PricingDiscrepancy {
@@ -149,6 +312,15 @@ impl PricingService {
         options: &PricingEstimateOptions,
     ) -> Result<PricingReport, ApplicationError> {
         estimate_offline_for_page(doc, options)
+    }
+
+    /// Evaluates a `PricingReport` against `effective_budget_usd` using the shared `CORE-P1-5` contract.
+    pub fn evaluate_budget(
+        &self,
+        report: &PricingReport,
+        effective_budget_usd: Option<f64>,
+    ) -> BudgetEstimateEvaluation {
+        evaluate_budget_against_pricing(report, effective_budget_usd)
     }
 
     /// Computes before/after monthly cost delta between two canonical documents.

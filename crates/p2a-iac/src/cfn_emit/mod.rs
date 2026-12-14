@@ -318,8 +318,12 @@ pub(crate) fn emit_cloudformation_yaml(
         doc_map.insert("Outputs".to_string(), Value::Object(outputs));
     }
 
-    let yaml_body =
-        serde_yaml_ng::to_string(&Value::Object(doc_map)).map_err(|e| IacError::Internal {
+    let yaml_opts = serde_saphyr::ser_options! {
+        yaml_12: true,
+        no_lang_directive: true,
+    };
+    let yaml_body = serde_saphyr::to_string_with_options(&Value::Object(doc_map), yaml_opts)
+        .map_err(|e| IacError::Internal {
             message: format!("failed to serialize CloudFormation YAML: {e}"),
         })?;
     let mut header = format!(

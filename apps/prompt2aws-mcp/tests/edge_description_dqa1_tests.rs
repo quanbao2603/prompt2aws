@@ -15,7 +15,7 @@ use p2a_schema::layout::{EdgeLayoutOverride, Point2D};
 use p2a_schema::{
     fingerprint_topology, parse_yaml, ArchitectureDocument, MAX_EDGE_DESCRIPTION_BYTES,
 };
-use prompt2aws_mcp::{ExportWriteFn, McpSession, MCP_PROTOCOL_VERSION, TARGET_PREVIEW_BYTES};
+use prompt2aws_mcp::{ExportWriteFn, McpSession, MCP_INITIALIZE_2025_06_18, TARGET_PREVIEW_BYTES};
 use serde_json::{json, Value};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -171,7 +171,7 @@ fn mcp_initialize_and_edge_description_round_trip_redaction_and_frame_budget() -
             "id": 1,
             "method": "initialize",
             "params": {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "protocolVersion": MCP_INITIALIZE_2025_06_18,
                 "clientInfo": { "name": "dqa1-agent" }
             }
         }),

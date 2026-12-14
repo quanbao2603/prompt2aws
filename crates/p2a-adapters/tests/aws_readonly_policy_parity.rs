@@ -75,7 +75,7 @@ fn aws_readonly_policy_json_matches_discovery_iam_actions_100_percent() -> Resul
         discovery_actions, code_actions,
         "examples/aws-readonly-policy.json drifted from DISCOVERY_IAM_ACTIONS"
     );
-    assert_eq!(DISCOVERY_IAM_ACTIONS.len(), 26);
+    assert_eq!(DISCOVERY_IAM_ACTIONS.len(), 35);
 
     if !preflight_actions.is_empty() {
         let expected_preflight: BTreeSet<String> = ["sts:GetCallerIdentity".to_string()].into();

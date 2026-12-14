@@ -5,18 +5,20 @@
 use std::sync::Arc;
 
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
-    AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState, PortError,
-    PortErrorCategory, ReasoningEffort, SecretKey, SecretStore, TokenUsage,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiDeltaSink,
+    AiProviderCapabilities, AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck,
+    NetworkState, PortError, PortErrorCategory, ReasoningEffort, SecretKey, SecretStore,
+    TokenUsage,
 };
 use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::Value;
 
 use crate::ai::http_transport::{
-    build_http_client, get_secret_nonblocking, post_json_bounded_with_observer, AiHttpConfig,
-    BoundedJsonPost,
+    build_http_client, get_secret_nonblocking, post_json_bounded_with_observer,
+    post_json_streaming_lines, with_sse_accept_header, AiHttpConfig, BoundedJsonPost,
 };
+use crate::ai::streaming_parsers::GeminiStreamAccumulator;
 
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
 pub const GEMINI_INVALID_MODEL_ERROR_CODE: &str = "AI_GEMINI_INVALID_MODEL";
@@ -96,15 +98,23 @@ impl GeminiAdapter {
     }
 }
 
-/// Returns `true` when `model` belongs to the `gemini-2.5-*` family supporting `thinkingConfig`.
-pub fn model_supports_gemini_thinking(model: &str) -> bool {
-    let bare = model
+fn bare_gemini_model(model: &str) -> String {
+    model
         .trim()
         .rsplit('/')
         .next()
         .unwrap_or(model)
-        .to_ascii_lowercase();
-    bare.starts_with("gemini-2.5")
+        .to_ascii_lowercase()
+}
+
+/// Returns `true` when `model` belongs to the `gemini-2.5-*` or `gemini-3-*` family supporting `thinkingConfig`.
+pub fn model_supports_gemini_thinking(model: &str) -> bool {
+    let bare = bare_gemini_model(model);
+    bare.starts_with("gemini-2.5") || bare.starts_with("gemini-3")
+}
+
+fn model_forbids_zero_thinking_budget(model: &str) -> bool {
+    bare_gemini_model(model).starts_with("gemini-2.5-pro")
 }
 
 fn gemini_thinking_budget(effort: ReasoningEffort, max_output_tokens: u32) -> u32 {
@@ -152,9 +162,23 @@ pub fn build_gemini_request_body_for_model(
             .filter(|e| *e != ReasoningEffort::Auto)
         {
             let budget = gemini_thinking_budget(effort, request.max_output_tokens);
-            gen_cfg["thinkingConfig"] = serde_json::json!({
-                "thinkingBudget": budget
-            });
+            if model_forbids_zero_thinking_budget(model) {
+                if effort != ReasoningEffort::None {
+                    if budget >= 128 {
+                        gen_cfg["thinkingConfig"] = serde_json::json!({
+                            "thinkingBudget": budget
+                        });
+                    } else if request.max_output_tokens == 0 || request.max_output_tokens > 256 {
+                        gen_cfg["thinkingConfig"] = serde_json::json!({
+                            "thinkingBudget": 128
+                        });
+                    }
+                }
+            } else {
+                gen_cfg["thinkingConfig"] = serde_json::json!({
+                    "thinkingBudget": budget
+                });
+            }
         }
     }
     let mut parts = Vec::with_capacity(1 + request.image_attachments.len());
@@ -195,27 +219,55 @@ pub fn parse_gemini_response_body(
             false,
         )
     })?;
-    let content = val
+    let first_cand = val
         .get("candidates")
         .and_then(|c| c.as_array())
-        .and_then(|arr| arr.first())
+        .and_then(|arr| arr.first());
+    let finish_reason = first_cand
+        .and_then(|c| c.get("finishReason"))
+        .and_then(Value::as_str);
+    let usage_meta = val.get("usageMetadata");
+    let thoughts_tokens = usage_meta
+        .and_then(|u| u.get("thoughtsTokenCount"))
+        .and_then(Value::as_u64);
+    let parts = first_cand
         .and_then(|cand| cand.get("content"))
         .and_then(|c| c.get("parts"))
-        .and_then(|p| p.as_array())
-        .and_then(|parts| parts.first())
-        .and_then(|part| part.get("text"))
-        .and_then(|s| s.as_str())
-        .ok_or_else(|| {
-            PortError::new(
-                port_error_codes::INVALID_RESPONSE,
-                PortErrorCategory::InvalidResponse,
-                "Gemini response missing candidates[0].content.parts[0].text",
-                false,
-            )
-        })?
-        .to_string();
+        .and_then(|p| p.as_array());
 
-    let usage_meta = val.get("usageMetadata");
+    let mut content = String::new();
+    let mut saw_thought = false;
+    if let Some(parts_arr) = parts {
+        for part in parts_arr {
+            if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                saw_thought = true;
+                continue;
+            }
+            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                content.push_str(text);
+            }
+        }
+    }
+    if content.trim().is_empty() {
+        let fr = finish_reason.unwrap_or("unknown");
+        let thoughts_str = thoughts_tokens.map_or_else(|| "none".to_string(), |n| n.to_string());
+        let msg = if parts.is_none() {
+            format!("Gemini response missing candidates[0].content.parts (model={model_id}, finishReason={fr}, thoughtsTokenCount={thoughts_str})")
+        } else if finish_reason == Some("MAX_TOKENS") || saw_thought {
+            format!(
+                "Gemini model '{model_id}' returned empty answer text (finishReason={fr}, thoughtsTokenCount={thoughts_str}); raise max_output_tokens or lower reasoning_effort"
+            )
+        } else {
+            format!("Gemini response missing non-thought text part (model={model_id}, finishReason={fr}, thoughtsTokenCount={thoughts_str})")
+        };
+        return Err(PortError::new(
+            port_error_codes::INVALID_RESPONSE,
+            PortErrorCategory::InvalidResponse,
+            msg,
+            false,
+        ));
+    }
+
     let usage = TokenUsage {
         input_tokens: usage_meta
             .and_then(|u| u.get("promptTokenCount"))
@@ -273,13 +325,25 @@ impl AiProviderPort for GeminiAdapter {
         cancel: &'a dyn CancellationCheck,
         observer: Option<Arc<dyn AiRetryObserver>>,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        self.complete_structured_streaming(request, cancel, observer, None)
+    }
+
+    fn complete_structured_streaming<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
+        delta_sink: Option<Arc<dyn AiDeltaSink>>,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
             let model =
                 validate_gemini_model_id(request.model.as_deref().unwrap_or(&self.default_model))?;
-            let url = format!(
-                "{}/{model}:generateContent",
-                self.base_url.trim_end_matches('/')
-            );
+            let action = if delta_sink.is_some() {
+                "streamGenerateContent?alt=sse"
+            } else {
+                "generateContent"
+            };
+            let url = format!("{}/{model}:{action}", self.base_url.trim_end_matches('/'));
             self.policy
                 .validate_url(&url)
                 .map_err(|err| PortError::policy_denied(err.to_string()))?;
@@ -305,22 +369,41 @@ impl AiProviderPort for GeminiAdapter {
             headers.insert(HeaderName::from_static("x-goog-api-key"), key_val);
 
             let body = build_gemini_request_body_for_model(&request, model);
-            let raw = post_json_bounded_with_observer(
+            let Some(sink) = delta_sink else {
+                let raw = post_json_bounded_with_observer(
+                    BoundedJsonPost {
+                        provider_id: "gemini",
+                        client: &self.client,
+                        policy: &self.policy,
+                        cfg: &self.http_cfg,
+                        url: &url,
+                        headers,
+                        body: &body,
+                    },
+                    cancel,
+                    observer.as_deref(),
+                )
+                .await?;
+                return parse_gemini_response_body(&raw, &request.request_id, model);
+            };
+
+            let mut acc = GeminiStreamAccumulator::new(&request.request_id, model);
+            post_json_streaming_lines(
                 BoundedJsonPost {
                     provider_id: "gemini",
                     client: &self.client,
                     policy: &self.policy,
                     cfg: &self.http_cfg,
                     url: &url,
-                    headers,
+                    headers: with_sse_accept_header(headers),
                     body: &body,
                 },
                 cancel,
                 observer.as_deref(),
+                |line| acc.push_line(line, Some(sink.as_ref())),
             )
             .await?;
-
-            parse_gemini_response_body(&raw, &request.request_id, model)
+            acc.finish()
         })
     }
 }

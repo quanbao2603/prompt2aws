@@ -4,22 +4,35 @@
 use std::sync::Arc;
 
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
-    AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState, PortError,
-    PortErrorCategory, SecretKey, SecretStore, TokenUsage,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiDeltaSink,
+    AiProviderCapabilities, AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck,
+    NetworkState, PortError, PortErrorCategory, ReasoningEffort, SecretKey, SecretStore,
+    TokenUsage,
 };
 use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::Value;
 
 use crate::ai::http_transport::{
-    build_http_client, get_secret_nonblocking, post_json_bounded_with_observer, AiHttpConfig,
-    BoundedJsonPost,
+    build_http_client, get_secret_nonblocking, post_json_bounded_with_observer,
+    post_json_streaming_lines, with_sse_accept_header, AiHttpConfig, BoundedJsonPost,
 };
+use crate::ai::streaming_parsers::AnthropicStreamAccumulator;
 
 pub const DEFAULT_ANTHROPIC_COMPATIBLE_ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
 pub const DEFAULT_ANTHROPIC_COMPATIBLE_MODEL: &str = "claude-3-7-sonnet-20250219";
 pub const ANTHROPIC_API_VERSION: &str = "2023-06-01";
+const ANTHROPIC_CACHE_THRESHOLD_BYTES: usize = 256;
+
+fn model_supports_anthropic_thinking(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.contains("claude-3-7")
+        || lower.contains("claude-3.7")
+        || lower.contains("claude-sonnet-4")
+        || lower.contains("claude-opus-4")
+        || lower.contains("claude-haiku-4")
+        || lower.contains("claude-4")
+}
 
 /// Normalizes a user-supplied base URL into an Anthropic Messages endpoint:
 /// - Empty -> `DEFAULT_ANTHROPIC_COMPATIBLE_ENDPOINT`
@@ -72,18 +85,55 @@ pub fn build_anthropic_request_body(request: &AiCompletionRequest, default_model
         Value::Array(parts)
     };
 
-    serde_json::json!({
+    let max_tokens = request.max_output_tokens.max(1);
+    let system_value = if request.system_prompt.len() >= ANTHROPIC_CACHE_THRESHOLD_BYTES {
+        serde_json::json!([{
+            "type": "text",
+            "text": request.system_prompt,
+            "cache_control": { "type": "ephemeral" }
+        }])
+    } else {
+        Value::String(request.system_prompt.clone())
+    };
+
+    let mut body = serde_json::json!({
         "model": model,
-        "max_tokens": request.max_output_tokens.max(1),
-        "temperature": f64::from(request.temperature_tenths) / 10.0,
-        "system": request.system_prompt,
+        "max_tokens": max_tokens,
+        "system": system_value,
         "messages": [
             {
                 "role": "user",
                 "content": user_content
             }
         ]
-    })
+    });
+
+    let thinking_budget = if model_supports_anthropic_thinking(model) {
+        match request.reasoning_effort {
+            Some(ReasoningEffort::Low) => Some(2_048u32),
+            Some(ReasoningEffort::Medium) => Some(4_096u32),
+            Some(ReasoningEffort::High) => Some(8_192u32),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    if let Some(desired_budget) = thinking_budget.filter(|_| max_tokens > 1_024) {
+        let clamped_budget = desired_budget.min(max_tokens.saturating_sub(1)).max(1_024);
+        body["thinking"] = serde_json::json!({
+            "type": "enabled",
+            "budget_tokens": clamped_budget
+        });
+    } else {
+        body["temperature"] = serde_json::json!(f64::from(request.temperature_tenths) / 10.0);
+        if model_supports_anthropic_thinking(model)
+            && request.reasoning_effort == Some(ReasoningEffort::None)
+        {
+            body["thinking"] = serde_json::json!({ "type": "disabled" });
+        }
+    }
+    body
 }
 
 /// Pure wire response parser for Anthropic Messages API (unit-testable offline).
@@ -102,6 +152,21 @@ pub fn parse_anthropic_response_body(
             false,
         )
     })?;
+
+    let stop_reason = val
+        .get("stop_reason")
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if stop_reason == Some("refusal") {
+        return Err(PortError::new(
+            port_error_codes::POLICY_DENIED,
+            PortErrorCategory::PolicyDenied,
+            "anthropic_compatible refused completion (stop_reason=refusal)",
+            false,
+        ));
+    }
 
     let blocks = val
         .get("content")
@@ -125,10 +190,13 @@ pub fn parse_anthropic_response_body(
     }
 
     if text_parts.is_empty() {
+        let reason_note = stop_reason
+            .map(|r| format!(" (stop_reason={r})"))
+            .unwrap_or_default();
         return Err(PortError::new(
             port_error_codes::INVALID_RESPONSE,
             PortErrorCategory::InvalidResponse,
-            "anthropic_compatible response missing text content blocks",
+            format!("anthropic_compatible response missing text content blocks{reason_note}"),
             false,
         ));
     }
@@ -287,6 +355,16 @@ impl AiProviderPort for AnthropicCompatibleAdapter {
         cancel: &'a dyn CancellationCheck,
         observer: Option<Arc<dyn AiRetryObserver>>,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        self.complete_structured_streaming(request, cancel, observer, None)
+    }
+
+    fn complete_structured_streaming<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
+        delta_sink: Option<Arc<dyn AiDeltaSink>>,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
             let api_key = get_secret_nonblocking(
                 &self.secret_store,
@@ -315,23 +393,47 @@ impl AiProviderPort for AnthropicCompatibleAdapter {
                 HeaderValue::from_static(ANTHROPIC_API_VERSION),
             );
 
-            let body = build_anthropic_request_body(&request, &self.default_model);
-            let raw = post_json_bounded_with_observer(
+            let mut body = build_anthropic_request_body(&request, &self.default_model);
+            let Some(sink) = delta_sink else {
+                let raw = post_json_bounded_with_observer(
+                    BoundedJsonPost {
+                        provider_id: "anthropic_compatible",
+                        client: &self.client,
+                        policy: &self.policy,
+                        cfg: &self.http_cfg,
+                        url: &self.endpoint,
+                        headers,
+                        body: &body,
+                    },
+                    cancel,
+                    observer.as_deref(),
+                )
+                .await?;
+                return parse_anthropic_response_body(
+                    &raw,
+                    &request.request_id,
+                    &self.default_model,
+                );
+            };
+
+            body["stream"] = Value::Bool(true);
+            let mut acc = AnthropicStreamAccumulator::new(&request.request_id, &self.default_model);
+            post_json_streaming_lines(
                 BoundedJsonPost {
                     provider_id: "anthropic_compatible",
                     client: &self.client,
                     policy: &self.policy,
                     cfg: &self.http_cfg,
                     url: &self.endpoint,
-                    headers,
+                    headers: with_sse_accept_header(headers),
                     body: &body,
                 },
                 cancel,
                 observer.as_deref(),
+                |line| acc.push_line(line, Some(sink.as_ref())),
             )
             .await?;
-
-            parse_anthropic_response_body(&raw, &request.request_id, &self.default_model)
+            acc.finish()
         })
     }
 }

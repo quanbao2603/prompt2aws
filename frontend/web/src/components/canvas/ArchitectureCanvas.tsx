@@ -6,19 +6,23 @@ import type {
   ArchitectureDocument,
   CatalogIconEntry,
   CatalogMetadataResponse,
+  DocumentSummary,
   IntPoint,
   LayoutResult,
   ResolvedTheme,
+  SampleId,
   ThemePreset
 } from "../../api/types";
 import { buildServiceMetadataIndex } from "../../canvas/containerPresentation";
 import type { QuickConnectDirection } from "../../canvas/pinPatchBuilder";
 import type { DeleteElementTarget } from "../../canvas/topologyPatchBuilder";
+import type { NodeReparentMove } from "../../canvas/viewportInteraction";
 import type { AlignMode } from "../../canvas/clipboardAlign";
 import { layoutResultToReactFlow, type PreviewDiffSets } from "../../canvas/viewModel";
 import type { PinElementTarget } from "../../canvas/pinPatchBuilder";
 import type { SelectedElement } from "../../hooks/useCanvasMutations";
 import {
+  CanvasAnnotationResizeContext,
   CanvasIconContext,
   CanvasInlineRenameContext,
   CanvasResizeContext,
@@ -42,6 +46,7 @@ export interface ArchitectureCanvasProps {
   resolvedTheme: ResolvedTheme;
   selected: SelectedElement | null;
   bottleneckNodeIds: ReadonlySet<string>;
+  recentDocuments?: DocumentSummary[];
   iconAssetBySlug: Readonly<Record<string, string>>;
   catalogEntries?: CatalogIconEntry[];
   catalogMetadata?: CatalogMetadataResponse | null;
@@ -62,6 +67,10 @@ export interface ArchitectureCanvasProps {
     newParentId: string | null,
     pinPosition?: { x: number; y: number }
   ) => void;
+  onReparentNodes?: (moves: NodeReparentMove[]) => void;
+  onDropCatalogEntry?: (entry: CatalogIconEntry, parentId: string | null, position: { x: number; y: number }) => void;
+  onDropFile?: (file: File) => void;
+  onClearBottlenecks?: () => void;
   onDeleteElements: (items: DeleteElementTarget[]) => void;
   onSetEdgeWaypoints?: (edgeId: string, waypoints: IntPoint[]) => void;
   onAlignSelected?: (selectedIds: string[], mode: AlignMode) => void;
@@ -78,7 +87,8 @@ export interface ArchitectureCanvasProps {
   onRenameContainer?: (containerId: string, label: string) => void;
   onRenameEdge?: (edgeId: string, label: string) => void;
   onUpdateAnnotationText?: (annotationId: string, text: string) => void;
-  onLoadSample: () => void;
+  onSelectDocument?: (docId: string) => void;
+  onLoadSample: (sampleId?: SampleId) => void;
   onImportFile: () => void;
   onOpenAiGenerate: () => void;
 }
@@ -91,6 +101,7 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   resolvedTheme,
   selected,
   bottleneckNodeIds,
+  recentDocuments = [],
   iconAssetBySlug,
   catalogEntries = [],
   catalogMetadata = null,
@@ -107,6 +118,10 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   onSelect,
   onPinElements,
   onMoveNodeParent,
+  onReparentNodes,
+  onDropCatalogEntry,
+  onDropFile,
+  onClearBottlenecks,
   onDeleteElements,
   onSetEdgeWaypoints,
   onAlignSelected,
@@ -119,6 +134,7 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   onRenameContainer,
   onRenameEdge,
   onUpdateAnnotationText,
+  onSelectDocument,
   onLoadSample,
   onImportFile,
   onOpenAiGenerate
@@ -145,10 +161,20 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
     },
     [onPinElements]
   );
+  const handleResizeAnnotation = useCallback(
+    (id: string, x: number, y: number, w: number, h: number) => {
+      onPinElements([{ type: "annotation", id, x, y, w, h }]);
+    },
+    [onPinElements]
+  );
 
   const resizeCtxValue = useMemo(
     () => (previewActive ? null : handleResizeContainer),
     [previewActive, handleResizeContainer]
+  );
+  const annotationResizeCtxValue = useMemo(
+    () => (previewActive ? null : handleResizeAnnotation),
+    [previewActive, handleResizeAnnotation]
   );
 
   const serviceMetadataIndex = useMemo(
@@ -172,8 +198,11 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
     return (
       <Suspense fallback={null}>
         <WelcomeEmptyState
+          recentDocuments={recentDocuments}
+          onSelectDocument={onSelectDocument}
           onLoadSample={onLoadSample}
           onImportFile={onImportFile}
+          onDropFile={onDropFile}
           onOpenAiGenerate={onOpenAiGenerate}
         />
       </Suspense>
@@ -185,6 +214,7 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
       <CanvasThemeContext.Provider value={themeCtxValue}>
         <CanvasServiceMetadataContext.Provider value={serviceMetadataIndex}>
           <CanvasResizeContext.Provider value={resizeCtxValue}>
+            <CanvasAnnotationResizeContext.Provider value={annotationResizeCtxValue}>
             <CanvasInlineRenameContext.Provider value={inlineRenameCtxValue}>
               <ReactFlowProvider>
                 <CanvasViewport
@@ -200,6 +230,7 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
                   showMiniMap={showMiniMap}
                   snapToGrid={snapToGrid}
                   selectedId={selected?.id ?? null}
+                  bottleneckCount={bottleneckNodeIds.size}
                 topologyFingerprint={topologyFingerprint ?? layout.topology_fingerprint}
                 previewOverlay={previewOverlay}
                 viewportCenterRef={viewportCenterRef}
@@ -207,6 +238,10 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
                 onSelect={onSelect}
                 onPinElements={onPinElements}
                 onMoveNodeParent={onMoveNodeParent}
+                onReparentNodes={onReparentNodes}
+                onDropCatalogEntry={onDropCatalogEntry}
+                onDropFile={onDropFile}
+                onClearBottlenecks={onClearBottlenecks}
                 onDeleteElements={onDeleteElements}
                 onSetEdgeWaypoints={onSetEdgeWaypoints}
                 onAlignSelected={onAlignSelected}
@@ -218,6 +253,7 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
               />
               </ReactFlowProvider>
             </CanvasInlineRenameContext.Provider>
+            </CanvasAnnotationResizeContext.Provider>
           </CanvasResizeContext.Provider>
         </CanvasServiceMetadataContext.Provider>
       </CanvasThemeContext.Provider>

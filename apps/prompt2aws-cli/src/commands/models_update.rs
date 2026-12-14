@@ -1,9 +1,11 @@
 //! `models update` CLI subcommand (`C1-1`, Wave U8 DB `v8` reasoning controls & secret wipe).
 
 use clap::Args;
-use p2a_application::{is_supported_model_protocol, SaveModelProfileRequest};
+use p2a_application::SaveModelProfileRequest;
 
-use super::models::{profile_json_view, read_optional_api_key, ReasoningEffortArg};
+use super::models::{
+    profile_json_view, read_optional_api_key, ModelProtocolArg, ReasoningEffortArg,
+};
 use crate::commands::output::confirm_or_require_yes;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliDbState, CliRuntimeOptions};
@@ -13,8 +15,8 @@ pub struct UpdateModelArgs {
     /// Saved model profile ID to update.
     pub profile_id: String,
     /// Optional updated protocol (`openai | gemini | bedrock | ollama | openai_compatible | anthropic_compatible`).
-    #[arg(long)]
-    pub protocol: Option<String>,
+    #[arg(long, value_enum)]
+    pub protocol: Option<ModelProtocolArg>,
     /// Optional updated model identifier.
     #[arg(long)]
     pub model: Option<String>,
@@ -58,18 +60,7 @@ pub struct UpdateModelArgs {
 }
 
 pub(super) fn run_update(args: UpdateModelArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let protocol_override = match args.protocol {
-        Some(raw) => {
-            let normalized = raw.trim().to_ascii_lowercase();
-            if !is_supported_model_protocol(&normalized) {
-                return Err(CliFailure::runtime(format!(
-                    "unsupported model protocol '{raw}'"
-                )));
-            }
-            Some(normalized)
-        }
-        None => None,
-    };
+    let protocol_override = args.protocol.map(|p| p.as_str().to_string());
 
     let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
     match ro.db_state() {

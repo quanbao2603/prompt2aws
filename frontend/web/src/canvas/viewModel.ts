@@ -35,6 +35,7 @@ export interface AwsContainerNodeData extends Record<string, unknown> {
   kind: string;
   label: string;
   subtitle?: string | null;
+  description?: string | null;
   parent?: string | null;
   pinned: boolean;
   iconAsset?: string | null;
@@ -53,6 +54,7 @@ export interface AwsServiceNodeData extends Record<string, unknown> {
   kind: string;
   label: string;
   subtitle?: string | null;
+  description?: string | null;
   slug: string;
   parent?: string | null;
   pinned: boolean;
@@ -87,6 +89,7 @@ export interface AwsAnnotationNodeData extends Record<string, unknown> {
   text: string;
   lines: string[];
   attach_to?: string | null;
+  attachLabel?: string | null;
   parent?: string | null;
   pinned: boolean;
   width: number;
@@ -140,6 +143,9 @@ export function layoutResultToReactFlow(
   const diff = options?.previewDiff;
   const builtins = options?.builtinContainers;
 
+  const metaDesc = (m?: { metadata?: Record<string, unknown> }) =>
+    typeof m?.metadata?.description === "string" ? m.metadata.description : null;
+
   const rfNodes: RfNode[] = Object.entries(layout.containers ?? {})
     .map(([id, geom]) => ({ id, geom, depth: computeContainerDepth(id, containerMap) }))
     .sort((a, b) => a.depth - b.depth || a.id.localeCompare(b.id))
@@ -150,7 +156,7 @@ export function layoutResultToReactFlow(
       position: { x: r.x, y: r.y }, width: r.w, height: r.h, zIndex: 1 + depth, draggable: true, selectable: true,
       style: { width: r.w, height: r.h },
       data: {
-        kind, label: m?.label ?? id, subtitle: m?.subtitle ?? null, parent: m?.parent ?? null,
+        kind, label: m?.label ?? id, subtitle: m?.subtitle ?? null, description: metaDesc(m), parent: m?.parent ?? null,
         pinned: pinnedContainers.has(id), iconAsset: m?.icon_ref?.asset ?? resolveContainerGroupAsset(kind, builtins, true),
         headerHeight: geom.header_rect.h, headerRect: geom.header_rect,
         ...(geom.title_rect ? { titleRect: geom.title_rect } : {}),
@@ -177,7 +183,8 @@ export function layoutResultToReactFlow(
       width: r.w, height: r.h, zIndex: 100, draggable: true, selectable: true, style: { width: r.w, height: r.h },
       data: {
         kind: m?.kind ?? "aws_service", label: m?.label ?? (geom.label_lines.join(" ") || id),
-        subtitle: m?.subtitle ?? null, slug, parent: m?.parent ?? null, pinned: pinnedNodes.has(id),
+        subtitle: m?.subtitle ?? null, description: metaDesc(m),
+        slug, parent: m?.parent ?? null, pinned: pinnedNodes.has(id),
         bottleneck: bottlenecks.has(id), iconAsset, bodyRect: r, labelRect: geom.label_rect,
         labelLines: geom.label_lines,
         ...(geom.subtitle_lines ? { subtitleLines: geom.subtitle_lines } : {}),
@@ -221,11 +228,16 @@ export function layoutResultToReactFlow(
     const r = geom.rect;
     const kind: AnnotationKind = m?.kind ?? geom.kind ?? "note";
     const lines = Array.isArray(geom.lines) && geom.lines.length > 0 ? geom.lines : m?.text ? m.text.split("\n") : [id];
+    const attachId = m?.attach_to ?? geom.attach_to ?? null;
+    const attachLabel = attachId
+      ? containerMap.get(attachId)?.label ?? nodeMap.get(attachId)?.label ?? edgeMap.get(attachId)?.label ?? attachId
+      : null;
     const data: AwsAnnotationNodeData = {
       kind,
       text: m?.text ?? lines.join("\n"),
       lines,
-      attach_to: m?.attach_to ?? geom.attach_to ?? null,
+      attach_to: attachId,
+      attachLabel,
       parent: m?.parent ?? geom.parent ?? null,
       pinned: Boolean(geom.pinned) || pinnedAnnotations.has(id),
       width: r.w,

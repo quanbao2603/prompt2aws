@@ -5,42 +5,101 @@
 //! and complete serialized JSON-RPC 2.0 frame size (`<= MAX_RESPONSE_BYTES` = 512 KiB).
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use p2a_application::render_export_service::{PngPreviewRequest, PngPreviewResult};
 use p2a_application::ExportArchitectureService;
 use p2a_ports::CancellationCheck;
 use p2a_schema::layout::{EdgeRoutingStyle, ThemePreset};
-use p2a_schema::{fingerprint_topology, ArchitectureDocument};
+use p2a_schema::ArchitectureDocument;
 use serde_json::{json, Value};
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::handlers::documents::{parse_edge_routing, parse_theme_preset};
 use crate::protocol::budget::{
-    try_build_binary_resource_frame, try_build_multimodal_tool_frame, MAX_RESPONSE_BYTES,
+    try_build_binary_resource_frame, try_build_multimodal_tool_frame_for_era, MAX_RESPONSE_BYTES,
 };
-use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
+use crate::protocol::era::ProtocolEra;
+use crate::protocol::rpc_framing::ToolExecError;
 use crate::protocol::tool_router::ToolReplyPayload;
-use crate::protocol::{McpExecutionContext, McpSharedState};
-use crate::tools::RenderPreviewImageArgs;
+use crate::protocol::{McpCancelSignal, McpExecutionContext, McpSharedState};
+use crate::tools::{EdgeRoutingArg, RenderPreviewImageArgs, ThemePresetArg};
 
 pub(crate) const MAX_CONCURRENT_PREVIEW_RENDERS: usize = 2;
-const PREVIEW_SEMAPHORE_POLL_MS: u64 = 15;
 const PREVIEW_SEMAPHORE_WAIT_MS: u64 = 2_000;
 
+pub(crate) async fn acquire_preview_permit_async(
+    shared: &McpSharedState,
+    cancel: &McpCancelSignal,
+) -> Result<OwnedSemaphorePermit, ToolExecError> {
+    acquire_from_semaphore_async(
+        &shared.preview_semaphore,
+        cancel,
+        Duration::from_millis(PREVIEW_SEMAPHORE_WAIT_MS),
+    )
+    .await
+}
+
+async fn acquire_from_semaphore_async(
+    semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    cancel: &McpCancelSignal,
+    max_wait: Duration,
+) -> Result<OwnedSemaphorePermit, ToolExecError> {
+    if cancel.is_cancelled() {
+        return Err(ToolExecError::cancelled());
+    }
+    if let Ok(permit) = semaphore.clone().try_acquire_owned() {
+        return Ok(permit);
+    }
+    tokio::select! {
+        biased;
+        _ = cancel.notified() => Err(ToolExecError::cancelled()),
+        res = semaphore.clone().acquire_owned() => res.map_err(|_| {
+            ToolExecError::new(
+                "PREVIEW_RENDER_BUSY",
+                "preview renderer semaphore closed",
+                false,
+                -32000,
+            )
+        }),
+        _ = tokio::time::sleep(max_wait) => Err(ToolExecError::new(
+            "PREVIEW_RENDER_BUSY",
+            "preview renderer concurrency limit reached; retry shortly",
+            true,
+            -32000,
+        )),
+    }
+}
+
 impl McpExecutionContext {
-    pub(crate) fn tool_render_preview_image(
+    pub(crate) fn tool_render_preview_image_for_era(
         &self,
         args: RenderPreviewImageArgs,
         req_id: &Value,
+        era: ProtocolEra,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<ToolReplyPayload, ToolExecError> {
+        let _permit = try_acquire_preview_permit_nonblocking(&self.shared, cancel)?;
+        self.tool_render_preview_image_with_permit(args, req_id, era, cancel)
+    }
+
+    pub(crate) fn tool_render_preview_image_with_permit(
+        &self,
+        args: RenderPreviewImageArgs,
+        req_id: &Value,
+        era: ProtocolEra,
         cancel: &dyn CancellationCheck,
     ) -> Result<ToolReplyPayload, ToolExecError> {
         if cancel.is_cancelled() {
             return Err(ToolExecError::cancelled());
         }
         let requested_scale = parse_preview_scale(args.scale)?;
-        let theme = parse_theme_preset(args.theme.as_deref())?;
-        let edge_routing = parse_edge_routing(args.edge_routing.as_deref())?;
+        let theme = args
+            .theme
+            .map_or(ThemePreset::AwsOfficial, ThemePresetArg::into_preset);
+        let edge_routing = args
+            .edge_routing
+            .map_or(EdgeRoutingStyle::Orthogonal, EdgeRoutingArg::into_style);
         let page_id = args
             .page_id
             .as_deref()
@@ -48,7 +107,6 @@ impl McpExecutionContext {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
-        let _permit = acquire_preview_permit(&self.shared, cancel)?;
         let (doc, source_kind, proposal_id) =
             self.resolve_preview_target(args.document_id.as_deref(), args.proposal_id.as_deref())?;
         let ladder = build_preview_scale_ladder(requested_scale);
@@ -90,8 +148,9 @@ impl McpExecutionContext {
                 "byte_len": rendered.output.bytes.len(),
                 "mime_type": "image/png"
             });
-            match try_build_multimodal_tool_frame(
+            match try_build_multimodal_tool_frame_for_era(
                 req_id,
+                era,
                 summary,
                 &rendered.output.bytes,
                 "image/png",
@@ -105,6 +164,19 @@ impl McpExecutionContext {
     }
 
     pub(crate) fn render_preview_png_resource(
+        &self,
+        doc_id: &str,
+        uri: &str,
+        query: &BTreeMap<String, String>,
+        req_id: &Value,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<Value, (i32, String)> {
+        let _permit = try_acquire_preview_permit_nonblocking(&self.shared, cancel)
+            .map_err(ToolExecError::into_rpc_pair)?;
+        self.render_preview_png_resource_with_permit(doc_id, uri, query, req_id, cancel)
+    }
+
+    pub(crate) fn render_preview_png_resource_with_permit(
         &self,
         doc_id: &str,
         uri: &str,
@@ -136,8 +208,6 @@ impl McpExecutionContext {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
-        let _permit =
-            acquire_preview_permit(&self.shared, cancel).map_err(ToolExecError::into_rpc_pair)?;
         let doc = self
             .open_document_or_not_found(doc_id)
             .map_err(ToolExecError::into_rpc_pair)?;
@@ -174,90 +244,6 @@ impl McpExecutionContext {
         Err(preview_too_large_error(last_oversized).into_rpc_pair())
     }
 
-    fn resolve_preview_target(
-        &self,
-        raw_doc_id: Option<&str>,
-        raw_prop_id: Option<&str>,
-    ) -> Result<(ArchitectureDocument, &'static str, Option<String>), ToolExecError> {
-        let doc_id = normalize_optional_target_id(raw_doc_id, "document_id")?;
-        let prop_id = normalize_optional_target_id(raw_prop_id, "proposal_id")?;
-        match (doc_id, prop_id) {
-            (Some(did), None) => {
-                let doc = self.open_document_or_not_found(did)?;
-                Ok((doc, "live_document", None))
-            }
-            (None, Some(pid)) => {
-                let now = unix_now_secs();
-                let bundle = self
-                    .shared
-                    .services
-                    .runtime_runs
-                    .preview_mcp_proposal_workspace(None, pid, now)
-                    .map_err(ToolExecError::from_app_err)?;
-                match bundle.status.as_str() {
-                    "expired" => {
-                        return Err(ToolExecError::policy_denied(
-                            "PROPOSAL_EXPIRED",
-                            format!("proposal '{pid}' has expired"),
-                        ));
-                    }
-                    "pending_approval" | "approved_by_human" => {}
-                    other => {
-                        return Err(ToolExecError::conflict(
-                            "PROPOSAL_ALREADY_DECIDED",
-                            format!("proposal '{pid}' cannot be previewed (status='{other}')"),
-                        ));
-                    }
-                }
-                if !bundle.is_pre_document_draft {
-                    let live_doc = self.open_document_or_not_found(&bundle.document_id)?;
-                    let live_fp = fingerprint_topology(&live_doc)
-                        .map_err(|e| ToolExecError::internal("FINGERPRINT_ERROR", e.to_string()))?;
-                    if live_doc.document_revision != bundle.base_revision
-                        || live_fp != bundle.fingerprint
-                    {
-                        return Err(ToolExecError::conflict(
-                            "PROPOSAL_STALE",
-                            format!(
-                                "proposal '{pid}' is stale against live document '{}' (base_revision={}, live_revision={})",
-                                bundle.document_id, bundle.base_revision, live_doc.document_revision
-                            ),
-                        ));
-                    }
-                } else if self
-                    .shared
-                    .services
-                    .workspace()
-                    .open_document(&bundle.document_id)
-                    .map_err(ToolExecError::from_app_err)?
-                    .is_some()
-                {
-                    return Err(ToolExecError::conflict(
-                        "PROPOSAL_STALE",
-                        format!(
-                            "pre-document proposal '{pid}' is stale: document '{}' already exists in workspace",
-                            bundle.document_id
-                        ),
-                    ));
-                }
-                let doc = bundle.proposed_document.ok_or_else(|| {
-                    ToolExecError::invalid_input(
-                        "PROPOSAL_HAS_NO_DIAGRAM",
-                        format!(
-                            "proposal '{pid}' (kind '{}') has no diagram topology to render",
-                            bundle.kind
-                        ),
-                    )
-                })?;
-                Ok((doc, "proposal", Some(pid.to_string())))
-            }
-            _ => Err(ToolExecError::invalid_input(
-                "INVALID_PREVIEW_TARGET",
-                "provide exactly one of 'document_id' or 'proposal_id' (mutually exclusive)",
-            )),
-        }
-    }
-
     fn render_preview_png_at_scale(
         &self,
         doc: &ArchitectureDocument,
@@ -282,26 +268,6 @@ impl McpExecutionContext {
     }
 }
 
-fn normalize_optional_target_id<'a>(
-    raw: Option<&'a str>,
-    field: &str,
-) -> Result<Option<&'a str>, ToolExecError> {
-    match raw {
-        None => Ok(None),
-        Some(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                Err(ToolExecError::invalid_input(
-                    "INVALID_PREVIEW_TARGET",
-                    format!("'{field}' must not be blank when supplied"),
-                ))
-            } else {
-                Ok(Some(trimmed))
-            }
-        }
-    }
-}
-
 fn parse_preview_scale(raw: Option<f32>) -> Result<f32, ToolExecError> {
     let scale = raw.unwrap_or(1.0);
     if !scale.is_finite() || !(0.5..=2.0).contains(&scale) {
@@ -323,40 +289,25 @@ pub(crate) fn build_preview_scale_ladder(requested: f32) -> Vec<f32> {
     ladder
 }
 
-fn acquire_preview_permit(
+fn try_acquire_preview_permit_nonblocking(
     shared: &McpSharedState,
     cancel: &dyn CancellationCheck,
 ) -> Result<OwnedSemaphorePermit, ToolExecError> {
-    acquire_from_semaphore(
-        &shared.preview_semaphore,
-        cancel,
-        Duration::from_millis(PREVIEW_SEMAPHORE_WAIT_MS),
-    )
-}
-
-fn acquire_from_semaphore(
-    semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
-    cancel: &dyn CancellationCheck,
-    max_wait: Duration,
-) -> Result<OwnedSemaphorePermit, ToolExecError> {
-    let started = Instant::now();
-    loop {
-        if cancel.is_cancelled() {
-            return Err(ToolExecError::cancelled());
-        }
-        if let Ok(permit) = semaphore.clone().try_acquire_owned() {
-            return Ok(permit);
-        }
-        if started.elapsed() >= max_wait {
-            return Err(ToolExecError::new(
+    if cancel.is_cancelled() {
+        return Err(ToolExecError::cancelled());
+    }
+    shared
+        .preview_semaphore
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            ToolExecError::new(
                 "PREVIEW_RENDER_BUSY",
                 "preview renderer concurrency limit reached; retry shortly",
                 true,
                 -32000,
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(PREVIEW_SEMAPHORE_POLL_MS));
-    }
+            )
+        })
 }
 
 fn preview_too_large_error(actual_bytes: usize) -> ToolExecError {
@@ -368,6 +319,11 @@ fn preview_too_large_error(actual_bytes: usize) -> ToolExecError {
         false,
         -32000,
     )
+    .with_recovery(
+        "Export a workspace PNG or SVG file using p2a_export_architecture instead of an inline preview frame.",
+        Some("p2a_export_architecture"),
+        Some(json!({ "actual_bytes": actual_bytes, "max_bytes": MAX_RESPONSE_BYTES })),
+    )
 }
 
 #[cfg(test)]
@@ -375,16 +331,16 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use p2a_ports::AtomicCancelFlag;
     use serde_json::json;
 
     use super::{
-        acquire_from_semaphore, build_preview_scale_ladder, preview_too_large_error,
+        acquire_from_semaphore_async, build_preview_scale_ladder, preview_too_large_error,
         MAX_CONCURRENT_PREVIEW_RENDERS,
     };
     use crate::protocol::budget::{
         try_build_binary_resource_frame, try_build_multimodal_tool_frame, MAX_RESPONSE_BYTES,
     };
+    use crate::protocol::McpCancelSignal;
 
     #[test]
     fn frame_budget_measures_complete_json_rpc_not_raw_340k_heuristic() {
@@ -416,22 +372,22 @@ mod tests {
         assert_eq!(build_preview_scale_ladder(0.75), vec![0.75, 0.5]);
     }
 
-    #[test]
-    fn preview_semaphore_bounds_concurrency_and_honors_cancel() {
+    #[tokio::test]
+    async fn preview_semaphore_bounds_concurrency_and_honors_cancel() {
         let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PREVIEW_RENDERS));
         let p1 = sem.clone().try_acquire_owned();
         let p2 = sem.clone().try_acquire_owned();
         assert_eq!(MAX_CONCURRENT_PREVIEW_RENDERS, 2);
         assert!(p1.is_ok() && p2.is_ok());
 
-        let cancel = AtomicCancelFlag::new();
-        let busy = acquire_from_semaphore(&sem, &cancel, Duration::from_millis(35));
+        let cancel = McpCancelSignal::new();
+        let busy = acquire_from_semaphore_async(&sem, &cancel, Duration::from_millis(25)).await;
         assert!(busy
             .as_ref()
             .is_err_and(|e| e.code == "PREVIEW_RENDER_BUSY"));
 
         cancel.cancel();
-        let cancelled = acquire_from_semaphore(&sem, &cancel, Duration::from_secs(1));
+        let cancelled = acquire_from_semaphore_async(&sem, &cancel, Duration::from_secs(1)).await;
         assert!(cancelled.as_ref().is_err_and(|e| e.code == "CANCELLED"));
 
         drop(p1);

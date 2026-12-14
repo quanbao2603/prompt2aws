@@ -29,14 +29,27 @@ jobs:
       - name: Architecture Gates 3.0 — Hexagonal, security & boundary gates (11/11)
         shell: pwsh
         run: ./scripts/check-architecture-gates.ps1
+      - name: PowerShell contract & release-manifest checks
+        shell: pwsh
+        run: |
+          ./scripts/tests/check-architecture-gates.tests.ps1
+          ./scripts/tests/generate-release-manifest.tests.ps1
+          ./scripts/tests/verify-aws-sandbox-readonly.contract.ps1
+          ./scripts/generate-release-manifest.ps1 -CheckOnly
+      - name: Pure-core no-default-features isolation check
+        run: |
+          cargo check -p p2a-export --no-default-features
+          cargo check -p p2a-catalog --no-default-features
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy (-D warnings)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Workspace tests (all features + ECA CLI/MCP/Server)
         run: cargo test --workspace --all-features
-      - name: Feature matrix check (aws-live CLI)
-        run: cargo check -p prompt2aws-cli --features aws-live
+      - name: Feature matrix check (aws-live CLI + mcp-http Server)
+        run: |
+          cargo check -p prompt2aws-cli --features aws-live
+          cargo check -p prompt2aws-server --features aws-live,mcp-http
 
   security-gates:
     name: Security & License Gates
@@ -82,8 +95,8 @@ jobs:
       - name: Production bundle build & gzip budget gate
         working-directory: frontend/web
         run: npm run build
-      - name: Verify single-binary embed-web feature compiles with built dist/
-        run: cargo check -p prompt2aws-server --features embed-web
+      - name: Verify single-binary embed-web + aws-live + mcp-http features compile with built dist/
+        run: cargo check -p prompt2aws-server --features embed-web,aws-live,mcp-http
       - name: Build prompt2aws-server and prompt2aws-mcp for browser E2E
         run: cargo build -p prompt2aws-server -p prompt2aws-mcp
       - name: Install Playwright Chromium & run browser E2E (Canvas + Findings + Drift + WLP)
@@ -101,5 +114,11 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Run Windows MSVC test suite
-        run: cargo test -p prompt2aws-cli -p prompt2aws-mcp -p p2a-adapters --all-features
+      - name: Run Windows MSVC test suite & PowerShell contract tests
+        shell: pwsh
+        run: |
+          cargo test -p prompt2aws-cli -p prompt2aws-mcp -p p2a-adapters --all-features
+          Get-ChildItem -Path scripts/tests -Filter *.ps1 | Sort-Object Name | ForEach-Object {
+            & $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

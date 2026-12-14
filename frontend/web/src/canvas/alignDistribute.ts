@@ -45,23 +45,8 @@ function collectAlignRectElements(
   for (const id of selectedIds) {
     if (seen.has(id)) continue;
     seen.add(id);
-    const nodeGeom = layout.nodes?.[id];
-    if (nodeGeom) {
-      const r = nodeGeom.body_rect;
-      raw.push({ type: "node", id, x: r.x, y: r.y, w: r.w, h: r.h });
-      continue;
-    }
-    const contGeom = layout.containers?.[id];
-    if (contGeom) {
-      const r = contGeom.outer_rect;
-      raw.push({ type: "container", id, x: r.x, y: r.y, w: r.w, h: r.h });
-      continue;
-    }
-    const annGeom = layout.annotations?.[id];
-    if (annGeom) {
-      const r = annGeom.rect;
-      raw.push({ type: "annotation", id, x: r.x, y: r.y, w: r.w, h: r.h });
-    }
+    const r = layout.nodes?.[id]?.body_rect ?? layout.containers?.[id]?.outer_rect ?? layout.annotations?.[id]?.rect;
+    if (r) raw.push({ type: layout.nodes?.[id] ? "node" : layout.containers?.[id] ? "container" : "annotation", id, ...r });
   }
   const parentById = new Map<string, string | null>();
   for (const c of page?.topology?.containers ?? []) parentById.set(c.id, c.parent ?? null);

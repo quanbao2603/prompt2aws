@@ -13,12 +13,14 @@ use p2a_schema::ArchitectureDocument;
 use serde_json::Value;
 
 use crate::protocol::budget::whitelist_audit_details;
+use crate::protocol::era::{MCP_MODERN_PROTOCOL_VERSION, META_PROTOCOL_VERSION_KEY};
+use crate::protocol::policy_cache::PolicyCacheState;
 use crate::protocol::subscriptions::SubscriptionManager;
-use crate::protocol::waivers::{make_workspace_waiver_loader, TrustedWaiverLoaderFn};
+use crate::protocol::waivers::TrustedWaiverLoaderFn;
 use crate::protocol::{
     compute_effective_mcp_policy, logging, mcp_apps, policy_loader, ExportWriteFn,
-    McpSessionConfig, McpSharedState, SessionControlState, SessionLifecycleState, ToolExecError,
-    ToolProfile, ToolToolset,
+    McpSessionConfig, McpSharedState, ProtocolEra, SessionControlState, SessionLifecycleState,
+    ToolExecError, ToolProfile, ToolToolset,
 };
 
 /// Lock-free per-request execution snapshot passed to async and `spawn_blocking` workers.
@@ -26,7 +28,7 @@ use crate::protocol::{
 pub struct McpExecutionContext {
     pub(crate) shared: Arc<McpSharedState>,
     pub(crate) actor: ApprovalActor,
-    pub(crate) client_ui_override: Option<bool>,
+    pub(crate) legacy_mcp_apps_override: Option<bool>,
 }
 
 impl McpExecutionContext {
@@ -90,24 +92,7 @@ impl McpExecutionContext {
         doc_revision: u64,
         requested_ids: Option<&[String]>,
     ) -> Result<Vec<PolicyWaiver>, ToolExecError> {
-        let loader = self
-            .shared
-            .trusted_waiver_loader
-            .lock()
-            .map_err(|_| ToolExecError::internal("LOCK_ERROR", "waiver loader lock failed"))?
-            .clone();
-        match loader {
-            Some(f) => f(doc_revision, requested_ids),
-            None => {
-                if requested_ids.is_some_and(|ids| !ids.is_empty()) {
-                    return Err(ToolExecError::invalid_input(
-                        "WAIVERS_NOT_CONFIGURED",
-                        "waiver_ids requested, but trusted workspace waiver loader is not configured",
-                    ));
-                }
-                Ok(Vec::new())
-            }
-        }
+        crate::protocol::waivers::resolve_trusted_waivers_for_ctx(self, doc_revision, requested_ids)
     }
 
     pub(crate) fn effective_policy(&self) -> EffectiveMcpPolicy {
@@ -139,17 +124,63 @@ impl McpExecutionContext {
         policy_loader::build_review_handoff_value(ws.as_deref(), desc.as_ref(), doc_id, proposal_id)
     }
 
-    pub(crate) fn mcp_apps_active_for_params(&self, params: &Value) -> bool {
+    pub(crate) fn mcp_apps_active_for_era(&self, era: ProtocolEra, params: &Value) -> bool {
         let Ok(ctrl) = self.shared.control.lock() else {
             return false;
         };
         if !ctrl.mcp_apps_enabled {
             return false;
         }
-        mcp_apps::request_meta_mcp_apps_override(params).unwrap_or_else(|| {
-            self.client_ui_override
-                .unwrap_or(ctrl.client_supports_mcp_apps)
-        })
+        match era {
+            ProtocolEra::Modern20260728 => {
+                mcp_apps::client_advertises_mcp_apps_for_era(era, params)
+            }
+            ProtocolEra::Legacy20250326 | ProtocolEra::Initialize20250618 => {
+                if let Some(overridden) = self.legacy_mcp_apps_override {
+                    overridden
+                } else {
+                    ctrl.lifecycle == SessionLifecycleState::Ready && ctrl.client_supports_mcp_apps
+                }
+            }
+        }
+    }
+
+    pub(crate) fn mcp_apps_active_for_params(&self, params: &Value) -> bool {
+        let is_modern = params
+            .get("_meta")
+            .and_then(|m| m.get(META_PROTOCOL_VERSION_KEY))
+            .and_then(Value::as_str)
+            == Some(MCP_MODERN_PROTOCOL_VERSION);
+        let era = if is_modern {
+            ProtocolEra::Modern20260728
+        } else if self.legacy_mcp_apps_override.is_some() {
+            ProtocolEra::Initialize20250618
+        } else {
+            self.shared
+                .control
+                .lock()
+                .map(|c| c.negotiated_initialize_era)
+                .unwrap_or(ProtocolEra::Legacy20250326)
+        };
+        self.mcp_apps_active_for_era(era, params)
+    }
+
+    pub(crate) fn antigravity_ui_active_for_era(&self, era: ProtocolEra, params: &Value) -> bool {
+        let Ok(ctrl) = self.shared.control.lock() else {
+            return false;
+        };
+        if !ctrl.mcp_apps_enabled {
+            return false;
+        }
+        match era {
+            ProtocolEra::Modern20260728 => {
+                mcp_apps::client_advertises_antigravity_ui_for_era(era, params)
+            }
+            ProtocolEra::Legacy20250326 | ProtocolEra::Initialize20250618 => {
+                ctrl.lifecycle == SessionLifecycleState::Ready
+                    && ctrl.client_supports_antigravity_ui
+            }
+        }
     }
 }
 
@@ -209,7 +240,9 @@ impl McpSession {
             runtime_descriptor_override: Mutex::new(None),
             control: Mutex::new(SessionControlState {
                 lifecycle: SessionLifecycleState::Uninitialized,
+                negotiated_initialize_era: ProtocolEra::Legacy20250326,
                 discovery_seen: false,
+                startup_read_only: config.read_only,
                 read_only: effective_policy.read_only,
                 enabled_toolsets: config.enabled_toolsets,
                 tool_profile: config.tool_profile,
@@ -219,7 +252,9 @@ impl McpSession {
                 effective_policy,
                 mcp_apps_enabled: false,
                 client_supports_mcp_apps: false,
+                client_supports_antigravity_ui: false,
             }),
+            policy_cache: Mutex::new(PolicyCacheState::default()),
             cancelled_request_ids: Mutex::new(BTreeSet::new()),
             cancelled_order: Mutex::new(VecDeque::new()),
             active_cancellations: Mutex::new(BTreeMap::new()),
@@ -253,17 +288,12 @@ impl McpSession {
             .unwrap_or_else(|_| policy_loader::fail_closed_empty_policy())
     }
 
-    /// Binds workspace root for `.prompt2aws/server-runtime.json` handoffs and auto-installs
-    /// the read-only waiver loader unless one was explicitly injected.
+    /// Binds workspace root for `.prompt2aws/server-runtime.json` handoffs and hot-reloaded
+    /// workspace policy + waiver snapshot resolution (`M-P1-3`).
     pub fn with_workspace_root(self, root: impl Into<PathBuf>) -> Self {
         let root_path = root.into();
         if let Ok(mut guard) = self.shared.workspace_root.lock() {
-            *guard = Some(root_path.clone());
-        }
-        if let Ok(mut wguard) = self.shared.trusted_waiver_loader.lock() {
-            if wguard.is_none() {
-                *wguard = Some(make_workspace_waiver_loader(root_path));
-            }
+            *guard = Some(root_path);
         }
         self
     }
@@ -298,7 +328,7 @@ impl McpSession {
                 message: "failed locking MCP session control state".to_string(),
             })?;
         let eff = compute_effective_mcp_policy(
-            ctrl.read_only,
+            ctrl.startup_read_only,
             ctrl.tool_profile,
             &ctrl.enabled_toolsets,
             policy,
@@ -307,6 +337,20 @@ impl McpSession {
         ctrl.effective_policy = eff;
         ctrl.read_only = ctrl.effective_policy.read_only;
         drop(ctrl);
+        let ws = self
+            .shared
+            .workspace_root
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        let has_disk_file = ws
+            .as_deref()
+            .is_some_and(|r| r.join(p2a_application::WORKSPACE_POLICY_REL_PATH).is_file());
+        self.shared.record_initial_policy_load(
+            ws.as_deref(),
+            policy.is_some() && has_disk_file,
+            None,
+        );
         Ok(self)
     }
 
@@ -320,6 +364,7 @@ impl McpSession {
 
     pub fn set_read_only(&mut self, read_only: bool) {
         if let Ok(mut ctrl) = self.shared.control.lock() {
+            ctrl.startup_read_only = read_only;
             ctrl.read_only = read_only;
             ctrl.recompute_effective_policy();
         }

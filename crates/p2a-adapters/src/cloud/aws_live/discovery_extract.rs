@@ -90,6 +90,9 @@ impl<'a> ExtractionAccumulator<'a> {
             DiscoveryAction::ApiGatewayGetApis => {
                 extract_extended::extract_apigateway_apis(self, val);
             }
+            DiscoveryAction::ApiGatewayGetRestApis => {
+                extract_extended::extract_rest_apigateway_apis(self, val);
+            }
             DiscoveryAction::CognitoListUserPools => {
                 extract_extended::extract_cognito_user_pools(self, val);
             }
@@ -101,6 +104,33 @@ impl<'a> ExtractionAccumulator<'a> {
             }
             DiscoveryAction::AppSyncListGraphqlApis => {
                 extract_extended::extract_appsync_apis(self, val);
+            }
+            DiscoveryAction::EksListClusters => {
+                extract_extended::extract_eks_clusters(self, val);
+            }
+            DiscoveryAction::ElastiCacheDescribeCacheClusters => {
+                extract_extended::extract_elasticache_clusters(self, val);
+            }
+            DiscoveryAction::Route53ListHostedZones => {
+                extract_extended::extract_route53_hosted_zones(self, val);
+            }
+            DiscoveryAction::Wafv2ListWebAcls => {
+                extract_extended::extract_wafv2_web_acls(self, val);
+            }
+            DiscoveryAction::KmsListKeys => {
+                extract_extended::extract_kms_keys(self, val);
+            }
+            DiscoveryAction::SecretsManagerListSecrets => {
+                extract_extended::extract_secrets_manager_secrets(self, val);
+            }
+            DiscoveryAction::EfsDescribeFileSystems => {
+                extract_extended::extract_efs_file_systems(self, val);
+            }
+            DiscoveryAction::EcrDescribeRepositories => {
+                extract_extended::extract_ecr_repositories(self, val);
+            }
+            DiscoveryAction::OpenSearchListDomainNames => {
+                extract_extended::extract_opensearch_domains(self, val);
             }
         }
     }
@@ -137,6 +167,29 @@ pub(super) fn array_at<'a>(val: &'a Value, paths: &[&[&str]]) -> Option<&'a Vec<
         }
     }
     None
+}
+
+pub(super) fn values_at<'a>(val: &'a Value, paths: &[&[&str]]) -> Vec<&'a Value> {
+    for path in paths {
+        let mut cur = val;
+        let mut ok = true;
+        for &seg in *path {
+            let Some(next) = cur.get(seg) else {
+                ok = false;
+                break;
+            };
+            cur = next;
+        }
+        if ok {
+            if let Some(arr) = cur.as_array() {
+                return arr.iter().collect();
+            }
+            if cur.is_object() {
+                return vec![cur];
+            }
+        }
+    }
+    Vec::new()
 }
 
 pub(super) fn extract_tag_name(val: &Value) -> Option<String> {

@@ -6,12 +6,20 @@ use std::sync::Arc;
 
 use clap::{Args, ValueEnum};
 use p2a_application::{
-    estimate_offline_for_page, ApplicationError, ExportArchitectureRequest, IacTargetFormat,
-    PricingEstimateOptions, PricingWhatIfNodeOverride,
+    estimate_offline_for_page, evaluate_budget_against_pricing, ApplicationError,
+    ExportArchitectureRequest, IacTargetFormat, PricingEstimateOptions,
 };
 
+use crate::commands::format_utils::format_sim_status;
+use crate::commands::iac_sim_tables::{
+    attach_budget_evaluation_json, parse_what_if_overrides, print_budget_summary_line,
+    print_pricing_bom_table, print_simulation_tables,
+};
 use crate::commands::input::{load_document_from_path, InputTargetArgs};
 use crate::commands::output::load_document_with_global;
+use crate::commands::policy_budget::{
+    resolve_price_budget_policy, verify_policy_snapshot_unchanged,
+};
 use crate::commands::progress::run_cancellable_async;
 use crate::commands::{CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
@@ -56,8 +64,11 @@ pub struct TerraformArgs {
     /// Approve writing Terraform bundle files.
     #[arg(long)]
     pub yes: bool,
+    /// Print generated IaC files to stdout instead of writing to disk.
+    #[arg(long, conflicts_with = "out")]
+    pub print: bool,
     /// Emit JSON report.
-    #[arg(long)]
+    #[arg(long = "json-report", visible_alias = "json")]
     pub json_report: bool,
 }
 
@@ -74,6 +85,9 @@ pub struct PriceArgs {
     /// Compare estimated cost delta against another `.p2a.yaml`/`.p2a.json` baseline/proposed file.
     #[arg(long, value_name = "FILE")]
     pub compare: Option<PathBuf>,
+    /// Advisory monthly cost ceiling in USD (`min` tightening with workspace policy).
+    #[arg(long)]
+    pub budget: Option<f64>,
     /// Fetch live online AWS pricing when built with `--features aws-live` (incompatible with `--page` / `--what-if`).
     #[arg(long)]
     pub online: bool,
@@ -112,99 +126,13 @@ pub struct SimulateArgs {
     pub json: bool,
 }
 
-fn parse_what_if_quantity(raw_qty: &str) -> Result<f64, CliFailure> {
-    let parsed: f64 = raw_qty.trim().parse().map_err(|err| {
-        CliFailure::runtime(format!("invalid --what-if quantity '{raw_qty}': {err}"))
-    })?;
-    if !parsed.is_finite() || !(0.0..=10_000.0).contains(&parsed) {
-        return Err(CliFailure::runtime(format!(
-            "invalid --what-if quantity '{raw_qty}': must be finite within 0..=10000"
-        )));
-    }
-    Ok(parsed)
-}
-
-fn parse_what_if_overrides(
-    specs: &[String],
-) -> Result<BTreeMap<String, PricingWhatIfNodeOverride>, CliFailure> {
-    let mut map: BTreeMap<String, PricingWhatIfNodeOverride> = BTreeMap::new();
-    for raw in specs {
-        if let Some((node_part, rest)) = raw.split_once('=') {
-            let node_id = node_part.trim();
-            if node_id.is_empty() || rest.trim().is_empty() {
-                return Err(CliFailure::runtime(format!(
-                    "invalid --what-if '{raw}': node ID and override value must not be empty"
-                )));
-            }
-            let entry = map.entry(node_id.to_string()).or_default();
-            for part in rest.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(sku) = part
-                    .strip_prefix("sku:")
-                    .or_else(|| part.strip_prefix("sku="))
-                {
-                    let trimmed = sku.trim();
-                    if trimmed.is_empty() {
-                        return Err(CliFailure::runtime(format!(
-                            "invalid --what-if '{raw}': empty sku"
-                        )));
-                    }
-                    entry.sku = Some(trimmed.to_string());
-                } else if let Some(qty) = part
-                    .strip_prefix("qty:")
-                    .or_else(|| part.strip_prefix("qty="))
-                {
-                    entry.quantity = Some(parse_what_if_quantity(qty)?);
-                } else {
-                    entry.sku = Some(part.to_string());
-                }
-            }
-        } else {
-            let parts: Vec<&str> = raw.split(':').collect();
-            if parts.len() < 2 || parts.len() > 3 {
-                return Err(CliFailure::runtime(format!(
-                    "invalid --what-if '{raw}': expected NODE_ID=sku:<SKU>|qty:<N> or <node_id>[:sku][:qty]"
-                )));
-            }
-            let node_id = parts[0].trim();
-            if node_id.is_empty() {
-                return Err(CliFailure::runtime(format!(
-                    "invalid --what-if '{raw}': node ID must not be empty"
-                )));
-            }
-            let sku_part = parts[1].trim();
-            let qty_part = parts.get(2).map(|s| s.trim()).unwrap_or("");
-            if sku_part.is_empty() && qty_part.is_empty() {
-                return Err(CliFailure::runtime(format!(
-                    "invalid --what-if '{raw}': specify sku and/or qty"
-                )));
-            }
-            let entry = map.entry(node_id.to_string()).or_default();
-            if !sku_part.is_empty() {
-                entry.sku = Some(sku_part.to_string());
-            }
-            if !qty_part.is_empty() {
-                entry.quantity = Some(parse_what_if_quantity(qty_part)?);
-            }
-        }
-    }
-    Ok(map)
-}
-
 pub fn run_terraform(args: TerraformArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
-    let approved_dir = if !args.dry_run {
-        match args.out.as_deref() {
-            Some(dir) => Some(runtime.prepare_output_dir(
-                dir,
-                args.yes,
-                true,
-                "write Terraform HCL bundle",
-            )?),
-            None => None,
+    if !args.dry_run {
+        if let Some(dir) = args.out.as_deref() {
+            let _ = runtime.preflight_output_dir(dir)?;
         }
-    } else {
-        None
-    };
+    }
     let input_target = args.target.resolve()?;
     let doc = load_document_with_global(input_target, global)?;
     let mut val_opts = ExportArchitectureRequest::default().validator_options;
@@ -222,6 +150,48 @@ pub fn run_terraform(args: TerraformArgs, global: &GlobalCliArgs) -> Result<(), 
         )
         .map_err(|err| CliFailure::from_application_error(&err))?;
 
+    if args.print && !args.json_report {
+        let comment = match args.format {
+            IacOutputFormatArg::Cdk => "//",
+            IacOutputFormatArg::Terraform | IacOutputFormatArg::Cloudformation => "#",
+        };
+        for (fname, content) in &bundle.files {
+            println!("{comment} === {fname} ===");
+            println!("{content}");
+        }
+        return Ok(());
+    }
+
+    let approved_dir = if !args.dry_run {
+        match args.out.as_deref() {
+            Some(dir) => {
+                let preview_line = format!(
+                    "IaC bundle preview: {} file(s) ({}), mapped_resources={}, warnings={}",
+                    bundle.files.len(),
+                    bundle.files.keys().cloned().collect::<Vec<_>>().join(", "),
+                    bundle.mapped_resources.len(),
+                    bundle.warnings.len()
+                );
+                if args.json_report {
+                    if !global.suppress_stderr_text() {
+                        eprintln!("{preview_line}");
+                    }
+                } else {
+                    println!("{preview_line}");
+                }
+                Some(runtime.prepare_output_dir(
+                    dir,
+                    args.yes,
+                    true,
+                    "write Terraform HCL bundle",
+                )?)
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+
     if let Some(dir) = approved_dir.as_deref() {
         let staged_files: BTreeMap<String, Vec<u8>> = bundle
             .files
@@ -230,7 +200,7 @@ pub fn run_terraform(args: TerraformArgs, global: &GlobalCliArgs) -> Result<(), 
             .collect();
         runtime.write_directory_staged(dir, &staged_files)?;
     }
-    if args.json_report || args.out.is_none() {
+    if args.json_report || args.out.is_none() || args.dry_run {
         let report = serde_json::json!({
             "provenance": bundle.provenance,
             "files": bundle.files.keys().collect::<Vec<_>>(),
@@ -270,12 +240,14 @@ pub fn run_price(
         None => None,
     };
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let (effective_budget, policy_snapshot) = resolve_price_budget_policy(&runtime, args.budget)?;
 
     if let Some(other_doc) = compare_doc.as_ref() {
         let delta = runtime
             .services
             .compute_pricing_delta_with_options(&doc, other_doc, &options)
             .map_err(|err| CliFailure::from_application_error(&err))?;
+        verify_policy_snapshot_unchanged(&runtime, policy_snapshot.as_ref())?;
         if args.json {
             let pretty = serde_json::to_string_pretty(&delta)
                 .map_err(|err| CliFailure::runtime(err.to_string()))?;
@@ -323,9 +295,12 @@ pub fn run_price(
                     .await
             }
         })?;
+        verify_policy_snapshot_unchanged(&runtime, policy_snapshot.as_ref())?;
+        let budget_eval = evaluate_budget_against_pricing(&outcome.report, effective_budget);
         if args.json {
-            let pretty = serde_json::to_string_pretty(&outcome)
+            let val = serde_json::to_value(&outcome)
                 .map_err(|err| CliFailure::runtime(err.to_string()))?;
+            let pretty = attach_budget_evaluation_json(val, &budget_eval)?;
             println!("{pretty}");
         } else {
             println!(
@@ -337,29 +312,22 @@ pub fn run_price(
                 outcome.live_quoted_nodes.len(),
                 outcome.fallback_nodes.len()
             );
+            print_budget_summary_line(&budget_eval);
         }
         return Ok(());
     }
 
     let report = estimate_offline_for_page(&doc, &options)
         .map_err(|err| CliFailure::from_application_error(&err))?;
+    verify_policy_snapshot_unchanged(&runtime, policy_snapshot.as_ref())?;
+    let budget_eval = evaluate_budget_against_pricing(&report, effective_budget);
     if args.json {
-        let pretty = serde_json::to_string_pretty(&report)
-            .map_err(|err| CliFailure::runtime(err.to_string()))?;
+        let val =
+            serde_json::to_value(&report).map_err(|err| CliFailure::runtime(err.to_string()))?;
+        let pretty = attach_budget_evaluation_json(val, &budget_eval)?;
         println!("{pretty}");
     } else {
-        println!(
-            "Estimated monthly AWS cost ({}, {}): ${:.2} (range ${:.2} - ${:.2}) [source: {}]",
-            report.region,
-            report.currency,
-            report.total_monthly_usd_est,
-            report.total_monthly_usd_min,
-            report.total_monthly_usd_max,
-            report.price_source
-        );
-        if !report.unpriced_node_ids.is_empty() {
-            println!("Unpriced nodes: {}", report.unpriced_node_ids.join(", "));
-        }
+        print_pricing_bom_table(&report, &budget_eval);
     }
     Ok(())
 }
@@ -407,14 +375,15 @@ pub fn run_simulate(
         println!("{pretty}");
     } else {
         println!(
-            "Simulation {} status={:?} events={} p50={}ms p95={}ms errors={}",
+            "Simulation {} status={} events={} p50={}ms p95={}ms errors={}",
             run.run_id,
-            run.status,
+            format_sim_status(run.status),
             run.metrics["events_processed"],
             run.metrics["p50_latency_ms"],
             run.metrics["p95_latency_ms"],
             run.metrics["errors"]
         );
+        print_simulation_tables(&run);
     }
     Ok(())
 }

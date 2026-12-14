@@ -38,7 +38,7 @@ export const SpecCoverageSummary: React.FC<SpecCoverageSummaryProps> = ({
           {pages.map((p, i) => {
             const active = activePreviewPageId ? activePreviewPageId === p.id : i === 0;
             return (
-              <button key={p.id} type="button" data-testid={`preview-page-btn-${p.id}`} onClick={() => onSelectPreviewPage(p.id)} className={`rounded-md border px-2 py-0.5 font-semibold ${active ? "border-[#FF9900] bg-[#232F3E] text-white" : "p2a-input p2a-sub"}`}>
+              <button key={p.id} type="button" data-testid={`preview-page-btn-${p.id}`} onClick={() => onSelectPreviewPage(p.id)} className={`rounded-md border px-2 py-0.5 font-semibold ${active ? "border-[#FF9900] p2a-navy" : "p2a-input p2a-sub"}`}>
                 P{i + 1}: {p.label}
               </button>
             );

@@ -9,7 +9,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{mpsc, Arc, Barrier};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use prompt2aws_mcp::{MCP_PROTOCOL_VERSION, MCP_RESULT_VERSION};
+use prompt2aws_mcp::{MCP_INITIALIZE_2025_06_18, MCP_RESULT_VERSION};
 use serde_json::{json, Value};
 
 const RAW_PROMPT_SENTINEL: &str = "SECRET_RAW_PROMPT_SENTINEL_CROSS_PROC_42";
@@ -169,7 +169,7 @@ fn run_mcp_session(
         "id": 1,
         "method": "initialize",
         "params": {
-            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "protocolVersion": MCP_INITIALIZE_2025_06_18,
             "clientInfo": { "name": client_name }
         }
     }));

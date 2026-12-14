@@ -7,7 +7,7 @@ use p2a_ai::MAX_INPUT_BYTES;
 use p2a_infrastructure::AppContainer;
 use p2a_ports::ApprovalActor;
 use p2a_schema::parse_yaml;
-use prompt2aws_mcp::{ExportWriteFn, McpSession, MCP_RESULT_VERSION};
+use prompt2aws_mcp::{ExportWriteFn, McpSession, MCP_INITIALIZE_2025_06_18, MCP_RESULT_VERSION};
 use serde_json::{json, Value};
 
 const GOLDEN_AWS: &str = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
@@ -48,7 +48,10 @@ fn setup_mcp() -> (
             "jsonrpc": "2.0",
             "id": 0,
             "method": "initialize",
-            "params": { "clientInfo": { "name": "long-spec-test" } }
+            "params": {
+                "protocolVersion": MCP_INITIALIZE_2025_06_18,
+                "clientInfo": { "name": "long-spec-test" }
+            }
         }),
     );
     assert!(session

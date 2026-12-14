@@ -22,8 +22,12 @@ impl McpExecutionContext {
         let limit = args.limit.unwrap_or(50).clamp(1, 200);
         let filter = ProposalQueryFilter {
             document_id: args.document_id,
-            kinds: args.kinds,
-            statuses: args.statuses,
+            kinds: args
+                .kinds
+                .map(|v| v.into_iter().map(|k| k.as_str().to_string()).collect()),
+            statuses: args
+                .statuses
+                .map(|v| v.into_iter().map(|s| s.as_str().to_string()).collect()),
             include_terminal: args.include_terminal,
             include_receipts: args.include_receipts,
             cursor: args.cursor,
@@ -54,7 +58,35 @@ impl McpExecutionContext {
             .map_err(ToolExecError::from_app_err)?;
 
         let mut obj = Map::new();
-        obj.insert("proposal".to_string(), sanitize_summary_value(&summary));
+        let summary_val = sanitize_summary_value(&summary);
+        obj.insert("proposal".to_string(), summary_val.clone());
+        obj.insert("proposal_id".to_string(), json!(summary.proposal_id));
+        obj.insert("status".to_string(), json!(summary.status));
+        obj.insert("kind".to_string(), json!(summary.kind));
+        if let Some(sub) = summary.proposal_subtype.as_deref() {
+            obj.insert("proposal_subtype".to_string(), json!(sub));
+        }
+        obj.insert("document_id".to_string(), json!(summary.target_document_id));
+        obj.insert("base_revision".to_string(), json!(summary.base_revision));
+        obj.insert("state_revision".to_string(), json!(summary.state_revision));
+        if let Some(exp) = summary.expires_at_epoch_secs {
+            obj.insert("expires_at_epoch_secs".to_string(), json!(exp));
+        }
+        if let Some(ref red_sum) = summary_val.get("summary_redacted").cloned() {
+            obj.insert("diff_summary".to_string(), red_sum.clone());
+        }
+        if !summary.diff.is_null() {
+            obj.insert("diff".to_string(), sanitize_mcp_copy(summary.diff.clone()));
+        }
+        if !matches!(
+            summary.status.as_str(),
+            "committed" | "applied" | "rejected" | "deleted" | "expired"
+        ) {
+            obj.insert(
+                "review_handoff".to_string(),
+                self.build_review_handoff(Some(&summary.target_document_id), &summary.proposal_id),
+            );
+        }
 
         if let Some(rec) = self
             .shared
@@ -83,6 +115,15 @@ impl McpExecutionContext {
                     "expected revision {}, live document is at revision {}",
                     args.expected_document_revision, doc.document_revision
                 ),
+            )
+            .with_recovery(
+                "Document revision changed concurrently. Re-read live document state via p2a_get_topology before requesting deletion.",
+                Some("p2a_get_topology"),
+                Some(json!({
+                    "document_id": doc.meta.id,
+                    "live_revision": doc.document_revision,
+                    "live_topology_fingerprint": fp
+                })),
             ));
         }
 
@@ -134,6 +175,7 @@ impl McpExecutionContext {
             "requires_human_approval": true,
             "proposal_id": record.run_id,
             "kind": record.kind,
+            "state_revision": record.state_revision,
             "document_id": args.document_id,
             "expected_document_revision": args.expected_document_revision,
             "delete_impact": build_delete_impact_value(&record),
@@ -204,13 +246,22 @@ fn attach_whitelisted_artifact_detail(
         obj.insert("pages".to_string(), Value::Array(pages));
         let page = match args.page_id.as_deref() {
             Some(pid) => Some(doc.pages.iter().find(|p| p.id == pid).ok_or_else(|| {
+                let page_ids: Vec<&str> = doc.pages.iter().map(|p| p.id.as_str()).collect();
                 ToolExecError::not_found("PAGE_NOT_FOUND", format!("page '{pid}' not found"))
+                    .with_recovery(
+                        "Specified page_id was not found in the proposal document.",
+                        None,
+                        Some(json!({
+                            "proposal_id": args.proposal_id,
+                            "available_page_ids": page_ids
+                        })),
+                    )
             })?),
             None => doc.pages.first(),
         };
         if let Some(target_page) = page {
             obj.insert("page_id".to_string(), json!(target_page.id));
-            let sec = args.section.as_deref().unwrap_or("summary");
+            let sec = args.section.map(|s| s.as_str()).unwrap_or("summary");
             let mut paged = paginate_topology_section(
                 &target_page.topology,
                 Some(sec),

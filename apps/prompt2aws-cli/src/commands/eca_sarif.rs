@@ -1,6 +1,7 @@
 //! SARIF 2.1.0 report builder with redacted findings, `suppressions`, and batch merging (`CLI-5`, `C1-4`, `C2-3`).
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use p2a_application::{redact_chat_text, ArchitectureReviewBundle};
 
@@ -14,13 +15,34 @@ fn sarif_level(severity: &str) -> &'static str {
     }
 }
 
-pub(super) fn sanitize_artifact_uri(target: &InputTarget<'_>) -> String {
-    match target {
-        InputTarget::File(path) => path
-            .file_name()
+fn normalize_rel_sarif_path(path: &Path) -> String {
+    let raw = if path.is_relative() {
+        path.to_string_lossy().replace('\\', "/")
+    } else if let Ok(cwd) = std::env::current_dir() {
+        let canon_cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+        let canon_path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if let Ok(rel) = canon_path.strip_prefix(&canon_cwd) {
+            rel.to_string_lossy().replace('\\', "/")
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+    let trimmed = raw.trim_start_matches("./").trim_start_matches('/');
+    if !trimmed.is_empty() && !trimmed.split('/').any(|seg| seg == "..") {
+        trimmed.to_string()
+    } else {
+        path.file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("architecture.p2a.yaml")
-            .to_string(),
+            .to_string()
+    }
+}
+
+pub(super) fn sanitize_artifact_uri(target: &InputTarget<'_>) -> String {
+    match target {
+        InputTarget::File(path) => normalize_rel_sarif_path(path),
         InputTarget::Stdin => "stdin://document".to_string(),
         InputTarget::Doc(id) => format!("doc://{id}"),
     }
@@ -207,6 +229,11 @@ pub(super) fn build_sarif_report(
             "guardrail_passed": bundle.review.guardrail_passed,
             "waived_count": bundle.review.summary.waived_count,
             "expired_waivers_count": bundle.review.summary.expired_waivers_count,
+            "effective_monthly_budget_usd": bundle.budget_evaluation.effective_monthly_budget_usd,
+            "estimate_status": bundle.budget_evaluation.estimate_status,
+            "monthly_budget_estimate_enforced": bundle.budget_evaluation.monthly_budget_estimate_enforced,
+            "monthly_budget_enforced": bundle.budget_evaluation.monthly_budget_enforced,
+            "budget_evaluation": bundle.budget_evaluation,
         }),
     )
 }
@@ -224,6 +251,7 @@ pub(super) fn build_batch_sarif_report(items: &[BatchSarifItem<'_>]) -> serde_js
     let mut waived_count = 0usize;
     let mut expired_waivers_count = 0usize;
     let mut all_guardrails_passed = true;
+    let mut budget_evaluations = Vec::new();
 
     for item in items {
         match item.outcome {
@@ -234,6 +262,10 @@ pub(super) fn build_batch_sarif_report(items: &[BatchSarifItem<'_>]) -> serde_js
                 if !bundle.review.guardrail_passed {
                     all_guardrails_passed = false;
                 }
+                budget_evaluations.push(serde_json::json!({
+                    "artifact_uri": item.artifact_uri,
+                    "budget_evaluation": bundle.budget_evaluation,
+                }));
                 append_bundle_results(bundle, item.artifact_uri, &mut rules_by_id, &mut results);
             }
             Err(err_msg) => {
@@ -260,6 +292,8 @@ pub(super) fn build_batch_sarif_report(items: &[BatchSarifItem<'_>]) -> serde_js
             "guardrail_passed": all_guardrails_passed,
             "waived_count": waived_count,
             "expired_waivers_count": expired_waivers_count,
+            "monthly_budget_enforced": p2a_application::MONTHLY_BUDGET_ENFORCED,
+            "budget_evaluations": budget_evaluations,
         }),
     )
 }

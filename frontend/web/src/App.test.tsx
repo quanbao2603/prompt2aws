@@ -209,7 +209,7 @@ describe("App Workbench UI (Sprint 1)", () => {
     });
 
     render(<App client={client} />);
-    const btn = await screen.findByText("Load AWS Sample");
+    const btn = await screen.findByTestId("welcome-load-sample-btn");
     fireEvent.click(btn);
 
     await waitFor(() => expect(sampleSpy).toHaveBeenCalledWith("aws_workload_discovery"));
@@ -253,7 +253,8 @@ describe("App Workbench UI (Sprint 1)", () => {
     await screen.findByTestId("architecture-canvas");
 
     fireEvent.click(screen.getByTestId("dock-ai"));
-    fireEvent.click(await screen.findByText("Propose Semantic Patch"));
+    fireEvent.change(await screen.findByLabelText("AI Prompt"), { target: { value: "Add edge CDN" } });
+    fireEvent.click(screen.getByText("Propose Semantic Patch"));
     await waitFor(() => expect(proposeSpy).toHaveBeenCalled());
     expect(commitSpy).not.toHaveBeenCalled();
 
@@ -317,12 +318,12 @@ describe("App Workbench UI (Sprint 1)", () => {
     await screen.findByTestId("architecture-canvas");
 
     fireEvent.click(screen.getByTestId("workbench-tools-trigger"));
-    fireEvent.click(screen.getByRole("menuitem", { name: /^Terraform/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Terraform/i }));
     expect(await screen.findByText(/requires_approval: true/)).toBeTruthy();
     expect(screen.getByText(/resource "aws_vpc" "vpc_1"/)).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("workbench-tools-trigger"));
-    fireEvent.click(screen.getByRole("menuitem", { name: /^Pricing/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Pricing/i }));
     expect(await screen.findByText("Offline Monthly AWS Cost Estimate")).toBeTruthy();
     expect(screen.getAllByText("$24.00").length).toBeGreaterThanOrEqual(1);
   });
@@ -427,6 +428,7 @@ describe("App Workbench UI (Sprint 1)", () => {
     expect(modelSelect.value).toBe("profile:model_ant_1");
 
     // Submit proposal -> forwards protocol, model_id, and model_profile_id.
+    fireEvent.change(within(aiDrawer).getByLabelText("AI Prompt"), { target: { value: "Add CloudFront CDN" } });
     fireEvent.click(within(aiDrawer).getByText("Propose Semantic Patch"));
     await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
     const [, , calledProvider, calledModel, calledOpts] = proposeSpy.mock.calls[0];
@@ -647,7 +649,8 @@ describe("App Workbench UI (Sprint 1)", () => {
     await screen.findByTestId("architecture-canvas");
 
     fireEvent.click(screen.getByTestId("dock-ai"));
-    fireEvent.click(await screen.findByText("Propose Semantic Patch"));
+    fireEvent.change(await screen.findByLabelText("AI Prompt"), { target: { value: "Add CloudFront preview" } });
+    fireEvent.click(screen.getByText("Propose Semantic Patch"));
 
     const previewBanner = await screen.findByTestId("canvas-preview-banner");
     expect(previewBanner.textContent).toContain("AI Preview Mode — Not committed yet");
@@ -780,6 +783,7 @@ describe("App Workbench UI (Sprint 1)", () => {
     const selPill = await screen.findByTestId("ai-selection-pill");
     expect(selPill.textContent).toContain("Targeting: node alb");
 
+    fireEvent.change(screen.getByLabelText("AI Prompt"), { target: { value: "Add WAF to ALB" } });
     fireEvent.click(screen.getByText("Propose Semantic Patch"));
     await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
 
@@ -911,7 +915,7 @@ describe("App Workbench UI (Sprint 1)", () => {
 
     // Switching to Light updates data-theme token attribute to "light".
     fireEvent.click(screen.getByRole("button", { name: /Workspace settings, theme and history/i }));
-    fireEvent.click(screen.getByRole("radio", { name: /^Light$/i }));
+    fireEvent.click(await screen.findByRole("radio", { name: /^Light$/i }));
     expect(aside.closest("[data-theme]")?.getAttribute("data-theme")).toBe("light");
     fireEvent.click(screen.getByRole("radio", { name: /^System$/i }));
     fireEvent.click(screen.getByRole("button", { name: /Workspace settings, theme and history/i }));
@@ -1714,6 +1718,7 @@ describe("App Workbench UI (Sprint 1)", () => {
 
     fireEvent.click(screen.getByTestId("dock-ai"));
     const aiDrawer = await screen.findByTestId("ai-assistant-drawer");
+    fireEvent.change(await within(aiDrawer).findByLabelText("AI Prompt"), { target: { value: "Cancel test" } });
     fireEvent.click(within(aiDrawer).getByText("Propose Semantic Patch"));
 
     await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
@@ -2408,7 +2413,8 @@ describe("App Workbench UI (Sprint 1)", () => {
     await screen.findByTestId("architecture-canvas");
 
     fireEvent.click(screen.getByTestId("dock-ai"));
-    fireEvent.click(await screen.findByText("Propose Semantic Patch"));
+    fireEvent.change(await screen.findByLabelText("AI Prompt"), { target: { value: "Retry progress test" } });
+    fireEvent.click(screen.getByText("Propose Semantic Patch"));
     await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
     const reqId = proposeSpy.mock.calls[0]?.[4]?.requestId;
 
@@ -3290,7 +3296,8 @@ describe("App Workbench UI (Sprint 1)", () => {
     await screen.findByTestId("architecture-canvas");
 
     fireEvent.click(screen.getByTestId("dock-ai"));
-    fireEvent.click(await screen.findByText("Propose Semantic Patch"));
+    fireEvent.change(await screen.findByLabelText("AI Prompt"), { target: { value: "Empty preview test" } });
+    fireEvent.click(screen.getByText("Propose Semantic Patch"));
     await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
 
     const card = await screen.findByTestId("ai-proposal-card");
@@ -3340,7 +3347,8 @@ describe("App Workbench UI (Sprint 1)", () => {
     await screen.findByTestId("architecture-canvas");
 
     fireEvent.click(screen.getByTestId("dock-ai"));
-    fireEvent.click(await screen.findByText("Propose Semantic Patch"));
+    fireEvent.change(await screen.findByLabelText("AI Prompt"), { target: { value: "Empty failed test" } });
+    fireEvent.click(screen.getByText("Propose Semantic Patch"));
     await waitFor(() => expect(proposeSpy).toHaveBeenCalledTimes(1));
 
     const card = await screen.findByTestId("ai-proposal-card");
@@ -3393,7 +3401,7 @@ describe("App Workbench UI (Sprint 1)", () => {
 
     // Saved canvas can still be reopened directly from the dropdown menu.
     fireEvent.click(docMenuBtn);
-    fireEvent.click(await screen.findByText("AWS Sample Architecture"));
+    fireEvent.click((await screen.findAllByText("AWS Sample Architecture"))[0]);
     expect(await screen.findByTestId("architecture-canvas")).toBeTruthy();
 
     // Auto-Layout dock button must render its own node-connector icon distinct from AI Architect sparkles.

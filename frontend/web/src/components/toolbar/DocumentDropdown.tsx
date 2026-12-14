@@ -73,7 +73,7 @@ export const DocumentDropdown: React.FC<DocumentDropdownProps> = ({
                   }}
                   className="flex items-center gap-1 rounded-md p2a-shov px-1.5 py-1"
                 >
-                  <input type="text" autoFocus value={editingTitle} onChange={(e) => setEditingTitle(e.target.value)} aria-label="Rename canvas" className="p2a-input h-6 min-w-0 flex-1 rounded border border-amber-400 px-1.5 text-xs" />
+                  <input type="text" autoFocus value={editingTitle} onChange={(e) => setEditingTitle(e.target.value)} aria-label="Rename canvas" className="p2a-input h-6 min-w-0 flex-1 rounded border p2a-b-aws px-1.5 text-xs" />
                   <button type="submit" aria-label="Save canvas name" title="Save name" disabled={busy || !editingTitle.trim()} className="p2a-btn-emerald h-6 w-6 justify-center p-0">
                     <IcoCheck className="h-3.5 w-3.5" />
                   </button>
@@ -88,7 +88,7 @@ export const DocumentDropdown: React.FC<DocumentDropdownProps> = ({
                 <div key={doc.id} role="group" aria-label={`Confirm delete ${doc.title}`} className="p2a-badge-danger p2a-row my-0.5 rounded-md border px-2 py-1 text-xs">
                   <span className="min-w-0 truncate p2a-sm font-medium">Delete &ldquo;{doc.title}&rdquo;?</span>
                   <div className="flex shrink-0 items-center gap-1">
-                    <button type="button" disabled={busy} onClick={() => { setConfirmDeleteDocId(null); onClose(); onDeleteDocument?.(doc.id, doc.document_revision); }} className="inline-flex h-6 items-center rounded bg-red-600 px-2 p2a-sm font-semibold text-white hover:bg-red-500 disabled:opacity-40">Confirm Delete</button>
+                    <button type="button" disabled={busy} onClick={() => { setConfirmDeleteDocId(null); onClose(); onDeleteDocument?.(doc.id, doc.document_revision); }} className="inline-flex h-6 items-center rounded bg-red-600 px-2 p2a-sm font-semibold text-white hover:bg-red-700 disabled:opacity-40">Confirm Delete</button>
                     <button type="button" disabled={busy} onClick={() => setConfirmDeleteDocId(null)} className="p2a-btn-card h-6 border-0 bg-transparent px-1.5 p2a-sm">Cancel</button>
                   </div>
                 </div>
@@ -116,7 +116,7 @@ export const DocumentDropdown: React.FC<DocumentDropdownProps> = ({
         <div className="mt-1 border-t p2a-bdr-s px-2 pt-1.5">
           <button type="button" disabled={busy} onClick={() => { onClose(); onSaveCopy(); }} className="p2a-btn-accent p2a-ib w-full justify-center px-2 py-1.5 p2a-sm hover:opacity-90">
             <IcoPlus className="h-3.5 w-3.5" />
-            <span>Save Current Example to My Canvases</span>
+            <span>Save to My Canvases</span>
           </button>
         </div>
       ) : null}
@@ -124,7 +124,7 @@ export const DocumentDropdown: React.FC<DocumentDropdownProps> = ({
       <form onSubmit={submitNewBlankCanvas} className="mt-1.5 border-t p2a-bdr px-2 pt-2 pb-1">
         <label className="mb-1 block p2a-xs font-bold uppercase tracking-wider p2a-tok">Create New Canvas</label>
         <div className="flex items-center gap-1.5">
-          <input type="text" value={newCanvasName} onChange={(e) => setNewCanvasName(e.target.value)} placeholder="Canvas name (optional)..." aria-label="New canvas name" className="p2a-ctl min-w-0 flex-1" />
+          <input type="text" value={newCanvasName} onChange={(e) => setNewCanvasName(e.target.value)} placeholder="Canvas name..." aria-label="New canvas name" className="p2a-ctl min-w-0 flex-1" />
           <button type="submit" disabled={busy} className="p2a-btn-emerald h-7 shrink-0"><IcoPlus className="h-3.5 w-3.5" /><span>New</span></button>
         </div>
       </form>

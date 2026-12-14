@@ -6,12 +6,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use p2a_application::{
     compute_workspace_id_hash, AppServices, CreateFromSampleRequest, LoopbackRuntimeDescriptor,
     MONTHLY_BUDGET_ENFORCED, WORKSPACE_POLICY_REL_PATH,
 };
 use p2a_infrastructure::AppContainer;
 use p2a_ports::AtomicCancelFlag;
+use prompt2aws_mcp::protocol::mcp_apps::ui_resource_uri_for_tool;
+use prompt2aws_mcp::protocol::{
+    META_CLIENT_CAPABILITIES_KEY, META_CLIENT_INFO_KEY, META_SUBSCRIPTION_ID_KEY,
+};
 use prompt2aws_mcp::{
     load_workspace_policy, run_transport_with_io, validate_mcp_app_html_invariants, ExportWriteFn,
     McpHttpBridge, McpHttpConfig, McpHttpRejection, McpHttpRequest, McpHttpResponse, McpSession,
@@ -226,14 +232,49 @@ fn m3_1_modern_subscriptions_ack_first_demux_and_cleanup() -> TestResult {
 
     send_line(
         &in_tx,
-        &json!({ "jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": { "clientInfo": { "name": "cm3-sub" } } }),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "server/discover",
+            "params": {
+                "_meta": {
+                    META_PROTOCOL_VERSION_KEY: MCP_MODERN_PROTOCOL_VERSION,
+                    META_CLIENT_INFO_KEY: { "name": "cm3-sub" }
+                }
+            }
+        }),
     )?;
     let disc = recv_until(&out_rx, 2_000, |v| v["id"] == 1)?;
+    assert_eq!(disc["result"]["resultType"], "complete");
     assert!(disc["result"]["capabilities"]["subscriptions"].is_object());
     assert!(disc["result"]["capabilities"]["resources"]
         .get("subscribe")
         .is_none());
     assert!(disc["result"]["capabilities"].get("roots").is_none());
+
+    // Empty notifications filter yields ACK with empty notifications and no resource updates.
+    send_line(
+        &in_tx,
+        &modern_req(9, "subscriptions/listen", json!({ "notifications": {} })),
+    )?;
+    let ack_empty = recv_until(&out_rx, 2_000, |v| {
+        v["method"] == "notifications/subscriptions/acknowledged"
+            && v["params"]["_meta"][META_SUBSCRIPTION_ID_KEY] == 9
+    })?;
+    assert_eq!(ack_empty["params"]["notifications"], json!({}));
+    assert!(ack_empty["params"].get("subscriptionId").is_none());
+
+    // Legacy non-spec `uris` / `notificationTypes` rejected with -32602.
+    send_line(
+        &in_tx,
+        &modern_req(
+            99,
+            "subscriptions/listen",
+            json!({ "uris": ["p2a://documents"] }),
+        ),
+    )?;
+    let bad_listen = recv_until(&out_rx, 2_000, |v| v["id"] == 99)?;
+    assert_eq!(bad_listen["error"]["code"], -32602);
 
     send_line(
         &in_tx,
@@ -241,18 +282,21 @@ fn m3_1_modern_subscriptions_ack_first_demux_and_cleanup() -> TestResult {
             10,
             "subscriptions/listen",
             json!({
-                "uris": ["p2a://documents/doc-sub/topology"],
-                "notificationTypes": ["notifications/resources/updated"]
+                "notifications": {
+                    "resourceSubscriptions": ["p2a://documents/doc-sub/topology"]
+                }
             }),
         ),
     )?;
     let ack1 = recv_until(&out_rx, 2_000, |v| {
         v["method"] == "notifications/subscriptions/acknowledged"
+            && v["params"]["_meta"][META_SUBSCRIPTION_ID_KEY] == 10
     })?;
-    let sub1 = ack1["params"]["subscriptionId"]
-        .as_str()
-        .ok_or("missing sub1")?
-        .to_string();
+    assert_eq!(
+        ack1["params"]["notifications"]["resourceSubscriptions"],
+        json!(["p2a://documents/doc-sub/topology"])
+    );
+    assert!(ack1["params"].get("subscriptionId").is_none());
     assert!(subs.is_watcher_running());
 
     send_line(
@@ -261,22 +305,29 @@ fn m3_1_modern_subscriptions_ack_first_demux_and_cleanup() -> TestResult {
             11,
             "subscriptions/listen",
             json!({
-                "uris": ["p2a://proposals"],
-                "notificationTypes": ["notifications/resources/list_changed"]
+                "notifications": {
+                    "resourcesListChanged": true,
+                    "toolsListChanged": true,
+                    "promptsListChanged": true
+                }
             }),
         ),
     )?;
     let ack2 = recv_until(&out_rx, 2_000, |v| {
         v["method"] == "notifications/subscriptions/acknowledged"
-            && v["params"]["subscriptionId"] != sub1
+            && v["params"]["_meta"][META_SUBSCRIPTION_ID_KEY] == 11
     })?;
-    let sub2 = ack2["params"]["subscriptionId"]
-        .as_str()
-        .ok_or("missing sub2")?
-        .to_string();
-    assert_eq!(subs.active_subscriber_count(), 2);
+    assert_eq!(
+        ack2["params"]["notifications"]["resourcesListChanged"],
+        true
+    );
+    assert_eq!(ack2["params"]["notifications"]["toolsListChanged"], true);
+    assert!(ack2["params"]["notifications"]
+        .get("promptsListChanged")
+        .is_none());
+    assert_eq!(subs.active_subscriber_count(), 3);
 
-    // Trigger doc mutation & proposal creation -> assert demux by subscriptionId!
+    // Trigger doc mutation & proposal creation -> assert demux by `_meta["io.modelcontextprotocol/subscriptionId"]`!
     let user_actor = p2a_ports::ApprovalActor::WebUser;
     let mut doc = services
         .workspace()
@@ -292,9 +343,11 @@ fn m3_1_modern_subscriptions_ack_first_demux_and_cleanup() -> TestResult {
     )?;
 
     let upd = recv_until(&out_rx, 3_000, |v| {
-        v["method"] == "notifications/resources/updated" && v["params"]["subscriptionId"] == sub1
+        v["method"] == "notifications/resources/updated"
+            && v["params"]["_meta"][META_SUBSCRIPTION_ID_KEY] == 10
     })?;
     assert_eq!(upd["params"]["uri"], "p2a://documents/doc-sub/topology");
+    assert!(upd["params"].get("subscriptionId").is_none());
 
     send_line(
         &in_tx,
@@ -310,27 +363,30 @@ fn m3_1_modern_subscriptions_ack_first_demux_and_cleanup() -> TestResult {
     let _ = recv_until(&out_rx, 3_000, |v| v["id"] == 20)?;
     let prop_notif = recv_until(&out_rx, 3_000, |v| {
         v["method"] == "notifications/resources/list_changed"
-            && v["params"]["subscriptionId"] == sub2
+            && v["params"]["_meta"][META_SUBSCRIPTION_ID_KEY] == 11
     })?;
-    assert_eq!(prop_notif["params"]["subscriptionId"], sub2);
+    assert_eq!(prop_notif["params"]["_meta"][META_SUBSCRIPTION_ID_KEY], 11);
 
-    send_line(
-        &in_tx,
-        &modern_req(
-            12,
-            "subscriptions/unsubscribe",
-            json!({ "subscriptionId": sub1 }),
-        ),
-    )?;
-    let unsub1 = recv_until(&out_rx, 2_000, |v| v["id"] == 12)?;
-    assert_eq!(unsub1["result"]["cancelled"], true);
+    // Modern 2026-07-28 does NOT expose custom `subscriptions/unsubscribe` or `subscriptions/cancel`.
+    for (idx, bad_m) in ["subscriptions/unsubscribe", "subscriptions/cancel"]
+        .into_iter()
+        .enumerate()
+    {
+        send_line(
+            &in_tx,
+            &modern_req(12 + idx as i64, bad_m, json!({ "subscriptionId": 10 })),
+        )?;
+        let unsub = recv_until(&out_rx, 2_000, |v| v["id"] == 12 + idx as i64)?;
+        assert_eq!(unsub["error"]["code"], -32601);
+    }
 
-    send_line(
-        &in_tx,
-        &json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 11 } }),
-    )?;
-    let _ = recv_until(&out_rx, 2_000, |v| v["id"] == 11)?;
-    assert!(sub2.starts_with("sub_"));
+    for cid in [9, 10, 11] {
+        send_line(
+            &in_tx,
+            &json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": cid } }),
+        )?;
+        let _ = recv_until(&out_rx, 2_000, |v| v["id"] == cid)?;
+    }
 
     drop(in_tx);
     rt.block_on(transport_task)??;
@@ -370,7 +426,7 @@ fn m3_1_legacy_subscribe_isolated_and_roots_list_absent() -> TestResult {
         json!([modern_req(
             4,
             "subscriptions/listen",
-            json!({ "uris": ["p2a://documents"] })
+            json!({ "notifications": { "resourceSubscriptions": ["p2a://documents"] } })
         )]),
     )?;
     assert_eq!(batch_listen[0]["error"]["code"], -32600);
@@ -402,7 +458,7 @@ fn m3_1_legacy_subscribe_isolated_and_roots_list_absent() -> TestResult {
     assert_eq!(legacy.subscriptions().active_subscriber_count(), 1);
     let cross_listen = call_json(
         &mut legacy,
-        json!({ "jsonrpc": "2.0", "id": 3, "method": "subscriptions/listen", "params": { "uris": ["p2a://documents"] } }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "subscriptions/listen", "params": { "notifications": { "resourceSubscriptions": ["p2a://documents"] } } }),
     )?;
     assert_eq!(cross_listen["error"]["code"], -32601);
     let ok_unsub = call_json(
@@ -886,13 +942,34 @@ fn m3_3_http_bridge_validation_sse_cancellation_and_actor_pinning() -> TestResul
         .enable_all()
         .build()?;
 
-    let req_post = |body: Value| McpHttpRequest {
-        body: body.to_string().into_bytes(),
-        content_type: Some("application/json; charset=utf-8".to_string()),
-        accept: Some("application/json, text/event-stream".to_string()),
-        mcp_protocol_version: Some(MCP_MODERN_PROTOCOL_VERSION.to_string()),
-        client_label: Some("cursor-http".to_string()),
-        ..Default::default()
+    let req_post = |body: Value| {
+        let method = body
+            .get("method")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let name = match method.as_deref() {
+            Some("tools/call" | "prompts/get") => body
+                .get("params")
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            Some("resources/read") => body
+                .get("params")
+                .and_then(|p| p.get("uri"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            _ => None,
+        };
+        McpHttpRequest {
+            body: body.to_string().into_bytes(),
+            content_type: Some("application/json; charset=utf-8".to_string()),
+            accept: Some("application/json, text/event-stream".to_string()),
+            mcp_protocol_version: Some(MCP_MODERN_PROTOCOL_VERSION.to_string()),
+            mcp_method: method,
+            mcp_name: name,
+            mcp_session_id: None,
+            client_label: Some("cursor-http".to_string()),
+        }
     };
 
     rt.block_on(async {
@@ -913,6 +990,86 @@ fn m3_3_http_bridge_validation_sse_cancellation_and_actor_pinning() -> TestResul
                 ),
             })
         );
+
+        // Mandatory headers check: missing MCP-Protocol-Version / Mcp-Method / Mcp-Name -> 400 HEADER_MISMATCH
+        let mut missing_ver = req_post(modern_req(90, "tools/list", json!({})));
+        missing_ver.mcp_protocol_version = None;
+        assert_eq!(
+            bridge
+                .handle_post(missing_ver, Arc::clone(&cancel))
+                .await
+                .err()
+                .map(|r| (r.status_code, r.code)),
+            Some((400, "HEADER_MISMATCH".to_string()))
+        );
+        let mut missing_method = req_post(modern_req(91, "tools/list", json!({})));
+        missing_method.mcp_method = None;
+        assert_eq!(
+            bridge
+                .handle_post(missing_method, Arc::clone(&cancel))
+                .await
+                .err()
+                .map(|r| (r.status_code, r.code)),
+            Some((400, "HEADER_MISMATCH".to_string()))
+        );
+        let mut missing_name = req_post(modern_req(
+            92,
+            "tools/call",
+            json!({ "name": "p2a_list_documents", "arguments": {} }),
+        ));
+        missing_name.mcp_name = None;
+        assert_eq!(
+            bridge
+                .handle_post(missing_name, Arc::clone(&cancel))
+                .await
+                .err()
+                .map(|r| (r.status_code, r.code)),
+            Some((400, "HEADER_MISMATCH".to_string()))
+        );
+
+        // Base64 sentinel decode on Mcp-Name succeeds for matching name & rejects malformed/mismatch.
+        let mut b64_name = req_post(modern_req(
+            93,
+            "tools/call",
+            json!({ "name": "p2a_list_documents", "arguments": {} }),
+        ));
+        b64_name.mcp_name = Some(format!(
+            "=?base64?{}?=",
+            BASE64_STANDARD.encode("p2a_list_documents")
+        ));
+        assert!(matches!(
+            bridge.handle_post(b64_name, Arc::clone(&cancel)).await,
+            Ok(McpHttpResponse::Json(_))
+        ));
+
+        let mut bad_b64 = req_post(modern_req(
+            94,
+            "tools/call",
+            json!({ "name": "p2a_list_documents", "arguments": {} }),
+        ));
+        bad_b64.mcp_name = Some("=?base64?not_valid_b64!!!?=".to_string());
+        assert_eq!(
+            bridge
+                .handle_post(bad_b64, Arc::clone(&cancel))
+                .await
+                .err()
+                .map(|r| (r.status_code, r.code)),
+            Some((400, "HEADER_MISMATCH".to_string()))
+        );
+
+        // Notification carve-out: POST notification without request-only headers returns 202 Accepted.
+        let notif_carveout = McpHttpRequest {
+            body: json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": {} })
+                .to_string()
+                .into_bytes(),
+            content_type: Some("application/json".to_string()),
+            accept: Some("application/json, text/event-stream".to_string()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            bridge.handle_post(notif_carveout, Arc::clone(&cancel)).await,
+            Ok(McpHttpResponse::AcceptedNotification)
+        ));
 
         // Legacy initialize & missing _meta checks
         let leg = bridge
@@ -1053,29 +1210,53 @@ fn m3_3_http_bridge_validation_sse_cancellation_and_actor_pinning() -> TestResul
             .iter()
             .any(|ev| ev.actor == "mcp-agent:cursor-http"));
 
-        // SSE subscription + cancellation cleanup
-        let mut sub_req = req_post(modern_req(
-            6,
-            "subscriptions/listen",
-            json!({ "uris": ["p2a://documents/http-doc/topology"] }),
-        ));
-        sub_req.accept = Some("text/event-stream".to_string());
-        let sub_cancel = Arc::new(AtomicCancelFlag::new());
-        let sse_res = bridge.handle_post(sub_req, Arc::clone(&sub_cancel)).await;
-        let mut rx = match sse_res {
-            Ok(McpHttpResponse::SseStream(rx)) => rx,
-            other => return Err(format!("expected SseStream, got {other:?}").into()),
-        };
-        let first = rx.recv().await.ok_or("expected ACK SSE event")?;
-        let ack_json: Value = serde_json::from_str(&first.data)?;
-        assert_eq!(
-            ack_json["method"],
-            "notifications/subscriptions/acknowledged"
-        );
+        // SSE subscription + semaphore separation (4 active SSE subscriptions do NOT block RPCs!) + cleanup
+        let mut sub_streams = Vec::new();
+        for sid in 6..10 {
+            let mut sub_req = req_post(modern_req(
+                sid,
+                "subscriptions/listen",
+                json!({
+                    "notifications": {
+                        "resourceSubscriptions": ["p2a://documents/http-doc/topology"]
+                    }
+                }),
+            ));
+            sub_req.accept = Some("text/event-stream".to_string());
+            let sub_cancel = Arc::new(AtomicCancelFlag::new());
+            let sse_res = bridge.handle_post(sub_req, Arc::clone(&sub_cancel)).await;
+            let mut rx = match sse_res {
+                Ok(McpHttpResponse::SseStream(rx)) => rx,
+                other => return Err(format!("expected SseStream, got {other:?}").into()),
+            };
+            let first = rx.recv().await.ok_or("expected ACK SSE event")?;
+            let ack_json: Value = serde_json::from_str(&first.data)?;
+            assert_eq!(
+                ack_json["method"],
+                "notifications/subscriptions/acknowledged"
+            );
+            assert_eq!(ack_json["params"]["_meta"][META_SUBSCRIPTION_ID_KEY], sid);
+            sub_streams.push((sub_cancel, rx));
+        }
         assert!(bridge.subscriptions().is_watcher_running());
+        assert_eq!(bridge.subscriptions().active_subscriber_count(), 4);
 
-        sub_cancel.cancel();
-        drop(rx);
+        // Short RPC still succeeds even with 4 active SSE subscriptions (separate semaphore!).
+        let rpc_during_subs = bridge
+            .handle_post(
+                req_post(modern_req(50, "tools/list", json!({}))),
+                Arc::clone(&cancel),
+            )
+            .await;
+        assert!(
+            matches!(rpc_during_subs, Ok(McpHttpResponse::Json(_))),
+            "short RPC must not be blocked by active subscription SSE streams"
+        );
+
+        for (sc, rx) in sub_streams {
+            sc.cancel();
+            drop(rx);
+        }
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(bridge.subscriptions().active_subscriber_count(), 0);
         bridge.shutdown_and_await().await;
@@ -1090,10 +1271,32 @@ fn m3_3_http_bridge_validation_sse_cancellation_and_actor_pinning() -> TestResul
 fn m3_4_mcp_apps_double_gated_and_strict_html_security_invariants() -> TestResult {
     assert!(DIAGRAM_VIEWER_HTML.len() < MAX_MCP_APP_HTML_BYTES);
     assert!(PROPOSAL_DIFF_HTML.len() < MAX_MCP_APP_HTML_BYTES);
+    assert!(!DIAGRAM_VIEWER_HTML.contains("frame-ancestors"));
+    assert!(!PROPOSAL_DIFF_HTML.contains("frame-ancestors"));
+    assert!(DIAGRAM_VIEWER_HTML.contains("ui/initialize"));
+    assert!(DIAGRAM_VIEWER_HTML.contains("ui/notifications/initialized"));
+    assert!(DIAGRAM_VIEWER_HTML.contains("ui/notifications/size-changed"));
+    assert!(DIAGRAM_VIEWER_HTML.contains("ResizeObserver"));
+    assert!(PROPOSAL_DIFF_HTML.contains("ui/initialize"));
+    assert!(PROPOSAL_DIFF_HTML.contains("ui/open-link"));
+    assert!(!PROPOSAL_DIFF_HTML.contains("target=\"_blank\""));
     validate_mcp_app_html_invariants(DIAGRAM_VIEWER_HTML)
         .map_err(|e| format!("diagram_viewer invariant error: {e}"))?;
     validate_mcp_app_html_invariants(PROPOSAL_DIFF_HTML)
         .map_err(|e| format!("proposal_diff invariant error: {e}"))?;
+
+    for tool in [
+        "p2a_import_iac_preview",
+        "p2a_import_cloudformation_preview",
+        "p2a_discover_preview",
+        "p2a_compare_sources",
+    ] {
+        assert_eq!(
+            ui_resource_uri_for_tool(tool),
+            Some(UI_URI_PROPOSAL_DIFF),
+            "missing UI resource mapping for {tool}"
+        );
+    }
 
     for (server_opt_in, client_ui_cap, expect_active) in [
         (false, false, false),
@@ -1117,7 +1320,17 @@ fn m3_4_mcp_apps_double_gated_and_strict_html_security_invariants() -> TestResul
         };
         let disc = call_json(
             &mut sess,
-            json!({ "jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": { "clientCapabilities": caps } }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "server/discover",
+                "params": {
+                    "_meta": {
+                        META_PROTOCOL_VERSION_KEY: MCP_MODERN_PROTOCOL_VERSION,
+                        META_CLIENT_CAPABILITIES_KEY: caps.clone()
+                    }
+                }
+            }),
         )?;
         assert_eq!(
             disc["result"]["capabilities"]
@@ -1127,9 +1340,26 @@ fn m3_4_mcp_apps_double_gated_and_strict_html_security_invariants() -> TestResul
             expect_active
         );
 
+        // Modern requests are strictly per-request: omitting clientCapabilities must NOT inherit UI from server/discover.
+        let res_no_caps = call_json(
+            &mut sess,
+            modern_req(20, "resources/list", json!({ "limit": 100 })),
+        )?;
+        let no_caps_uris: Vec<&str> = res_no_caps["result"]["resources"]
+            .as_array()
+            .ok_or("resources")?
+            .iter()
+            .filter_map(|r| r["uri"].as_str())
+            .collect();
+        assert!(!no_caps_uris.contains(&UI_URI_DIAGRAM_VIEWER));
+
         let res_list = call_json(
             &mut sess,
-            modern_req(2, "resources/list", json!({ "limit": 100 })),
+            modern_req(
+                2,
+                "resources/list",
+                json!({ "limit": 100, "_meta": { META_CLIENT_CAPABILITIES_KEY: caps.clone() } }),
+            ),
         )?;
         let uris: Vec<&str> = res_list["result"]["resources"]
             .as_array()
@@ -1142,7 +1372,11 @@ fn m3_4_mcp_apps_double_gated_and_strict_html_security_invariants() -> TestResul
 
         let tools_list = call_json(
             &mut sess,
-            modern_req(3, "tools/list", json!({ "limit": 100 })),
+            modern_req(
+                3,
+                "tools/list",
+                json!({ "limit": 100, "_meta": { META_CLIENT_CAPABILITIES_KEY: caps.clone() } }),
+            ),
         )?;
         let topo_tool = tools_list["result"]["tools"]
             .as_array()
@@ -1161,7 +1395,11 @@ fn m3_4_mcp_apps_double_gated_and_strict_html_security_invariants() -> TestResul
 
         let read_ui = call_json(
             &mut sess,
-            modern_req(4, "resources/read", json!({ "uri": UI_URI_PROPOSAL_DIFF })),
+            modern_req(
+                4,
+                "resources/read",
+                json!({ "uri": UI_URI_PROPOSAL_DIFF, "_meta": { META_CLIENT_CAPABILITIES_KEY: caps } }),
+            ),
         )?;
         if expect_active {
             assert_eq!(
@@ -1177,6 +1415,50 @@ fn m3_4_mcp_apps_double_gated_and_strict_html_security_invariants() -> TestResul
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    // Legacy initialize negotiates `capabilities.extensions["io.modelcontextprotocol/ui"]`.
+    let (services, writer, dir) = setup_workspace("m3_4_legacy_ui")?;
+    let mut leg = McpSession::with_config(services, writer, None, McpSessionConfig::default())
+        .with_workspace_root(&dir)
+        .with_mcp_apps_enabled(true);
+    let init = call_json(
+        &mut leg,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {
+                    "extensions": {
+                        MCP_APPS_EXTENSION_ID: { "mimeTypes": [MCP_APP_MIME_TYPE] }
+                    }
+                }
+            }
+        }),
+    )?;
+    assert!(init["result"]["capabilities"]["extensions"]
+        .get(MCP_APPS_EXTENSION_ID)
+        .is_some());
+    let _ = leg.handle_line(
+        &json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} })
+            .to_string(),
+    );
+    let leg_tools = call_json(
+        &mut leg,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": { "limit": 100 } }),
+    )?;
+    let leg_topo = leg_tools["result"]["tools"]
+        .as_array()
+        .ok_or("leg tools")?
+        .iter()
+        .find(|t| t["name"] == "p2a_get_topology")
+        .ok_or("leg p2a_get_topology")?;
+    assert_eq!(
+        leg_topo["_meta"]["ui"]["resourceUri"],
+        UI_URI_DIAGRAM_VIEWER
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 
     // Confirm valid non-empty HCL syntax helper constant doesn't go unused
     assert!(Path::new(WORKSPACE_POLICY_REL_PATH).file_name().is_some());

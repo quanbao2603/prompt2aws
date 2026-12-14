@@ -7,12 +7,15 @@ import type {
   AiProposalDto,
   ArchitectureReviewBundle,
   DriftCompareResponse,
+  DriftPreviewDiagramResponse,
   DriftSyncApplyRequest,
   DriftSyncApplyResponse,
   FindingAutoFixPreview,
   HclValidationReport,
   IacImportPreviewResponse,
-  WorkspaceIacFileEntry
+  UpsertWaiverInput,
+  WorkspaceIacFileEntry,
+  WorkspaceWaiversResponse
 } from "./types";
 
 export interface GovernanceApiPort {
@@ -39,6 +42,11 @@ export interface GovernanceApiPort {
     req: { rel_path: string; source_kind?: string; policy?: string }
   ): Promise<DriftCompareResponse>;
   applyDriftSync(docId: string, payload: DriftSyncApplyRequest): Promise<DriftSyncApplyResponse>;
+  previewDriftToDiagram?(docId: string, topologyPatch: unknown): Promise<DriftPreviewDiagramResponse>;
+  listWorkspaceWaivers?(): Promise<WorkspaceWaiversResponse>;
+  createWorkspaceWaiver?(input: UpsertWaiverInput): Promise<WorkspaceWaiversResponse>;
+  updateWorkspaceWaiver?(waiverId: string, input: UpsertWaiverInput): Promise<WorkspaceWaiversResponse>;
+  deleteWorkspaceWaiver?(waiverId: string, confirmed: boolean, documentId?: string): Promise<WorkspaceWaiversResponse>;
   importIacPreview(req: {
     source_kind: string;
     source_id?: string;
@@ -48,48 +56,27 @@ export interface GovernanceApiPort {
 
 export function createGovernanceApi(transport: TransportPort): GovernanceApiPort {
   return {
-    getReview(docId, options) {
+    getReview(docId, o) {
       const qs = new URLSearchParams();
-      if (options?.budget !== undefined && Number.isFinite(options.budget) && options.budget > 0) {
-        qs.set("budget", String(options.budget));
-      }
-      if (options?.strict) {
-        qs.set("strict", "true");
-      }
-      const suffix = qs.toString() ? `?${qs.toString()}` : "";
-      return transport.requestJson(docUrl(docId, `/review${suffix}`));
+      if (o?.budget !== undefined && Number.isFinite(o.budget) && o.budget >= 0) qs.set("budget", String(o.budget));
+      if (o?.strict) qs.set("strict", "true");
+      return transport.requestJson(docUrl(docId, `/review${qs.toString() ? `?${qs}` : ""}`));
     },
 
-    async previewFindingAutofix(docId, findingId, options) {
-      const raw = await postJson<Record<string, unknown>>(
-        transport,
-        docUrl(docId, "/review/autofix-preview"),
-        {
-          finding_id: findingId,
-          ...(options?.monthly_budget_usd !== undefined &&
-          Number.isFinite(options.monthly_budget_usd) &&
-          options.monthly_budget_usd > 0
-            ? { monthly_budget_usd: options.monthly_budget_usd }
-            : {}),
-          ...(options?.page_id ? { page_id: options.page_id } : {})
-        }
-      );
-      const base = (
-        raw.preview && typeof raw.preview === "object" && "auto_fix" in raw.preview
-          ? raw.preview
-          : raw
-      ) as FindingAutoFixPreview;
+    async previewFindingAutofix(docId, findingId, o) {
+      const raw = await postJson<Record<string, unknown>>(transport, docUrl(docId, "/review/autofix-preview"), {
+        finding_id: findingId,
+        ...(o?.monthly_budget_usd !== undefined && Number.isFinite(o.monthly_budget_usd) && o.monthly_budget_usd >= 0 ? { monthly_budget_usd: o.monthly_budget_usd } : {}),
+        ...(o?.page_id ? { page_id: o.page_id } : {})
+      });
+      const base = (raw.preview && typeof raw.preview === "object" && "auto_fix" in raw.preview ? raw.preview : raw) as FindingAutoFixPreview;
       return {
         ...base,
         ...(typeof raw.api_version === "string" ? { api_version: raw.api_version } : {}),
         ...(typeof raw.document_id === "string" ? { document_id: raw.document_id } : {}),
-        ...(typeof raw.document_revision === "number"
-          ? { document_revision: raw.document_revision }
-          : {}),
+        ...(typeof raw.document_revision === "number" ? { document_revision: raw.document_revision } : {}),
         ...(typeof raw.proposal_id === "string" ? { proposal_id: raw.proposal_id } : {}),
-        ...(raw.proposal && typeof raw.proposal === "object"
-          ? { proposal: raw.proposal as AiProposalDto }
-          : {})
+        ...(raw.proposal && typeof raw.proposal === "object" ? { proposal: raw.proposal as AiProposalDto } : {})
       };
     },
 
@@ -114,6 +101,33 @@ export function createGovernanceApi(transport: TransportPort): GovernanceApiPort
 
     applyDriftSync(docId, payload) {
       return postJson(transport, docUrl(docId, "/drift/sync-apply"), payload);
+    },
+
+    previewDriftToDiagram(docId, topologyPatch) {
+      return postJson(transport, docUrl(docId, "/drift/preview-diagram"), { topology_patch: topologyPatch });
+    },
+
+    listWorkspaceWaivers() {
+      return transport.requestJson("/api/v1/workspace/waivers");
+    },
+
+    createWorkspaceWaiver(input) {
+      return postJson(transport, "/api/v1/workspace/waivers", input);
+    },
+
+    updateWorkspaceWaiver(waiverId, input) {
+      return transport.requestJson(`/api/v1/workspace/waivers/${encodeURIComponent(waiverId)}`, {
+        method: "PUT",
+        body: JSON.stringify(input)
+      });
+    },
+
+    deleteWorkspaceWaiver(waiverId, confirmed, documentId) {
+      const qs = new URLSearchParams({ confirm: confirmed ? "true" : "false" });
+      if (documentId) qs.set("document_id", documentId);
+      return transport.requestJson(`/api/v1/workspace/waivers/${encodeURIComponent(waiverId)}?${qs}`, {
+        method: "DELETE"
+      });
     },
 
     importIacPreview(req) {

@@ -7,7 +7,9 @@ use p2a_ports::{port_error_codes, CancellationCheck, PortError, PortErrorCategor
 use reqwest::Method;
 use serde_json::Value;
 
-use crate::ai::http_transport::{read_bounded_response_bytes, validate_and_build_pinned_client};
+use crate::ai::http_transport::{
+    read_bounded_response_bytes, send_with_cancel, validate_and_get_pooled_client, SendOutcome,
+};
 use crate::ai::retry_policy::{parse_retry_after_secs, sleep_with_cancellation};
 use crate::cloud::sigv4::{sign_aws_request, AwsCredentials, SigV4Request};
 
@@ -51,7 +53,7 @@ pub(super) async fn execute_signed_aws_http(
     call: &SignedAwsHttpCall<'_>,
     cancel: &dyn CancellationCheck,
 ) -> Result<Vec<u8>, PortError> {
-    let (_endpoint, pinned_client) = validate_and_build_pinned_client(
+    let (_endpoint, pooled_client) = validate_and_get_pooled_client(
         &config.net_policy,
         &call.url,
         Duration::from_secs(5),
@@ -83,7 +85,7 @@ pub(super) async fn execute_signed_aws_http(
                 payload: &call.payload,
             },
         );
-        let mut rb = pinned_client
+        let mut rb = pooled_client
             .request(call.method.clone(), &call.url)
             .body(call.payload.clone());
         for &(k, v) in call.extra_headers {
@@ -93,9 +95,24 @@ pub(super) async fn execute_signed_aws_http(
             rb = rb.header(k, v);
         }
 
-        let mut resp = match rb.send().await {
-            Ok(r) => r,
-            Err(e) => {
+        let mut resp = match send_with_cancel(rb, PER_REQUEST_TIMEOUT, cancel).await {
+            SendOutcome::Response(r) => r,
+            SendOutcome::Cancelled => return Err(PortError::cancelled()),
+            SendOutcome::TimedOut => {
+                last_err = PortError::new(
+                    port_error_codes::TIMEOUT,
+                    PortErrorCategory::Timeout,
+                    format!("{context} request timed out"),
+                    true,
+                );
+                if attempt + 1 < MAX_THROTTLE_ATTEMPTS {
+                    let delay = Duration::from_millis(25 * (1u64 << attempt));
+                    sleep_with_cancellation(delay, cancel).await?;
+                    continue;
+                }
+                return Err(last_err);
+            }
+            SendOutcome::Transport(e) => {
                 last_err = scrub_port_error_credentials(redact_reqwest_error(&context, &e), creds);
                 if attempt + 1 < MAX_THROTTLE_ATTEMPTS {
                     let delay = Duration::from_millis(25 * (1u64 << attempt));

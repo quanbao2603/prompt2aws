@@ -300,7 +300,7 @@ describe("Wave WLP-7: Version Diff Preview & Findings Send to AI Patch", () => {
     await screen.findByTestId("architecture-canvas");
 
     fireEvent.click(screen.getByRole("button", { name: /Workspace settings, theme and history/i }));
-    fireEvent.click(screen.getByText(/Version History/i));
+    fireEvent.click(await screen.findByText(/Version History/i));
 
     fireEvent.click(await screen.findByTestId("version-inspect-diff-btn-ver_2"));
     await waitFor(() => expect(diffSpy).toHaveBeenCalledWith("doc_wlp7", "ver_2"));
@@ -328,7 +328,7 @@ describe("Wave WLP-7: Version Diff Preview & Findings Send to AI Patch", () => {
     await screen.findByTestId("architecture-canvas");
 
     fireEvent.click(screen.getByRole("button", { name: /Workspace settings, theme and history/i }));
-    fireEvent.click(screen.getByText(/Version History/i));
+    fireEvent.click(await screen.findByText(/Version History/i));
     fireEvent.click(await screen.findByTestId("version-inspect-diff-btn-ver_2"));
     fireEvent.click(await screen.findByTestId("version-preview-canvas-btn-ver_2"));
 
@@ -422,7 +422,7 @@ describe("Wave WLP-7: Version Diff Preview & Findings Send to AI Patch", () => {
     await screen.findByTestId("architecture-canvas");
 
     fireEvent.click(screen.getByTestId("workbench-tools-trigger"));
-    fireEvent.click(screen.getByRole("menuitem", { name: /^Findings/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Findings/i }));
     fireEvent.click(await screen.findByTestId("finding-send-ai-btn-0"));
 
     expect(await screen.findByTestId("architecture-canvas")).toBeTruthy();

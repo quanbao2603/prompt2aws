@@ -7,8 +7,11 @@ pub mod mock;
 pub mod ollama;
 pub mod openai;
 pub mod openai_compatible;
+pub mod openai_parse;
 pub mod probe;
 pub mod retry_policy;
+pub mod streaming_parsers;
+pub mod streaming_parsers_ext;
 
 #[cfg(feature = "bedrock")]
 pub mod bedrock;

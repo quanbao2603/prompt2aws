@@ -1,18 +1,22 @@
-//! Read-only AWS Live Discovery adapter (`AwsLiveDiscoveryAdapter`) and exhaustive
-//! `DiscoveryAction` pagination runner.
+//! Read-only AWS Live Discovery adapter (`AwsLiveDiscoveryAdapter`) and bounded-parallel
+//! `DiscoveryAction` pagination runner (`CORE-P1-4`).
+
+#[path = "discovery_tasks.rs"]
+mod discovery_tasks;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use p2a_ports::{
-    BoxFuture, CancellationCheck, CloudDiscoveryPort, CloudTargetKind, DiscoveredGraph,
-    DiscoveryRequest, PortError, PortErrorCategory, MAX_DISCOVERED_RESOURCES,
+    AtomicCancelFlag, BoxFuture, CancellationCheck, CloudDiscoveryPort, CloudTargetKind,
+    DiscoveredGraph, DiscoveryRequest, PortError, MAX_DISCOVERED_RESOURCES,
 };
 use p2a_schema::catalog::CapabilityMatrix;
-use serde_json::Value;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 use crate::cloud::capabilities::aws_live_capabilities;
-use crate::cloud::sigv4::AwsCredentials;
 
 use super::actions::DiscoveryAction;
 pub use super::actions::DISCOVERY_IAM_ACTIONS;
@@ -20,14 +24,16 @@ use super::client::{
     build_aws_http_client, unwrap_pooled_client, AwsLiveConfig, TOTAL_SCAN_TIMEOUT,
 };
 use super::discovery_extract::ExtractionAccumulator;
-use super::extract_network::{extract_target_groups, extract_target_health_for_lbs};
-use super::wire::{
-    call_action_page, call_query_xml_raw, run_ecs_discovery, str_cursor, WireContext,
+
+pub(super) use discovery_tasks::handle_action_error;
+use discovery_tasks::{
+    fetch_action_task, run_elb_target_health, ActionFetchOutput, ActionTaskResult,
+    CANCEL_POLL_INTERVAL,
 };
 
-const MAX_PAGES: usize = 50;
+const DISCOVERY_MAX_CONCURRENCY: usize = 5;
 
-/// Read-only AWS Live Discovery adapter supporting all 22 read-only discovery actions
+/// Read-only AWS Live Discovery adapter supporting bounded-parallel read-only discovery actions
 /// across Query-XML, REST-XML, REST-JSON, and AWS JSON-RPC wire protocols.
 #[derive(Debug, Clone)]
 pub struct AwsLiveDiscoveryAdapter {
@@ -40,258 +46,6 @@ impl AwsLiveDiscoveryAdapter {
         Self {
             config,
             client: build_aws_http_client(),
-        }
-    }
-
-    async fn paginate_action(
-        &self,
-        client: &reqwest::Client,
-        creds: &AwsCredentials,
-        action_kind: DiscoveryAction,
-        acc: &mut ExtractionAccumulator<'_>,
-        partial_failures: &mut Vec<String>,
-        cancel: &dyn CancellationCheck,
-    ) -> Result<(), PortError> {
-        let ctx = WireContext {
-            config: &self.config,
-            client,
-            creds,
-            region: acc.region,
-        };
-        if action_kind == DiscoveryAction::EcsListServices {
-            return run_ecs_discovery(&ctx, acc, partial_failures, cancel).await;
-        }
-        if action_kind == DiscoveryAction::ElbDescribeTargetHealth {
-            return run_elb_target_health(&ctx, acc, partial_failures, cancel).await;
-        }
-
-        let service = action_kind.service();
-        let action = action_kind.action_name();
-        let mut next_token: Option<String> = None;
-
-        for _page_idx in 0..MAX_PAGES {
-            match call_action_page(&ctx, action_kind, next_token.as_deref(), cancel).await {
-                Ok(val) => {
-                    acc.extract(action_kind, &val);
-                    if acc.truncated {
-                        return Ok(());
-                    }
-                    next_token = extract_next_token_for_action(action_kind, &val);
-                    if next_token.is_none() {
-                        break;
-                    }
-                }
-                Err(err) => {
-                    handle_action_error(service, action, err, partial_failures)?;
-                    break;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-async fn run_elb_target_health(
-    ctx: &WireContext<'_>,
-    acc: &mut ExtractionAccumulator<'_>,
-    partial_failures: &mut Vec<String>,
-    cancel: &dyn CancellationCheck,
-) -> Result<(), PortError> {
-    if !acc.has_load_balancers() {
-        return Ok(());
-    }
-    let mut target_groups = Vec::new();
-    let mut marker: Option<String> = None;
-    for _ in 0..MAX_PAGES {
-        let mut params = BTreeMap::from([
-            ("Action", "DescribeTargetGroups".to_string()),
-            ("Version", "2015-12-01".to_string()),
-        ]);
-        if let Some(ref m) = marker {
-            params.insert("Marker", m.clone());
-        }
-        match call_query_xml_raw(
-            ctx,
-            "elasticloadbalancing",
-            "DescribeTargetGroups",
-            &params,
-            cancel,
-        )
-        .await
-        {
-            Ok(val) => {
-                target_groups.extend(extract_target_groups(&val));
-                marker = val
-                    .get("DescribeTargetGroupsResponse")
-                    .and_then(|r| r.get("DescribeTargetGroupsResult"))
-                    .and_then(|res| str_cursor(res, &["NextMarker"]))
-                    .or_else(|| str_cursor(&val, &["NextMarker"]));
-                if marker.is_none() {
-                    break;
-                }
-            }
-            Err(err) => {
-                return handle_action_error(
-                    "elasticloadbalancing",
-                    "DescribeTargetGroups",
-                    err,
-                    partial_failures,
-                );
-            }
-        }
-    }
-
-    for (tg_arn, lb_arns) in target_groups {
-        if lb_arns.is_empty() {
-            continue;
-        }
-        let params = BTreeMap::from([
-            ("Action", "DescribeTargetHealth".to_string()),
-            ("TargetGroupArn", tg_arn),
-            ("Version", "2015-12-01".to_string()),
-        ]);
-        match call_query_xml_raw(
-            ctx,
-            "elasticloadbalancing",
-            "DescribeTargetHealth",
-            &params,
-            cancel,
-        )
-        .await
-        {
-            Ok(val) => extract_target_health_for_lbs(acc, &val, &lb_arns),
-            Err(err) => {
-                handle_action_error(
-                    "elasticloadbalancing",
-                    "DescribeTargetHealth",
-                    err,
-                    partial_failures,
-                )?;
-                break;
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn handle_action_error(
-    service: &str,
-    action: &str,
-    err: PortError,
-    partial_failures: &mut Vec<String>,
-) -> Result<(), PortError> {
-    if matches!(
-        err.category,
-        PortErrorCategory::Cancelled
-            | PortErrorCategory::SizeLimit
-            | PortErrorCategory::PolicyDenied
-    ) {
-        return Err(err);
-    }
-    if err.category == PortErrorCategory::Auth {
-        partial_failures.push(err.message);
-    } else {
-        partial_failures.push(format!("{service}:{action}: {}", err.message));
-    }
-    Ok(())
-}
-
-fn non_empty_str(val: Option<&Value>) -> Option<String> {
-    val.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-fn extract_ec2_next_token(val: &Value) -> Option<String> {
-    if let Some(obj) = val.as_object() {
-        for (k, v) in obj {
-            if k.starts_with("Describe") && k.ends_with("Response") {
-                if let Some(tok) = non_empty_str(v.get("nextToken").or_else(|| v.get("NextToken")))
-                {
-                    return Some(tok);
-                }
-            }
-        }
-    }
-    non_empty_str(
-        val.get("NextToken")
-            .or_else(|| val.get("nextToken"))
-            .or_else(|| val.get("next_token")),
-    )
-}
-
-pub(super) fn extract_next_token_for_action(
-    action_kind: DiscoveryAction,
-    val: &Value,
-) -> Option<String> {
-    match action_kind {
-        DiscoveryAction::Ec2DescribeVpcs
-        | DiscoveryAction::Ec2DescribeRouteTables
-        | DiscoveryAction::Ec2DescribeSubnets
-        | DiscoveryAction::Ec2DescribeInstances
-        | DiscoveryAction::Ec2DescribeNatGateways
-        | DiscoveryAction::Ec2DescribeInternetGateways => extract_ec2_next_token(val),
-        DiscoveryAction::ElbDescribeLoadBalancers | DiscoveryAction::ElbDescribeTargetHealth => {
-            non_empty_str(
-                val.get("DescribeLoadBalancersResponse")
-                    .and_then(|r| r.get("DescribeLoadBalancersResult"))
-                    .and_then(|r| r.get("NextMarker"))
-                    .or_else(|| val.get("NextMarker"))
-                    .or_else(|| val.get("Marker")),
-            )
-        }
-        DiscoveryAction::RdsDescribeDbInstances => non_empty_str(
-            val.get("DescribeDBInstancesResponse")
-                .and_then(|r| r.get("DescribeDBInstancesResult"))
-                .and_then(|r| r.get("Marker"))
-                .or_else(|| val.get("Marker")),
-        ),
-        DiscoveryAction::S3ListBuckets => non_empty_str(
-            val.get("ListAllMyBucketsResult")
-                .and_then(|r| {
-                    r.get("ContinuationToken")
-                        .or_else(|| r.get("NextContinuationToken"))
-                })
-                .or_else(|| val.get("ContinuationToken")),
-        ),
-        DiscoveryAction::CloudFrontListDistributions => {
-            let dl = val.get("DistributionList").unwrap_or(val);
-            let is_truncated = dl
-                .get("IsTruncated")
-                .is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true"));
-            if is_truncated {
-                non_empty_str(dl.get("NextMarker"))
-            } else {
-                None
-            }
-        }
-        DiscoveryAction::LambdaListFunctions | DiscoveryAction::LambdaListEventSourceMappings => {
-            non_empty_str(val.get("NextMarker").or_else(|| val.get("Marker")))
-        }
-        DiscoveryAction::DynamoDbListTables => non_empty_str(val.get("LastEvaluatedTableName")),
-        DiscoveryAction::SqsListQueues => non_empty_str(
-            val.get("ListQueuesResponse")
-                .and_then(|r| r.get("ListQueuesResult"))
-                .and_then(|r| r.get("NextToken").or_else(|| r.get("nextToken")))
-                .or_else(|| val.get("NextToken"))
-                .or_else(|| val.get("nextToken")),
-        ),
-        DiscoveryAction::SnsListTopics => non_empty_str(
-            val.get("ListTopicsResponse")
-                .and_then(|r| r.get("ListTopicsResult"))
-                .and_then(|r| r.get("NextToken").or_else(|| r.get("nextToken")))
-                .or_else(|| val.get("NextToken"))
-                .or_else(|| val.get("nextToken")),
-        ),
-        DiscoveryAction::ApiGatewayGetApis
-        | DiscoveryAction::AppSyncListGraphqlApis
-        | DiscoveryAction::StepFunctionsListStateMachines
-        | DiscoveryAction::EcsListServices => {
-            non_empty_str(val.get("nextToken").or_else(|| val.get("NextToken")))
-        }
-        DiscoveryAction::CognitoListUserPools | DiscoveryAction::EventBridgeListEventBuses => {
-            non_empty_str(val.get("NextToken").or_else(|| val.get("nextToken")))
         }
     }
 }
@@ -335,26 +89,16 @@ impl CloudDiscoveryPort for AwsLiveDiscoveryAdapter {
                 let _ = self.config.resolve_target(&probe_host, "/aws/ec2", None)?;
             }
             let creds = self.config.resolve_creds_async().await?;
-            let client = unwrap_pooled_client(&self.client)?;
+            let client = unwrap_pooled_client(&self.client)?.clone();
             let cap = request.max_resources.clamp(1, MAX_DISCOVERED_RESOURCES);
             let started = Instant::now();
+            let sem = Arc::new(Semaphore::new(DISCOVERY_MAX_CONCURRENCY));
+            let task_cancel = Arc::new(AtomicCancelFlag::new());
+            let mut join_set = JoinSet::new();
+            let mut run_target_health = false;
 
-            let mut acc = ExtractionAccumulator::new(&region, cap);
-            let mut partial_failures: Vec<String> = Vec::new();
-
-            for &action_kind in DiscoveryAction::ALL {
+            for (idx, &action_kind) in DiscoveryAction::ALL.iter().enumerate() {
                 let service = action_kind.service();
-                let action = action_kind.action_name();
-                if cancel.is_cancelled() {
-                    return Err(PortError::cancelled());
-                }
-                if started.elapsed() > TOTAL_SCAN_TIMEOUT {
-                    partial_failures.push(format!(
-                        "scan timeout ({}s) reached before {service}:{action}",
-                        TOTAL_SCAN_TIMEOUT.as_secs()
-                    ));
-                    break;
-                }
                 if !request.requested_services.is_empty()
                     && !request
                         .requested_services
@@ -363,19 +107,106 @@ impl CloudDiscoveryPort for AwsLiveDiscoveryAdapter {
                 {
                     continue;
                 }
-
-                self.paginate_action(
-                    client,
-                    &creds,
+                if action_kind == DiscoveryAction::ElbDescribeTargetHealth {
+                    run_target_health = true;
+                    continue;
+                }
+                join_set.spawn(fetch_action_task(
+                    idx,
                     action_kind,
-                    &mut acc,
-                    &mut partial_failures,
-                    cancel,
-                )
-                .await?;
+                    self.config.clone(),
+                    client.clone(),
+                    creds.clone(),
+                    region.clone(),
+                    cap,
+                    started,
+                    Arc::clone(&sem),
+                    Arc::clone(&task_cancel),
+                ));
+            }
+
+            let mut ordered: BTreeMap<usize, ActionTaskResult> = BTreeMap::new();
+            let mut timed_out = false;
+            while !join_set.is_empty() {
+                tokio::select! {
+                    res = join_set.join_next() => {
+                        if let Some(Ok(item)) = res {
+                            if let Err(ref fatal) = item.output {
+                                task_cancel.cancel();
+                                join_set.abort_all();
+                                return Err(fatal.clone());
+                            }
+                            ordered.insert(item.idx, item);
+                        }
+                    }
+                    () = tokio::time::sleep(CANCEL_POLL_INTERVAL) => {
+                        if cancel.is_cancelled() {
+                            task_cancel.cancel();
+                            join_set.abort_all();
+                            return Err(PortError::cancelled());
+                        }
+                        if started.elapsed() > TOTAL_SCAN_TIMEOUT {
+                            timed_out = true;
+                            task_cancel.cancel();
+                            join_set.abort_all();
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let mut acc = ExtractionAccumulator::new(&region, cap);
+            let mut partial_failures: Vec<String> = Vec::new();
+            if timed_out {
+                partial_failures.push(format!(
+                    "scan timeout ({}s) reached",
+                    TOTAL_SCAN_TIMEOUT.as_secs()
+                ));
+            }
+
+            for (_idx, item) in ordered {
+                partial_failures.extend(item.partial_failures);
+                match item.output {
+                    Ok(ActionFetchOutput::Pages(pages)) => {
+                        for val in pages {
+                            acc.extract(item.action, &val);
+                            if acc.truncated {
+                                break;
+                            }
+                        }
+                    }
+                    Ok(ActionFetchOutput::EcsResources(resources)) => {
+                        for r in resources {
+                            acc.push_resource(r);
+                            if acc.truncated {
+                                break;
+                            }
+                        }
+                    }
+                    Err(fatal) => return Err(fatal),
+                }
                 if acc.truncated {
                     break;
                 }
+            }
+
+            if run_target_health
+                && acc.has_load_balancers()
+                && !acc.truncated
+                && !cancel.is_cancelled()
+                && started.elapsed() <= TOTAL_SCAN_TIMEOUT
+            {
+                run_elb_target_health(
+                    &self.config,
+                    &client,
+                    &creds,
+                    &mut acc,
+                    &mut partial_failures,
+                    started,
+                    &sem,
+                    cancel,
+                )
+                .await?;
             }
 
             let now = SystemTime::now()

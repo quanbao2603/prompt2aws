@@ -156,6 +156,8 @@ function computeViewportPinPosition(
   return { x, y };
 }
 
+const reqId = (p: string) => `${p}-${Date.now()}`;
+
 const baseAddReq = (
   cur: LatestDocSnapshot,
   entry: CatalogIconEntry,
@@ -168,7 +170,7 @@ const baseAddReq = (
   catalog_entry_id: entry.id,
   slug: entry.slug,
   label: entry.name,
-  request_id: `${reqPrefix}-${Date.now()}`
+  request_id: reqId(reqPrefix)
 });
 
 export async function execAddCatalogService(
@@ -176,21 +178,23 @@ export async function execAddCatalogService(
   cur: LatestDocSnapshot,
   entry: CatalogIconEntry,
   selected: SelectedElement | null,
-  getCenter: (() => { x: number; y: number }) | null
+  getCenter: (() => { x: number; y: number }) | null,
+  dropOverride?: { parentId?: string | null; position?: { x: number; y: number } }
 ) {
   if (!cur.docId || !cur.doc) return;
   const isGroup = entry.kind.toLowerCase() === "group";
   const elType = isGroup ? "container" : "node";
+  const preferredParent = dropOverride ? dropOverride.parentId ?? null : (isGroup && selected?.type === "container" ? selected.id : null);
+  const pinPosition = dropOverride?.position ?? (elType === "node" ? computeViewportPinPosition(getCenter, cur.layout, "node") : undefined);
   const res = await ctx.api.addElementAtomic(cur.docId, {
     ...baseAddReq(cur, entry, elType, "web-add"),
-    preferred_parent_id: isGroup && selected?.type === "container" ? selected.id : null,
-    pin_position: elType === "node" ? computeViewportPinPosition(getCenter, cur.layout, "node") : undefined
+    preferred_parent_id: preferredParent,
+    pin_position: pinPosition
   });
-  let msg = `Added AWS service "${entry.name}" via Rust atomic command.`;
-  if (res.added_type === "container") {
-    const added = pickPage(res.document, cur.pageId)?.topology?.containers?.find((c) => c.id === res.added_id);
-    msg = `Added AWS container "${entry.name}" (${added?.kind ?? "container"})${added?.parent ? ` inside "${added.parent}"` : ""}.`;
-  }
+  const added = res.added_type === "container" ? pickPage(res.document, cur.pageId)?.topology?.containers?.find((c) => c.id === res.added_id) : null;
+  const msg = added
+    ? `Added AWS container "${entry.name}" (${added.kind})${added.parent ? ` in ${added.parent}` : ""}.`
+    : `Added AWS service "${entry.name}".`;
   await applyMutationCommit(ctx, cur, res, msg, { select: { type: res.added_type, id: res.added_id } });
 }
 
@@ -228,9 +232,9 @@ export async function execAutoLayout(ctx: MutationExecCtx, cur: LatestDocSnapsho
     ctx, cur,
     () => ctx.api.autoLayoutAtomic(cur.docId, {
       expected_document_revision: cur.revision, page_id: cur.pageId,
-      adopt_visual_containment: adoptVisual, request_id: `web-${adoptVisual ? "auto" : "clear"}-${Date.now()}`
+      adopt_visual_containment: adoptVisual, request_id: reqId(adoptVisual ? "web-auto" : "web-clear")
     }),
-    adoptVisual ? "Auto-layout applied." : "Cleared layout pins and re-ran auto-layout.", true
+    adoptVisual ? "Auto-layout applied." : "Cleared pins and re-ran layout.", true
   );
 }
 
@@ -251,7 +255,7 @@ export async function execMoveNodeParent(
         node_id: nodeId,
         new_parent_id: newParentId,
         ...(pinPosition ? { pin_position: { x: Math.round(pinPosition.x), y: Math.round(pinPosition.y) } } : {}),
-        request_id: `web-move-${Date.now()}`
+        request_id: reqId("web-move")
       }),
     newParentId ? `Moved "${nodeId}" into "${newParentId}".` : `Moved "${nodeId}" to root.`
   );
@@ -262,7 +266,7 @@ export async function execUpdateElementMeta(
   cur: LatestDocSnapshot,
   kind: "node" | "container",
   id: string,
-  changes: { label?: string; subtitle?: string | null; parent?: string | null }
+  changes: { label?: string; subtitle?: string | null; parent?: string | null; metadata?: Record<string, unknown> }
 ) {
   const payload =
     kind === "node"
@@ -358,13 +362,10 @@ export async function execDuplicateFromSnapshot(
       paste_count: Math.max(1, pasteCount),
       request_id: `web-dup-${Date.now()}`
     });
-    const baseMsg = crossPage
-      ? `Pasted ${res.duplicated_ids.length} element(s) to page "${page.name}".`
-      : `Duplicated ${res.duplicated_ids.length} element(s).`;
-    const warnMsg = res.fidelity_warnings?.length
-      ? ` (${res.fidelity_warnings.length} fidelity notice(s): ${res.fidelity_warnings.join("; ")})`
-      : "";
-    await applyMutationCommit(ctx, cur, res, `${baseMsg}${warnMsg}`, {
+    const msg = `${crossPage ? `Pasted ${res.duplicated_ids.length} element(s) to page "${cur.pageId}"` : `Duplicated ${res.duplicated_ids.length} element(s)`}.${
+      res.fidelity_warnings?.length ? ` (${res.fidelity_warnings.length} notice(s): ${res.fidelity_warnings.join("; ")})` : ""
+    }`;
+    await applyMutationCommit(ctx, cur, res, msg, {
       select: res.duplicated_ids.length === 1 ? res.duplicated_ids[0] : undefined
     });
   });
@@ -394,7 +395,7 @@ export async function execSetEdgeWaypoints(ctx: MutationExecCtx, cur: LatestDocS
   if (!cur.doc) return;
   await execLayoutMutation(ctx, cur, {
     payload: buildSetEdgeRouteLayoutPatch(cur.pageId, cur.revision, cur.fullFp, edgeId, waypoints, pickPage(cur.doc, cur.pageId)?.layout_overrides?.edges?.[edgeId]),
-    successMsg: waypoints.length === 0 ? `Reset route "${edgeId}".` : `Updated route for "${edgeId}".`
+    successMsg: `${waypoints.length === 0 ? "Reset" : "Updated"} route for "${edgeId}".`
   });
 }
 
@@ -414,6 +415,7 @@ export {
   execSetEdgeRoutingStyle,
   execUpdateAnnotation
 } from "./annotationActions";
+export { execReparentNodesBatch } from "./canvasBatchActions";
 
 export async function execDeleteEdge(ctx: MutationExecCtx, cur: LatestDocSnapshot, edgeId: string) {
   await execTopologyMutation(ctx, cur, {

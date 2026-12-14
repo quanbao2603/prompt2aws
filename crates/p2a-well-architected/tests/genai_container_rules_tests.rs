@@ -85,10 +85,10 @@ fn roundtrip_autofix(
 }
 
 #[test]
-fn ruleset_version_catalog_32_and_hash_determinism() -> TestResult {
-    assert_eq!(RULESET_VERSION, "aws-wa-guardrails/1.1");
+fn ruleset_version_catalog_38_and_hash_determinism() -> TestResult {
+    assert_eq!(RULESET_VERSION, "aws-wa-guardrails/1.2");
     let catalog = builtin_rule_catalog();
-    assert_eq!(catalog.len(), 32);
+    assert_eq!(catalog.len(), 38);
     let h1 = ruleset_hash();
     let h2 = ruleset_hash();
     assert_eq!(h1, h2);

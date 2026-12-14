@@ -882,9 +882,7 @@ async fn gemini_rejects_path_injection_query_fragment_and_whitespace_in_model_na
 async fn ministack_reports_truthful_capabilities_and_blocks_ssrf() {
     let caps = ministack_capabilities();
     assert!(!caps.is_empty());
-    for svc in [
-        "vpc", "subnet", "ec2", "s3", "dynamodb", "sqs", "lambda", "ecs",
-    ] {
+    for svc in ["vpc", "subnet", "s3", "dynamodb", "sqs", "lambda", "ecs"] {
         let matrix = caps.get(svc).unwrap_or_else(|| unreachable!());
         assert!(
             matrix.can_discover,
@@ -897,6 +895,7 @@ async fn ministack_reports_truthful_capabilities_and_blocks_ssrf() {
         assert!(!matrix.can_price);
     }
     for svc in [
+        "ec2",
         "sns",
         "cloudfront",
         "aurora",
@@ -1653,7 +1652,7 @@ fn openai_request_builder_handles_reasoning_effort_max_completion_tokens_and_tem
     assert!(model_forbids_temperature("o1-preview"));
     assert!(model_forbids_temperature("o3"));
     assert!(model_forbids_temperature("openai/o4-mini"));
-    assert!(!model_forbids_temperature("gpt-5"));
+    assert!(model_forbids_temperature("gpt-5"));
     assert!(!model_forbids_temperature("gpt-4.1-mini"));
 
     // 1. Standard gpt-4.1-mini with Auto effort -> max_tokens, temperature, no reasoning_effort
@@ -1676,7 +1675,7 @@ fn openai_request_builder_handles_reasoning_effort_max_completion_tokens_and_tem
     assert!(o3_body.get("temperature").is_none());
     assert_eq!(o3_body["reasoning_effort"], "medium");
 
-    // 3. gpt-5 -> max_completion_tokens, keeps temperature, emits reasoning_effort
+    // 3. gpt-5 -> max_completion_tokens, omits temperature, emits reasoning_effort
     let mut gpt5_req = sample_req();
     gpt5_req.model = Some("gpt-5".to_string());
     gpt5_req.max_output_tokens = 8192;
@@ -1684,7 +1683,7 @@ fn openai_request_builder_handles_reasoning_effort_max_completion_tokens_and_tem
     let gpt5_body = build_openai_request_body(&gpt5_req, "gpt-4.1-mini");
     assert_eq!(gpt5_body["max_completion_tokens"], 8192);
     assert!(gpt5_body.get("max_tokens").is_none());
-    assert!(gpt5_body.get("temperature").is_some());
+    assert!(gpt5_body.get("temperature").is_none());
     assert_eq!(gpt5_body["reasoning_effort"], "low");
 
     // 4. deepseek-v4.1-flash-req with reasoning_effort=None -> max_tokens, reasoning_effort="none", no response_format

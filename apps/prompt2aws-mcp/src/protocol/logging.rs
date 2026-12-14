@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{json, Value};
 
 use crate::protocol::budget::sanitize_mcp_value;
-use crate::protocol::progress::WriterHandle;
 use crate::protocol::rpc_framing::unix_now_secs;
 use crate::protocol::McpSharedState;
 
@@ -104,16 +103,26 @@ pub fn format_log_notification(
     Some(frame.to_string())
 }
 
-/// Best-effort non-blocking emission via bounded stdio writer (never blocks workers).
-#[allow(dead_code)]
-pub(crate) fn emit_mcp_log_notification(
+/// Best-effort non-blocking log emission through the active stdio notification channel (no-op on HTTP).
+pub fn emit_mcp_log_notification(
     shared: &McpSharedState,
-    writer: &WriterHandle,
     level: McpLogLevel,
     logger: &str,
     data: Value,
 ) {
+    let Some(tx) = shared.stdio_notify_sender() else {
+        return;
+    };
     if let Some(frame) = format_log_notification(shared, level, logger, data) {
-        writer.try_send_notification(frame);
+        let _ = tx.try_send(frame);
     }
+}
+
+pub(crate) fn emit_stdio_log(
+    shared: &McpSharedState,
+    level: McpLogLevel,
+    logger: &str,
+    data: Value,
+) {
+    emit_mcp_log_notification(shared, level, logger, data);
 }

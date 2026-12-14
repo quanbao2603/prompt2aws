@@ -11,6 +11,7 @@ import {
   type TransportPort
 } from "./transport";
 import type {
+  BudgetEstimateEvaluation,
   DiscoveryPreviewResponse,
   DiscoveryTargetName,
   DiscoveryTargetsResponse,
@@ -38,13 +39,14 @@ export interface RunDiscoveryPreviewOptions {
 export interface WorkbenchApiPort {
   getTerraformBundle(docId: string): Promise<TerraformBundle>;
   getIacBundle(docId: string, format?: IacTargetFormat): Promise<TerraformBundle>;
+  downloadIacBundleZip?(docId: string, format?: IacTargetFormat, pageId?: string): Promise<Blob>;
   getPricingReport(
     docId: string,
-    options?: { region?: string; pageId?: string }
+    options?: { region?: string; pageId?: string; budget?: number }
   ): Promise<PricingReport>;
   estimatePricingWhatIf(
     docId: string,
-    payload: { region?: string; page_id?: string; overrides: Record<string, PricingWhatIfOverride> }
+    payload: { region?: string; page_id?: string; budget?: number; overrides: Record<string, PricingWhatIfOverride> }
   ): Promise<PricingReport>;
   runSimulation(
     docId: string,
@@ -76,75 +78,43 @@ export function createWorkbenchApi(transport: TransportPort): WorkbenchApiPort {
   const mcpPath = (docId: string | null, sub = "") =>
     docId ? docUrl(docId, `/mcp-proposals${sub}`) : `/api/v1/mcp-proposals${sub}`;
 
+  const withEval = (b: { pricing: PricingReport; budget_evaluation?: BudgetEstimateEvaluation }): PricingReport =>
+    b.budget_evaluation ? { ...b.pricing, budget_evaluation: b.budget_evaluation } : b.pricing;
+
   return {
     getIacBundle,
-
-    getTerraformBundle(docId) {
-      return getIacBundle(docId, "terraform");
+    getTerraformBundle: (docId) => getIacBundle(docId, "terraform"),
+    async downloadIacBundleZip(docId, format = "terraform", pageId) {
+      if (!transport.requestArrayBuffer) throw new Error("ZIP download requires binary transport support.");
+      const qs = new URLSearchParams();
+      if (format && format !== "terraform") qs.set("format", format);
+      if (pageId) qs.set("page_id", pageId);
+      const buf = await transport.requestArrayBuffer(docUrl(docId, `/iac/bundle.zip${qs.toString() ? `?${qs}` : ""}`), { timeoutMs: DISCOVERY_TIMEOUT_MS });
+      return new Blob([buf], { type: "application/zip" });
     },
-
     async getPricingReport(docId, options) {
       const qs = new URLSearchParams();
       if (options?.region) qs.set("region", options.region);
       if (options?.pageId) qs.set("page_id", options.pageId);
-      const q = qs.toString() ? `?${qs.toString()}` : "";
-      const body = await transport.requestJson<{ pricing: PricingReport }>(
-        docUrl(docId, `/workbench/pricing${q}`)
-      );
-      return body.pricing;
+      if (options?.budget !== undefined && Number.isFinite(options.budget) && options.budget >= 0) qs.set("budget", String(options.budget));
+      return withEval(await transport.requestJson(docUrl(docId, `/workbench/pricing${qs.toString() ? `?${qs}` : ""}`)));
     },
-
-    async estimatePricingWhatIf(docId, payload) {
-      const body = await postJson<{ pricing: PricingReport }>(
-        transport,
-        docUrl(docId, "/workbench/pricing"),
-        payload,
-        { timeoutMs: CRUD_TIMEOUT_MS }
-      );
-      return body.pricing;
-    },
-
-    async runSimulation(docId, config) {
-      const body = await postJson<{ simulation: SimulationRun }>(
-        transport,
-        docUrl(docId, "/workbench/simulate"),
-        config,
-        { timeoutMs: SIMULATION_TIMEOUT_MS }
-      );
-      return body.simulation;
-    },
-
-    getDiscoveryTargets() {
-      return transport.requestJson<DiscoveryTargetsResponse>("/api/v1/discovery/targets", {
-        timeoutMs: CRUD_TIMEOUT_MS
-      });
-    },
-
+    estimatePricingWhatIf: async (docId, payload) =>
+      withEval(await postJson(transport, docUrl(docId, "/workbench/pricing"), payload, { timeoutMs: CRUD_TIMEOUT_MS })),
+    runSimulation: async (docId, config) =>
+      (await postJson<{ simulation: SimulationRun }>(transport, docUrl(docId, "/workbench/simulate"), config, { timeoutMs: SIMULATION_TIMEOUT_MS })).simulation,
+    getDiscoveryTargets: () => transport.requestJson<DiscoveryTargetsResponse>("/api/v1/discovery/targets", { timeoutMs: CRUD_TIMEOUT_MS }),
     runDiscoveryPreview(options) {
       const requested = options.requestedServices?.map((s) => s.trim()).filter(Boolean);
-      return postJson<DiscoveryPreviewResponse>(
-        transport,
-        "/api/v1/discovery/preview",
-        {
-          target: options.target ?? "mock",
-          region: options.region ?? "us-east-1",
-          ...(options.profile ? { profile: options.profile } : {}),
-          ...(options.ministackEndpoint
-            ? { ministack_endpoint: options.ministackEndpoint }
-            : {}),
-          ...(requested && requested.length > 0 ? { requested_services: requested } : {}),
-          document_id: options.documentId,
-          merge_into_document_id: options.mergeIntoDocumentId
-        },
-        { timeoutMs: DISCOVERY_TIMEOUT_MS }
-      );
+      return postJson<DiscoveryPreviewResponse>(transport, "/api/v1/discovery/preview", {
+        target: options.target ?? "mock", region: options.region ?? "us-east-1",
+        ...(options.profile ? { profile: options.profile } : {}),
+        ...(options.ministackEndpoint ? { ministack_endpoint: options.ministackEndpoint } : {}),
+        ...(requested?.length ? { requested_services: requested } : {}),
+        document_id: options.documentId, merge_into_document_id: options.mergeIntoDocumentId
+      }, { timeoutMs: DISCOVERY_TIMEOUT_MS });
     },
-
-    listMcpProposals(docId) {
-      return transport.requestJson<McpProposalListResponseDto>(mcpPath(docId), {
-        timeoutMs: CRUD_TIMEOUT_MS
-      });
-    },
+    listMcpProposals: (docId) => transport.requestJson<McpProposalListResponseDto>(mcpPath(docId), { timeoutMs: CRUD_TIMEOUT_MS }),
 
     previewMcpProposal(docId, proposalId) {
       return transport.requestJson<McpProposalPreviewDto>(

@@ -481,6 +481,7 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     await expect(aiDrawer.getByTestId("ai-model-select")).toHaveValue("builtin:mock");
 
     // 5. Mock visual preview overlay on canvas -> toggle preview -> Approve & Commit.
+    await page.getByLabel("AI Prompt").fill("Add CloudFront CDN in front of ALB");
     await page.getByRole("button", { name: /Propose Semantic Patch/i }).click();
     await expect(page.getByTestId("ai-proposal-card")).toBeVisible();
     const previewBanner = page.getByTestId("canvas-preview-banner");

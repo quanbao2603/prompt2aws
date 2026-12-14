@@ -10,6 +10,12 @@ const EXAMPLE_DOC_PREFIXES = [
   "sample_event_driven_eda"
 ];
 
+export interface DeepLinkLocation {
+  docId: string;
+  pageId: string;
+  proposalId: string;
+}
+
 export function isExampleDocumentId(id: string): boolean {
   return EXAMPLE_DOC_PREFIXES.some((p) => id.startsWith(p));
 }
@@ -22,35 +28,55 @@ export function isExampleDocument(doc: ArchitectureDocument | null): boolean {
   return isExampleDocumentId(doc.meta.id);
 }
 
-export function readDocIdFromHash(): string {
-  if (typeof window === "undefined") return "";
-  const match = window.location.hash.match(/(?:^#|&)doc=([^&]+)/);
-  if (!match) return "";
-  try {
-    return decodeURIComponent(match[1]);
-  } catch {
-    return "";
+function readParamSafe(params: URLSearchParams, key: string): string {
+  const val = params.get(key);
+  return val ? val.trim() : "";
+}
+
+export function readDeepLinkFromLocation(): DeepLinkLocation {
+  if (typeof window === "undefined") {
+    return { docId: "", pageId: "", proposalId: "" };
   }
+  const rawHash = window.location.hash.startsWith("#")
+    ? window.location.hash.slice(1)
+    : window.location.hash;
+  const rawSearch = window.location.search.startsWith("?")
+    ? window.location.search.slice(1)
+    : window.location.search;
+  const hashParams = new URLSearchParams(rawHash);
+  const queryParams = new URLSearchParams(rawSearch);
+  return {
+    docId: readParamSafe(hashParams, "doc") || readParamSafe(queryParams, "doc"),
+    pageId: readParamSafe(hashParams, "page") || readParamSafe(queryParams, "page"),
+    proposalId: readParamSafe(hashParams, "proposal") || readParamSafe(queryParams, "proposal")
+  };
+}
+
+export function readDocIdFromHash(): string {
+  return readDeepLinkFromLocation().docId;
 }
 
 export function readPageIdFromHash(): string {
-  if (typeof window === "undefined") return "";
-  const match = window.location.hash.match(/(?:^#|&)page=([^&]+)/);
-  if (!match) return "";
-  try {
-    return decodeURIComponent(match[1]);
-  } catch {
-    return "";
-  }
+  return readDeepLinkFromLocation().pageId;
 }
 
-export function writeDocIdToHash(docId: string, pageId?: string): void {
+export function readProposalIdFromHash(): string {
+  return readDeepLinkFromLocation().proposalId;
+}
+
+export function writeDocIdToHash(
+  docId: string,
+  pageId?: string,
+  proposalId?: string | null
+): void {
   if (typeof window === "undefined") return;
-  const target = docId
-    ? pageId
-      ? `#doc=${encodeURIComponent(docId)}&page=${encodeURIComponent(pageId)}`
-      : `#doc=${encodeURIComponent(docId)}`
-    : "";
+  const effectiveProposal =
+    proposalId === undefined ? readProposalIdFromHash() : (proposalId ?? "").trim();
+  const parts: string[] = [];
+  if (docId) parts.push(`doc=${encodeURIComponent(docId)}`);
+  if (docId && pageId) parts.push(`page=${encodeURIComponent(pageId)}`);
+  if (effectiveProposal) parts.push(`proposal=${encodeURIComponent(effectiveProposal)}`);
+  const target = parts.length > 0 ? `#${parts.join("&")}` : "";
   if (window.location.hash !== target) {
     try {
       window.history.replaceState(

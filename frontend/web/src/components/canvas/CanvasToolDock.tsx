@@ -12,6 +12,7 @@ interface CanvasToolDockProps {
   showMiniMap: boolean;
   snapToGrid?: boolean;
   hasSelection: boolean;
+  inspectorOpen?: boolean;
   hasActiveDoc: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -49,7 +50,7 @@ const DockBtn: React.FC<{
 );
 
 export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
-  leftPanel, showMiniMap, snapToGrid = false, hasSelection, hasActiveDoc, canUndo, canRedo, busy,
+  leftPanel, showMiniMap, snapToGrid = false, hasSelection, inspectorOpen = true, hasActiveDoc, canUndo, canRedo, busy,
   onToggleLeftPanel, onAddAnnotation, onUndo, onRedo, onDeleteSelected, onAutoLayout, onClearPinsAutoLayout,
   onFitView, onToggleSnapToGrid, onToggleMiniMap, onToggleInspector
 }) => {
@@ -59,7 +60,8 @@ export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
     <aside
       aria-label="Canvas tool dock"
       data-testid="canvas-tool-dock"
-      className="p2a-drawer p2a-sh pointer-events-auto absolute top-1/2 left-3 z-30 flex -translate-y-1/2 flex-col items-center gap-1 rounded-xl border p-1.5 p2a-sub"
+      style={{ transform: "translateY(-50%)" }}
+      className="p2a-drawer p2a-sh pointer-events-auto absolute top-1/2 left-3 z-30 flex flex-col items-center gap-1 rounded-xl border p-1.5 p2a-sub"
     >
       <DockBtn testId="dock-ai" label="AI Architect" title="AI Architect & Models" pressed={leftPanel === "ai"} onClick={() => onToggleLeftPanel("ai")} cls={leftPanel === "ai" ? "border p2a-ind" : "p2a-tind p2a-hind"} Icon={IcoSparkles} />
       <DockBtn testId="dock-catalog" label="AWS Catalog" pressed={leftPanel === "catalog"} onClick={() => onToggleLeftPanel("catalog")} cls={leftPanel === "catalog" ? ACT : HOV} Icon={IcoServer} />
@@ -84,7 +86,7 @@ export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
       <div className="my-0.5 h-px w-6 p2a-bg-b" />
       {onToggleSnapToGrid ? <DockBtn testId="snap-grid-toggle" label="Toggle Snap-to-Grid" title={snapToGrid ? "Snap-to-Grid: ON" : "Snap-to-Grid: OFF"} pressed={snapToGrid} onClick={onToggleSnapToGrid} cls={snapToGrid ? ACT : HOV} Icon={IcoGrid} /> : null}
       <DockBtn testId="dock-minimap" label="Toggle MiniMap" title={showMiniMap ? "Hide MiniMap" : "Show MiniMap"} pressed={showMiniMap} onClick={onToggleMiniMap} cls={showMiniMap ? "border p2a-btn-accent" : "p2a-twarn p2a-hacc"} Icon={IcoMap} />
-      <DockBtn testId="dock-inspector" label="Toggle Properties Inspector" pressed={hasSelection} disabled={!hasSelection} onClick={onToggleInspector} cls={hasSelection ? ACT : HOV} Icon={IcoSliders} />
+      <DockBtn testId="dock-inspector" label="Toggle Properties Inspector" pressed={hasSelection && inspectorOpen} disabled={!hasSelection} onClick={onToggleInspector} cls={hasSelection && inspectorOpen ? ACT : HOV} Icon={IcoSliders} />
     </aside>
   );
 };

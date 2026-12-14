@@ -1,11 +1,12 @@
 import React from "react";
 
-type IconProps = { className?: string };
+type IconProps = { className?: string; style?: React.CSSProperties };
 
-const mk = (d: string): React.FC<IconProps> => ({ className }) => (
+const mk = (d: string): React.FC<IconProps> => ({ className, style }) => (
   <svg
     viewBox="0 0 16 16"
     className={className}
+    style={style}
     fill="none"
     stroke="currentColor"
     strokeWidth="1.6"

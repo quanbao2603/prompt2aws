@@ -135,7 +135,17 @@ impl McpExecutionContext {
             Some(pid) => doc.pages.iter().find(|p| p.id == pid),
             None => doc.pages.first(),
         }
-        .ok_or_else(|| ToolExecError::not_found("PAGE_NOT_FOUND", "target page not found"))?;
+        .ok_or_else(|| {
+            let page_ids: Vec<&str> = doc.pages.iter().map(|p| p.id.as_str()).collect();
+            ToolExecError::not_found("PAGE_NOT_FOUND", "target page not found").with_recovery(
+                "Target page_id does not exist on this document. Pick one of available_page_ids or call p2a_list_pages.",
+                Some("p2a_list_pages"),
+                Some(json!({
+                    "document_id": doc.meta.id,
+                    "available_page_ids": page_ids
+                })),
+            )
+        })?;
         let resolved = self
             .shared
             .services

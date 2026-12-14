@@ -1,11 +1,13 @@
 //! `validate`, `fingerprint`, and `format` CLI subcommands (`CLI-0`, `C2-2`, `C2-3`).
 
 use clap::{Args, ValueEnum};
+use p2a_application::redact_chat_text;
 use p2a_schema::{
     fingerprint_full, fingerprint_layout, fingerprint_topology, to_canonical_json,
     to_canonical_yaml, ArchitectureDocument, SchemaError, ValidationReport,
 };
 
+use crate::commands::format_utils::format_utc_iso;
 use crate::commands::input::{
     load_document_from_path, parse_document_bytes, read_bounded_file_bytes,
     read_bounded_stdin_bytes, BatchInputTarget, BatchInputTargetArgs, InputTarget, InputTargetArgs,
@@ -14,9 +16,12 @@ use crate::commands::input::{
 use crate::commands::output::{format_schema_error, load_document_with_global};
 use crate::commands::validate_batch::{run_validate_dir, validate_against_runtime};
 use crate::commands::watch::{
-    run_watch_with_ctrl_c, DEFAULT_WATCH_INTERVAL_MS, MAX_WATCH_INTERVAL_MS, MIN_WATCH_INTERVAL_MS,
+    run_doc_watch_with_ctrl_c, run_watch_with_ctrl_c, DEFAULT_WATCH_DEBOUNCE_MS,
+    DEFAULT_WATCH_INTERVAL_MS, MAX_WATCH_DEBOUNCE_MS, MAX_WATCH_INTERVAL_MS, MIN_WATCH_DEBOUNCE_MS,
+    MIN_WATCH_INTERVAL_MS,
 };
-use crate::commands::{CliFailure, GlobalCliArgs};
+use crate::commands::watch_dir::run_validate_dir_watch;
+use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntime, CliRuntimeOptions};
 
 #[derive(Debug, Args)]
@@ -35,6 +40,9 @@ pub struct ValidateArgs {
     /// Watch polling interval in milliseconds (`200..=5000`).
     #[arg(long, default_value_t = DEFAULT_WATCH_INTERVAL_MS, value_parser = clap::value_parser!(u64).range(MIN_WATCH_INTERVAL_MS..=MAX_WATCH_INTERVAL_MS))]
     pub interval_ms: u64,
+    /// Watch settle debounce window in milliseconds (`50..=2000`) before re-validating (`C-P1-4`).
+    #[arg(long, default_value_t = DEFAULT_WATCH_DEBOUNCE_MS, value_parser = clap::value_parser!(u64).range(MIN_WATCH_DEBOUNCE_MS..=MAX_WATCH_DEBOUNCE_MS))]
+    pub debounce_ms: u64,
 }
 
 #[derive(Debug, Args)]
@@ -151,48 +159,101 @@ pub fn run_validate(
     match args.target.resolve()? {
         BatchInputTarget::Dir(dir) => {
             if args.watch {
-                return Err(CliFailure::runtime(
-                    "--watch requires a workspace file path <FILE> (cannot combine with --dir)",
-                ));
+                run_validate_dir_watch(
+                    dir,
+                    args.strict_aws,
+                    args.json,
+                    args.interval_ms,
+                    args.debounce_ms,
+                    global,
+                    tokio_rt,
+                )
+            } else {
+                run_validate_dir(dir, args.strict_aws, args.json, global)
             }
-            run_validate_dir(dir, args.strict_aws, args.json, global)
         }
         BatchInputTarget::Single(input_target) => {
             if args.watch {
-                let InputTarget::File(path) = input_target else {
-                    return Err(CliFailure::runtime(
-                        "--watch requires a workspace file path <FILE> (cannot watch stdin '-' or --doc <ID>)",
-                    ));
-                };
-                let watch_path = path.to_path_buf();
                 let runtime =
                     composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
                 let suppress_stderr = global.suppress_stderr_text();
-                return run_watch_with_ctrl_c(
-                    &watch_path,
-                    args.interval_ms,
-                    suppress_stderr,
-                    tokio_rt,
-                    |bytes| {
-                        let doc = parse_document_bytes(bytes, Some(&watch_path))?;
-                        let report = validate_against_runtime(&runtime, &doc, args.strict_aws);
-                        if args.json {
-                            let val = build_validate_json_value(&runtime, &doc, &report);
-                            let line = serde_json::to_string(&val)
-                                .map_err(|e| CliFailure::runtime(e.to_string()))?;
-                            println!("{line}");
-                            Ok(())
-                        } else {
-                            emit_single_validate_result(
-                                &runtime,
-                                &doc,
-                                &report,
-                                false,
-                                suppress_stderr,
-                            )
-                        }
-                    },
-                );
+                return match input_target {
+                    InputTarget::File(path) => {
+                        let watch_path = path.to_path_buf();
+                        run_watch_with_ctrl_c(
+                            &watch_path,
+                            args.interval_ms,
+                            args.debounce_ms,
+                            true,
+                            suppress_stderr,
+                            tokio_rt,
+                            |bytes| {
+                                let doc = match parse_document_bytes(bytes, Some(&watch_path)) {
+                                    Ok(d) => d,
+                                    Err(err) if args.json => {
+                                        let line = serde_json::json!({
+                                            "ok": false,
+                                            "error": redact_chat_text(&err.message),
+                                            "timestamp": format_utc_iso(unix_now_secs()),
+                                        });
+                                        println!(
+                                            "{}",
+                                            serde_json::to_string(&line)
+                                                .map_err(|e| CliFailure::runtime(e.to_string()))?
+                                        );
+                                        return Ok(());
+                                    }
+                                    Err(err) => return Err(err),
+                                };
+                                let report = validate_against_runtime(&runtime, &doc, args.strict_aws);
+                                if args.json {
+                                    let val = build_validate_json_value(&runtime, &doc, &report);
+                                    let line = serde_json::to_string(&val)
+                                        .map_err(|e| CliFailure::runtime(e.to_string()))?;
+                                    println!("{line}");
+                                    Ok(())
+                                } else {
+                                    emit_single_validate_result(
+                                        &runtime,
+                                        &doc,
+                                        &report,
+                                        false,
+                                        suppress_stderr,
+                                    )
+                                }
+                            },
+                        )
+                    }
+                    InputTarget::Doc(doc_id) => run_doc_watch_with_ctrl_c(
+                        doc_id,
+                        global,
+                        args.interval_ms,
+                        true,
+                        suppress_stderr,
+                        tokio_rt,
+                        |doc| {
+                            let report = validate_against_runtime(&runtime, doc, args.strict_aws);
+                            if args.json {
+                                let val = build_validate_json_value(&runtime, doc, &report);
+                                let line = serde_json::to_string(&val)
+                                    .map_err(|e| CliFailure::runtime(e.to_string()))?;
+                                println!("{line}");
+                                Ok(())
+                            } else {
+                                emit_single_validate_result(
+                                    &runtime,
+                                    doc,
+                                    &report,
+                                    false,
+                                    suppress_stderr,
+                                )
+                            }
+                        },
+                    ),
+                    InputTarget::Stdin => Err(CliFailure::runtime(
+                        "--watch requires a workspace file path <FILE> or `--doc <ID>` (cannot watch stdin '-')",
+                    )),
+                };
             }
 
             let doc = load_document_with_global(input_target, global)?;

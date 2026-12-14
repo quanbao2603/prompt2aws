@@ -3,20 +3,31 @@
 use std::sync::Arc;
 
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
-    AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState, PortError,
-    PortErrorCategory, TokenUsage,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiDeltaSink,
+    AiProviderCapabilities, AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck,
+    NetworkState, PortError, PortErrorCategory, ReasoningEffort, TokenUsage,
 };
 use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
 use serde_json::Value;
 
 use crate::ai::http_transport::{
-    build_http_client, post_json_bounded_with_observer, AiHttpConfig, BoundedJsonPost,
+    build_http_client, post_json_bounded_with_observer, post_json_streaming_lines, AiHttpConfig,
+    BoundedJsonPost,
 };
+use crate::ai::streaming_parsers::OllamaStreamAccumulator;
 
 pub const DEFAULT_OLLAMA_ENDPOINT: &str = "http://127.0.0.1:11434/api/chat";
 pub const DEFAULT_OLLAMA_MODEL: &str = "llama3.1:8b";
+pub const DEFAULT_OLLAMA_NUM_CTX: u32 = 32_768;
+
+fn model_supports_ollama_thinking(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.contains("qwen3")
+        || lower.contains("deepseek-r1")
+        || lower.contains("deepseek-reasoner")
+        || lower.contains("qwq")
+}
 
 pub struct OllamaAdapter {
     endpoint: String,
@@ -61,18 +72,49 @@ impl OllamaAdapter {
 /// Pure wire request builder (unit-testable offline).
 pub fn build_ollama_request_body(request: &AiCompletionRequest, default_model: &str) -> Value {
     let model = request.model.as_deref().unwrap_or(default_model);
+    let num_ctx = DEFAULT_OLLAMA_NUM_CTX
+        .max(request.max_output_tokens.saturating_mul(2))
+        .min(131_072);
+    let mut user_msg = serde_json::json!({
+        "role": "user",
+        "content": request.user_prompt
+    });
+    if !request.image_attachments.is_empty() {
+        let images: Vec<&str> = request
+            .image_attachments
+            .iter()
+            .map(|img| img.base64_data.as_str())
+            .collect();
+        user_msg["images"] = serde_json::json!(images);
+    }
+
     let mut body = serde_json::json!({
         "model": model,
         "stream": false,
         "options": {
             "temperature": f64::from(request.temperature_tenths) / 10.0,
-            "num_predict": request.max_output_tokens
+            "num_predict": request.max_output_tokens,
+            "num_ctx": num_ctx
         },
         "messages": [
             { "role": "system", "content": request.system_prompt },
-            { "role": "user", "content": request.user_prompt }
+            user_msg
         ]
     });
+    match request.reasoning_effort {
+        Some(ReasoningEffort::None) => {
+            body["think"] = Value::Bool(false);
+        }
+        Some(ReasoningEffort::Low | ReasoningEffort::Medium | ReasoningEffort::High)
+            if model_supports_ollama_thinking(model) =>
+        {
+            body["think"] = Value::Bool(true);
+        }
+        None | Some(ReasoningEffort::Auto) if model_supports_ollama_thinking(model) => {
+            body["think"] = Value::Bool(false);
+        }
+        _ => {}
+    }
     if request.expect_json {
         body["format"] = Value::String("json".to_string());
     }
@@ -147,10 +189,10 @@ impl AiProviderPort for OllamaAdapter {
             provider_id: "ollama".to_string(),
             model_id: self.default_model.clone(),
             supports_structured_json: true,
-            supports_vision: false,
+            supports_vision: true,
             supports_tool_calls: false,
             max_context_bytes: 128 * 1024,
-            max_output_tokens: 4096,
+            max_output_tokens: 16_384,
             network_state: NetworkState::LocalOnly,
             data_residency: "local-loopback".to_string(),
         }
@@ -170,11 +212,41 @@ impl AiProviderPort for OllamaAdapter {
         cancel: &'a dyn CancellationCheck,
         observer: Option<Arc<dyn AiRetryObserver>>,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        self.complete_structured_streaming(request, cancel, observer, None)
+    }
+
+    fn complete_structured_streaming<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
+        delta_sink: Option<Arc<dyn AiDeltaSink>>,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
             let mut headers = HeaderMap::new();
             headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-            let body = build_ollama_request_body(&request, &self.default_model);
-            let raw = post_json_bounded_with_observer(
+            let mut body = build_ollama_request_body(&request, &self.default_model);
+            let Some(sink) = delta_sink else {
+                let raw = post_json_bounded_with_observer(
+                    BoundedJsonPost {
+                        provider_id: "ollama",
+                        client: &self.client,
+                        policy: &self.policy,
+                        cfg: &self.http_cfg,
+                        url: &self.endpoint,
+                        headers,
+                        body: &body,
+                    },
+                    cancel,
+                    observer.as_deref(),
+                )
+                .await?;
+                return parse_ollama_response_body(&raw, &request.request_id, &self.default_model);
+            };
+
+            body["stream"] = Value::Bool(true);
+            let mut acc = OllamaStreamAccumulator::new(&request.request_id, &self.default_model);
+            post_json_streaming_lines(
                 BoundedJsonPost {
                     provider_id: "ollama",
                     client: &self.client,
@@ -186,10 +258,10 @@ impl AiProviderPort for OllamaAdapter {
                 },
                 cancel,
                 observer.as_deref(),
+                |line| acc.push_line(line, Some(sink.as_ref())),
             )
             .await?;
-
-            parse_ollama_response_body(&raw, &request.request_id, &self.default_model)
+            acc.finish()
         })
     }
 }

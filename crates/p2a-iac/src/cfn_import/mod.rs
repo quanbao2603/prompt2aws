@@ -96,11 +96,87 @@ fn parse_cfn_root(template_text: &str) -> Result<Value, IacError> {
         });
     }
     serde_json::from_str(template_text)
-        .or_else(|_| serde_yaml_ng::from_str(template_text))
+        .or_else(|_| {
+            let opts = serde_saphyr::options! {
+                local_tags_as_maps: true,
+                strict_booleans: true,
+                budget: serde_saphyr::budget! {
+                    max_depth: 64,
+                    max_documents: 1,
+                },
+            };
+            serde_saphyr::from_str_with_options(template_text, opts).map(|mut val| {
+                normalize_cfn_shorthand_tags(&mut val, 0);
+                val
+            })
+        })
         .map_err(|e| IacError::ParseError {
             format: "CloudFormation YAML/JSON",
             reason: e.to_string(),
         })
+}
+
+fn cfn_shorthand_to_canonical(tag: &str) -> Option<&'static str> {
+    match tag {
+        "GetAtt" => Some("Fn::GetAtt"),
+        "Sub" => Some("Fn::Sub"),
+        "Join" => Some("Fn::Join"),
+        "If" => Some("Fn::If"),
+        "Select" => Some("Fn::Select"),
+        "Split" => Some("Fn::Split"),
+        "Base64" => Some("Fn::Base64"),
+        "FindInMap" => Some("Fn::FindInMap"),
+        "GetAZs" => Some("Fn::GetAZs"),
+        "ImportValue" => Some("Fn::ImportValue"),
+        "Cidr" => Some("Fn::Cidr"),
+        "And" => Some("Fn::And"),
+        "Equals" => Some("Fn::Equals"),
+        "Not" => Some("Fn::Not"),
+        "Or" => Some("Fn::Or"),
+        "Transform" => Some("Fn::Transform"),
+        _ => None,
+    }
+}
+
+fn normalize_cfn_shorthand_tags(val: &mut Value, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    match val {
+        Value::Object(map) => {
+            if map.len() == 1 {
+                if let Some((raw_key, _)) = map.iter().next() {
+                    if let Some(canonical_key) = cfn_shorthand_to_canonical(raw_key.as_str()) {
+                        let key_owned = raw_key.clone();
+                        if let Some(mut inner) = map.remove(&key_owned) {
+                            normalize_cfn_shorthand_tags(&mut inner, depth + 1);
+                            if canonical_key == "Fn::GetAtt" {
+                                if let Some(s) = inner.as_str() {
+                                    if let Some((lid, attr)) = s.split_once('.') {
+                                        inner = Value::Array(vec![
+                                            Value::String(lid.to_string()),
+                                            Value::String(attr.to_string()),
+                                        ]);
+                                    }
+                                }
+                            }
+                            map.insert(canonical_key.to_string(), inner);
+                            return;
+                        }
+                    }
+                }
+            }
+            for child in map.values_mut() {
+                normalize_cfn_shorthand_tags(child, depth + 1);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                normalize_cfn_shorthand_tags(item, depth + 1);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn build_cfn_document(

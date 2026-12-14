@@ -114,7 +114,7 @@ impl CloudPricingPort for StubCloudPricingPort {
             if cancel.is_cancelled() {
                 return Err(PortError::cancelled());
             }
-            if request.service_code.contains("rds") {
+            if request.service_code.to_ascii_lowercase().contains("rds") {
                 return Ok(Some(PriceQuote {
                     service_code: request.service_code,
                     region: request.region,

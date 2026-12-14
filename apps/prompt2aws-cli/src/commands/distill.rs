@@ -12,6 +12,7 @@ use p2a_ports::{ApprovalActor, CancellationCheck};
 
 use crate::commands::ai::AiProviderArg;
 use crate::commands::ai_long_spec::{resolve_cli_prompt, resolve_provider_opts};
+use crate::commands::models::ReasoningEffortArg;
 use crate::commands::progress::{run_cancellable_async, StderrProgressSink};
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
@@ -38,6 +39,15 @@ pub struct DistillArgs {
     /// Optional local Ollama endpoint override (loopback only).
     #[arg(long)]
     pub ollama_endpoint: Option<String>,
+    /// Optional AWS region override.
+    #[arg(long)]
+    pub region: Option<String>,
+    /// Optional reasoning effort (`auto | none | low | medium | high`).
+    #[arg(long, value_enum)]
+    pub reasoning_effort: Option<ReasoningEffortArg>,
+    /// Optional maximum output token budget (`512..=65536`).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(512..=65536))]
+    pub max_output_tokens: Option<u32>,
     /// Optional output path to write the distilled Markdown brief atomically.
     #[arg(long)]
     pub out: Option<PathBuf>,
@@ -76,6 +86,7 @@ pub fn run_distill(
         args.model,
         args.ollama_endpoint,
         args.base_url,
+        args.region,
     )?;
 
     let now = unix_now_secs();
@@ -86,8 +97,9 @@ pub fn run_distill(
         model_profile_id: None,
         provider: None,
         model: resolved.effective_model,
-        max_output_tokens: resolved
+        max_output_tokens: args
             .max_output_tokens
+            .or(resolved.max_output_tokens)
             .unwrap_or(DISTILL_DEFAULT_MAX_OUTPUT_TOKENS),
     };
 

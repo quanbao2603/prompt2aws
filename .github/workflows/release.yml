@@ -52,14 +52,37 @@ jobs:
             target: x86_64-pc-windows-msvc
             ext: ".exe"
             archive: zip
+            cross: false
+          - os: windows-latest
+            target: aarch64-pc-windows-msvc
+            ext: ".exe"
+            archive: zip
+            cross: true
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             ext: ""
             archive: tar.gz
+            cross: false
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            ext: ""
+            archive: tar.gz
+            cross: true
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            ext: ""
+            archive: tar.gz
+            cross: false
           - os: macos-latest
             target: aarch64-apple-darwin
             ext: ""
             archive: tar.gz
+            cross: false
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            ext: ""
+            archive: tar.gz
+            cross: false
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -77,10 +100,23 @@ jobs:
         run: |
           npm ci
           npm run build
+      - name: Install Linux cross/musl C toolchain when targeting ARM64 or musl
+        if: runner.os == 'Linux' && (matrix.target == 'aarch64-unknown-linux-gnu' || matrix.target == 'x86_64-unknown-linux-musl')
+        run: |
+          sudo apt-get update
+          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
+            sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          elif [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ]; then
+            sudo apt-get install -y musl-tools
+          fi
       - name: Build CLI, Server (embed-web), and MCP binaries
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          CC_x86_64_unknown_linux_musl: musl-gcc
         run: |
           cargo build --release --target ${{ matrix.target }} -p prompt2aws-cli --features aws-live
-          cargo build --release --target ${{ matrix.target }} -p prompt2aws-server --features embed-web,aws-live
+          cargo build --release --target ${{ matrix.target }} -p prompt2aws-server --features embed-web,aws-live,mcp-http
           cargo build --release --target ${{ matrix.target }} -p prompt2aws-mcp --features aws-live
       - name: Conditional platform code signing & verification (gated on secrets)
         shell: pwsh
@@ -193,6 +229,7 @@ jobs:
           }
           $meta | ConvertTo-Json | Set-Content -Path "signing-meta/${{ matrix.target }}.json" -Encoding utf8
       - name: Post-build native binary smoke test (Core + ECA + embed-web + MCP contract-verified tools)
+        if: ${{ !matrix.cross }}
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -361,11 +398,13 @@ jobs:
           pattern: signing-meta-*
           path: signing-meta
           merge-multiple: true
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
       - name: Generate & validate CycloneDX SBOM (three supported entrypoints)
         run: |
-          cargo install cargo-cyclonedx --locked
           cargo cyclonedx --format json --features aws-live --manifest-path apps/prompt2aws-cli/Cargo.toml --override-filename sbom-cli
-          cargo cyclonedx --format json --features embed-web,aws-live --manifest-path apps/prompt2aws-server/Cargo.toml --override-filename sbom-server
+          cargo cyclonedx --format json --features embed-web,aws-live,mcp-http --manifest-path apps/prompt2aws-server/Cargo.toml --override-filename sbom-server
           cargo cyclonedx --format json --features aws-live --manifest-path apps/prompt2aws-mcp/Cargo.toml --override-filename sbom-mcp
           python3 - <<'PY'
           import glob, json

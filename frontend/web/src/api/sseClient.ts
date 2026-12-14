@@ -1,10 +1,11 @@
 /**
- * Authenticated `/api/v1/events` SSE client with `X-P2A-Token` header auth
- * and bounded exponential reconnect backoff with jitter.
+ * Authenticated `/api/v1/events` SSE client with `X-P2A-Token` header auth,
+ * shared session rotation sync, terminal 401 detection, and bounded exponential
+ * reconnect backoff with jitter (`W-P0-3`).
  */
 
 import type { SseSubscriptionOptions, TransportPort } from "./transport";
-import type { AiProgressEvent, SseEnvelope } from "./types";
+import type { AiDeltaEvent, AiProgressEvent, SseEnvelope } from "./types";
 
 export type { SseSubscriptionOptions };
 
@@ -14,12 +15,15 @@ const MAX_BACKOFF_MS = 30_000;
 interface HttpHeaderCapableTransport extends TransportPort {
   readonly baseUrl: string;
   headers(includeJsonContentType?: boolean): Record<string, string>;
+  getSessionToken?: () => string;
+  updateSessionToken?: (token: string) => void;
+  tryRefreshSession?: (signal?: AbortSignal) => Promise<boolean>;
+  dispose?: () => void;
 }
 
-function isHttpCapable(transport: TransportPort): transport is HttpHeaderCapableTransport {
-  const candidate = transport as Partial<HttpHeaderCapableTransport>;
-  return typeof candidate.baseUrl === "string" && typeof candidate.headers === "function";
-}
+const isHttpCapable = (t: TransportPort): t is HttpHeaderCapableTransport =>
+  typeof (t as Partial<HttpHeaderCapableTransport>).baseUrl === "string" &&
+  typeof (t as Partial<HttpHeaderCapableTransport>).headers === "function";
 
 function parseSseFrames(
   chunk: string,
@@ -48,6 +52,7 @@ function parseSseFrames(
     };
     onEvent(envelope);
     if (envelope.event === "ai_progress") options?.onAiProgress?.(envelope.data as unknown as AiProgressEvent);
+    else if (envelope.event === "ai_delta") options?.onAiDelta?.(envelope.data as unknown as AiDeltaEvent);
   } catch {
     // Ignore keep-alive / heartbeat frames.
   }
@@ -69,6 +74,7 @@ export function subscribeSseEvents(
   let controller: AbortController | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let backoffMs = INITIAL_BACKOFF_MS;
+  let retried401Once = false;
 
   const scheduleReconnect = () => {
     if (!active) return;
@@ -85,20 +91,51 @@ export function subscribeSseEvents(
   const connect = async () => {
     if (!active) return;
     controller = new AbortController();
+    const requestHeaders = transport.headers(false);
+    const tokenUsed = transport.getSessionToken?.() ?? requestHeaders["X-P2A-Token"] ?? "";
     try {
       const res = await fetch(`${transport.baseUrl}/api/v1/events`, {
         headers: {
-          ...transport.headers(false),
+          ...requestHeaders,
           Accept: "text/event-stream"
         },
         signal: controller.signal
       });
       if (!active) return;
+      const rotated = res.headers?.get?.("X-P2A-Session-Rotated")?.trim();
+      if (rotated) transport.updateSessionToken?.(rotated);
+
+      if (res.status === 401) {
+        if (!retried401Once) {
+          retried401Once = true;
+          const latestToken = transport.getSessionToken?.() ?? "";
+          if (latestToken && latestToken !== tokenUsed) {
+            backoffMs = INITIAL_BACKOFF_MS;
+            void connect();
+            return;
+          }
+          if (typeof transport.tryRefreshSession === "function") {
+            const refreshed = await transport.tryRefreshSession(controller.signal).catch(() => false);
+            if (!active) return;
+            if (refreshed) {
+              backoffMs = INITIAL_BACKOFF_MS;
+              void connect();
+              return;
+            }
+          }
+        }
+        active = false;
+        options?.onStatusChange?.(false);
+        options?.onSessionExpired?.();
+        return;
+      }
+
       if (!res.ok || !res.body) {
         scheduleReconnect();
         return;
       }
 
+      retried401Once = false;
       backoffMs = INITIAL_BACKOFF_MS;
       options?.onStatusChange?.(true);
       const reader = res.body.getReader();
@@ -123,7 +160,8 @@ export function subscribeSseEvents(
 
   return () => {
     active = false;
-    if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null; }
+    if (retryTimer !== null) clearTimeout(retryTimer);
     controller?.abort();
+    transport.dispose?.();
   };
 }

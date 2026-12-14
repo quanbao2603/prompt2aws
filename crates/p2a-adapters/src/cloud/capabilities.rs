@@ -43,6 +43,15 @@ pub fn aws_live_capabilities() -> BTreeMap<String, CapabilityMatrix> {
         ("eventbridge", false, false),
         ("stepfunctions", true, false),
         ("appsync", true, false),
+        ("eks", true, false),
+        ("elasticache", false, false),
+        ("route53", false, false),
+        ("wafv2", false, false),
+        ("kms", false, false),
+        ("secretsmanager", false, false),
+        ("efs", false, false),
+        ("ecr", false, false),
+        ("opensearch", false, false),
     ] {
         map.insert(svc.to_string(), full_ro(logs, local));
     }
@@ -51,9 +60,10 @@ pub fn aws_live_capabilities() -> BTreeMap<String, CapabilityMatrix> {
 
 /// Truthful capability matrix for local MiniStack / LocalStack emulation (`AGENTS.md` §8, `P1-7`).
 ///
-/// `can_discover` is `true` for the emulated services enumerated by `MiniStackDiscoveryAdapter`
-/// (`vpc`, `subnet`, `ec2`, `s3`, `dynamodb`, `sqs`, `lambda`, `ecs`), while `can_deploy`,
-/// `can_destroy`, `can_read_logs`, and `can_price` remain strictly `false`.
+/// `can_discover` is `true` ONLY for the emulated services enumerated by `MiniStackDiscoveryAdapter`
+/// (`vpc`, `subnet`, `s3`, `dynamodb`, `sqs`, `lambda`, `ecs`; `ec2` compute instances are not
+/// enumerated by `MiniStackAction::ALL`), while `can_deploy`, `can_destroy`, `can_read_logs`, and
+/// `can_price` remain strictly `false`.
 pub fn ministack_capabilities() -> BTreeMap<String, CapabilityMatrix> {
     let mut map = BTreeMap::new();
     let local_discoverable = CapabilityMatrix {
@@ -87,12 +97,12 @@ pub fn ministack_capabilities() -> BTreeMap<String, CapabilityMatrix> {
         requires_approval: true,
     };
 
-    for svc in [
-        "vpc", "subnet", "ec2", "s3", "dynamodb", "sqs", "lambda", "ecs",
-    ] {
+    for svc in ["vpc", "subnet", "s3", "dynamodb", "sqs", "lambda", "ecs"] {
         map.insert(svc.to_string(), local_discoverable.clone());
     }
-    map.insert("sns".to_string(), local_render_only);
+    for svc in ["ec2", "sns"] {
+        map.insert(svc.to_string(), local_render_only.clone());
+    }
     for svc in ["cloudfront", "aurora", "neptune", "fargate", "alb", "rds"] {
         map.insert(svc.to_string(), unsupported.clone());
     }

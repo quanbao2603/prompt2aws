@@ -9,8 +9,8 @@ use p2a_ports::ApprovalActor;
 use p2a_schema::parse_yaml;
 use prompt2aws_mcp::protocol::logging::{format_log_notification, McpLogLevel};
 use prompt2aws_mcp::{
-    parse_toolset_spec, ExportWriteFn, McpSession, McpSessionConfig, MCP_PROTOCOL_VERSION,
-    TARGET_PREVIEW_BYTES,
+    parse_toolset_spec, ExportWriteFn, McpSession, McpSessionConfig, MCP_INITIALIZE_2025_06_18,
+    MCP_PROTOCOL_VERSION, TARGET_PREVIEW_BYTES,
 };
 use serde_json::{json, Value};
 
@@ -73,7 +73,7 @@ fn mcp6_capabilities_prompts_10_resources_zero_mutation_and_logging_levels() {
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": { "protocolVersion": MCP_PROTOCOL_VERSION, "clientInfo": { "name": "mcp6-test" } }
+            "params": { "protocolVersion": MCP_INITIALIZE_2025_06_18, "clientInfo": { "name": "mcp6-test" } }
         }),
     );
     let caps = &init["result"]["capabilities"];
@@ -402,7 +402,7 @@ fn mcp6_toolsets_filter_resources_and_prompts_and_large_autofix_respects_budget(
     let _ = full_session.handle_line(
         &json!({
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": { "protocolVersion": MCP_PROTOCOL_VERSION, "clientInfo": { "name": "full" } }
+            "params": { "protocolVersion": MCP_INITIALIZE_2025_06_18, "clientInfo": { "name": "full" } }
         })
         .to_string(),
     );

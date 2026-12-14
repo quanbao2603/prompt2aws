@@ -1,82 +1,30 @@
-//! Deterministic discrete-event simulation engine.
+//! Deterministic discrete-event simulation engine (`CORE-P2-3`).
 
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use p2a_ports::CancellationCheck;
-use p2a_schema::model::{ArchitecturePage, NodeSimProfile};
+use p2a_schema::model::NodeSimProfile;
 use p2a_schema::profiles::{SimulationRun, SimulationRunStatus};
-use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument, NodeKind};
-use sha2::{Digest, Sha256};
+use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument};
 
 use crate::error::SimulationError;
 use crate::metrics::{finalize_simulation_run, SimulationOutcome, SimulationProvenance};
-use crate::{SimulationConfig, HARD_MAX_EVENTS, MAX_HOP_DEPTH, MAX_TRACE_SAMPLES};
-
-#[derive(Debug, Clone, Eq, PartialEq)]
-struct SimEvent {
-    time_us: u64,
-    seq: u64,
-    request_id: u32,
-    node_id: String,
-    hop_depth: u16,
-    cumulative_latency_us: u64,
-}
-
-impl Ord for SimEvent {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.time_us
-            .cmp(&other.time_us)
-            .then_with(|| self.seq.cmp(&other.seq))
-    }
-}
-
-impl PartialOrd for SimEvent {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-/// Deterministic `xorshift64` PRNG (platform-independent).
-struct XorShift64(u64);
-
-impl XorShift64 {
-    fn new(seed: u64) -> Self {
-        Self(if seed == 0 {
-            0x9e37_79b9_7f4a_7c15
-        } else {
-            seed
-        })
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
-    }
-
-    /// Returns a deterministic float in `[0.0, 100.0)` for percentage checks.
-    fn next_pct(&mut self) -> f64 {
-        (self.next_u64() % 10_000) as f64 / 100.0
-    }
-}
-
-struct SimulationGraph {
-    outgoing: BTreeMap<String, Vec<String>>,
-    node_profiles: BTreeMap<String, NodeSimProfile>,
-    entry_nodes: Vec<String>,
-}
+use crate::routing::{build_simulation_graph, SimulationGraph};
+use crate::runner_support::{compute_run_id, resolve_page, validate_config, SimEvent, XorShift64};
+use crate::{SimulationConfig, MAX_HOP_DEPTH, MAX_TRACE_SAMPLES};
 
 struct SimulationRunner<'a> {
     graph: &'a SimulationGraph,
     config: &'a SimulationConfig,
     rng: XorShift64,
     heap: BinaryHeap<Reverse<SimEvent>>,
+    release_heap: BinaryHeap<Reverse<(u64, String)>>,
+    queue_release_heap: BinaryHeap<Reverse<(u64, String)>>,
     seq: u64,
     active_concurrency: BTreeMap<String, u32>,
+    active_queue_depth: BTreeMap<String, u32>,
+    node_next_free_us: BTreeMap<String, u64>,
     outcome: SimulationOutcome,
 }
 
@@ -95,7 +43,7 @@ pub fn simulate_architecture(
     })?;
     let run_id = compute_run_id(&canonical.meta.id, &topo_fp, config);
 
-    let graph = build_simulation_graph(&canonical, page);
+    let graph = build_simulation_graph(&canonical, page, config.include_control_flow);
     let mut runner = SimulationRunner::new(&graph, config);
     runner.seed_initial_requests();
     runner.run_until_done(cancel);
@@ -109,108 +57,6 @@ pub fn simulate_architecture(
     Ok(finalize_simulation_run(config, provenance, runner.outcome))
 }
 
-fn validate_config(config: &SimulationConfig) -> Result<(), SimulationError> {
-    if config.max_events == 0 || config.max_events > HARD_MAX_EVENTS {
-        return Err(SimulationError::InvalidConfig {
-            reason: format!("max_events must be in 1..={HARD_MAX_EVENTS}"),
-        });
-    }
-    if config.initial_requests == 0 || config.initial_requests > 50_000 {
-        return Err(SimulationError::InvalidConfig {
-            reason: "initial_requests must be in 1..=50_000".to_string(),
-        });
-    }
-    Ok(())
-}
-
-fn resolve_page<'a>(
-    canonical: &'a ArchitectureDocument,
-    page_id: Option<&str>,
-) -> Result<&'a ArchitecturePage, SimulationError> {
-    match page_id {
-        Some(pid) => canonical.pages.iter().find(|p| p.id == pid).ok_or_else(|| {
-            SimulationError::PageNotFound {
-                page_id: pid.to_string(),
-            }
-        }),
-        None => canonical
-            .pages
-            .first()
-            .ok_or_else(|| SimulationError::PageNotFound {
-                page_id: "<first>".to_string(),
-            }),
-    }
-}
-
-fn compute_run_id(doc_id: &str, topo_fp: &str, config: &SimulationConfig) -> String {
-    let mut h = Sha256::new();
-    h.update(doc_id.as_bytes());
-    h.update(topo_fp.as_bytes());
-    h.update(config.seed.to_le_bytes());
-    h.update(config.initial_requests.to_le_bytes());
-    format!(
-        "sim_{}",
-        hex::encode(h.finalize())
-            .chars()
-            .take(16)
-            .collect::<String>()
-    )
-}
-
-fn build_simulation_graph(
-    canonical: &ArchitectureDocument,
-    page: &ArchitecturePage,
-) -> SimulationGraph {
-    let mut outgoing: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut in_degree: BTreeMap<String, usize> = BTreeMap::new();
-    let mut node_profiles = BTreeMap::new();
-
-    for node in &page.topology.nodes {
-        in_degree.insert(node.id.clone(), 0);
-        if let Some(prof) = node.simulation.clone() {
-            node_profiles.insert(node.id.clone(), prof);
-        }
-    }
-    if let Some(doc_sim) = canonical.profiles.simulation.as_ref() {
-        for (nid, prof) in &doc_sim.node_profiles {
-            node_profiles.insert(nid.clone(), prof.clone());
-        }
-    }
-    for edge in &page.topology.edges {
-        if in_degree.contains_key(&edge.from) && in_degree.contains_key(&edge.to) {
-            outgoing
-                .entry(edge.from.clone())
-                .or_default()
-                .push(edge.to.clone());
-            if let Some(deg) = in_degree.get_mut(&edge.to) {
-                *deg += 1;
-            }
-        }
-    }
-
-    let mut entry_nodes: Vec<String> = page
-        .topology
-        .nodes
-        .iter()
-        .filter(|n| {
-            matches!(n.kind, NodeKind::Actor | NodeKind::TrafficSource)
-                || in_degree.get(&n.id).copied().unwrap_or(0) == 0
-        })
-        .map(|n| n.id.clone())
-        .collect();
-    if entry_nodes.is_empty() {
-        if let Some(first) = page.topology.nodes.first() {
-            entry_nodes.push(first.id.clone());
-        }
-    }
-
-    SimulationGraph {
-        outgoing,
-        node_profiles,
-        entry_nodes,
-    }
-}
-
 impl<'a> SimulationRunner<'a> {
     fn new(graph: &'a SimulationGraph, config: &'a SimulationConfig) -> Self {
         Self {
@@ -218,18 +64,25 @@ impl<'a> SimulationRunner<'a> {
             config,
             rng: XorShift64::new(config.seed),
             heap: BinaryHeap::new(),
+            release_heap: BinaryHeap::new(),
+            queue_release_heap: BinaryHeap::new(),
             seq: 0,
             active_concurrency: BTreeMap::new(),
+            active_queue_depth: BTreeMap::new(),
+            node_next_free_us: BTreeMap::new(),
             outcome: SimulationOutcome {
                 status: SimulationRunStatus::Succeeded,
                 limit_hit: false,
                 events_processed: 0,
                 errors_count: 0,
                 throttles_count: 0,
+                queue_drops_count: 0,
                 cache_hits: 0,
                 cycle_drops: 0,
+                control_edges_skipped: graph.control_edges_skipped,
                 completed_latencies_us: Vec::new(),
                 visits_by_node: BTreeMap::new(),
+                max_queue_depth_by_node: BTreeMap::new(),
                 traces: Vec::new(),
             },
         }
@@ -239,17 +92,34 @@ impl<'a> SimulationRunner<'a> {
         if self.graph.entry_nodes.is_empty() {
             return;
         }
-        for req_idx in 0..self.config.initial_requests {
+        let base_interval_us = self
+            .config
+            .target_rps
+            .map(|rps| (1_000_000.0 / rps).round().max(1.0) as u64)
+            .unwrap_or(1_000);
+        let burst_mult = self.config.burst_multiplier.unwrap_or(1.0);
+        let total = self.config.initial_requests;
+        let burst_start = total / 4;
+        let burst_end = total / 2;
+
+        let mut arrival_us = 0u64;
+        for req_idx in 0..total {
             let entry = &self.graph.entry_nodes[(req_idx as usize) % self.graph.entry_nodes.len()];
             self.seq += 1;
             self.heap.push(Reverse(SimEvent {
-                time_us: u64::from(req_idx).saturating_mul(1_000),
+                time_us: arrival_us,
                 seq: self.seq,
                 request_id: req_idx,
                 node_id: entry.clone(),
                 hop_depth: 0,
                 cumulative_latency_us: 0,
             }));
+            let step_us = if burst_mult > 1.0 && req_idx >= burst_start && req_idx < burst_end {
+                ((base_interval_us as f64) / burst_mult).round().max(1.0) as u64
+            } else {
+                base_interval_us
+            };
+            arrival_us = arrival_us.saturating_add(step_us);
         }
     }
 
@@ -264,7 +134,36 @@ impl<'a> SimulationRunner<'a> {
                 break;
             }
             self.outcome.events_processed += 1;
+            self.drain_releases(ev.time_us);
             self.process_event(ev);
+        }
+        if self.outcome.status == SimulationRunStatus::Succeeded && !self.outcome.limit_hit {
+            self.drain_releases(u64::MAX);
+        }
+    }
+
+    fn drain_releases(&mut self, up_to_time_us: u64) {
+        while self
+            .release_heap
+            .peek()
+            .is_some_and(|Reverse((t, _))| *t <= up_to_time_us)
+        {
+            if let Some(Reverse((_, node_id))) = self.release_heap.pop() {
+                if let Some(cur) = self.active_concurrency.get_mut(&node_id) {
+                    *cur = cur.saturating_sub(1);
+                }
+            }
+        }
+        while self
+            .queue_release_heap
+            .peek()
+            .is_some_and(|Reverse((t, _))| *t <= up_to_time_us)
+        {
+            if let Some(Reverse((_, node_id))) = self.queue_release_heap.pop() {
+                if let Some(cur) = self.active_queue_depth.get_mut(&node_id) {
+                    *cur = cur.saturating_sub(1);
+                }
+            }
         }
     }
 
@@ -283,10 +182,19 @@ impl<'a> SimulationRunner<'a> {
         let visit_count = *visits;
 
         let prof = self.graph.node_profiles.get(&ev.node_id);
-        let step_lat_us = self.compute_step_latency_us(prof, visit_count);
+        let base_step_us = self.compute_step_latency_us(prof, visit_count);
+        let Some(queue_wait_us) = self.apply_throughput_and_queue(ev.time_us, &ev.node_id, prof)
+        else {
+            self.outcome.queue_drops_count += 1;
+            self.outcome.throttles_count += 1;
+            self.outcome.errors_count += 1;
+            self.push_trace(&ev, "queue_overflow", ev.cumulative_latency_us);
+            return;
+        };
+        let step_lat_us = base_step_us.saturating_add(queue_wait_us);
         let total_lat_us = ev.cumulative_latency_us.saturating_add(step_lat_us);
 
-        if self.check_concurrency_throttled(&ev.node_id, prof) {
+        if self.check_concurrency_throttled(ev.time_us, &ev.node_id, prof, step_lat_us) {
             return;
         }
         if self.check_failure(&ev, prof, total_lat_us) {
@@ -307,14 +215,61 @@ impl<'a> SimulationRunner<'a> {
             } else {
                 0.0
             };
-        let jitter_pct = (self.rng.next_u64() % 21) as f64 / 100.0; // 0..20% deterministic jitter
+        let jitter_pct = (self.rng.next_u64() % 21) as f64 / 100.0;
         ((base_lat_ms + cold_start_ms) * (1.0 + jitter_pct) * 1000.0) as u64
+    }
+
+    /// Models event-driven queue buildup & overflow when arrival rate exceeds `requests_per_second`.
+    /// Returns `None` if `queue_max_depth` is exceeded (caller counts queue drop/throttle).
+    fn apply_throughput_and_queue(
+        &mut self,
+        ev_time_us: u64,
+        node_id: &str,
+        prof: Option<&NodeSimProfile>,
+    ) -> Option<u64> {
+        let Some(rps) = prof
+            .and_then(|p| p.requests_per_second)
+            .filter(|r| *r > 0.0)
+        else {
+            return Some(0);
+        };
+        let service_us = (1_000_000.0 / rps).round().max(1.0) as u64;
+        let next_free = self
+            .node_next_free_us
+            .entry(node_id.to_string())
+            .or_insert(0);
+        let wait_us = next_free.saturating_sub(ev_time_us);
+        let start_us = (*next_free).max(ev_time_us);
+        if wait_us > 0 {
+            if let Some(qmax) = prof.and_then(|p| p.queue_max_depth) {
+                let q_cur = self
+                    .active_queue_depth
+                    .entry(node_id.to_string())
+                    .or_insert(0);
+                if *q_cur >= qmax {
+                    return None;
+                }
+                *q_cur = q_cur.saturating_add(1);
+                let max_obs = self
+                    .outcome
+                    .max_queue_depth_by_node
+                    .entry(node_id.to_string())
+                    .or_insert(0);
+                *max_obs = (*max_obs).max(*q_cur);
+                self.queue_release_heap
+                    .push(Reverse((start_us, node_id.to_string())));
+            }
+        }
+        *next_free = start_us.saturating_add(service_us);
+        Some(wait_us)
     }
 
     fn check_concurrency_throttled(
         &mut self,
+        ev_time_us: u64,
         node_id: &str,
         prof: Option<&NodeSimProfile>,
+        step_lat_us: u64,
     ) -> bool {
         let Some(limit) = prof.and_then(|p| p.concurrency_limit) else {
             return false;
@@ -323,17 +278,15 @@ impl<'a> SimulationRunner<'a> {
             .active_concurrency
             .entry(node_id.to_string())
             .or_insert(0);
-        *cur = cur.saturating_add(1);
-        if *cur > limit {
+        if *cur >= limit {
             self.outcome.throttles_count += 1;
             self.outcome.errors_count += 1;
-            *cur = cur.saturating_sub(1);
             return true;
         }
-        // Release concurrency slot after simulated execution window.
-        if *cur > 0 && self.outcome.events_processed.is_multiple_of(3) {
-            *cur = cur.saturating_sub(1);
-        }
+        *cur = cur.saturating_add(1);
+        let release_time_us = ev_time_us.saturating_add(step_lat_us.max(1));
+        self.release_heap
+            .push(Reverse((release_time_us, node_id.to_string())));
         false
     }
 
@@ -402,5 +355,28 @@ impl<'a> SimulationRunner<'a> {
                 "latency_ms": (total_lat_us as f64) / 1000.0
             }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use p2a_ports::NeverCancelled;
+    use p2a_schema::parse_yaml;
+
+    #[test]
+    fn active_concurrency_drains_to_zero_after_completion() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let doc = parse_yaml("schema_version: 1\nmeta: { id: 'd', title: 'D' }\npages: [{ id: 'p', name: 'P', topology: { nodes: [{ id: 'n', kind: 'service', label: 'N', simulation: { enabled: true, latency_ms: 0.5, concurrency_limit: 5, cold_start_enabled: false } }] } }]")?;
+        let can = canonicalize_document(&doc);
+        let cfg = SimulationConfig::default();
+        let graph = build_simulation_graph(&can, &can.pages[0], cfg.include_control_flow);
+        let mut runner = SimulationRunner::new(&graph, &cfg);
+        runner.seed_initial_requests();
+        runner.run_until_done(&NeverCancelled);
+        assert_eq!(runner.outcome.throttles_count, 0);
+        assert!(runner.active_concurrency.values().all(|&c| c == 0));
+        assert!(runner.active_queue_depth.values().all(|&q| q == 0));
+        Ok(())
     }
 }

@@ -187,41 +187,80 @@ impl WellArchitectedRule for BudgetExceededRule {
         }
     }
 
+    fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
+        ctx.options.monthly_budget_usd.is_some()
+    }
+
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        if let (Some(budget), Some(est)) = (
-            ctx.options.monthly_budget_usd,
-            ctx.options.estimated_monthly_usd,
-        ) {
-            if est > budget {
-                out.push(
-                    FindingDraft {
-                        rule_id: self.id(),
-                        pillar: self.pillar(),
-                        severity: FindingSeverity::High,
-                        status: FindingStatus::Open,
-                        affected_ids: vec![ctx.canonical.meta.id.clone()],
-                        title: format!(
-                            "Estimated monthly cost (${est:.2}) exceeds budget (${budget:.2})"
-                        ),
-                        rationale:
-                            "Workload cost estimate breaches the configured monthly budget ceiling."
-                                .to_string(),
-                        evidence: vec![FindingEvidence {
-                            element_id: ctx.canonical.meta.id.clone(),
-                            field: "pricing.total_monthly_usd_est".to_string(),
-                            observed: format!("${est:.2}/mo"),
-                            expected: format!("<= ${budget:.2}/mo"),
-                        }],
-                        remediation: vec![RemediationStep {
-                            step: "Right-size compute/database tiers, leverage Graviton/Spot, or adjust budget policy.".to_string(),
-                            target_id: None,
-                            iac_hint: None,
-                        }],
-                        confidence: Confidence::High,
-                    }
-                    .build(ctx.topology_fingerprint),
-                );
-            }
+        let Some(budget) = ctx.options.monthly_budget_usd else {
+            return;
+        };
+        if !budget.is_finite() || budget < 0.0 {
+            out.push(
+                SingleElementFinding {
+                    rule_id: self.id(),
+                    pillar: self.pillar(),
+                    severity: FindingSeverity::Unknown,
+                    status: FindingStatus::Unknown,
+                    confidence: Confidence::High,
+                    element_id: &ctx.canonical.meta.id,
+                    title: "Monthly budget guardrail threshold is invalid".to_string(),
+                    rationale:
+                        "Monthly budget threshold must be a finite non-negative USD/month value.",
+                    field: "options.monthly_budget_usd",
+                    observed: format!("{budget}"),
+                    expected: "finite >= 0.0 USD/month",
+                    remediation_step:
+                        "Set a valid finite non-negative monthly_budget_usd threshold.",
+                    iac_hint: None,
+                }
+                .build(ctx.topology_fingerprint),
+            );
+            return;
+        }
+        let Some(est) = ctx
+            .options
+            .estimated_monthly_usd
+            .filter(|v| v.is_finite() && *v >= 0.0)
+        else {
+            out.push(SingleElementFinding {
+                rule_id: self.id(), pillar: self.pillar(), severity: FindingSeverity::Unknown,
+                status: FindingStatus::Unknown, confidence: Confidence::Medium,
+                element_id: &ctx.canonical.meta.id,
+                title: format!("Monthly cost estimate unavailable to evaluate budget (${budget:.2}/mo)"),
+                rationale: "Unavailable pricing estimate is never treated as $0/mo or compliant with budget ceiling.",
+                field: "pricing.total_monthly_usd_est", observed: "<unavailable>".to_string(),
+                expected: "complete estimate <= configured monthly_budget_usd",
+                remediation_step: "Provide pricing SKUs or run pricing estimation before relying on budget compliance.",
+                iac_hint: None,
+            }.build(ctx.topology_fingerprint));
+            return;
+        };
+        if est > budget {
+            out.push(SingleElementFinding {
+                rule_id: self.id(), pillar: self.pillar(), severity: FindingSeverity::High,
+                status: FindingStatus::Open, confidence: Confidence::High,
+                element_id: &ctx.canonical.meta.id,
+                title: format!("Estimated monthly cost (${est:.2}) exceeds budget (${budget:.2})"),
+                rationale: "Workload cost estimate breaches the configured monthly budget ceiling.",
+                field: "pricing.total_monthly_usd_est", observed: format!("${est:.2}/mo"),
+                expected: "<= configured monthly_budget_usd",
+                remediation_step: "Right-size compute/database tiers, leverage Graviton/Spot, or adjust budget policy.",
+                iac_hint: None,
+            }.build(ctx.topology_fingerprint));
+        } else if !ctx.options.unpriced_node_ids.is_empty() {
+            out.push(SingleElementFinding {
+                rule_id: self.id(), pillar: self.pillar(), severity: FindingSeverity::Unknown,
+                status: FindingStatus::Unknown, confidence: Confidence::Medium,
+                element_id: &ctx.canonical.meta.id,
+                title: format!("Partial cost estimate (${est:.2}) cannot confirm budget (${budget:.2}) compliance"),
+                rationale: "Incomplete pricing coverage is never assumed to cost $0/mo; budget compliance remains unknown.",
+                field: "pricing.unpriced_node_ids",
+                observed: format!("${est:.2}/mo partial ({} unpriced)", ctx.options.unpriced_node_ids.len()),
+                expected: "complete estimate <= configured monthly_budget_usd",
+                remediation_step: "Assign pricing SKUs to all unpriced resources to enable complete budget verification.",
+                iac_hint: None,
+            }.build(ctx.topology_fingerprint));
         }
     }
 }

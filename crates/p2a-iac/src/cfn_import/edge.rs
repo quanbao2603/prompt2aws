@@ -360,8 +360,13 @@ pub(super) fn extract_ref_or_att(val: &Value) -> Option<&str> {
     if let Some(s) = val.get("Ref").and_then(Value::as_str) {
         return Some(s);
     }
-    if let Some(arr) = val.get("Fn::GetAtt").and_then(Value::as_array) {
-        return arr.first().and_then(Value::as_str);
+    for key in ["Fn::GetAtt", "GetAtt"] {
+        if let Some(arr) = val.get(key).and_then(Value::as_array) {
+            return arr.first().and_then(Value::as_str);
+        }
+        if let Some(s) = val.get(key).and_then(Value::as_str) {
+            return Some(s.split('.').next().unwrap_or(s));
+        }
     }
     None
 }
@@ -370,14 +375,45 @@ fn extract_nested_getatt(val: &Value) -> Option<&str> {
     if let Some(s) = extract_ref_or_att(val) {
         return Some(s);
     }
-    if let Some(arr) = val.get("Fn::Sub").and_then(Value::as_array) {
-        if let Some(obj) = arr.get(1).and_then(Value::as_object) {
-            for v in obj.values() {
-                if let Some(s) = extract_ref_or_att(v) {
+    for sub_key in ["Fn::Sub", "Sub"] {
+        if let Some(arr) = val.get(sub_key).and_then(Value::as_array) {
+            if let Some(obj) = arr.get(1).and_then(Value::as_object) {
+                for v in obj.values() {
+                    if let Some(s) = extract_ref_or_att(v) {
+                        return Some(s);
+                    }
+                }
+            }
+            if let Some(tmpl) = arr.first().and_then(Value::as_str) {
+                if let Some(s) = extract_sub_template_ref(tmpl) {
                     return Some(s);
                 }
             }
         }
+        if let Some(tmpl) = val.get(sub_key).and_then(Value::as_str) {
+            if let Some(s) = extract_sub_template_ref(tmpl) {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+fn extract_sub_template_ref(tmpl: &str) -> Option<&str> {
+    let mut rest = tmpl;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            break;
+        };
+        let token = after[..end].trim();
+        if !token.is_empty() && !token.starts_with("AWS::") && !token.starts_with('!') {
+            let logical = token.split('.').next().unwrap_or(token).trim();
+            if !logical.is_empty() {
+                return Some(logical);
+            }
+        }
+        rest = &after[end + 1..];
     }
     None
 }

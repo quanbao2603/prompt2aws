@@ -82,9 +82,8 @@ impl DriftIntentRepository for SqliteRepository {
         limit: usize,
     ) -> Result<Vec<DriftSyncIntentRecord>, PortError> {
         let capped = limit.clamp(1, 200) as i64;
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        let mut stmt = guard
-            .prepare(
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare(
                 "SELECT intent_id, proposal_id, document_id, direction, target_rel_path,
                         expected_state_revision, bundle_manifest_json, intent_state,
                         created_at, updated_at
@@ -92,27 +91,22 @@ impl DriftIntentRepository for SqliteRepository {
                  WHERE intent_state IN ('pending_fs', 'fs_promoted', 'recovery_required')
                  ORDER BY updated_at ASC, intent_id ASC
                  LIMIT ?1",
-            )
-            .map_err(PersistenceError::from)
-            .map_err(PortError::from)?;
-        let rows = stmt
-            .query_map(params![capped], map_intent_row)
-            .map_err(PersistenceError::from)
-            .map_err(PortError::from)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.map_err(PersistenceError::from).map_err(PortError::from)?);
-        }
-        Ok(out)
+            )?;
+            let rows = stmt.query_map(params![capped], map_intent_row)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok::<_, PersistenceError>(out)
+        })
     }
 
     fn get_drift_intent(
         &self,
         intent_id: &str,
     ) -> Result<Option<DriftSyncIntentRecord>, PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        guard
-            .query_row(
+        self.with_read_conn(|conn| {
+            conn.query_row(
                 "SELECT intent_id, proposal_id, document_id, direction, target_rel_path,
                         expected_state_revision, bundle_manifest_json, intent_state,
                         created_at, updated_at
@@ -122,7 +116,7 @@ impl DriftIntentRepository for SqliteRepository {
             )
             .optional()
             .map_err(PersistenceError::from)
-            .map_err(PortError::from)
+        })
     }
 
     fn complete_drift_intent_with_run_cas(

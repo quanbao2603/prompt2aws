@@ -19,6 +19,7 @@ use crate::protocol::rpc_framing::{
     MAX_MCP_LINE_BYTES,
 };
 use crate::protocol::subscriptions_wal::run_stdio_subscription_listen;
+use crate::protocol::transport_writer::spawn_stdout_writer;
 use crate::protocol::worker_exec::{
     make_busy_reply, process_work_item, wait_shutdown_signal, WorkItem,
 };
@@ -73,7 +74,7 @@ pub async fn run_transport_with_io<R, F, W>(
     shared: Arc<McpSharedState>,
     cfg: McpTransportConfig,
     make_reader: F,
-    mut writer_sink: W,
+    writer_sink: W,
     listen_os_signals: bool,
 ) -> io::Result<()>
 where
@@ -107,8 +108,8 @@ where
             }
         });
 
-    let (reply_tx, mut reply_rx) = mpsc::channel::<String>(WRITER_REPLY_CAPACITY);
-    let (notify_tx, mut notify_rx) = mpsc::channel::<String>(WRITER_NOTIFY_CAPACITY);
+    let (reply_tx, reply_rx) = mpsc::channel::<String>(WRITER_REPLY_CAPACITY);
+    let (notify_tx, notify_rx) = mpsc::channel::<String>(WRITER_NOTIFY_CAPACITY);
     let queued_bytes = Arc::new(AtomicUsize::new(0));
     let broken_pipe = Arc::new(AtomicBool::new(false));
     let broken_notify = Arc::new(tokio::sync::Notify::new());
@@ -133,54 +134,15 @@ where
     let sub_stop_notify = Arc::new(Notify::new());
     let mut sub_handles: Vec<JoinHandle<()>> = Vec::new();
 
-    let shared_for_writer = Arc::clone(&shared);
-    let writer_bytes = Arc::clone(&queued_bytes);
-    let writer_broken = Arc::clone(&broken_pipe);
-    let writer_broken_notify = Arc::clone(&broken_notify);
-    let writer_task = tokio::spawn(async move {
-        let write_line = |sink: &mut W, line: &str| -> bool {
-            writer_bytes.fetch_sub(line.len(), Ordering::AcqRel);
-            if writeln!(sink, "{line}").is_err() || sink.flush().is_err() {
-                writer_broken.store(true, Ordering::Release);
-                writer_broken_notify.notify_waiters();
-                shared_for_writer.cancel_all_active();
-                return false;
-            }
-            true
-        };
-        loop {
-            tokio::select! {
-                biased;
-                maybe_notify = notify_rx.recv() => match maybe_notify {
-                    Some(n) => {
-                        if !write_line(&mut writer_sink, &n) { break; }
-                    }
-                    None => {
-                        while let Ok(r) = reply_rx.try_recv() {
-                            if !write_line(&mut writer_sink, &r) { break; }
-                        }
-                        break;
-                    }
-                },
-                maybe_reply = reply_rx.recv() => match maybe_reply {
-                    Some(r) => {
-                        while let Ok(n) = notify_rx.try_recv() {
-                            if !write_line(&mut writer_sink, &n) { break; }
-                        }
-                        if writer_broken.load(Ordering::Acquire) || !write_line(&mut writer_sink, &r) {
-                            break;
-                        }
-                    }
-                    None => {
-                        while let Ok(n) = notify_rx.try_recv() {
-                            if !write_line(&mut writer_sink, &n) { break; }
-                        }
-                        break;
-                    }
-                },
-            }
-        }
-    });
+    let writer_task = spawn_stdout_writer(
+        writer_sink,
+        reply_rx,
+        notify_rx,
+        Arc::clone(&queued_bytes),
+        Arc::clone(&broken_pipe),
+        Arc::clone(&broken_notify),
+        Arc::clone(&shared),
+    );
 
     let (work_tx, work_rx) = mpsc::channel::<WorkItem>(WORK_QUEUE_CAPACITY);
     let shared_rx = Arc::new(Mutex::new(work_rx));
@@ -265,7 +227,7 @@ where
         shared.cancel_all_active();
     }
     drop(writer_handle);
-    let _ = writer_task.await;
+    writer_task.finish().await;
     Ok(())
 }
 

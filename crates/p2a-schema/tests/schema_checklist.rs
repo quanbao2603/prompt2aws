@@ -506,7 +506,7 @@ fn catalog_generated_and_curated_fixtures_stay_separated_and_keep_unmapped_resou
         .any(|i| i.id == "resource:general-icons:container-image" && i.service_entry_id.is_none()));
 
     let curated_yaml = workspace_fixture("catalog/rules.curated.sample.yaml")?;
-    let curated: CuratedRulesDocument = serde_yaml_ng::from_str(&curated_yaml)?;
+    let curated: CuratedRulesDocument = serde_saphyr::from_str(&curated_yaml)?;
     assert_eq!(curated.schema_version, 1);
     assert!(curated.services.contains_key("service:compute:aws-lambda"));
     if let Some(lambda_rule) = curated.services.get("service:compute:aws-lambda") {

@@ -4,26 +4,37 @@
 //! imports live here: every tool dispatches cleanly through `Arc<AppServices>`.
 
 pub mod budget;
+pub(crate) mod budget_sanitize;
+pub(crate) mod budget_summary;
+pub(crate) mod cancel_signal;
 pub mod completions;
 pub mod cursor;
 pub mod dispatch;
 pub mod era;
 pub mod http_bridge;
 pub(crate) mod http_bridge_exec;
+pub(crate) mod http_bridge_legacy;
+pub(crate) mod http_bridge_legacy_sse;
+pub(crate) mod http_bridge_types;
 pub(crate) mod http_bridge_validate;
 pub mod logging;
 pub mod mcp_apps;
+pub(crate) mod policy_cache;
 pub mod policy_loader;
 pub mod progress;
 pub mod prompts;
 pub mod resources;
+pub(crate) mod resources_policy;
 pub mod rpc_framing;
 pub mod session;
 pub mod subscriptions;
 pub mod subscriptions_parse;
+pub(crate) mod subscriptions_stdio;
 pub mod subscriptions_wal;
 pub mod tool_router;
+pub(crate) mod tool_router_sync;
 pub mod transport;
+pub(crate) mod transport_writer;
 pub mod waivers;
 pub mod worker_exec;
 
@@ -34,15 +45,17 @@ use std::sync::{Arc, Mutex};
 use p2a_application::{
     AppServices, EffectiveMcpPolicy, LoopbackRuntimeDescriptor, WorkspacePolicySpec,
 };
-use p2a_ports::{ApprovalActor, AtomicCancelFlag};
+use p2a_ports::ApprovalActor;
 use serde_json::Value;
 
 pub use budget::{MAX_RESPONSE_BYTES, TARGET_PREVIEW_BYTES};
+pub(crate) use cancel_signal::McpCancelSignal;
 pub use dispatch::MAX_BATCH_ITEMS;
 pub use http_bridge::{
     McpHttpBridge, McpHttpConfig, McpHttpRejection, McpHttpRequest, McpHttpResponse,
-    McpHttpSseItem, MAX_MCP_HTTP_BODY_BYTES,
+    McpHttpSseItem, McpHttpSseRequest, MAX_MCP_HTTP_BODY_BYTES,
 };
+use policy_cache::PolicyCacheState;
 pub use policy_loader::{compute_effective_mcp_policy, load_workspace_policy};
 pub use rpc_framing::{
     json_rpc_line_too_long_error, read_bounded_line, BoundedLine, ToolExecError, MAX_MCP_LINE_BYTES,
@@ -62,8 +75,10 @@ pub use crate::tools::{ToolProfile, ToolToolset, MCP_RESULT_VERSION, MCP_TOOL_SC
 
 pub const MCP_RESTORE_RUN_KIND: &str = "mcp_restore_request";
 pub use era::{
-    ProtocolEra, MCP_MODERN_PROTOCOL_VERSION, MCP_PROTOCOL_VERSION, META_PROTOCOL_VERSION_KEY,
-    SUPPORTED_PROTOCOL_VERSIONS,
+    ProtocolEra, MCP_INITIALIZE_2025_06_18, MCP_MODERN_PROTOCOL_VERSION, MCP_PROTOCOL_VERSION,
+    META_CLIENT_CAPABILITIES_KEY, META_CLIENT_INFO_KEY, META_PROTOCOL_VERSION_KEY,
+    META_SERVER_INFO_KEY, META_SUBSCRIPTION_ID_KEY, SUPPORTED_INITIALIZE_VERSIONS,
+    SUPPORTED_MODERN_PROTOCOL_VERSIONS, SUPPORTED_PROTOCOL_VERSIONS,
 };
 const MAX_QUEUED_PRE_CANCEL_IDS: usize = 64;
 
@@ -100,7 +115,9 @@ impl Default for McpSessionConfig {
 #[derive(Debug)]
 pub(crate) struct SessionControlState {
     pub(crate) lifecycle: SessionLifecycleState,
+    pub(crate) negotiated_initialize_era: ProtocolEra,
     pub(crate) discovery_seen: bool,
+    pub(crate) startup_read_only: bool,
     pub(crate) read_only: bool,
     pub(crate) enabled_toolsets: BTreeSet<ToolToolset>,
     pub(crate) tool_profile: ToolProfile,
@@ -110,12 +127,13 @@ pub(crate) struct SessionControlState {
     pub(crate) effective_policy: EffectiveMcpPolicy,
     pub(crate) mcp_apps_enabled: bool,
     pub(crate) client_supports_mcp_apps: bool,
+    pub(crate) client_supports_antigravity_ui: bool,
 }
 
 impl SessionControlState {
     pub(crate) fn recompute_effective_policy(&mut self) {
         self.effective_policy = policy_loader::compute_effective_mcp_policy_or_fail_closed(
-            self.read_only,
+            self.startup_read_only,
             self.tool_profile,
             &self.enabled_toolsets,
             self.workspace_policy.as_ref(),
@@ -133,9 +151,10 @@ pub struct McpSharedState {
     pub(crate) workspace_root: Mutex<Option<PathBuf>>,
     pub(crate) runtime_descriptor_override: Mutex<Option<LoopbackRuntimeDescriptor>>,
     pub(crate) control: Mutex<SessionControlState>,
+    pub(crate) policy_cache: Mutex<PolicyCacheState>,
     pub(crate) cancelled_request_ids: Mutex<BTreeSet<String>>,
     pub(crate) cancelled_order: Mutex<VecDeque<String>>,
-    pub(crate) active_cancellations: Mutex<BTreeMap<String, Arc<AtomicCancelFlag>>>,
+    pub(crate) active_cancellations: Mutex<BTreeMap<String, McpCancelSignal>>,
     pub(crate) consumed_token_ids: Mutex<BTreeSet<String>>,
     pub(crate) preview_semaphore: Arc<tokio::sync::Semaphore>,
     pub(crate) subscriptions: Arc<SubscriptionManager>,
@@ -154,8 +173,8 @@ impl McpSharedState {
     pub(crate) fn cancel_request(&self, request_id: &Value) {
         let key = request_id_key(request_id);
         if let Ok(active) = self.active_cancellations.lock() {
-            if let Some(flag) = active.get(&key) {
-                flag.cancel();
+            if let Some(sig) = active.get(&key) {
+                sig.cancel();
                 return;
             }
         }
@@ -177,8 +196,8 @@ impl McpSharedState {
 
     pub(crate) fn cancel_all_active(&self) {
         if let Ok(active) = self.active_cancellations.lock() {
-            for flag in active.values() {
-                flag.cancel();
+            for sig in active.values() {
+                sig.cancel();
             }
         }
     }
@@ -206,7 +225,7 @@ impl McpSharedState {
         McpExecutionContext {
             shared: Arc::clone(self),
             actor: ApprovalActor::McpAgent { client },
-            client_ui_override: None,
+            legacy_mcp_apps_override: None,
         }
     }
 

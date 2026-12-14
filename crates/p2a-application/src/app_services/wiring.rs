@@ -7,6 +7,7 @@ use p2a_ports::{
     ApprovalTokenVerifierPort, AuditLogPort, ChatHistoryRepository, CloudDiscoveryFactoryPort,
     CloudPricingPort, DocumentRepository, DocumentSummary, EntropySourcePort, PolicyPort,
     SecretStore, VersionRepository, WorkspaceIacFilePort, WorkspaceLeasePort,
+    WorkspaceWatermarkPort,
 };
 use p2a_schema::ArchitectureDocument;
 
@@ -81,6 +82,7 @@ pub struct AppServicePorts {
     pub aws_profiles: Arc<dyn AwsProfileDiscoveryPort>,
     pub workspace_iac: Arc<dyn WorkspaceIacFilePort>,
     pub workspace_lease: Arc<dyn WorkspaceLeasePort>,
+    pub watermark: Option<Arc<dyn WorkspaceWatermarkPort>>,
     pub cloud_pricing: Option<Arc<dyn CloudPricingPort>>,
     pub secret_store: Arc<dyn SecretStore>,
     pub entropy: Arc<dyn EntropySourcePort>,
@@ -108,6 +110,7 @@ pub struct AppServicePortOverrides {
     pub aws_profiles: Option<Arc<dyn AwsProfileDiscoveryPort>>,
     pub workspace_iac: Option<Arc<dyn WorkspaceIacFilePort>>,
     pub workspace_lease: Option<Arc<dyn WorkspaceLeasePort>>,
+    pub watermark: Option<Option<Arc<dyn WorkspaceWatermarkPort>>>,
     pub cloud_pricing: Option<Option<Arc<dyn CloudPricingPort>>>,
     pub secret_store: Option<Arc<dyn SecretStore>>,
     pub entropy: Option<Arc<dyn EntropySourcePort>>,
@@ -151,6 +154,7 @@ pub struct AppServices {
     pub(crate) aws_profiles: Arc<dyn AwsProfileDiscoveryPort>,
     pub(crate) workspace_iac: Arc<dyn WorkspaceIacFilePort>,
     pub(crate) workspace_lease: Arc<dyn WorkspaceLeasePort>,
+    pub(crate) watermark: Option<Arc<dyn WorkspaceWatermarkPort>>,
     pub(crate) cloud_pricing: Option<Arc<dyn CloudPricingPort>>,
     pub(crate) secret_store: Arc<dyn SecretStore>,
     pub(crate) entropy: Arc<dyn EntropySourcePort>,
@@ -189,6 +193,7 @@ impl AppServices {
             aws_profiles: ports.aws_profiles,
             workspace_iac: ports.workspace_iac,
             workspace_lease: ports.workspace_lease,
+            watermark: ports.watermark,
             cloud_pricing: ports.cloud_pricing,
             secret_store: ports.secret_store,
             entropy: ports.entropy,
@@ -242,6 +247,9 @@ impl AppServices {
             workspace_lease: overrides
                 .workspace_lease
                 .unwrap_or_else(|| Arc::clone(&self.workspace_lease)),
+            watermark: overrides
+                .watermark
+                .unwrap_or_else(|| self.watermark.clone()),
             cloud_pricing: overrides
                 .cloud_pricing
                 .unwrap_or_else(|| self.cloud_pricing.clone()),

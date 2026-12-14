@@ -10,6 +10,9 @@
 mod engine;
 mod error;
 mod metrics;
+mod profiles;
+mod routing;
+mod runner_support;
 
 use p2a_schema::profiles::SimulationMode;
 use serde::{Deserialize, Serialize};
@@ -17,19 +20,25 @@ use serde::{Deserialize, Serialize};
 pub use engine::simulate_architecture;
 pub use error::{simulation_error_codes, SimulationError};
 
-pub const SIMULATION_ENGINE_VERSION: &str = "p2a-simulation/1";
+pub const SIMULATION_ENGINE_VERSION: &str = "p2a-simulation/2";
 pub const DEFAULT_MAX_EVENTS: u64 = 50_000;
 pub const HARD_MAX_EVENTS: u64 = 500_000;
 pub const MAX_HOP_DEPTH: u16 = 32;
 pub const MAX_TRACE_SAMPLES: usize = 100;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SimulationConfig {
     pub page_id: Option<String>,
     pub seed: u64,
     pub initial_requests: u32,
     pub max_events: u64,
     pub mode: SimulationMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_rps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burst_multiplier: Option<f64>,
+    #[serde(default)]
+    pub include_control_flow: bool,
 }
 
 impl Default for SimulationConfig {
@@ -40,6 +49,9 @@ impl Default for SimulationConfig {
             initial_requests: 200,
             max_events: DEFAULT_MAX_EVENTS,
             mode: SimulationMode::Pure,
+            target_rps: None,
+            burst_multiplier: None,
+            include_control_flow: false,
         }
     }
 }

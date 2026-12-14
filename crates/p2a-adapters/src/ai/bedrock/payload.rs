@@ -2,7 +2,7 @@
 
 use p2a_ports::{
     port_error_codes, AiCompletionRequest, AiCompletionResponse, PortError, PortErrorCategory,
-    TokenUsage,
+    ReasoningEffort, TokenUsage,
 };
 use serde_json::Value;
 
@@ -63,15 +63,59 @@ pub fn build_bedrock_converse_request_body(
     }
     content.push(serde_json::json!({ "text": request.user_prompt }));
 
+    let max_tokens = request.max_output_tokens.max(1);
+    let mut inference_cfg = serde_json::json!({
+        "maxTokens": max_tokens,
+        "temperature": f64::from(request.temperature_tenths) / 10.0
+    });
+
+    let model = request.model.as_deref().unwrap_or(DEFAULT_BEDROCK_MODEL);
+    let is_claude = model.to_ascii_lowercase().contains("claude");
+    let mut additional_fields: Option<Value> = None;
+
+    if let Some(effort) = request
+        .reasoning_effort
+        .filter(|e| *e != ReasoningEffort::Auto)
+    {
+        if is_claude {
+            let budget = match effort {
+                ReasoningEffort::Low => Some(2_048u32),
+                ReasoningEffort::Medium => Some(4_096u32),
+                ReasoningEffort::High => Some(8_192u32),
+                ReasoningEffort::None | ReasoningEffort::Auto => None,
+            };
+            if let Some(desired) = budget.filter(|_| max_tokens > 1_024) {
+                let clamped = desired.min(max_tokens.saturating_sub(1)).max(1_024);
+                if let Some(obj) = inference_cfg.as_object_mut() {
+                    obj.remove("temperature");
+                }
+                additional_fields = Some(serde_json::json!({
+                    "thinking": {
+                        "type": "enabled",
+                        "budget_tokens": clamped
+                    }
+                }));
+            } else if effort == ReasoningEffort::None {
+                additional_fields = Some(serde_json::json!({
+                    "thinking": { "type": "disabled" }
+                }));
+            }
+        } else {
+            additional_fields = Some(serde_json::json!({
+                "reasoning_effort": effort.as_str()
+            }));
+        }
+    }
+
     let mut body = serde_json::json!({
         "messages": [{ "role": "user", "content": content }],
-        "inferenceConfig": {
-            "maxTokens": request.max_output_tokens.max(1),
-            "temperature": f64::from(request.temperature_tenths) / 10.0
-        }
+        "inferenceConfig": inference_cfg
     });
     if !request.system_prompt.trim().is_empty() {
         body["system"] = serde_json::json!([{ "text": request.system_prompt }]);
+    }
+    if let Some(fields) = additional_fields {
+        body["additionalModelRequestFields"] = fields;
     }
     Ok(body)
 }

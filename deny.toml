@@ -18,6 +18,8 @@ allow = [
     "Zlib",
     # Mozilla CA root certificate bundle (`webpki-roots`, via `ureq`/`rustls` in CLI).
     "CDLA-Permissive-2.0",
+    # Public-domain CC0-1.0 used by `notify` 8.x (CLI-only file watcher; zero pure-core usage).
+    "CC0-1.0",
     # E1 APPROVED (owner decision): `resvg` 0.45.x uses MIT/Apache-2.0 (with `arrayref` under
     # BSD-2-Clause above); MPL-2.0 is also approved by owner if a future update requires it.
 ]

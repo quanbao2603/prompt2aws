@@ -3,6 +3,7 @@
 use p2a_ai::{extract_and_parse_wire_patch, summarize_topology_patch};
 use p2a_application::{
     CommitHumanApprovedProposalRequest, CreateTypedMcpProposalRequest, ProposalSubtype,
+    MCP_PROPOSAL_RUN_KIND,
 };
 use p2a_schema::{
     apply_topology_patch, fingerprint_topology, ArchitectureDocument, PatchApplyOutcome,
@@ -68,10 +69,10 @@ impl McpExecutionContext {
         diff_val: Value,
         patch_summary: &str,
         now: u64,
-    ) -> Result<String, ToolExecError> {
+    ) -> Result<(String, Option<u64>), ToolExecError> {
         let topo_fp = fingerprint_topology(doc)
             .map_err(|e| ToolExecError::internal("FINGERPRINT_ERROR", e.to_string()))?;
-        let (proposal_id, _) = self.persist_typed_proposal_record(
+        self.persist_typed_proposal_record(
             ProposalSubtype::TopologyPatch,
             false,
             &doc.meta.id,
@@ -81,8 +82,7 @@ impl McpExecutionContext {
             diff_val,
             patch_summary,
             now,
-        )?;
-        Ok(proposal_id)
+        )
     }
 
     pub(crate) fn tool_propose_topology_patch(
@@ -91,18 +91,69 @@ impl McpExecutionContext {
     ) -> Result<Value, ToolExecError> {
         let doc = self.open_document_or_not_found(&args.document_id)?;
 
+        let raw_patch_json = match (args.patch_json, args.patch) {
+            (Some(s), None) => s,
+            (None, Some(v)) => serde_json::to_string(&v).map_err(|e| {
+                ToolExecError::invalid_input(
+                    "WIRE_FIREWALL_REJECTED",
+                    format!("invalid patch object: {e}"),
+                )
+                .with_recovery(
+                    "Provide a valid TopologyPatch object. Read p2a://schemas/topology-patch for the schema and 1-op examples.",
+                    Some("resources/read"),
+                    Some(json!({ "schema_uri": "p2a://schemas/topology-patch" })),
+                )
+            })?,
+            (Some(_), Some(_)) => {
+                return Err(ToolExecError::invalid_input(
+                    "INVALID_TOOL_ARGUMENTS",
+                    "provide either 'patch' or 'patch_json', not both",
+                )
+                .with_recovery(
+                    "Supply either structured 'patch' or JSON string 'patch_json'. Read p2a://schemas/topology-patch for the schema.",
+                    Some("resources/read"),
+                    Some(json!({ "schema_uri": "p2a://schemas/topology-patch" })),
+                ));
+            }
+            (None, None) => {
+                return Err(ToolExecError::invalid_input(
+                    "INVALID_TOOL_ARGUMENTS",
+                    "missing 'patch' or 'patch_json' parameter",
+                )
+                .with_recovery(
+                    "Provide either structured 'patch' or JSON string 'patch_json'. Read p2a://schemas/topology-patch for the schema and 1-op examples.",
+                    Some("resources/read"),
+                    Some(json!({ "schema_uri": "p2a://schemas/topology-patch" })),
+                ));
+            }
+        };
+
         // 1. Strict wire firewall rejects coordinates, waypoints, or Draw.io XML.
-        let patch = extract_and_parse_wire_patch(&args.patch_json)
-            .map_err(|e| ToolExecError::invalid_input("WIRE_FIREWALL_REJECTED", e.to_string()))?;
+        let patch = extract_and_parse_wire_patch(&raw_patch_json).map_err(|e| {
+            ToolExecError::invalid_input("WIRE_FIREWALL_REJECTED", e.to_string()).with_recovery(
+                "TopologyPatch failed wire firewall or schema validation (coordinates, waypoints, and Draw.io XML are forbidden). Read p2a://schemas/topology-patch for the exact schema and 1-op examples.",
+                Some("resources/read"),
+                Some(json!({ "schema_uri": "p2a://schemas/topology-patch" })),
+            )
+        })?;
 
         let page = doc
             .pages
             .iter()
             .find(|p| p.id == patch.target_page_id)
             .ok_or_else(|| {
+                let page_ids: Vec<&str> = doc.pages.iter().map(|p| p.id.as_str()).collect();
                 ToolExecError::not_found(
                     "PAGE_NOT_FOUND",
                     format!("page '{}' not found", patch.target_page_id),
+                )
+                .with_recovery(
+                    "Specified target_page_id does not exist on this document. Pick one of available_page_ids or call p2a_list_pages.",
+                    Some("p2a_list_pages"),
+                    Some(json!({
+                        "document_id": doc.meta.id,
+                        "available_page_ids": page_ids
+                    })),
                 )
             })?;
         let diff = summarize_topology_patch(page, &patch);
@@ -140,10 +191,26 @@ impl McpExecutionContext {
         }
 
         let now = unix_now_secs();
+        let policy = self.effective_policy();
+        let guardrail_preview = self
+            .shared
+            .services
+            .governance
+            .preview_patch_guardrails_with_budget_policy(
+                &doc,
+                &patch,
+                policy.governance_monthly_budget_usd,
+                None,
+                Vec::new(),
+                now,
+            )
+            .map_err(ToolExecError::from_app_err)?;
+        let budget_eval = &guardrail_preview.budget_evaluation;
+
         let diff_val = serde_json::to_value(&diff).map_err(|e| {
             ToolExecError::internal("SERIALIZE_ERROR", format!("failed serializing diff: {e}"))
         })?;
-        let proposal_id =
+        let (proposal_id, expires_at) =
             self.persist_typed_patch_proposal(&doc, candidate, diff_val, &patch.summary, now)?;
 
         self.audit(
@@ -164,12 +231,23 @@ impl McpExecutionContext {
             "committed": false,
             "requires_human_approval": true,
             "proposal_id": proposal_id,
+            "kind": MCP_PROPOSAL_RUN_KIND,
             "proposal_subtype": "topology_patch",
+            "state_revision": 0,
+            "expires_at_epoch_secs": expires_at,
             "document_id": doc.meta.id,
             "base_revision": doc.document_revision,
             "diff_summary": diff.patch_summary,
             "diff": diff,
             "validation_warnings": validation.warnings().count(),
+            "cost_delta": guardrail_preview.cost_delta,
+            "guardrail_findings_count": guardrail_preview.proposed_review.findings.len(),
+            "guardrail_passed": guardrail_preview.proposed_review.guardrail_passed,
+            "effective_monthly_budget_usd": budget_eval.effective_monthly_budget_usd,
+            "estimate_status": budget_eval.estimate_status,
+            "budget_evaluation": budget_eval,
+            "monthly_budget_estimate_enforced": budget_eval.monthly_budget_estimate_enforced,
+            "monthly_budget_enforced": budget_eval.monthly_budget_enforced,
             "review_handoff": review_handoff,
             "approval_instructions": "Human approval required. Ask the user to review and approve this proposal in the prompt2aws Local Web Canvas or CLI before committing."
         }))
@@ -201,7 +279,9 @@ impl McpExecutionContext {
                 approval_token_id: args.approval_token_id,
                 now_epoch_secs: now,
             })
-            .map_err(ToolExecError::from_app_err)?;
+            .map_err(|e| {
+                self.map_proposal_execution_err(&args.document_id, &args.proposal_id, e)
+            })?;
 
         self.mark_token_consumed(outcome.approval_token_id.clone());
 
@@ -224,5 +304,99 @@ impl McpExecutionContext {
             "version": whitelist_version_summary(&outcome.version),
             "actor": self.actor.audit_label()
         }))
+    }
+
+    pub(crate) fn map_proposal_execution_err(
+        &self,
+        document_id: &str,
+        proposal_id: &str,
+        app_err: p2a_application::ApplicationError,
+    ) -> ToolExecError {
+        let err_code = app_err.error_code();
+        if err_code == "PROPOSAL_ALREADY_COMMITTED" {
+            let ctx = self
+                .shared
+                .services
+                .runtime_runs
+                .committed_proposal_context(proposal_id, document_id);
+            return ToolExecError::from_app_err(app_err).with_recovery(
+                "Proposal was already committed; inspect terminal receipt via p2a_get_proposal or live topology via p2a_get_topology instead of retrying.",
+                Some("p2a_get_proposal"),
+                Some(ctx),
+            );
+        }
+        if err_code == "APPROVAL_REQUIRED" {
+            let handoff = self.build_review_handoff(Some(document_id), proposal_id);
+            return ToolExecError::from_app_err(app_err).with_recovery(
+                "Proposal is pending human approval (Zero Self-Approval). Ask the user to approve via Local Web Canvas or CLI before executing.",
+                None,
+                Some(json!({
+                    "proposal_id": proposal_id,
+                    "document_id": document_id,
+                    "review_handoff": handoff
+                })),
+            );
+        }
+        if err_code == "UNSUPPORTED_PROPOSAL_KIND" {
+            let kind_opt = self
+                .shared
+                .services
+                .runtime_runs
+                .get_proposal_record(proposal_id)
+                .ok()
+                .flatten()
+                .map(|r| r.kind);
+            let (hint, suggested) = match kind_opt.as_deref() {
+                Some("mcp_restore_request") => (
+                    "This proposal is an mcp_restore_request; execute it via p2a_request_restore_version with 'proposal_id' instead of p2a_commit_proposal.",
+                    Some("p2a_request_restore_version"),
+                ),
+                Some("mcp_delete_request" | "drift_sync_proposal") => (
+                    "Delete and drift-sync proposals are executed from Local Web Canvas or CLI (`prompt2aws proposals approve`), not p2a_commit_proposal.",
+                    Some("p2a_get_proposal"),
+                ),
+                Some("mcp_proposal" | "long_spec_preview") => (
+                    "Topology and long-spec proposals must be committed via p2a_commit_proposal.",
+                    Some("p2a_commit_proposal"),
+                ),
+                _ => (
+                    "Inspect proposal kind via p2a_get_proposal and invoke the matching execution tool.",
+                    Some("p2a_get_proposal"),
+                ),
+            };
+            return ToolExecError::from_app_err(app_err).with_recovery(
+                hint,
+                suggested,
+                Some(json!({ "proposal_id": proposal_id, "kind": kind_opt })),
+            );
+        }
+        if err_code == "APP_APPROVAL_REJECTED" || err_code == "APPROVAL_REJECTED" {
+            let status_opt = self
+                .shared
+                .services
+                .runtime_runs
+                .get_proposal_record(proposal_id)
+                .ok()
+                .flatten()
+                .map(|r| r.status);
+            if status_opt.as_deref() == Some("pending_approval") {
+                let handoff = self.build_review_handoff(Some(document_id), proposal_id);
+                return ToolExecError::from_app_err(app_err).with_recovery(
+                    "Proposal is still pending_approval (Zero Self-Approval). Ask a human reviewer to approve via Local Web Canvas or CLI (`prompt2aws proposals approve`).",
+                    None,
+                    Some(json!({
+                        "proposal_id": proposal_id,
+                        "document_id": document_id,
+                        "review_handoff": handoff
+                    })),
+                );
+            }
+            return ToolExecError::from_app_err(app_err).with_recovery(
+                "Proposal was rejected by a human reviewer or approval policy; inspect status via p2a_get_proposal or generate a fresh proposal.",
+                Some("p2a_get_proposal"),
+                Some(json!({ "proposal_id": proposal_id, "status": status_opt })),
+            );
+        }
+        ToolExecError::from_app_err(app_err)
     }
 }

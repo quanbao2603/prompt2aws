@@ -22,6 +22,7 @@ pub(super) struct ParsedTfResource {
     pub(super) addr: String,
     pub(super) rtype: String,
     pub(super) rname: String,
+    pub(super) is_data: bool,
     pub(super) attrs: BTreeMap<String, String>,
     pub(super) body: String,
 }
@@ -33,7 +34,7 @@ pub(super) struct TfImportBuilder {
     pub(super) unknown_resources: Vec<OpaqueIacResource>,
     pub(super) warnings: Vec<IacWarning>,
     pub(super) container_ids: BTreeSet<String>,
-    redactor: Redactor,
+    pub(super) redactor: Redactor,
 }
 
 impl TfImportBuilder {
@@ -105,7 +106,7 @@ impl TfImportBuilder {
         &mut self,
         parsed_resources: &[ParsedTfResource],
         addr_to_id: &BTreeMap<String, String>,
-    ) {
+    ) -> BTreeSet<(String, String)> {
         let mut edge_seen = BTreeSet::new();
         apply_companion_wiring(
             parsed_resources,
@@ -149,24 +150,29 @@ impl TfImportBuilder {
                     && node_ids.contains(target_id)
                     && edge_seen.insert((src_id.clone(), target_id.clone()))
                 {
-                    self.edges.push(Edge {
-                        id: super::sanitize_stable_id("e_", &format!("{src_id}_{target_id}")),
-                        from: src_id.clone(),
-                        to: target_id.clone(),
-                        label: None,
-                        description: None,
-                        direction: EdgeDirection::OneWay,
-                        relation: Some(EdgeRelation::Traffic),
-                        style: None,
-                        iac_dependency: Some(true),
-                        simulation_action: None,
-                    });
+                    self.push_traffic_edge(&src_id, target_id);
                 }
             }
         }
+        edge_seen
     }
 
-    fn assign_default_parent(&mut self, src_id: &str, target_id: &str) {
+    pub(super) fn push_traffic_edge(&mut self, src_id: &str, target_id: &str) {
+        self.edges.push(Edge {
+            id: super::sanitize_stable_id("e_", &format!("{src_id}_{target_id}")),
+            from: src_id.to_string(),
+            to: target_id.to_string(),
+            label: None,
+            description: None,
+            direction: EdgeDirection::OneWay,
+            relation: Some(EdgeRelation::Traffic),
+            style: None,
+            iac_dependency: Some(true),
+            simulation_action: None,
+        });
+    }
+
+    pub(super) fn assign_default_parent(&mut self, src_id: &str, target_id: &str) {
         if let Some(c) = self.containers.iter_mut().find(|c| c.id == src_id) {
             if c.parent.as_deref() == Some("aws_cloud") {
                 c.parent = Some(target_id.to_string());
@@ -180,7 +186,7 @@ impl TfImportBuilder {
     }
 }
 
-fn build_tf_metadata(
+pub(super) fn build_tf_metadata(
     addr: &str,
     rtype: &str,
     attrs: &BTreeMap<String, String>,

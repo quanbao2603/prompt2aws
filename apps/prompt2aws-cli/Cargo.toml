@@ -12,6 +12,16 @@ authors.workspace = true
 name = "prompt2aws"
 path = "src/main.rs"
 
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/prompt2aws-{ target }.{ archive-format }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-fmt = "zip"
+
 [lints]
 workspace = true
 
@@ -25,6 +35,7 @@ clap.workspace = true
 clap_complete.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+notify = { version = "8.0", default-features = false, features = ["macos_fsevent"] }
 p2a-ai.workspace = true
 p2a-application = { workspace = true, features = ["png"] }
 p2a-catalog = { workspace = true, features = ["archive"] }
@@ -32,6 +43,8 @@ p2a-infrastructure.workspace = true
 p2a-layout = { workspace = true, features = ["debug-svg", "json-schema"] }
 p2a-ports.workspace = true
 p2a-schema.workspace = true
+prompt2aws-mcp = { version = "0.1.0", path = "../prompt2aws-mcp" }
+prompt2aws-server = { version = "0.1.0", path = "../prompt2aws-server", features = ["mcp-http"] }
 rpassword.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

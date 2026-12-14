@@ -3,7 +3,7 @@
 //! - VPC networking starter (`network.tf`), edge-driven SG & least-privilege IAM (`security.tf`),
 //!   deduplication against `hcl_emit.rs`, and 0-error `validate_hcl_files`
 //! - CloudFormation YAML generation & `import_cloudformation_template` round-trip
-//! - AWS CDK TypeScript 4-file bundle generation
+//! - AWS CDK TypeScript 5-file bundle generation
 
 use std::collections::BTreeSet;
 
@@ -464,7 +464,7 @@ fn cloudformation_starter_round_trips_cleanly_through_import_cloudformation_temp
 }
 
 #[test]
-fn cdk_typescript_starter_emits_all_four_deterministic_files_without_wildcards() {
+fn cdk_typescript_starter_emits_all_five_deterministic_files_without_wildcards() {
     let doc = parse_yaml(MULTI_TIER_STACK_YAML)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -492,8 +492,13 @@ fn cdk_typescript_starter_emits_all_four_deterministic_files_without_wildcards()
     .unwrap_or_else(|| unreachable!());
     assert_eq!(cdk1, cdk2);
     assert!(cdk1.requires_approval);
-    assert_eq!(cdk1.files.len(), 4);
+    assert_eq!(cdk1.files.len(), 5);
 
+    let cdk_json = cdk1
+        .files
+        .get("cdk.json")
+        .map(String::as_str)
+        .unwrap_or_default();
     let pkg = cdk1
         .files
         .get("package.json")
@@ -515,12 +520,24 @@ fn cdk_typescript_starter_emits_all_four_deterministic_files_without_wildcards()
         .map(String::as_str)
         .unwrap_or_default();
 
+    let cdk_json_val: serde_json::Value = serde_json::from_str(cdk_json)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        cdk_json_val["app"],
+        "npx ts-node --prefer-ts-exts bin/app.ts"
+    );
     assert!(serde_json::from_str::<serde_json::Value>(pkg).is_ok());
     assert!(pkg.contains("aws-cdk-lib"));
     assert!(serde_json::from_str::<serde_json::Value>(tsconfig).is_ok());
     assert!(app_ts.contains("import * as cdk from 'aws-cdk-lib';"));
     assert!(stack_ts.contains("import * as cdk from 'aws-cdk-lib';"));
     assert!(stack_ts.contains("new ec2.Vpc("));
+    assert!(stack_ts.contains("natGateways: 2"));
+    assert!(cdk1
+        .warnings
+        .iter()
+        .any(|w| w.code == "IAC_CDK_SINGLE_AZ_PROMOTED_HA"));
     assert!(stack_ts.contains("addIngressRule("));
     assert!(stack_ts.contains("new iam.PolicyStatement("));
     assert!(!stack_ts.contains("'*'"));

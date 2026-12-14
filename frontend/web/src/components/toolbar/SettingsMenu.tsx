@@ -1,8 +1,11 @@
-import React from "react";
+import React, { Suspense, lazy } from "react";
 
 import type { ThemePreset } from "../../api/types";
 import { IcoChevron, IcoSliders } from "../SvgIcon";
-import { SettingsDropdown } from "./SettingsDropdown";
+
+const SettingsDropdown = lazy(() =>
+  import("./SettingsDropdown").then((m) => ({ default: m.SettingsDropdown }))
+);
 
 interface SettingsMenuProps {
   activeDocId: string;
@@ -15,6 +18,7 @@ interface SettingsMenuProps {
   onOpenVersions: () => void;
   onToggleAiDrawer: () => void;
   onOpenShortcuts?: () => void;
+  onOpenMcpToken?: () => void;
 }
 
 export const SettingsMenu: React.FC<SettingsMenuProps> = ({ open, revision, onToggle, ...rest }) => (
@@ -30,6 +34,10 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({ open, revision, onTo
       <span className="hidden md:inline">r{revision}</span>
       <IcoChevron className="h-3 w-3 shrink-0" />
     </button>
-    {open ? <SettingsDropdown revision={revision} {...rest} /> : null}
+    {open ? (
+      <Suspense fallback={null}>
+        <SettingsDropdown revision={revision} {...rest} />
+      </Suspense>
+    ) : null}
   </div>
 );

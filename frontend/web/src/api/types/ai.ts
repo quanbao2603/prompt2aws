@@ -119,6 +119,14 @@ export interface AiProgressEvent {
   retry?: AiRetryProgress;
 }
 
+export interface AiDeltaEvent {
+  request_id: string;
+  document_id?: string;
+  delta: string;
+  seq?: number;
+  done?: boolean;
+}
+
 export interface AskAiResponse {
   api_version?: string;
   request_id: string;
@@ -279,6 +287,7 @@ export interface ChatEntry {
   text: string;
   imageName?: string;
   ok?: boolean;
+  streaming?: boolean;
 }
 
 export interface DistillSpecRequest {

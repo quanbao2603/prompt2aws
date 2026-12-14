@@ -7,7 +7,7 @@
  * waypoint handles emitting a single `SetEdgeRoute` on `pointerup` (double-click clears).
  */
 
-import React, { Suspense, createContext, useContext, useEffect, useRef, useState } from "react";
+import React, { Suspense, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   BaseEdge,
   EdgeLabelRenderer,
@@ -30,7 +30,7 @@ import {
   type EdgeSide
 } from "../../canvas/rustEdgePath";
 import type { OrthogonalRustEdgeData } from "../../canvas/viewModel";
-import { CanvasEdgeSelectContext, CanvasInlineRenameContext, CanvasThemeContext } from "./canvasContext";
+import { CanvasEdgeSelectContext, CanvasInlineRenameContext, CanvasThemeContext, memoPropsEqual } from "./canvasContext";
 
 const InlineRenameInput = React.lazy(() =>
   import("./InlineRenameInput").then((m) => ({ default: m.InlineRenameInput }))
@@ -58,7 +58,7 @@ interface DragPreviewState {
   points: IntPoint[];
 }
 
-export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
+const OrthogonalRustEdgeInner: React.FC<EdgeProps> = ({
   id,
   source,
   target,
@@ -98,9 +98,25 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
   const showEndArrow = direction !== "none";
   const showStartArrow = direction === "bidirectional";
   const isEndpointDragging = Boolean(srcNode?.dragging || tgtNode?.dragging);
-  const normalizedRustPoints = Array.isArray(d.points) && d.points.length >= 2 ? normalizeOrthogonalPoints(d.points) : [];
+  const normalizedRustPoints = useMemo(
+    () => (Array.isArray(d.points) && d.points.length >= 2 ? normalizeOrthogonalPoints(d.points) : []),
+    [d.points]
+  );
   const useRustRoute = !isEndpointDragging && normalizedRustPoints.length >= 2;
   const activePoints = dragPreview ? dragPreview.points : normalizedRustPoints;
+  const labelRectForMemo = dragPreview ? null : d.labelRect;
+
+  const rustGeo = useMemo(() => {
+    if (!useRustRoute || activePoints.length < 2) return null;
+    const edgePath = buildStyledRustEdgeSvgPath(activePoints, d.routingStyle, {
+      cornerRadius: 8,
+      startPullback: showStartArrow ? 3 : 0,
+      endPullback: showEndArrow ? 3 : 0
+    });
+    const { startArrow, endArrow } = computeStyledEdgeArrows(activePoints, d.routingStyle);
+    const { x: labelX, y: labelY } = computeRustEdgeLabelCenter(activePoints, labelRectForMemo);
+    return { edgePath, labelX, labelY, endArrow, startArrow };
+  }, [useRustRoute, activePoints, d.routingStyle, showStartArrow, showEndArrow, labelRectForMemo]);
 
   let edgePath: string;
   let labelX: number;
@@ -108,24 +124,20 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
   let endArrow: ArrowTransform;
   let startArrow: ArrowTransform;
 
-  if (useRustRoute) {
-    edgePath = buildStyledRustEdgeSvgPath(activePoints, d.routingStyle, { cornerRadius: 8, startPullback: showStartArrow ? 3 : 0, endPullback: showEndArrow ? 3 : 0 });
-    ({ startArrow, endArrow } = computeStyledEdgeArrows(activePoints, d.routingStyle));
-    ({ x: labelX, y: labelY } = computeRustEdgeLabelCenter(activePoints, dragPreview ? null : d.labelRect));
+  if (rustGeo) {
+    ({ edgePath, labelX, labelY, endArrow, startArrow } = rustGeo);
   } else {
-    const srcAbs = srcNode?.internals?.positionAbsolute;
-    const tgtAbs = tgtNode?.internals?.positionAbsolute;
-    const sw = srcNode?.measured?.width ?? srcNode?.width ?? 0;
-    const sh = srcNode?.measured?.height ?? srcNode?.height ?? 0;
-    const tw = tgtNode?.measured?.width ?? tgtNode?.width ?? 0;
-    const th = tgtNode?.measured?.height ?? tgtNode?.height ?? 0;
+    const box = (n: typeof srcNode) => ({
+      p: n?.internals?.positionAbsolute, w: n?.measured?.width ?? n?.width ?? 0, h: n?.measured?.height ?? n?.height ?? 0
+    });
+    const s = box(srcNode), t = box(tgtNode);
     let srcSide = rfPosToSide(sourcePosition), tgtSide = rfPosToSide(targetPosition);
     let eSrcX = sourceX, eSrcY = sourceY, eTgtX = targetX, eTgtY = targetY;
 
-    if (srcAbs && tgtAbs && sw > 0 && sh > 0 && tw > 0 && th > 0) {
+    if (s.p && t.p && s.w > 0 && s.h > 0 && t.w > 0 && t.h > 0) {
       ({ srcSide, tgtSide, srcX: eSrcX, srcY: eSrcY, tgtX: eTgtX, tgtY: eTgtY } = computeDragFallbackRoute(
-        { x: srcAbs.x, y: srcAbs.y, w: sw, h: sh, isService: srcNode?.type === "awsService" },
-        { x: tgtAbs.x, y: tgtAbs.y, w: tw, h: th, isService: tgtNode?.type === "awsService" }
+        { x: s.p.x, y: s.p.y, w: s.w, h: s.h, isService: srcNode?.type === "awsService" },
+        { x: t.p.x, y: t.p.y, w: t.w, h: t.h, isService: tgtNode?.type === "awsService" }
       ));
     }
     const pStart = showStartArrow ? pullBack(eSrcX, eSrcY, srcSide) : { x: eSrcX, y: eSrcY };
@@ -154,7 +166,10 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
   };
 
   const showHandles = Boolean(selected && useRustRoute && onSetEdgeWaypoints);
-  const handles = showHandles ? computeEdgeHandles(normalizedRustPoints) : [];
+  const handles = useMemo(
+    () => (showHandles ? computeEdgeHandles(normalizedRustPoints) : []),
+    [showHandles, normalizedRustPoints]
+  );
   const isPreviewAdded = d.previewStatus === "added";
   const styleObj = typeof d.style === "object" && d.style !== null ? d.style : null;
   const isAnimated = isPreviewAdded || Boolean(styleObj?.animated);
@@ -273,32 +288,13 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
                 tabIndex={onSelectEdge ? 0 : undefined}
                 aria-label={fullTip ? `Edge ${id}: ${fullTip}` : `Edge ${id}`}
                 title={fullTip}
-                onClick={onSelectEdge ? (ev) => { ev.stopPropagation(); onSelectEdge(id); } : undefined}
-                onKeyDown={onSelectEdge ? (ev) => {
-                  if (ev.key === "Enter" || ev.key === " ") {
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    onSelectEdge(id);
-                  }
-                } : undefined}
-                onDoubleClick={canRename ? (ev) => { stopEvt(ev); setEditing(true); } : undefined}
-                style={{
-                  pointerEvents: canRename || onSelectEdge ? "auto" : "none",
-                  ...(rustChipRect ? { width: rustChipRect.w, height: rustChipRect.h } : {})
-                }}
-                className={
-                  rustChipRect
-                    ? `p2a-drawer p2a-edge-chip ${canRename ? "cursor-text" : onSelectEdge ? "cursor-pointer" : ""}`
-                    : `p2a-drawer p2a-sh rounded-md border px-1.5 py-0.5 p2a-xs font-medium ${canRename ? "cursor-text" : ""}`
-                }
-              >
-                {displayLines.length === 1
-                  ? displayLines[0]
-                  : displayLines.map((line, idx) => (
-                      <span key={idx} className="block whitespace-pre">
-                        {line}
-                      </span>
-                    ))}
+              onClick={onSelectEdge ? (ev) => { ev.stopPropagation(); onSelectEdge(id); } : undefined}
+              onKeyDown={onSelectEdge ? (ev) => { if (ev.key === "Enter" || ev.key === " ") { stopEvt(ev); onSelectEdge(id); } } : undefined}
+              onDoubleClick={canRename ? (ev) => { stopEvt(ev); setEditing(true); } : undefined}
+              style={{ pointerEvents: canRename || onSelectEdge ? "auto" : "none", ...(rustChipRect ? { width: rustChipRect.w, height: rustChipRect.h } : {}) }}
+              className={`p2a-drawer ${rustChipRect ? "p2a-edge-chip" : "p2a-sh rounded-md border px-1.5 py-0.5 p2a-xs font-medium"} ${canRename ? "cursor-text" : rustChipRect && onSelectEdge ? "cursor-pointer" : ""}`}
+            >
+              {displayLines.length === 1 ? displayLines[0] : displayLines.map((line, idx) => <span key={idx} className="block whitespace-pre">{line}</span>)}
               </div>
             )}
           </div>
@@ -307,3 +303,15 @@ export const OrthogonalRustEdge: React.FC<EdgeProps> = ({
     </g>
   );
 };
+
+export const OrthogonalRustEdge = React.memo(OrthogonalRustEdgeInner, (prev, next) =>
+  memoPropsEqual(prev, next) &&
+  prev.source === next.source &&
+  prev.target === next.target &&
+  prev.sourceX === next.sourceX &&
+  prev.sourceY === next.sourceY &&
+  prev.targetX === next.targetX &&
+  prev.targetY === next.targetY &&
+  prev.sourcePosition === next.sourcePosition &&
+  prev.targetPosition === next.targetPosition
+);

@@ -1,206 +1,27 @@
-//! Core MCP tool argument schemas and descriptors (`MCP-0`).
+//! Core MCP tool descriptors (`MCP-0`, `M-P1-1`).
 
-use schemars::JsonSchema;
-use serde::Deserialize;
-
+pub use super::core_args::{
+    CommitProposalArgs, DiffVersionArgs, DuplicateDocumentArgs, ExportArchitectureArgs,
+    GenerateArchitecturePreviewArgs, GetHistoryStatusArgs, GetTopologyArgs, ListDocumentsArgs,
+    ListPagesArgs, ListVersionsArgs, ProposePageChangeArgs, ProposeTopologyPatchArgs,
+    RenderPreviewImageArgs, RequestRestoreVersionArgs, SearchCatalogArgs, ValidateArchitectureArgs,
+};
 use super::output_schemas::{
     CommitProposalOutput, DiffVersionOutput, DuplicateDocumentOutput, ExportArchitectureOutput,
-    GetHistoryStatusOutput, ListDocumentsOutput, ListPagesOutput, ListVersionsOutput,
-    RenderPreviewImageOutput, SearchCatalogOutput, ValidateArchitectureOutput,
+    GenerateArchitecturePreviewOutput, GetHistoryStatusOutput, GetTopologyOutput,
+    ListDocumentsOutput, ListPagesOutput, ListVersionsOutput, ProposePageChangeOutput,
+    ProposeTopologyPatchOutput, RenderPreviewImageOutput, RequestRestoreVersionOutput,
+    SearchCatalogOutput, ValidateArchitectureOutput,
 };
 use super::types::{
     build_tool, McpToolAnnotations, RegisteredTool, ToolExecutionPolicy, ToolToolset,
 };
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListDocumentsArgs {
-    #[serde(default)]
-    pub limit: Option<usize>,
-    #[serde(default)]
-    pub offset: Option<usize>,
-    #[serde(default)]
-    pub cursor: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct GetTopologyArgs {
-    pub document_id: String,
-    #[serde(default)]
-    pub page_id: Option<String>,
-    /// Optional section pagination: `summary | containers | nodes | edges | annotations` (strips layout_overrides).
-    #[serde(default)]
-    pub section: Option<String>,
-    #[serde(default)]
-    pub cursor: Option<String>,
-    #[serde(default)]
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct SearchCatalogArgs {
-    pub query: String,
-    #[serde(default)]
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ValidateArchitectureArgs {
-    pub document_id: String,
-    #[serde(default)]
-    pub strict_aws: bool,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ProposeTopologyPatchArgs {
-    pub document_id: String,
-    /// Raw JSON string representing a `TopologyPatch` (strictly screened by `parse_ai_wire_response`).
-    pub patch_json: String,
-}
-
-/// Generate a validated single- or multi-page architecture preview
-/// (persists pending proposal in `runtime_runs` with 15m TTL; never auto-commits or returns approval secrets).
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct GenerateArchitecturePreviewArgs {
-    pub prompt: String,
-    #[serde(default)]
-    pub document_id: Option<String>,
-    #[serde(default)]
-    pub document_title: Option<String>,
-    #[serde(default)]
-    pub page_id: Option<String>,
-    #[serde(default)]
-    pub spec_mode: Option<String>,
-    #[serde(default)]
-    pub max_pages: Option<u8>,
-    #[serde(default)]
-    pub provider: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub model_profile_id: Option<String>,
-    #[serde(default)]
-    pub page_index: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct CommitProposalArgs {
-    pub document_id: String,
-    pub proposal_id: String,
-    pub expected_document_revision: u64,
-    #[serde(default)]
-    pub approval_token_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ExportArchitectureArgs {
-    pub document_id: String,
-    /// Target format: `svg | png | drawio | drawio_xml | mermaid | yaml | json | drawio_multipage`.
-    pub format: String,
-    /// Workspace-relative output path (absolute paths and `..` traversal are rejected).
-    pub out_relative_path: String,
-    #[serde(default)]
-    pub page_id: Option<String>,
-    /// Optional visual theme: `aws_official | minimal_bw | dark` (`aws_official` only for drawio_multipage/yaml/json/mermaid).
-    #[serde(default)]
-    pub theme: Option<String>,
-    /// Optional edge routing style: `orthogonal | smooth_step | smooth-step | bezier | straight` (default `orthogonal`).
-    #[serde(default)]
-    pub edge_routing: Option<String>,
-    /// Optional raster scale factor (`1.0..=4.0`, valid ONLY for `png`; other formats reject `scale != 1.0`).
-    #[serde(default)]
-    pub scale: Option<f32>,
-    #[serde(default)]
-    pub strict_aws: Option<bool>,
-    #[serde(default)]
-    pub block_on_errors: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListVersionsArgs {
-    pub document_id: String,
-    #[serde(default)]
-    pub limit: Option<usize>,
-    #[serde(default)]
-    pub offset: Option<usize>,
-    #[serde(default)]
-    pub cursor: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct RequestRestoreVersionArgs {
-    pub document_id: String,
-    pub version_id: String,
-    pub expected_document_revision: u64,
-    #[serde(default)]
-    pub approval_token_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListPagesArgs {
-    pub document_id: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct DiffVersionArgs {
-    pub document_id: String,
-    pub version_id: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct DuplicateDocumentArgs {
-    pub document_id: String,
-    #[serde(default)]
-    pub title: Option<String>,
-}
-
-/// Read-only logical Undo/Redo cursor status (`document_history_cursor`, DB v7+).
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct GetHistoryStatusArgs {
-    pub document_id: String,
-}
-
-/// Propose adding, renaming, or deleting a page via human-approval proposal (never auto-commits).
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ProposePageChangeArgs {
-    pub document_id: String,
-    /// Page mutation action: `add | rename | delete`.
-    pub action: String,
-    /// Target page ID (required for `rename`/`delete`; optional safe slug for `add`).
-    #[serde(default)]
-    pub page_id: Option<String>,
-    /// Page display name (`1..=120` chars; required for `add`/`rename`).
-    #[serde(default)]
-    pub page_name: Option<String>,
-    /// Optional flow direction (`LR | TB | RL | BT` for `add`, default `LR`).
-    #[serde(default)]
-    pub direction: Option<String>,
-    /// Optional expected document revision for optimistic CAS pre-check.
-    #[serde(default)]
-    pub expected_document_revision: Option<u64>,
-}
-
-/// Render bounded offline PNG visual preview for a live document or pending proposal (`M2-1`, read-only).
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-pub struct RenderPreviewImageArgs {
-    #[serde(default)]
-    pub document_id: Option<String>,
-    #[serde(default)]
-    pub proposal_id: Option<String>,
-    #[serde(default)]
-    pub page_id: Option<String>,
-    #[serde(default)]
-    pub theme: Option<String>,
-    #[serde(default)]
-    pub edge_routing: Option<String>,
-    #[serde(default)]
-    pub scale: Option<f32>,
-}
-
 pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
     vec![
         build_tool::<ListDocumentsArgs>(
             "p2a_list_documents",
-            "List architecture documents stored in the local SQLite workspace (read-only).",
+            "List architecture documents stored in the local workspace (read-only).",
             vec![ToolToolset::Core],
             ToolExecutionPolicy::ReadOnlyCompute,
             McpToolAnnotations {
@@ -224,7 +45,8 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: true,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<GetTopologyOutput>(),
         build_tool::<SearchCatalogArgs>(
             "p2a_search_catalog",
             "Search AWS Architecture Icons catalog by service alias, acronym, or slug.",
@@ -255,7 +77,7 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
         .with_output_schema::<ValidateArchitectureOutput>(),
         build_tool::<ProposeTopologyPatchArgs>(
             "p2a_propose_topology_patch",
-            "Validate and preview a semantic TopologyPatch via wire firewall + Edit Gate (persists pending_approval proposal in SQLite for human approval via Local Web UI or CLI; never returns approval secret or auto-commits).",
+            "Validate and preview a semantic TopologyPatch via wire firewall, Edit Gate, and cost/guardrail preview (persists pending_approval proposal for human approval via Local Web Canvas or CLI; read p2a://schemas/topology-patch for the schema; never returns approval secret or auto-commits).",
             vec![ToolToolset::Core],
             ToolExecutionPolicy::MutatesWorkspaceOrDb,
             McpToolAnnotations {
@@ -265,10 +87,11 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: false,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<ProposeTopologyPatchOutput>(),
         build_tool::<GenerateArchitecturePreviewArgs>(
             "p2a_generate_architecture_preview",
-            "Generate a validated single- or multi-page AWS architecture preview from a prompt/PRD (persists pending_approval proposal in runtime_runs with 15m TTL; bounded <= 256 KiB response; never auto-commits or returns approval secrets).",
+            "Generate a validated single- or multi-page AWS architecture preview from a prompt/PRD (persists pending_approval proposal with 15m TTL; bounded <= 256 KiB response; never auto-commits or returns approval secrets).",
             vec![ToolToolset::Core, ToolToolset::Ai],
             ToolExecutionPolicy::MutatesWorkspaceOrDb,
             McpToolAnnotations {
@@ -278,10 +101,11 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: false,
                 open_world_hint: true,
             },
-        ),
+        )
+        .with_output_schema::<GenerateArchitecturePreviewOutput>(),
         build_tool::<CommitProposalArgs>(
             "p2a_commit_proposal",
-            "Commit a human-approved proposal (status=approved_by_human) after verifying its cryptographic HMAC approval token and Edit Gate (survives MCP restarts; rejects pending_approval self-approval and replays).",
+            "Commit a human-approved mcp_proposal or long_spec_preview proposal (status=approved_by_human; approval_token_id is optional after Web Canvas or CLI `proposals approve --mark-only`). Do NOT use for mcp_restore_request (use p2a_request_restore_version with proposal_id), mcp_delete_request, or drift_sync_proposal.",
             vec![ToolToolset::Core],
             ToolExecutionPolicy::MutatesWorkspaceOrDb,
             McpToolAnnotations {
@@ -323,7 +147,7 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
         .with_output_schema::<ListVersionsOutput>(),
         build_tool::<RequestRestoreVersionArgs>(
             "p2a_request_restore_version",
-            "Request restoring a historical snapshot (persists pending_approval request for human approval via Local Web UI or CLI; executes only after human approval and cryptographic token verification).",
+            "Create a pending_approval restore request (supply version_id) or execute a human-approved restore request (supply proposal_id after Web Canvas or CLI `proposals approve --mark-only`).",
             vec![ToolToolset::Core],
             ToolExecutionPolicy::MutatesWorkspaceOrDb,
             McpToolAnnotations {
@@ -333,7 +157,8 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: false,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<RequestRestoreVersionOutput>(),
         build_tool::<ListPagesArgs>(
             "p2a_list_pages",
             "List page IDs, names, flow directions, profiles, and element counts for a document (read-only).",
@@ -364,7 +189,7 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
         .with_output_schema::<DiffVersionOutput>(),
         build_tool::<DuplicateDocumentArgs>(
             "p2a_duplicate_document",
-            "Duplicate an existing architecture document under a new ID at revision 0 without copying runtime_runs.",
+            "Duplicate an existing architecture document under a new ID at revision 0 without copying pending proposals.",
             vec![ToolToolset::Core],
             ToolExecutionPolicy::MutatesWorkspaceOrDb,
             McpToolAnnotations {
@@ -402,7 +227,8 @@ pub(super) fn core_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: false,
                 open_world_hint: false,
             },
-        ),
+        )
+        .with_output_schema::<ProposePageChangeOutput>(),
         build_tool::<RenderPreviewImageArgs>(
             "p2a_render_preview_image",
             "Render a bounded offline PNG visual preview image (multimodal text + image content, <= 512 KiB JSON-RPC frame) for a live document or pending/approved proposal (read-only).",

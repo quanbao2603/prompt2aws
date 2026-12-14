@@ -59,25 +59,17 @@ export function resolveArtifactExtension(format: string, filenameExtOverride?: s
   return EXPORT_EXT_MAP[format.toLowerCase()] ?? "txt";
 }
 
+const b64ToBytes = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+const resolveTheme = (fmt: string, theme: ResolvedTheme | ExportThemePreset, ov?: ExportThemePreset) =>
+  THEMED_EXPORT_FORMATS.has(fmt.toLowerCase()) ? (ov ?? theme) : theme === "light" && !ov ? "light" : "aws_official";
+
 export function triggerArtifactDownload(
   docId: string,
   artifact: ExportArtifactResponse,
   filenameExtOverride?: string
 ): string {
-  const ext = resolveArtifactExtension(artifact.format, filenameExtOverride);
-  const fileName = `${docId}.${ext}`;
-
-  if (artifact.content.encoding === "base64") {
-    const binary = atob(artifact.content.data);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    downloadBlob(fileName, bytes, artifact.mime_type);
-    return fileName;
-  }
-
-  downloadBlob(fileName, artifact.content.data, artifact.mime_type);
+  const fileName = `${docId}.${resolveArtifactExtension(artifact.format, filenameExtOverride)}`;
+  downloadBlob(fileName, artifact.content.encoding === "base64" ? b64ToBytes(artifact.content.data) : artifact.content.data, artifact.mime_type);
   return fileName;
 }
 
@@ -93,13 +85,8 @@ export async function execExportArtifact(
   filenameExtOverride?: string,
   themeOverride?: ExportThemePreset
 ): Promise<string> {
-  const effectiveTheme = THEMED_EXPORT_FORMATS.has(format.toLowerCase())
-    ? (themeOverride ?? theme)
-    : theme === "light" && !themeOverride
-      ? "light"
-      : "aws_official";
   const artifact = await api.exportArtifact(docId, format, {
-    theme: effectiveTheme,
+    theme: resolveTheme(format, theme, themeOverride),
     scale,
     ...(pageId ? { pageId } : {})
   });
@@ -117,7 +104,32 @@ export async function execExportBundle(
   themeOverride?: ExportThemePreset
 ): Promise<string> {
   const blob = await api.exportBundle(docId, { format, theme: themeOverride ?? theme, scale });
-  const suffix = format === "png_zip" ? "png-bundle.zip" : "svg-bundle.zip";
+  const suffix = `${format === "png_zip" ? "png" : "svg"}-bundle.zip`;
   downloadBlobArtifact(blob, `${docId}-${suffix}`);
   return `Exported ${format.toUpperCase()} bundle — downloaded ${docId}-${suffix}.`;
+}
+
+export async function execCopyArtifact(
+  api: DocumentApiPort,
+  docId: string,
+  format: "svg" | "png" | "mermaid",
+  theme: ResolvedTheme | ExportThemePreset,
+  pageId?: string,
+  themeOverride?: ExportThemePreset
+): Promise<string> {
+  const artifact = await api.exportArtifact(docId, format, {
+    theme: resolveTheme(format, theme, themeOverride),
+    scale: format === "png" ? 2.0 : 1.0,
+    ...(pageId ? { pageId } : {})
+  });
+  if (format === "png" && artifact.content.encoding === "base64") {
+    const blob = new Blob([b64ToBytes(artifact.content.data)], { type: "image/png" });
+    if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      return "Copied PNG (2x) image to clipboard.";
+    }
+    throw new Error("PNG image clipboard API is unavailable in this browser context.");
+  }
+  await navigator.clipboard.writeText(artifact.content.data);
+  return `Copied ${format.toUpperCase()} to clipboard.`;
 }

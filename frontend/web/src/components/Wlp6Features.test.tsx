@@ -183,7 +183,7 @@ describe("Wave WLP-6: Snap-to-Grid, Clear Pins, Shortcuts, Preview Switcher & Di
 
     // Opening via SettingsMenu -> Keyboard Shortcuts also opens ShortcutsModal
     fireEvent.click(screen.getByRole("button", { name: /Workspace settings, theme and history/i }));
-    fireEvent.click(screen.getByTestId("settings-shortcuts-btn"));
+    fireEvent.click(await screen.findByTestId("settings-shortcuts-btn"));
     expect(await screen.findByTestId("shortcuts-modal")).toBeTruthy();
   });
 
@@ -232,7 +232,8 @@ describe("Wave WLP-6: Snap-to-Grid, Clear Pins, Shortcuts, Preview Switcher & Di
     render(<App client={client} />);
     await screen.findByTestId("architecture-canvas");
     fireEvent.click(screen.getByTestId("dock-ai"));
-    fireEvent.click(await screen.findByText("Propose Semantic Patch"));
+    fireEvent.change(await screen.findByLabelText("AI Prompt"), { target: { value: "Two-page update" } });
+    fireEvent.click(screen.getByText("Propose Semantic Patch"));
 
     const banner = await screen.findByTestId("canvas-preview-banner");
     const bannerSwitcher = within(banner).getByTestId("canvas-preview-page-switcher");
@@ -306,7 +307,7 @@ describe("Wave WLP-6: Snap-to-Grid, Clear Pins, Shortcuts, Preview Switcher & Di
     await screen.findByTestId("architecture-canvas");
 
     fireEvent.click(screen.getByTestId("workbench-tools-trigger"));
-    fireEvent.click(screen.getByRole("menuitem", { name: /^Discovery/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Discovery/i }));
     fireEvent.click(await screen.findByTestId("discovery-run-btn"));
 
     const previewBtn = await screen.findByTestId("discovery-preview-canvas-btn");

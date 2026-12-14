@@ -3,7 +3,9 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::output_schemas::{AskArchitectureOutput, DistillSpecOutput, ListModelProfilesOutput};
+use super::output_schemas::{
+    AskArchitectureOutput, DistillSpecOutput, ListModelProfilesOutput, ProposeAiEditOutput,
+};
 use super::types::{
     build_tool, McpToolAnnotations, RegisteredTool, ToolExecutionPolicy, ToolToolset,
 };
@@ -11,23 +13,32 @@ use super::types::{
 /// Read-only architecture Q&A against a stored diagram (`network-read-only`).
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct AskArchitectureArgs {
+    /// Target architecture document ID.
     pub document_id: String,
+    /// Natural-language architecture question (redacted before provider egress).
     pub question: String,
+    /// Optional page ID scope (defaults to the first page).
     #[serde(default)]
     pub page_id: Option<String>,
+    /// Optional selected node IDs for focused Q&A context.
     #[serde(default)]
     pub selected_nodes: Vec<String>,
+    /// Optional selected container IDs for focused Q&A context.
     #[serde(default)]
     pub selected_containers: Vec<String>,
+    /// Optional saved model profile ID override.
     #[serde(default)]
     pub model_profile_id: Option<String>,
+    /// Optional AI provider preset override.
     #[serde(default)]
     pub provider: Option<String>,
+    /// Optional provider-specific model ID override.
     #[serde(default)]
     pub model: Option<String>,
     /// Optional maximum output tokens (`512..=16_384`; defaults to profile or `2048`).
     #[serde(default)]
     pub max_output_tokens: Option<u32>,
+    /// Optional maximum serialized topology context budget in bytes.
     #[serde(default)]
     pub max_context_bytes: Option<usize>,
 }
@@ -35,20 +46,29 @@ pub struct AskArchitectureArgs {
 /// Propose an AI-assisted surgical edit (`TopologyPatch` preview persisted for human approval).
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ProposeAiEditArgs {
+    /// Target architecture document ID.
     pub document_id: String,
+    /// Requested semantic topology change in natural language.
     pub prompt: String,
+    /// Optional page ID scope (defaults to the first page).
     #[serde(default)]
     pub page_id: Option<String>,
+    /// Optional selected node IDs to focus the edit.
     #[serde(default)]
     pub selected_nodes: Vec<String>,
+    /// Optional selected container IDs to focus the edit.
     #[serde(default)]
     pub selected_containers: Vec<String>,
+    /// Optional saved model profile ID override.
     #[serde(default)]
     pub model_profile_id: Option<String>,
+    /// Optional AI provider preset override.
     #[serde(default)]
     pub provider: Option<String>,
+    /// Optional provider-specific model ID override.
     #[serde(default)]
     pub model: Option<String>,
+    /// Optional bounded self-healing retries (`1..=3`).
     #[serde(default)]
     pub max_heal_rounds: Option<u8>,
 }
@@ -60,11 +80,15 @@ pub struct ListModelProfilesArgs {}
 /// Distill a raw specification/PRD into a structured Markdown Architecture Brief (network-read-only).
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DistillSpecArgs {
+    /// Raw architecture specification or PRD text to distill.
     pub prompt: String,
+    /// Optional saved model profile ID override.
     #[serde(default)]
     pub model_profile_id: Option<String>,
+    /// Optional AI provider preset override.
     #[serde(default)]
     pub provider: Option<String>,
+    /// Optional provider-specific model ID override.
     #[serde(default)]
     pub model: Option<String>,
 }
@@ -87,7 +111,7 @@ pub(super) fn ai_registered_tools() -> Vec<RegisteredTool> {
         .with_output_schema::<AskArchitectureOutput>(),
         build_tool::<ProposeAiEditArgs>(
             "p2a_propose_ai_edit",
-            "Generate a validated AI TopologyPatch proposal for human approval (preserves manual layout pins; persists pending_approval in SQLite without auto-committing or returning approval secrets).",
+            "Generate a validated AI TopologyPatch proposal for human approval (preserves manual layout pins; persists pending_approval proposal without auto-committing or returning approval secrets).",
             vec![ToolToolset::Ai],
             ToolExecutionPolicy::MutatesWorkspaceOrDb,
             McpToolAnnotations {
@@ -97,7 +121,8 @@ pub(super) fn ai_registered_tools() -> Vec<RegisteredTool> {
                 idempotent_hint: false,
                 open_world_hint: true,
             },
-        ),
+        )
+        .with_output_schema::<ProposeAiEditOutput>(),
         build_tool::<ListModelProfilesArgs>(
             "p2a_list_model_profiles",
             "List configured AI model profiles and boolean BYOK provider readiness (sanitizes URL userinfo/query/fragment and never returns secrets).",

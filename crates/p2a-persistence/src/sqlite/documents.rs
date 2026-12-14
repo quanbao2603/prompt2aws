@@ -14,16 +14,15 @@ use super::{prepare_document, PreparedDocument, SqliteRepository};
 
 impl DocumentRepository for SqliteRepository {
     fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        let raw: Option<String> = guard
-            .query_row(
+        let raw: Option<String> = self.with_read_conn(|conn| {
+            conn.query_row(
                 "SELECT canonical_json FROM documents WHERE id = ?1",
                 params![id],
                 |row| row.get(0),
             )
             .optional()
             .map_err(PersistenceError::from)
-            .map_err(PortError::from)?;
+        })?;
 
         match raw {
             Some(json) => {
@@ -73,28 +72,18 @@ impl DocumentRepository for SqliteRepository {
     }
 
     fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        let mut stmt = guard
-            .prepare(
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare(
                 "SELECT id, title, schema_version, spec_revision, document_revision, topology_fp, full_fp, updated_at
                  FROM documents ORDER BY updated_at DESC, id ASC",
-            )
-            .map_err(PersistenceError::from)
-            .map_err(PortError::from)?;
-
-        let rows = stmt
-            .query_map([], map_document_summary_row)
-            .map_err(PersistenceError::from)
-            .map_err(PortError::from)?;
-
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(
-                row.map_err(PersistenceError::from)
-                    .map_err(PortError::from)?,
-            );
-        }
-        Ok(out)
+            )?;
+            let rows = stmt.query_map([], map_document_summary_row)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok::<_, PersistenceError>(out)
+        })
     }
 
     fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError> {

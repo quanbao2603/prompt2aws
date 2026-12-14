@@ -3,6 +3,7 @@
  */
 
 import type { AiProposalDto } from "./ai";
+import type { BudgetEstimateEvaluation } from "./budget";
 import type { ArchitectureDocument, ValidationReport } from "./document";
 import type { LayoutResult } from "./layout";
 
@@ -63,6 +64,7 @@ export interface PricingReport {
   total_monthly_usd_max: number;
   unpriced_node_ids: string[];
   unknown_sku_node_ids?: string[];
+  budget_evaluation?: BudgetEstimateEvaluation;
 }
 
 export interface SimulationRun {
@@ -274,6 +276,7 @@ export interface ArchitectureReviewReport {
 export interface ArchitectureReviewBundle {
   review: ArchitectureReviewReport;
   pricing: PricingReport;
+  budget_evaluation?: BudgetEstimateEvaluation;
   markdown_report: string;
 }
 

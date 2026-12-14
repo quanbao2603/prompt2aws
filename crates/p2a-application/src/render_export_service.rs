@@ -1,6 +1,6 @@
-//! Pure validation, layout, export, and Draw.io import use-case services.
-//!
-//! Zero filesystem, HTTP, CLI, or persistence dependencies (pure core).
+//! Pure validation, layout, export, and Draw.io import use-case services (pure core).
+
+use std::sync::{Mutex, OnceLock};
 
 use p2a_catalog::CatalogRegistry;
 #[cfg(not(feature = "png"))]
@@ -10,11 +10,9 @@ use p2a_export::{
     DrawioImportOptions, ExportOutput, IconAssetProvider, ImportOutput, MermaidExportOptions,
     SvgExportOptions,
 };
-use p2a_layout::{
-    layout_document, layout_page, ApproxTextMeasurer, LayoutOptions, LayoutResult, TextMeasurer,
-};
-use p2a_ports::CancellationCheck;
-use p2a_schema::{ArchitectureDocument, ValidationReport};
+use p2a_layout::{layout_page, ApproxTextMeasurer, LayoutOptions, LayoutResult, TextMeasurer};
+use p2a_ports::{CancellationCheck, PortError};
+use p2a_schema::{canonicalize_document, fingerprint_full, ArchitectureDocument, ValidationReport};
 use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +23,34 @@ pub use crate::document_export::{
 use crate::render_export_preview::run_png_preview_export;
 pub use crate::render_export_preview::{PngPreviewRequest, PngPreviewResult};
 use crate::ApplicationError;
+
+type LayoutCacheKey = (String, String, String, String);
+
+struct LruLayoutCache(Vec<(LayoutCacheKey, LayoutResult)>);
+
+impl LruLayoutCache {
+    fn lock() -> std::sync::MutexGuard<'static, Self> {
+        static CACHE: OnceLock<Mutex<LruLayoutCache>> = OnceLock::new();
+        let guard = CACHE.get_or_init(|| Mutex::new(Self(Vec::with_capacity(48))));
+        guard.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn get(&mut self, key: &LayoutCacheKey) -> Option<LayoutResult> {
+        let idx = self.0.iter().position(|(k, _)| k == key)?;
+        let entry = self.0.remove(idx);
+        self.0.push(entry);
+        self.0.last().map(|(_, res)| res.clone())
+    }
+
+    fn put(&mut self, key: LayoutCacheKey, val: LayoutResult) {
+        if let Some(idx) = self.0.iter().position(|(k, _)| k == &key) {
+            self.0.remove(idx);
+        } else if self.0.len() >= 48 {
+            self.0.remove(0);
+        }
+        self.0.push((key, val));
+    }
+}
 
 /// Request DTO for the `RenderArchitecture` use case.
 #[derive(Debug, Clone, Default)]
@@ -53,29 +79,24 @@ impl<'a> LayoutService<'a> {
         Self { catalog }
     }
 
-    /// Executes `RenderArchitecture`: validates `doc` via `p2a-validator` first,
-    /// rejects on any blocking error, then computes deterministic layout via `p2a-layout`.
+    /// Validates `doc` via `p2a-validator` first, then computes deterministic layout.
     pub fn render_architecture(
         &self,
         doc: &ArchitectureDocument,
         request: &RenderArchitectureRequest,
     ) -> Result<RenderArchitectureResult, ApplicationError> {
-        let measurer = ApproxTextMeasurer;
-        self.render_architecture_with(doc, request, &measurer, &|| false)
+        self.render_architecture_with(doc, request, &ApproxTextMeasurer, &|| false)
     }
 
-    /// Unified cancellation variant accepting `&dyn CancellationCheck` (`P2-2`).
     pub fn render_architecture_cancellable(
         &self,
         doc: &ArchitectureDocument,
         request: &RenderArchitectureRequest,
         cancel: &dyn CancellationCheck,
     ) -> Result<RenderArchitectureResult, ApplicationError> {
-        let measurer = ApproxTextMeasurer;
-        self.render_architecture_with_cancellable(doc, request, &measurer, cancel)
+        self.render_architecture_with_cancellable(doc, request, &ApproxTextMeasurer, cancel)
     }
 
-    /// Variant accepting custom `TextMeasurer` and `&dyn CancellationCheck`.
     pub fn render_architecture_with_cancellable(
         &self,
         doc: &ArchitectureDocument,
@@ -86,7 +107,6 @@ impl<'a> LayoutService<'a> {
         self.render_architecture_with(doc, request, measurer, &|| cancel.is_cancelled())
     }
 
-    /// Variant accepting custom `TextMeasurer` and cancellation callback.
     pub fn render_architecture_with(
         &self,
         doc: &ArchitectureDocument,
@@ -94,23 +114,19 @@ impl<'a> LayoutService<'a> {
         measurer: &dyn TextMeasurer,
         should_cancel: &dyn Fn() -> bool,
     ) -> Result<RenderArchitectureResult, ApplicationError> {
-        let validator = ArchitectureValidator::new(self.catalog);
-        let validation = validator.validate(doc, request.validator_options);
+        let validation =
+            ArchitectureValidator::new(self.catalog).validate(doc, request.validator_options);
         if validation.has_errors() {
             return Err(ApplicationError::ValidationBlocked { report: validation });
         }
-
-        let layouts = match request.page_id.as_deref() {
-            Some(pid) => vec![layout_page(
-                doc,
-                pid,
-                &request.layout_options,
-                measurer,
-                should_cancel,
-            )?],
-            None => layout_document(doc, &request.layout_options, measurer, should_cancel)?,
-        };
-
+        let layouts = cached_layout_pages(
+            self.catalog,
+            doc,
+            request.page_id.as_deref(),
+            &request.layout_options,
+            measurer,
+            should_cancel,
+        )?;
         Ok(RenderArchitectureResult {
             validation,
             layouts,
@@ -186,10 +202,7 @@ impl<'a> ExportArchitectureService<'a> {
         Self { catalog }
     }
 
-    /// Executes `ExportArchitecture`: validate -> layout -> export.
-    ///
-    /// Export is blocked whenever validation reports a blocking error, so callers
-    /// cannot bypass the validator (phase-3 §1.1 item 7).
+    /// Executes `ExportArchitecture`: validate -> layout -> export (blocks on errors).
     pub fn export(
         &self,
         doc: &ArchitectureDocument,
@@ -240,25 +253,35 @@ impl<'a> ExportArchitectureService<'a> {
             measurer,
             should_cancel,
         )?;
+        let svg_opts = |include_trace_attributes| SvgExportOptions {
+            theme: request.theme,
+            edge_routing: request.edge_routing,
+            include_trace_attributes,
+        };
         let output = match request.format {
-            ExportFormat::Svg => export_svg(
-                doc,
-                &layout,
-                self.catalog,
-                assets,
-                &SvgExportOptions {
-                    theme: request.theme,
-                    edge_routing: request.edge_routing,
-                    include_trace_attributes: true,
-                },
-            )?,
+            ExportFormat::Svg => export_svg(doc, &layout, self.catalog, assets, &svg_opts(true))?,
             ExportFormat::Drawio => {
                 export_drawio(doc, &layout, self.catalog, &DrawioExportOptions::default())?
             }
             ExportFormat::Mermaid => {
                 export_mermaid(doc, &layout, &MermaidExportOptions::default())?
             }
-            ExportFormat::Png => export_png_output(doc, &layout, request, assets, self.catalog)?,
+            #[cfg(feature = "png")]
+            ExportFormat::Png => p2a_export::export_png_output(
+                doc,
+                &layout,
+                self.catalog,
+                assets,
+                &svg_opts(false),
+                &p2a_export::PngExportOptions {
+                    scale: request.png_scale,
+                    ..Default::default()
+                },
+            )?,
+            #[cfg(not(feature = "png"))]
+            ExportFormat::Png => {
+                return Err(ApplicationError::Export(ExportError::PngFeatureDisabled))
+            }
         };
         Ok(ExportArchitectureResult {
             output,
@@ -267,8 +290,7 @@ impl<'a> ExportArchitectureService<'a> {
         })
     }
 
-    /// Exports one page as a bounded visual preview PNG (`scale` in `[0.5, 2.0]`) without
-    /// weakening the `[1.0, 4.0]` contract on `export*`.
+    /// Exports one page as a bounded preview PNG (`scale` in `[0.5, 2.0]`).
     pub fn export_png_preview_cancellable(
         &self,
         doc: &ArchitectureDocument,
@@ -279,8 +301,7 @@ impl<'a> ExportArchitectureService<'a> {
         run_png_preview_export(self.catalog, doc, request, assets, cancel)
     }
 
-    /// Exports `doc` via `export_cancellable` while rejecting non-PNG exports with explicit
-    /// `scale != 1.0` (`SPEC.md §3.7`).
+    /// Exports `doc` while rejecting non-PNG exports with explicit `scale != 1.0`.
     pub fn export_with_explicit_scale(
         &self,
         doc: &ArchitectureDocument,
@@ -289,22 +310,18 @@ impl<'a> ExportArchitectureService<'a> {
         assets: &dyn IconAssetProvider,
         cancel: &dyn CancellationCheck,
     ) -> Result<ExportArchitectureResult, ApplicationError> {
-        if let Some(scale) = explicit_scale {
-            if request.format != ExportFormat::Png {
-                crate::document_export::validate_document_export_scale(scale)?;
-            }
-            let mut scaled = request.clone();
-            scaled.png_scale = scale;
-            return self.export_cancellable(doc, &scaled, assets, cancel);
+        let Some(scale) = explicit_scale else {
+            return self.export_cancellable(doc, request, assets, cancel);
+        };
+        if request.format != ExportFormat::Png {
+            validate_document_export_scale(scale)?;
         }
-        self.export_cancellable(doc, request, assets, cancel)
+        let mut scaled = request.clone();
+        scaled.png_scale = scale;
+        self.export_cancellable(doc, &scaled, assets, cancel)
     }
 
-    /// Exports a whole document in canonical YAML/JSON or multi-page Draw.io format (`WLP-4`).
-    ///
-    /// Canonical YAML/JSON serializes cleanly on page-less or warning-bearing documents unless
-    /// `req.block_on_errors` or `req.strict_aws` is set; `DrawioMultipage` enforces validation
-    /// and lays out all pages before rendering `<mxfile>`.
+    /// Exports a whole document in canonical YAML/JSON or multi-page Draw.io format.
     pub fn export_document(
         &self,
         doc: &ArchitectureDocument,
@@ -336,53 +353,66 @@ pub(crate) fn validate_and_layout_page(
     measurer: &dyn TextMeasurer,
     should_cancel: &dyn Fn() -> bool,
 ) -> Result<(ValidationReport, LayoutResult), ApplicationError> {
-    let validation = ArchitectureValidator::new(catalog).validate(doc, validator_options);
-    if validation.has_errors() {
-        return Err(ApplicationError::ValidationBlocked { report: validation });
-    }
-    let resolved_page = match page_id {
-        Some(pid) => pid.to_string(),
-        None => doc.pages.first().map(|p| p.id.clone()).ok_or_else(|| {
-            ApplicationError::PageNotFound {
-                page_id: "<first>".to_string(),
-            }
-        })?,
-    };
-    let layout = layout_page(doc, &resolved_page, layout_options, measurer, should_cancel)?;
-    Ok((validation, layout))
+    let resolved = page_id
+        .map(str::to_string)
+        .or_else(|| doc.pages.first().map(|p| p.id.clone()))
+        .ok_or(ApplicationError::PageNotFound {
+            page_id: "<first>".into(),
+        })?;
+    let mut res = LayoutService::new(catalog).render_architecture_with(
+        doc,
+        &RenderArchitectureRequest {
+            page_id: Some(resolved.clone()),
+            validator_options,
+            layout_options: layout_options.clone(),
+        },
+        measurer,
+        should_cancel,
+    )?;
+    let layout = res
+        .layouts
+        .pop()
+        .ok_or(ApplicationError::PageNotFound { page_id: resolved })?;
+    Ok((res.validation, layout))
 }
 
-/// Builds a PNG `ExportOutput` by rasterizing the pure SVG first.
-fn export_png_output(
-    doc: &ArchitectureDocument,
-    layout: &LayoutResult,
-    request: &ExportArchitectureRequest,
-    assets: &dyn IconAssetProvider,
+fn cached_layout_pages(
     catalog: &CatalogRegistry,
-) -> Result<ExportOutput, ApplicationError> {
-    #[cfg(feature = "png")]
-    {
-        Ok(p2a_export::export_png_output(
-            doc,
-            layout,
-            catalog,
-            assets,
-            &SvgExportOptions {
-                theme: request.theme,
-                edge_routing: request.edge_routing,
-                include_trace_attributes: false,
-            },
-            &p2a_export::PngExportOptions {
-                scale: request.png_scale,
-                ..Default::default()
-            },
-        )?)
+    doc: &ArchitectureDocument,
+    page_id: Option<&str>,
+    options: &LayoutOptions,
+    measurer: &dyn TextMeasurer,
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<Vec<LayoutResult>, ApplicationError> {
+    let check_cancel = || {
+        (!should_cancel())
+            .then_some(())
+            .ok_or_else(|| ApplicationError::Port(PortError::cancelled()))
+    };
+    check_cancel()?;
+    options.validate()?;
+    let canonical = canonicalize_document(doc);
+    let fp = fingerprint_full(&canonical)?;
+    let opt_hash = options.canonical_hash()?;
+    let cat_hash = &catalog.catalog().content_hash;
+    let target_ids: Vec<String> = page_id
+        .map(|p| vec![p.to_string()])
+        .unwrap_or_else(|| canonical.pages.iter().map(|p| p.id.clone()).collect());
+    let mut results = Vec::with_capacity(target_ids.len());
+    for pid in target_ids {
+        check_cancel()?;
+        let key = (fp.clone(), pid.clone(), opt_hash.clone(), cat_hash.clone());
+        if let Some(hit) = LruLayoutCache::lock().get(&key) {
+            check_cancel()?;
+            results.push(hit);
+            continue;
+        }
+        let res = layout_page(&canonical, &pid, options, measurer, should_cancel)?;
+        check_cancel()?;
+        LruLayoutCache::lock().put(key, res.clone());
+        results.push(res);
     }
-    #[cfg(not(feature = "png"))]
-    {
-        let _ = (doc, layout, request, assets, catalog);
-        Err(ApplicationError::Export(ExportError::PngFeatureDisabled))
-    }
+    Ok(results)
 }
 
 /// Output of `ImportArchitecture`: canonical preview document plus validation report.
@@ -403,10 +433,8 @@ impl<'a> ImportArchitectureService<'a> {
         Self { catalog }
     }
 
-    /// Executes `ImportArchitecture`: parse Draw.io -> canonicalize -> validate -> return preview.
-    ///
-    /// The returned output always carries `requires_approval = true`; persisting it
-    /// is the caller's responsibility and must be gated on explicit approval (AGENTS.md §8).
+    /// Executes `ImportArchitecture`: parse Draw.io -> canonicalize -> validate preview
+    /// (`requires_approval = true`; persisting requires explicit approval).
     pub fn import_drawio(
         &self,
         bytes: &[u8],
@@ -415,8 +443,8 @@ impl<'a> ImportArchitectureService<'a> {
     ) -> Result<ImportArchitectureResult, ApplicationError> {
         let mut import = import_drawio(bytes, options)?;
         import.document = p2a_schema::canonicalize_document(&import.document);
-        let validator = ArchitectureValidator::new(self.catalog);
-        let validation = validator.validate(&import.document, validator_options);
+        let validation =
+            ArchitectureValidator::new(self.catalog).validate(&import.document, validator_options);
         Ok(ImportArchitectureResult { import, validation })
     }
 }

@@ -24,7 +24,8 @@ export const AnnotationAddMenu: React.FC<AnnotationAddMenuProps> = ({ onPick, on
       role="menu"
       aria-label="Add annotation menu"
       data-testid="annotation-add-menu"
-      className="p2a-panel p2a-sh absolute top-1/2 left-full z-40 ml-2 w-44 -translate-y-1/2 rounded-lg border py-1"
+      style={{ transform: "translateY(-50%)" }}
+      className="p2a-panel p2a-sh absolute top-1/2 left-full z-40 ml-2 w-44 rounded-lg border py-1"
     >
       <div className="p2a-sec-hdr px-3 pt-1 pb-0.5">Add Annotation</div>
       {ITEMS.map((item) => (

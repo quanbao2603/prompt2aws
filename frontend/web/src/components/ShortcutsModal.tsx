@@ -12,21 +12,25 @@ const SHORTCUT_GROUPS: Array<{ title: string; items: Array<[string, string]> }> 
   {
     title: "Canvas & Editing",
     items: [
-      ["Double-click label", "Inline rename node, container, or edge"],
-      ["Ctrl / Cmd + Z", "Undo last committed change"],
-      ["Ctrl / Cmd + Shift + Z", "Redo change"],
-      ["Ctrl / Cmd + C / V", "Copy / Paste across pages"],
-      ["Ctrl / Cmd + D", "Duplicate selected elements"],
-      ["Del / Backspace", "Delete selected elements"]
+      ["Double-click label", "Inline rename"],
+      ["Ctrl / Cmd + Z", "Undo"],
+      ["Ctrl / Cmd + Shift + Z / Y", "Redo"],
+      ["Ctrl / Cmd + A", "Select all"],
+      ["Arrow / Shift + Arrow", "Nudge (2px / 20px)"],
+      ["Ctrl / Cmd + C / V", "Copy / Paste"],
+      ["Ctrl / Cmd + D", "Duplicate"],
+      ["Del / Backspace", "Delete"]
     ]
   },
   {
     title: "Navigation & Help",
     items: [
-      ["Ctrl / Cmd + K", "Quick search elements"],
-      ["Ctrl + Drag", "Pan canvas"],
-      ["?", "Toggle keyboard shortcuts"],
-      ["Esc", "Cancel edit or close modal"]
+      ["Ctrl / Cmd + K", "Quick search"],
+      ["Ctrl / Cmd + 0", "Fit to view"],
+      ["Ctrl / Cmd + + / -", "Zoom in / out"],
+      ["Space + Drag / Ctrl + Drag", "Pan canvas"],
+      ["?", "Shortcuts"],
+      ["Esc", "Cancel / Close"]
     ]
   }
 ];

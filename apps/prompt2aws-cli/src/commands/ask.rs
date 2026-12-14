@@ -1,19 +1,21 @@
 //! `ask` read-only AI Q&A CLI subcommand (`CLI-3`, zero DB/chat/run mutations).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use p2a_application::{
-    AskArchitectureRequest, ResolveAiProviderRequest, ResolvedAiProvider, MAX_ASK_CONTEXT_BYTES,
-    MAX_ASK_PROMPT_BYTES,
+    AskArchitectureRequest, ResolvedAiProvider, MAX_ASK_CONTEXT_BYTES, MAX_ASK_PROMPT_BYTES,
 };
 use p2a_ports::{ApprovalActor, CancellationCheck};
 use p2a_schema::ArchitectureDocument;
 
 use crate::commands::ai::AiProviderArg;
-use crate::commands::input::{read_safe_prompt_file, InputTarget};
+use crate::commands::ai_long_spec::resolve_provider_opts;
+use crate::commands::input::{read_bounded_stdin_bytes, read_safe_prompt_file, InputTarget};
+use crate::commands::models::ReasoningEffortArg;
 use crate::commands::output::load_document_with_global;
 use crate::commands::progress::{run_cancellable_async, StderrProgressSink};
+use crate::commands::vision_image::load_cli_image_attachment;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
 
@@ -28,7 +30,7 @@ pub struct AskArgs {
     /// Document ID in the local workspace SQLite database.
     #[arg(long, value_name = "ID")]
     pub doc: Option<String>,
-    /// Read question from a workspace-relative `.md` or `.txt` file.
+    /// Read question from a workspace-relative `.md` or `.txt` file, or '-' for bounded stdin.
     #[arg(long)]
     pub prompt_file: Option<PathBuf>,
     /// Specific page ID to focus on (defaults to first page).
@@ -46,6 +48,21 @@ pub struct AskArgs {
     /// Optional model override.
     #[arg(long)]
     pub model: Option<String>,
+    /// Optional local Ollama endpoint override (loopback only).
+    #[arg(long)]
+    pub ollama_endpoint: Option<String>,
+    /// Optional custom base URL for openai-compatible or anthropic-compatible providers.
+    #[arg(long)]
+    pub base_url: Option<String>,
+    /// Optional AWS region override.
+    #[arg(long)]
+    pub region: Option<String>,
+    /// Optional reasoning effort (`auto | none | low | medium | high`).
+    #[arg(long, value_enum)]
+    pub reasoning_effort: Option<ReasoningEffortArg>,
+    /// Optional architecture diagram image attachment (validated; unsupported for read-only Q&A).
+    #[arg(long)]
+    pub image: Option<PathBuf>,
     /// Optional maximum output token budget (`512..=16384`).
     #[arg(long, value_parser = clap::value_parser!(u32).range(512..=16384))]
     pub max_output_tokens: Option<u32>,
@@ -101,6 +118,12 @@ fn resolve_ask_question(
             ));
         }
         (Some(q), None) => q,
+        (None, Some(path)) if path == Path::new("-") => {
+            let bytes = read_bounded_stdin_bytes(MAX_ASK_PROMPT_BYTES, "question")?;
+            String::from_utf8(bytes).map_err(|_| {
+                CliFailure::validation("ask question from stdin must be valid UTF-8")
+            })?
+        }
         (None, Some(path)) => read_safe_prompt_file(path)?,
     };
     if raw.trim().is_empty() {
@@ -165,22 +188,33 @@ pub fn run_ask(
     }
 
     let (target, inline_q) = split_ask_target_and_question(&args)?;
+    if matches!(target, InputTarget::Stdin) && args.prompt_file.as_deref() == Some(Path::new("-")) {
+        return Err(CliFailure::usage(
+            "cannot read both document target '-' and --prompt-file '-' from stdin",
+        ));
+    }
+    if let Some(img_path) = args.image.as_deref() {
+        let _ = load_cli_image_attachment(img_path)?;
+        return Err(CliFailure::runtime(
+            "UNSUPPORTED: ask read-only Q&A does not yet attach image bytes to the AI provider",
+        )
+        .with_hint(
+            "Use `prompt2aws generate --image <PATH>` or `prompt2aws edit --image <PATH>` for multimodal topology synthesis",
+        ));
+    }
     let question = resolve_ask_question(inline_q, args.prompt_file.as_deref())?;
     let doc = load_document_with_global(target, global)?;
 
     let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
-    let resolved = ro
-        .services
-        .models
-        .resolve_provider_for_request(ResolveAiProviderRequest {
-            model_profile_id: args.profile.clone(),
-            provider: args.provider.map(|p| p.as_str().to_string()),
-            model: args.model.clone(),
-            ollama_endpoint: None,
-            custom_base_url: None,
-            aws_region: None,
-        })
-        .map_err(|err| CliFailure::from_application_error(&err))?;
+    let resolved = resolve_provider_opts(
+        &ro,
+        args.profile.clone(),
+        args.provider,
+        args.model.clone(),
+        args.ollama_endpoint.clone(),
+        args.base_url.clone(),
+        args.region.clone(),
+    )?;
 
     let now = unix_now_secs();
     let req = build_ask_request(&doc, &args, question, &resolved, now);

@@ -2,8 +2,8 @@
 
 use p2a_application::ApplicationError;
 use p2a_ports::ApprovalActor;
-use serde_json::Value;
 
+use crate::commands::docs_show::print_filtered_audit_events;
 use crate::commands::output::confirm_or_require_yes;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliDbState, CliRuntime, CliRuntimeOptions};
@@ -19,23 +19,6 @@ pub(crate) fn check_db_ready(runtime: &CliRuntime) -> Result<bool, CliFailure> {
             "database schema v{current} is newer than supported v{expected}"
         ))),
     }
-}
-
-fn sanitize_audit_details(val: &Value) -> Value {
-    let Some(obj) = val.as_object() else {
-        return val.clone();
-    };
-    let mut clean = serde_json::Map::new();
-    for (k, v) in obj {
-        if matches!(
-            k.as_str(),
-            "token_nonce" | "nonce" | "signature" | "approval_token" | "approval_binding"
-        ) {
-            continue;
-        }
-        clean.insert(k.clone(), v.clone());
-    }
-    Value::Object(clean)
 }
 
 pub fn run_versions(id: String, json: bool, global: &GlobalCliArgs) -> Result<(), CliFailure> {
@@ -359,53 +342,12 @@ fn run_history_step(
 
 pub fn run_audit(
     doc: Option<String>,
+    actor: Option<String>,
+    action: Option<String>,
     limit: usize,
     json: bool,
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
     let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
-    let events = if check_db_ready(&ro)? {
-        ro.services
-            .workspace()
-            .list_audit_events(doc.as_deref(), limit.clamp(1, 500))
-            .map_err(|err| CliFailure::from_application_error(&err))?
-    } else {
-        Vec::new()
-    };
-    let clean: Vec<_> = events
-        .iter()
-        .map(|e| {
-            serde_json::json!({
-                "event_id": e.event_id,
-                "document_id": e.document_id,
-                "actor": e.actor,
-                "action": e.action,
-                "status": e.status,
-                "details_redacted": sanitize_audit_details(&e.details_redacted),
-                "created_at_epoch_secs": e.created_at_epoch_secs,
-            })
-        })
-        .collect();
-    if json {
-        let pretty = serde_json::to_string_pretty(&serde_json::json!({
-            "events": clean,
-            "count": clean.len(),
-        }))
-        .map_err(|err| CliFailure::runtime(err.to_string()))?;
-        println!("{pretty}");
-    } else if clean.is_empty() {
-        println!("No audit events found.");
-    } else {
-        for e in &events {
-            println!(
-                "{} | {} | {} | doc={} | {}",
-                e.created_at_epoch_secs,
-                e.actor,
-                e.action,
-                e.document_id.as_deref().unwrap_or("-"),
-                e.status
-            );
-        }
-    }
-    Ok(())
+    print_filtered_audit_events(&ro, doc, actor, action, limit, json)
 }

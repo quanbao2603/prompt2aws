@@ -8,38 +8,16 @@ export const formatAutofixDelta = (d: number) =>
     : `${d > 0 ? "+" : "-"}$${Math.abs(d).toFixed(2)}/mo`;
 
 const DIFF_KEY_MAP: Record<string, keyof PreviewDiffSets> = {
-  add_node: "addedNodes",
-  update_node: "updatedNodes",
-  move_node_parent: "updatedNodes",
-  delete_node: "deletedNodes",
-  add_container: "addedContainers",
-  update_container: "updatedContainers",
-  delete_container: "deletedContainers",
-  add_edge: "addedEdges",
-  update_edge: "updatedEdges",
-  delete_edge: "deletedEdges"
+  add_node: "addedNodes", update_node: "updatedNodes", move_node_parent: "updatedNodes", delete_node: "deletedNodes",
+  add_container: "addedContainers", update_container: "updatedContainers", delete_container: "deletedContainers",
+  add_edge: "addedEdges", update_edge: "updatedEdges", delete_edge: "deletedEdges"
 };
 
 export function buildAutofixDiff(preview: FindingAutoFixPreview): PreviewDiffSets {
-  const s = () => new Set<string>();
-  const diff: Record<keyof PreviewDiffSets, Set<string>> = {
-    addedNodes: s(),
-    updatedNodes: s(),
-    deletedNodes: s(),
-    addedContainers: s(),
-    updatedContainers: s(),
-    deletedContainers: s(),
-    addedEdges: s(),
-    updatedEdges: s(),
-    deletedEdges: s()
-  };
+  const diff = Object.fromEntries(Object.values(DIFF_KEY_MAP).map((k) => [k, new Set<string>()])) as unknown as Record<keyof PreviewDiffSets, Set<string>>;
   for (const op of preview.auto_fix.patch.operations ?? []) {
     const k = DIFF_KEY_MAP[String(op.op ?? "")];
-    const id =
-      (typeof op.id === "string" && op.id) ||
-      (op.node as { id?: string } | undefined)?.id ||
-      (op.container as { id?: string } | undefined)?.id ||
-      (op.edge as { id?: string } | undefined)?.id;
+    const id = (typeof op.id === "string" && op.id) || (op.node as { id?: string } | undefined)?.id || (op.container as { id?: string } | undefined)?.id || (op.edge as { id?: string } | undefined)?.id;
     if (k && id) diff[k].add(id);
   }
   return diff;

@@ -20,6 +20,7 @@ interface ExportDropdownProps {
     scale?: number,
     themeOverride?: ExportThemePreset
   ) => void;
+  onCopyExport?: (format: "svg" | "png" | "mermaid", themeOverride?: ExportThemePreset) => void;
 }
 
 const THEME_PILLS: ReadonlyArray<{ id: ExportThemeSelection; label: string }> = [
@@ -67,7 +68,8 @@ export const ExportDropdown: React.FC<ExportDropdownProps> = ({
   onSelectTheme,
   onClose,
   onExport,
-  onExportBundle
+  onExportBundle,
+  onCopyExport
 }) => {
   const [localTheme, setLocalTheme] = useState<ExportThemeSelection>("match_canvas");
   const activeTheme = selectedTheme ?? localTheme;
@@ -136,6 +138,33 @@ export const ExportDropdown: React.FC<ExportDropdownProps> = ({
           </button>
         );
       })}
+
+      {onCopyExport ? (
+        <>
+          <div className="my-1 border-t p2a-bdr" />
+          <div className="p2a-sec-hdr px-3 pt-1 pb-0.5">Copy to Clipboard</div>
+          {(
+            [
+              ["Copy SVG", "svg"],
+              ["Copy PNG (2x)", "png"],
+              ["Copy Mermaid", "mermaid"]
+            ] as const
+          ).map(([lbl, fmt]) => (
+            <button
+              key={fmt}
+              type="button"
+              data-testid={`export-copy-${fmt}`}
+              onClick={() => {
+                onClose();
+                onCopyExport(fmt, fmt === "mermaid" ? undefined : themeOverride);
+              }}
+              className="p2a-mitem"
+            >
+              {lbl}
+            </button>
+          ))}
+        </>
+      ) : null}
 
       <div className="my-1 border-t p2a-bdr" />
       <div className="p2a-sec-hdr px-3 pt-1 pb-0.5">

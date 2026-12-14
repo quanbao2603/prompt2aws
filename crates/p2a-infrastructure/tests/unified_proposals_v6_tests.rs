@@ -114,6 +114,7 @@ fn build_test_app_services(
         aws_profiles: Arc::new(NoopAwsProfiles),
         workspace_iac: Arc::new(ws_fs.clone()) as Arc<dyn WorkspaceIacFilePort>,
         workspace_lease,
+        watermark: Some(Arc::clone(&repo) as Arc<dyn p2a_ports::WorkspaceWatermarkPort>),
         cloud_pricing: Some(Arc::new(StubOnlinePricing)),
         secret_store: Arc::new(NoopSecrets),
         entropy,

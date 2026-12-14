@@ -5,7 +5,10 @@ use std::collections::BTreeSet;
 use p2a_catalog::{CatalogRegistry, ResolvedRule};
 use p2a_schema::{AiSelection, ArchitectureDocument, CatalogHint};
 
-use crate::long_spec::{analyze_spec, select_section_spread_hints};
+use crate::long_spec::{
+    analyze_spec, extract_ngrams, match_bilingual_aws_services, select_section_spread_hints,
+    tokenize_unicode_words,
+};
 
 #[path = "context_seeds.rs"]
 mod context_seeds;
@@ -88,37 +91,22 @@ pub fn select_catalog_hints_for_request(
         }
     }
 
-    // 2. Tokenize prompt into keywords and match catalog search (deterministic).
-    // Prompts > 400 chars use bilingual VI/EN 1..4-gram matching & round-robin section spread.
-    let mut full = false;
-    if prompt.chars().count() > LONG_PROMPT_MATCHER_THRESHOLD_CHARS {
+    // 2. Tokenize prompt into Unicode 1..4-grams and match bilingual VI/EN AWS services for ALL prompt lengths.
+    let full = if prompt.chars().count() > LONG_PROMPT_MATCHER_THRESHOLD_CHARS {
         if let Ok(analysis) = analyze_spec(prompt) {
-            full = select_section_spread_hints(
+            select_section_spread_hints(
                 registry,
                 prompt,
                 &analysis.sections,
                 limit,
                 &mut push_entry,
-            );
+            )
         } else {
-            for q in crate::long_spec::match_bilingual_aws_services(prompt) {
-                for hit in registry.search(&q, 2) {
-                    if push_entry(&hit.id) {
-                        return hints;
-                    }
-                }
-            }
+            match_short_or_unstructured_prompt(registry, prompt, &mut push_entry)
         }
     } else {
-        let tokens = extract_keywords(prompt);
-        for token in &tokens {
-            for hit in registry.search(token, 4) {
-                if push_entry(&hit.id) {
-                    return hints;
-                }
-            }
-        }
-    }
+        match_short_or_unstructured_prompt(registry, prompt, &mut push_entry)
+    };
     if full {
         return hints;
     }
@@ -158,14 +146,40 @@ pub fn select_catalog_hints_for_request(
     hints
 }
 
-fn extract_keywords(prompt: &str) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for raw in prompt.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
-        let tok = raw.trim().to_ascii_lowercase();
-        if tok.len() >= 2 && seen.insert(tok.clone()) {
-            out.push(tok);
+fn match_short_or_unstructured_prompt<F>(
+    registry: &CatalogRegistry,
+    prompt: &str,
+    push_entry: &mut F,
+) -> bool
+where
+    F: FnMut(&str) -> bool,
+{
+    for q in match_bilingual_aws_services(prompt) {
+        if let Some(exact) = registry.resolve_smart(None, Some(&q), &q) {
+            if push_entry(&exact.id) {
+                return true;
+            }
+        }
+        for hit in registry.search(&q, 2) {
+            if push_entry(&hit.id) {
+                return true;
+            }
         }
     }
-    out
+
+    let tokens = tokenize_unicode_words(prompt);
+    let ngrams = extract_ngrams(&tokens, 4);
+    for ng in &ngrams {
+        if let Some(exact) = registry.resolve_smart(None, Some(ng), ng) {
+            if push_entry(&exact.id) {
+                return true;
+            }
+        }
+        for hit in registry.search(ng, 4) {
+            if push_entry(&hit.id) {
+                return true;
+            }
+        }
+    }
+    false
 }

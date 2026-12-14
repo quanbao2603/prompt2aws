@@ -8,7 +8,13 @@ use serde_json::Value;
 use super::{
     check_read_existing_db_ready, ListProposalsArgs, ProposalSectionArg, ShowProposalArgs,
 };
-use crate::commands::handoff::{build_proposal_handoff_json, inspect_runtime_descriptor};
+use crate::commands::format_utils::{
+    format_utc_iso_and_ttl, json_array_to_strings, print_proposal_diff_text,
+    print_proposal_page_section_text, shell_quote_argv,
+};
+use crate::commands::handoff::{
+    build_handoff_cli_argv, build_proposal_handoff_json, inspect_runtime_descriptor,
+};
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
 
@@ -35,7 +41,8 @@ pub(super) fn run_list(args: ListProposalsArgs, global: &GlobalCliArgs) -> Resul
     };
 
     let descriptor_state = inspect_runtime_descriptor(&runtime);
-    let mut handoff = build_proposal_handoff_json(&descriptor_state, args.doc.as_deref(), None);
+    let mut handoff =
+        build_proposal_handoff_json(&descriptor_state, args.doc.as_deref(), None, global);
     let item_handoffs: Vec<Value> = items
         .iter()
         .map(|item| {
@@ -43,6 +50,7 @@ pub(super) fn run_list(args: ListProposalsArgs, global: &GlobalCliArgs) -> Resul
                 &descriptor_state,
                 Some(item.target_document_id.as_str()),
                 Some(item.proposal_id.as_str()),
+                global,
             );
             if let Some(obj) = entry.as_object_mut() {
                 obj.insert(
@@ -234,6 +242,7 @@ pub(super) fn run_show(args: ShowProposalArgs, global: &GlobalCliArgs) -> Result
         &descriptor_state,
         Some(summary.target_document_id.as_str()),
         Some(summary.proposal_id.as_str()),
+        global,
     );
 
     if args.json {
@@ -263,12 +272,32 @@ pub(super) fn run_show(args: ShowProposalArgs, global: &GlobalCliArgs) -> Result
         summary.proposer_actor.as_deref().unwrap_or("unknown")
     );
     if let Some(exp) = summary.expires_at_epoch_secs {
-        println!("Expires:   {exp}");
+        println!("Expires:   {}", format_utc_iso_and_ttl(exp, now));
     }
     if let Some(msg) = &summary.summary_redacted {
         println!("Summary:   {msg}");
     }
     if let Some(p) = &preview {
+        print_proposal_diff_text(&p.diff);
+        let err_count = p.validation.errors().count();
+        let warn_count = p.validation.warnings().count();
+        println!("Validation: errors={err_count} warnings={warn_count}");
+        for issue in p.validation.errors().take(10) {
+            println!(
+                "  ERROR [{}] @ {}: {}",
+                issue.code, issue.path, issue.message
+            );
+        }
+        if let Some(doc) = &p.proposed_document {
+            let sec = match args.section {
+                ProposalSectionArg::Summary => "summary",
+                ProposalSectionArg::Containers => "containers",
+                ProposalSectionArg::Nodes => "nodes",
+                ProposalSectionArg::Edges => "edges",
+                ProposalSectionArg::Annotations => "annotations",
+            };
+            print_proposal_page_section_text(doc, args.page, sec, args.cursor.unwrap_or(0));
+        }
         if let Some(del) = &p.delete_impact {
             println!(
                 "DeleteImpact: doc='{}' pages={} containers={} nodes={} edges={}",
@@ -308,6 +337,17 @@ pub(super) fn run_show(args: ShowProposalArgs, global: &GlobalCliArgs) -> Result
                 .unwrap_or("liveness_unverified")
         );
     }
-    println!("CliArgv:   {}", handoff["cli_argv"]);
+    let argv = {
+        let parsed = json_array_to_strings(&handoff["cli_argv"]);
+        if parsed.is_empty() {
+            build_handoff_cli_argv(
+                Some(summary.target_document_id.as_str()),
+                Some(summary.proposal_id.as_str()),
+            )
+        } else {
+            parsed
+        }
+    };
+    println!("Inspect with CLI: {}", shell_quote_argv(&argv));
     Ok(())
 }

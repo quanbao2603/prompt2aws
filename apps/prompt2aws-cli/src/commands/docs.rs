@@ -2,20 +2,24 @@
 
 use std::path::PathBuf;
 
-use clap::{Subcommand, ValueEnum};
+use clap::Subcommand;
 use p2a_application::CreateFromSampleRequest;
 use p2a_ports::ApprovalActor;
 use p2a_schema::{to_canonical_json, to_canonical_yaml};
 
+use crate::commands::cli_config::SampleKeyArg;
 use crate::commands::docs_history::{
     check_db_ready, run_audit, run_diff, run_history, run_redo, run_restore, run_undo, run_versions,
 };
 use crate::commands::docs_mutations::{run_delete, run_push};
 use crate::commands::docs_pages::{run_pages, PagesCommands};
+use crate::commands::docs_show::{
+    run_docs_list_paged, run_docs_reset_sample, run_docs_show, DocsResetSampleArgs, DocsShowArgs,
+};
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
 
-#[derive(Debug, Clone, Copy, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
 pub enum DocPullFormat {
     #[default]
     Yaml,
@@ -26,15 +30,23 @@ pub enum DocPullFormat {
 pub enum DocsCommands {
     /// List documents in the workspace SQLite database (read-existing, zero writes).
     List {
+        /// Maximum documents to return.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Zero-based pagination offset cursor.
+        #[arg(long, default_value_t = 0)]
+        cursor: usize,
         /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,
     },
+    /// Inspect a persisted document page/section with pagination (read-existing).
+    Show(DocsShowArgs),
     /// Create a new document from a built-in sample (create-only, rev 0, conflict if exists).
     Create {
         /// Built-in sample template key.
-        #[arg(long)]
-        sample: String,
+        #[arg(long, value_enum)]
+        sample: SampleKeyArg,
         /// Optional document ID override.
         #[arg(long)]
         id: Option<String>,
@@ -45,6 +57,9 @@ pub enum DocsCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Reset an existing workspace document to a built-in sample template (CAS + approval).
+    #[command(name = "reset-sample")]
+    ResetSample(DocsResetSampleArgs),
     /// Export a persisted document canonically without mutating the DB.
     Pull {
         /// Document ID.
@@ -179,6 +194,12 @@ pub enum DocsCommands {
         /// Optional document ID filter.
         #[arg(long)]
         doc: Option<String>,
+        /// Optional actor substring filter.
+        #[arg(long)]
+        actor: Option<String>,
+        /// Optional exact action filter.
+        #[arg(long)]
+        action: Option<String>,
         /// Maximum number of events to display (1..=500).
         #[arg(long, default_value_t = 50)]
         limit: usize,
@@ -195,13 +216,19 @@ pub enum DocsCommands {
 
 pub fn run_docs(cmd: DocsCommands, global: &GlobalCliArgs) -> Result<(), CliFailure> {
     match cmd {
-        DocsCommands::List { json } => run_list(json, global),
+        DocsCommands::List {
+            limit,
+            cursor,
+            json,
+        } => run_docs_list_paged(limit, cursor, json, global),
+        DocsCommands::Show(args) => run_docs_show(args, global),
         DocsCommands::Create {
             sample,
             id,
             title,
             json,
-        } => run_create(sample, id, title, json, global),
+        } => run_create(sample.as_str().to_string(), id, title, json, global),
+        DocsCommands::ResetSample(args) => run_docs_reset_sample(args, global),
         DocsCommands::Pull {
             id,
             format,
@@ -249,39 +276,15 @@ pub fn run_docs(cmd: DocsCommands, global: &GlobalCliArgs) -> Result<(), CliFail
             yes,
             json,
         } => run_redo(id, expected_revision, yes, json, global),
-        DocsCommands::Audit { doc, limit, json } => run_audit(doc, limit, json, global),
+        DocsCommands::Audit {
+            doc,
+            actor,
+            action,
+            limit,
+            json,
+        } => run_audit(doc, actor, action, limit, json, global),
         DocsCommands::Pages { command } => run_pages(command, global),
     }
-}
-
-fn run_list(json: bool, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
-    let docs = if check_db_ready(&ro)? {
-        ro.services
-            .workspace()
-            .list_documents()
-            .map_err(|err| CliFailure::from_application_error(&err))?
-    } else {
-        Vec::new()
-    };
-    if json {
-        let pretty = serde_json::to_string_pretty(&serde_json::json!({
-            "documents": docs,
-            "count": docs.len(),
-        }))
-        .map_err(|err| CliFailure::runtime(err.to_string()))?;
-        println!("{pretty}");
-    } else if docs.is_empty() {
-        println!("No documents in workspace.");
-    } else {
-        for d in &docs {
-            println!(
-                "{} | rev={} | title='{}'",
-                d.id, d.document_revision, d.title
-            );
-        }
-    }
-    Ok(())
 }
 
 fn run_create(

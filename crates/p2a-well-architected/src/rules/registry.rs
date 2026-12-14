@@ -18,7 +18,10 @@ use crate::rules::helpers::make_finding_id;
 use crate::rules::operational_excellence::{
     AuditLoggingMissingRule, BedrockInvocationLoggingRule, LogRetentionPolicyRule,
 };
-use crate::rules::performance::SyncBottleneckRule;
+use crate::rules::performance::{
+    DynamoDbPitrRule, EdgeWafAttachmentRule, GravitonRightSizingRule, KmsKeyRotationRule,
+    S3LifecyclePolicyRule, SyncBottleneckRule, VpcGatewayEndpointRule,
+};
 use crate::rules::reliability::{
     ApiGatewayThrottlingRule, DatabaseBackupRetentionRule, EcsMultiAzRule, EksMultiAzRule,
     EventBridgeDeliveryRule, LambdaFailureHandlingRule, MultiAzDatabaseRule,
@@ -71,7 +74,7 @@ impl RuleRegistry {
         self
     }
 
-    /// Returns the default AWS Well-Architected 6-pillar & Guardrail ruleset (32 rules).
+    /// Returns the default AWS Well-Architected 6-pillar & Guardrail ruleset (38 rules).
     pub fn default_aws_rules() -> Self {
         Self::new()
             .with_rule(S3PublicAccessRule)
@@ -87,8 +90,11 @@ impl RuleRegistry {
             .with_rule(ApiGatewayAuthRule)
             .with_rule(CloudFrontOacRule)
             .with_rule(CloudFrontWafRule)
+            .with_rule(EdgeWafAttachmentRule)
+            .with_rule(KmsKeyRotationRule)
             .with_rule(MultiAzDatabaseRule)
             .with_rule(DatabaseBackupRetentionRule)
+            .with_rule(DynamoDbPitrRule)
             .with_rule(SingleAzNatGatewayRule)
             .with_rule(SingleInstanceComputeRule)
             .with_rule(LambdaFailureHandlingRule)
@@ -105,6 +111,9 @@ impl RuleRegistry {
             .with_rule(LogRetentionPolicyRule)
             .with_rule(BedrockInvocationLoggingRule)
             .with_rule(SyncBottleneckRule)
+            .with_rule(VpcGatewayEndpointRule)
+            .with_rule(GravitonRightSizingRule)
+            .with_rule(S3LifecyclePolicyRule)
             .with_rule(DataTransferEdgeCachingRule)
     }
 

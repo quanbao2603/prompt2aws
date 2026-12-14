@@ -60,8 +60,12 @@ impl CatalogRegistry {
 
     /// Parses `rules.curated.yaml` str and validates schema version.
     pub fn parse_curated_rules_yaml(input: &str) -> Result<CuratedRulesDocument, CatalogError> {
-        let rules: CuratedRulesDocument =
-            serde_yaml_ng::from_str(input).map_err(|err| CatalogError::Parse {
+        let options = serde_saphyr::options! {
+            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
+            strict_booleans: true,
+        };
+        let rules: CuratedRulesDocument = serde_saphyr::from_str_with_options(input, options)
+            .map_err(|err| CatalogError::Parse {
                 code: catalog_error_codes::PARSE_RULES_YAML,
                 message: err.to_string(),
             })?;

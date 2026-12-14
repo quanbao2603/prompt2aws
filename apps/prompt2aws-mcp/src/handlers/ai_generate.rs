@@ -10,7 +10,7 @@ use p2a_ai::{
 };
 use p2a_application::{
     summarize_prompt_for_chat, AiProposalPreview, DistillSpecRequest, GenerateTopologyRequest,
-    LongSpecMode, ResolveAiProviderRequest,
+    LongSpecMode, ResolveAiProviderRequest, LONG_SPEC_PREVIEW_RUN_KIND,
 };
 use p2a_ports::CancellationCheck;
 use p2a_security_core::Redactor;
@@ -21,7 +21,7 @@ use crate::protocol::budget::{
 };
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
 use crate::protocol::McpExecutionContext;
-use crate::tools::{DistillSpecArgs, GenerateArchitecturePreviewArgs};
+use crate::tools::{DistillSpecArgs, GenerateArchitecturePreviewArgs, SpecModeArg};
 
 pub const MAX_MCP_PREVIEW_JSON_BYTES: usize = TARGET_PREVIEW_BYTES;
 
@@ -49,7 +49,12 @@ impl McpExecutionContext {
                 ),
             ));
         }
-        let spec_mode = parse_mcp_spec_mode(args.spec_mode.as_deref())?;
+        let spec_mode = match args.spec_mode.unwrap_or(SpecModeArg::Auto) {
+            SpecModeArg::Auto => LongSpecMode::Auto,
+            SpecModeArg::Standard => LongSpecMode::Standard,
+            SpecModeArg::SinglePage => LongSpecMode::SinglePage,
+            SpecModeArg::MultiPage => LongSpecMode::MultiPage,
+        };
         let chat_summary = summarize_prompt_for_chat(&args.prompt);
 
         let resolved = self
@@ -234,19 +239,6 @@ impl McpExecutionContext {
     }
 }
 
-fn parse_mcp_spec_mode(raw: Option<&str>) -> Result<LongSpecMode, ToolExecError> {
-    match raw.unwrap_or("auto").trim().to_ascii_lowercase().as_str() {
-        "" | "auto" => Ok(LongSpecMode::Auto),
-        "standard" => Ok(LongSpecMode::Standard),
-        "single_page" | "single-page" => Ok(LongSpecMode::SinglePage),
-        "multi_page" | "multi-page" => Ok(LongSpecMode::MultiPage),
-        other => Err(ToolExecError::invalid_input(
-            "INVALID_SPEC_MODE",
-            format!("invalid spec_mode '{other}'; expected auto|standard|single_page|multi_page"),
-        )),
-    }
-}
-
 fn build_bounded_mcp_preview_json(
     preview: &AiProposalPreview,
     source_digest: &str,
@@ -306,10 +298,13 @@ fn build_bounded_mcp_preview_json(
 
     // Final compact fallback keeping summary + coverage + whitelisted provenance <= 256 KiB frame.
     let mut compact = json!({
-        "status": preview.status,
+        "status": mcp_preview_status_str(&preview.status),
         "committed": false,
         "requires_human_approval": true,
         "proposal_id": preview.provenance.proposal_id,
+        "kind": LONG_SPEC_PREVIEW_RUN_KIND,
+        "state_revision": 0,
+        "expires_at_epoch_secs": preview.provenance.expires_at_epoch_secs,
         "document_id": preview.provenance.document_id,
         "base_revision": preview.provenance.base_document_revision,
         "base_topology_fingerprint": preview.provenance.base_topology_fingerprint,
@@ -354,10 +349,13 @@ fn build_preview_frame(
             })
     });
     let mut obj = json!({
-        "status": preview.status,
+        "status": mcp_preview_status_str(&preview.status),
         "committed": false,
         "requires_human_approval": true,
         "proposal_id": preview.provenance.proposal_id,
+        "kind": LONG_SPEC_PREVIEW_RUN_KIND,
+        "state_revision": 0,
+        "expires_at_epoch_secs": preview.provenance.expires_at_epoch_secs,
         "document_id": preview.provenance.document_id,
         "base_revision": preview.provenance.base_document_revision,
         "base_topology_fingerprint": preview.provenance.base_topology_fingerprint,
@@ -382,4 +380,12 @@ fn build_preview_frame(
         obj["review_handoff"] = h.clone();
     }
     obj
+}
+
+fn mcp_preview_status_str(status: &SemanticHealStatus) -> &'static str {
+    match status {
+        SemanticHealStatus::ReadyForApproval => "pending_approval",
+        SemanticHealStatus::Conflict => "conflict",
+        SemanticHealStatus::ValidationFailed => "validation_failed",
+    }
 }

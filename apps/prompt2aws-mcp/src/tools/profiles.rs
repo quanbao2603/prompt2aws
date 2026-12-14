@@ -73,7 +73,7 @@ pub const REVIEWER_PROFILE_TOOLS: &[&str] = &[
     "p2a_get_drift_report",
 ];
 
-/// 19 tools for AI-assisted and manual architecture design, pricing, simulation, and review.
+/// 21 tools for AI-assisted and manual architecture design, import preview, pricing, simulation, and review.
 pub const ARCHITECT_PROFILE_TOOLS: &[&str] = &[
     "p2a_list_documents",
     "p2a_create_document",
@@ -83,6 +83,8 @@ pub const ARCHITECT_PROFILE_TOOLS: &[&str] = &[
     "p2a_search_catalog",
     "p2a_validate_architecture",
     "p2a_propose_topology_patch",
+    "p2a_import_drawio_preview",
+    "p2a_import_document_preview",
     "p2a_generate_architecture_preview",
     "p2a_distill_spec",
     "p2a_ask_architecture",

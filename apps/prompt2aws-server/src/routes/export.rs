@@ -9,13 +9,12 @@ use p2a_application::{
     ApplicationError, CanonicalExportFormat, DocumentExportRequest, ExportArchitectureRequest,
     ExportFormat, ExportOutput,
 };
-use p2a_ports::NeverCancelled;
 use p2a_schema::layout::ThemePreset;
 use p2a_schema::ValidationReport;
 use serde::Deserialize;
 
 use crate::dto::{ApiError, ExportRequestDto, API_CONTRACT_VERSION};
-use crate::routes::{doc_not_found_error, server_join_error};
+use crate::routes::{doc_not_found_error, server_join_error, CancelOnDrop};
 use crate::state::ServerState;
 
 #[derive(Debug, Default, Deserialize)]
@@ -112,6 +111,8 @@ pub async fn export_document_handler(
                 .map(str::to_string)
         });
 
+    let cancel_guard = CancelOnDrop::new();
+    let cancel = cancel_guard.arc();
     let services = Arc::clone(&state.services);
     let exported = tokio::task::spawn_blocking(move || {
         let Some(doc) = services.workspace().open_document(&id)? else {
@@ -134,7 +135,7 @@ pub async fn export_document_handler(
                     ..Default::default()
                 };
                 export_req.validator_options.strict_aws = req.strict_aws;
-                let res = services.export_architecture(&doc, &export_req, &NeverCancelled)?;
+                let res = services.export_architecture(&doc, &export_req, cancel.as_ref())?;
                 Ok(Some((res.output, res.validation, "block")))
             }
             ExportTarget::Document(format) => {
@@ -144,7 +145,7 @@ pub async fn export_document_handler(
                     strict_aws: req.strict_aws,
                     block_on_errors: req.block_on_errors,
                 };
-                let res = services.export_document(&doc, &doc_req, &NeverCancelled)?;
+                let res = services.export_document(&doc, &doc_req, cancel.as_ref())?;
                 Ok(Some((res.output, res.validation, res.validation_gate)))
             }
         }

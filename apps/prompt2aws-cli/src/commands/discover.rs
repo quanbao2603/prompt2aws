@@ -1,26 +1,52 @@
-//! `discover` read-only AWS / MiniStack / mock discovery CLI subcommand (`CLI-4`).
+//! `discover` read-only AWS / MiniStack / mock discovery CLI subcommand (`CLI-4`, `C-P1-2`, `C-P1-3`).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 use p2a_application::app_services::{
     canonicalize_discovery_target, validate_loopback_http_endpoint,
 };
+use p2a_application::DiscoveryPreview;
 use p2a_ports::{ApprovalActor, CloudDiscoveryTargetRequest, DiscoveryRequest};
-use p2a_schema::to_canonical_yaml;
 
-use crate::commands::input::load_document_from_path;
-use crate::commands::output::confirm_or_require_yes;
+use crate::commands::format_utils::serialize_canonical_for_path;
+use crate::commands::input::{load_document_from_path, InputTarget};
+use crate::commands::output::{confirm_or_require_yes, load_document_with_global};
 use crate::commands::progress::{ensure_not_cancelled_before_commit, run_cancellable_async};
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum DiscoverTargetArg {
+    Aws,
+    #[value(name = "aws-live")]
+    AwsLive,
+    #[default]
+    Mock,
+    Ministack,
+    #[value(name = "ministack-live")]
+    MinistackLive,
+}
+
+impl DiscoverTargetArg {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Aws => "aws",
+            Self::AwsLive => "aws-live",
+            Self::Mock => "mock",
+            Self::Ministack => "ministack",
+            Self::MinistackLive => "ministack-live",
+        }
+    }
+}
+
 #[derive(Debug, Args)]
 pub struct DiscoverArgs {
-    /// Discovery target: aws | aws-live | mock | ministack | ministack-live.
-    #[arg(long, default_value = "mock")]
-    pub target: String,
+    /// Discovery target (`aws`, `aws-live`, `mock`, `ministack`, `ministack-live`).
+    #[arg(long, value_enum, default_value_t = DiscoverTargetArg::Mock)]
+    pub target: DiscoverTargetArg,
     /// AWS region (e.g. us-east-1).
     #[arg(long, default_value = "us-east-1")]
     pub region: String,
@@ -34,8 +60,14 @@ pub struct DiscoverArgs {
     #[arg(long)]
     pub services: Option<String>,
     /// Non-destructively merge discovered topology into an existing `.p2a.yaml`/`.p2a.json` file.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", conflicts_with = "merge_into_doc")]
     pub merge_into: Option<PathBuf>,
+    /// Non-destructively merge discovered topology into a persisted workspace document ID (`--doc`).
+    #[arg(long, value_name = "ID", conflicts_with_all = ["merge_into", "save_doc"])]
+    pub merge_into_doc: Option<String>,
+    /// Expected live document revision for CAS when `--merge-into-doc <ID>` is used.
+    #[arg(long)]
+    pub expected_revision: Option<u64>,
     /// List redacted local AWS credential profile names (never reads or prints secrets) and exit.
     #[arg(long)]
     pub list_profiles: bool,
@@ -55,7 +87,7 @@ pub struct DiscoverArgs {
     #[arg(long)]
     pub yes: bool,
     /// Emit JSON summary report.
-    #[arg(long)]
+    #[arg(long = "json-report", visible_alias = "json")]
     pub json_report: bool,
 }
 
@@ -66,6 +98,54 @@ fn parse_requested_services(raw: Option<&str>) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
         .collect()
+}
+
+fn print_discovery_summary_table(preview: &DiscoveryPreview, to_stderr: bool) {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for page in &preview.proposed_document.pages {
+        for node in &page.topology.nodes {
+            let slug = node
+                .catalog_ref
+                .as_ref()
+                .map(|r| r.slug.as_str())
+                .unwrap_or(node.kind.as_str());
+            *counts.entry(slug.to_string()).or_default() += 1;
+        }
+    }
+    let header = format!(
+        "Discovery Preview ({}, region={}, containers={}, nodes={}, unknown={}, partial_failures={}):",
+        preview.provenance.target_kind.as_str(),
+        preview.provenance.region,
+        preview.proposed_document.pages.iter().map(|p| p.topology.containers.len()).sum::<usize>(),
+        preview.proposed_document.pages.iter().map(|p| p.topology.nodes.len()).sum::<usize>(),
+        preview.unknown_resource_ids.len(),
+        preview.partial_failures.len(),
+    );
+    if to_stderr {
+        eprintln!("{header}");
+    } else {
+        println!("{header}");
+        println!("  {:<36} | {:>5} | Region", "Service", "Count");
+        println!("  {:-<36}-+-{:-<5}-+-{:-<12}", "", "", "");
+        for (svc, count) in &counts {
+            println!(
+                "  {:<36} | {:>5} | {}",
+                svc, count, preview.provenance.region
+            );
+        }
+        if !preview.partial_failures.is_empty() {
+            println!(
+                "  Partial failures: {}",
+                preview.partial_failures.join("; ")
+            );
+        }
+        if !preview.unknown_resource_ids.is_empty() {
+            println!(
+                "  Unknown resources: {}",
+                preview.unknown_resource_ids.join(", ")
+            );
+        }
+    }
 }
 
 pub fn run_discover(
@@ -95,7 +175,7 @@ pub fn run_discover(
         return Ok(());
     }
 
-    let target = canonicalize_discovery_target(Some(&args.target))
+    let target = canonicalize_discovery_target(Some(args.target.as_str()))
         .map_err(|err| CliFailure::from_application_error(&err))?;
     let ministack_endpoint = args
         .ministack_endpoint
@@ -104,47 +184,52 @@ pub fn run_discover(
         .transpose()
         .map_err(|err| CliFailure::from_application_error(&err))?;
 
-    if let (Some(save_id), false) = (args.save_doc.as_deref(), args.dry_run) {
-        confirm_or_require_yes(
-            args.yes,
-            &format!("Persist discovered architecture to workspace document '{save_id}'?"),
-        )?;
-    }
-
     let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
-
-    let existing_doc = match args.merge_into.as_deref() {
-        Some(path) => Some(load_document_from_path(path)?),
-        None => None,
-    };
-
-    let write_file_target = if args.dry_run {
-        None
-    } else if let Some(path) = args.out.as_deref() {
-        Some(runtime.prepare_output_file(
-            path,
-            args.yes,
-            true,
-            "write discovered architecture document",
-        )?)
-    } else if args.save_doc.is_none() {
-        match args.merge_into.as_deref() {
-            Some(merge_path) => Some(runtime.prepare_output_file(
-                merge_path,
-                args.yes,
-                true,
-                "merge discovered resources into document",
-            )?),
-            None => None,
+    let file_dest = if !args.dry_run {
+        if let Some(p) = args.out.as_deref() {
+            Some((p, "write discovered architecture document"))
+        } else if args.save_doc.is_none() && args.merge_into_doc.is_none() {
+            args.merge_into
+                .as_deref()
+                .map(|p| (p, "merge discovered resources into document"))
+        } else {
+            None
         }
     } else {
         None
     };
+    if let Some((dest_path, _)) = file_dest {
+        let _ = runtime.preflight_output_file(dest_path)?;
+    }
+
+    let (existing_doc, merge_doc_rev) =
+        match (args.merge_into.as_deref(), args.merge_into_doc.as_deref()) {
+            (Some(path), None) => (Some(load_document_from_path(path)?), None),
+            (None, Some(doc_id)) => {
+                let trimmed = doc_id.trim();
+                if trimmed.is_empty() {
+                    return Err(CliFailure::usage("--merge-into-doc <ID> must not be empty"));
+                }
+                let doc = load_document_with_global(InputTarget::Doc(trimmed), global)?;
+                if let Some(exp) = args.expected_revision {
+                    if doc.document_revision != exp {
+                        return Err(CliFailure::conflict(format!(
+                            "expected revision {exp}, found {}",
+                            doc.document_revision
+                        )));
+                    }
+                }
+                let rev = doc.document_revision;
+                (Some(doc), Some(rev))
+            }
+            _ => (None, None),
+        };
 
     let requested_services = parse_requested_services(args.services.as_deref());
     let doc_id = args
         .save_doc
         .clone()
+        .or_else(|| args.merge_into_doc.clone())
         .or_else(|| existing_doc.as_ref().map(|d| d.meta.id.clone()))
         .unwrap_or_else(|| "discovered-architecture".to_string());
     let target_req = CloudDiscoveryTargetRequest {
@@ -173,25 +258,54 @@ pub fn run_discover(
             }
         })?;
 
-    if let Some(target_path) = write_file_target.as_deref() {
+    if args.json_report {
+        if !global.suppress_stderr_text()
+            && (file_dest.is_some() || args.save_doc.is_some() || args.merge_into_doc.is_some())
+        {
+            print_discovery_summary_table(&preview, true);
+        }
+    } else {
+        print_discovery_summary_table(&preview, false);
+    }
+
+    // Post-preview confirmation (`C-P1-2`): prompt AFTER preview summary is visible.
+    if let Some((dest_path, desc)) = file_dest {
+        let approved = runtime.prepare_output_file(dest_path, args.yes, true, desc)?;
         ensure_not_cancelled_before_commit(&cancel, hit_deadline.load(Ordering::SeqCst))?;
-        let yaml = to_canonical_yaml(&preview.proposed_document)
-            .map_err(|err| CliFailure::runtime(err.to_string()))?;
-        runtime.write_file_atomic(target_path, yaml.as_bytes())?;
+        let serialized = serialize_canonical_for_path(&preview.proposed_document, &approved)?;
+        runtime.write_file_atomic(&approved, serialized.as_bytes())?;
     }
 
     let mut saved_revision: Option<u64> = None;
-    if let (Some(save_id), false) = (args.save_doc.as_deref(), args.dry_run) {
+    let db_save_target = match (
+        args.save_doc.as_deref(),
+        args.merge_into_doc.as_deref(),
+        args.dry_run,
+    ) {
+        (Some(id), _, false) => Some((
+            id,
+            None,
+            "Persist discovered architecture to workspace document",
+        )),
+        (None, Some(id), false) => Some((
+            id,
+            merge_doc_rev,
+            "Merge discovered architecture into workspace document",
+        )),
+        _ => None,
+    };
+    if let Some((target_id, expected_rev, verb)) = db_save_target {
+        confirm_or_require_yes(args.yes, &format!("{verb} '{target_id}'?"))?;
         ensure_not_cancelled_before_commit(&cancel, hit_deadline.load(Ordering::SeqCst))?;
         let now = unix_now_secs();
         let write_rt = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
         let mut to_save = preview.proposed_document.clone();
-        to_save.meta.id = save_id.to_string();
+        to_save.meta.id = target_id.to_string();
         let outcome = write_rt
             .services
             .import_or_replace_document(
                 to_save,
-                None,
+                expected_rev,
                 &ApprovalActor::CliUser,
                 "AWS/MiniStack discovery import via CLI",
                 now,
@@ -200,7 +314,7 @@ pub fn run_discover(
         saved_revision = Some(outcome.0.document_revision);
     }
 
-    if args.json_report || (args.out.is_none() && args.save_doc.is_none()) {
+    if args.json_report {
         let report = serde_json::json!({
             "scan_id": preview.provenance.scan_id,
             "target_kind": preview.provenance.target_kind,
@@ -212,7 +326,7 @@ pub fn run_discover(
             "unknown_resource_ids": preview.unknown_resource_ids,
             "validation_errors": preview.validation.errors().count(),
             "requires_approval": preview.requires_approval,
-            "saved_document_id": saved_revision.map(|_| args.save_doc.as_deref().unwrap_or(&doc_id)),
+            "saved_document_id": saved_revision.map(|_| args.save_doc.as_deref().or(args.merge_into_doc.as_deref()).unwrap_or(&doc_id)),
             "saved_document_revision": saved_revision,
         });
         let pretty = serde_json::to_string_pretty(&report)

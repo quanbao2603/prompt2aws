@@ -161,7 +161,7 @@ fn cli_eca_review_guardrails_iac_and_sync_end_to_end() {
             .arg(&golden)
             .args(["--source"])
             .arg(&safe_tf)
-            .args(["--kind", "terraform", "--direction", dir])
+            .args(["--kind", "terraform", "--direction", dir, "--json"])
             .output()
             .ok()
             .unwrap_or_else(|| unreachable!());

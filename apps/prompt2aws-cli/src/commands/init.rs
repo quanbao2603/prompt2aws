@@ -6,6 +6,7 @@ use clap::Args;
 use p2a_application::SampleDocumentService;
 use p2a_schema::{canonicalize_document, to_canonical_json, to_canonical_yaml};
 
+use crate::commands::cli_config::SampleKeyArg;
 use crate::commands::{CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliRuntimeOptions};
 
@@ -15,8 +16,8 @@ pub struct InitArgs {
     #[arg(long)]
     pub list_samples: bool,
     /// Built-in sample template key (default: blank).
-    #[arg(long, default_value = "blank")]
-    pub sample: String,
+    #[arg(long, value_enum, default_value_t = SampleKeyArg::Blank)]
+    pub sample: SampleKeyArg,
     /// Optional document ID override.
     #[arg(long)]
     pub id: Option<String>,
@@ -82,7 +83,7 @@ pub fn run_init(args: InitArgs, global: &GlobalCliArgs) -> Result<(), CliFailure
         None => None,
     };
 
-    let (_spec, mut doc) = SampleDocumentService::parse_sample(&args.sample)
+    let (_spec, mut doc) = SampleDocumentService::parse_sample(args.sample.as_str())
         .map_err(|err| CliFailure::from_application_error(&err))?;
     if let Some(id) = args.id.filter(|s| !s.trim().is_empty()) {
         doc.meta.id = id;

@@ -1,6 +1,6 @@
 //! Deterministic offline AWS CDK TypeScript starter bundle emitter.
 //!
-//! Produces a 4-file CDK v2 TypeScript project (`package.json`, `tsconfig.json`,
+//! Produces a 5-file CDK v2 TypeScript project (`cdk.json`, `package.json`, `tsconfig.json`,
 //! `bin/app.ts`, `lib/architecture-stack.ts`) matching topology, containers, tier
 //! security groups, and least-privilege IAM policies without `*` wildcards.
 
@@ -23,7 +23,7 @@ use edge::CdkExtraCtx;
 use genai_containers::{emit_cdk_bedrock_nodes, emit_cdk_edge_genai_container_node};
 use wiring::emit_cdk_edge_wiring;
 
-/// Emits the 4-file AWS CDK TypeScript bundle (`files`, `mapped_resources`, `warnings`).
+/// Emits the 5-file AWS CDK TypeScript bundle (`files`, `mapped_resources`, `warnings`).
 pub(crate) fn emit_cdk_typescript_bundle(
     canonical: &ArchitectureDocument,
     page: &ArchitecturePage,
@@ -34,6 +34,7 @@ pub(crate) fn emit_cdk_typescript_bundle(
     let stack_class = format!("{}Stack", pascal_ident(&canonical.meta.id, "Architecture"));
     let stack_id = sanitize_ts_string(&canonical.meta.id);
 
+    files.insert("cdk.json".to_string(), emit_cdk_json());
     files.insert(
         "package.json".to_string(),
         emit_package_json(&canonical.meta.id),
@@ -48,6 +49,10 @@ pub(crate) fn emit_cdk_typescript_bundle(
     files.insert("lib/architecture-stack.ts".to_string(), stack_ts);
 
     (files, mapped_resources, warnings)
+}
+
+fn emit_cdk_json() -> String {
+    "{\n  \"app\": \"npx ts-node --prefer-ts-exts bin/app.ts\"\n}\n".to_string()
 }
 
 fn emit_package_json(doc_id: &str) -> String {
@@ -142,12 +147,28 @@ fn emit_stack_ts(
             s.kind == ContainerKind::PublicSubnet
                 && find_ancestor_vpc(&s.parent, &page.topology.containers) == Some(c.id.as_str())
         });
+        let effective_azs = vpc_azs.len().max(2);
+        let nat_gateways = if has_pub && has_priv {
+            effective_azs
+        } else {
+            0
+        };
+        if has_pub && has_priv && vpc_azs.len() <= 1 {
+            warnings.push(IacWarning {
+                code: "IAC_CDK_SINGLE_AZ_PROMOTED_HA".to_string(),
+                element_id: c.id.clone(),
+                message: format!(
+                    "VPC '{}' has <= 1 explicit Availability Zone; generated CDK sets maxAzs={} and natGateways={} for multi-AZ high availability",
+                    c.id, effective_azs, nat_gateways
+                ),
+            });
+        }
         let _ = writeln!(
             body,
             "    const {var} = new ec2.Vpc(this, '{}', {{\n      maxAzs: {},\n      natGateways: {},\n      subnetConfiguration: [",
             pascal_ident(&c.id, "Vpc"),
-            vpc_azs.len().max(2),
-            if has_pub && has_priv { 1 } else { 0 }
+            effective_azs,
+            nat_gateways
         );
         if has_pub || !has_priv {
             let _ = writeln!(

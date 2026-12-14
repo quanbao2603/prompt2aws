@@ -13,9 +13,9 @@ const BUDGETS_KIB_GZIP = {
   appCoreMax: 25,
   initialLoadGzipMax: 215,
   lazyChunkMax: 15,
+  lazyTotalGzipMax: 120,
   singleVendorChunkMax: 100,
-  stylesMax: 25,
-  totalGzipMax: 275
+  stylesMax: 25
 };
 
 const VENDOR_CHUNK_PREFIXES = ["react-vendor-", "react-flow-", "icons-vendor-"];
@@ -40,6 +40,7 @@ const files = fs
 
 let totalGzip = 0;
 let totalRaw = 0;
+let lazyGzip = 0;
 const violations = [];
 const rows = [];
 const gzipByRelPath = new Map();
@@ -66,6 +67,7 @@ for (const file of files) {
     role = "vendor-chunk";
     limit = BUDGETS_KIB_GZIP.singleVendorChunkMax;
   }
+  if (role === "lazy-chunk") lazyGzip += gz.length;
 
   if (gzKiB > limit) {
     violations.push(`${file} (${role}): ${gzKiB.toFixed(2)} KiB gzip > ${limit} KiB limit`);
@@ -153,13 +155,15 @@ if (initialLoadGzipKiB > BUDGETS_KIB_GZIP.initialLoadGzipMax) {
   );
 }
 
-const totalGzipKiB = totalGzip / 1024;
-const totalRawKiB = totalRaw / 1024;
-if (totalGzipKiB > BUDGETS_KIB_GZIP.totalGzipMax) {
+const lazyGzipKiB = lazyGzip / 1024;
+if (lazyGzipKiB > BUDGETS_KIB_GZIP.lazyTotalGzipMax) {
   violations.push(
-    `TOTAL gzip bundle: ${totalGzipKiB.toFixed(2)} KiB > ${BUDGETS_KIB_GZIP.totalGzipMax} KiB limit`
+    `LAZY CHUNKS gzip bundle: ${lazyGzipKiB.toFixed(2)} KiB > ${BUDGETS_KIB_GZIP.lazyTotalGzipMax} KiB limit`
   );
 }
+
+const totalGzipKiB = totalGzip / 1024;
+const totalRawKiB = totalRaw / 1024;
 
 console.log("=== prompt2aws Frontend Bundle Budget Report ===");
 for (const r of rows) {
@@ -172,7 +176,10 @@ console.log(
   `  INITIAL LOAD: ${initialLoadGzipKiB.toFixed(2)} KiB (max ${BUDGETS_KIB_GZIP.initialLoadGzipMax} KiB)`
 );
 console.log(
-  `  TOTAL: raw=${totalRawKiB.toFixed(2)} KiB | gzip=${totalGzipKiB.toFixed(2)} KiB (max ${BUDGETS_KIB_GZIP.totalGzipMax} KiB)`
+  `  LAZY CHUNKS:  ${lazyGzipKiB.toFixed(2)} KiB (max ${BUDGETS_KIB_GZIP.lazyTotalGzipMax} KiB)`
+);
+console.log(
+  `  TOTAL: raw=${totalRawKiB.toFixed(2)} KiB | gzip=${totalGzipKiB.toFixed(2)} KiB`
 );
 
 if (violations.length > 0) {

@@ -11,9 +11,9 @@ use crate::protocol::rpc_framing::ToolExecError;
 
 const DEFAULT_SECTION_PAGE_ITEMS: usize = 100;
 const MAX_SECTION_PAGE_ITEMS: usize = 250;
-/// Cap element-chunk JSON below 80 KiB so duplicated `content[0].text` + `structuredContent`
-/// stays well within the 256 KiB final-frame target (`TARGET_PREVIEW_BYTES`).
-const MAX_PAGE_TOPOLOGY_JSON_BYTES: usize = 80 * 1024;
+/// Cap element-chunk JSON below 180 KiB (modern eras no longer duplicate JSON inside `content[0].text`)
+/// so the final serialized frame stays well within `TARGET_PREVIEW_BYTES` (`256 KiB`) / `MAX_RESPONSE_BYTES` (`512 KiB`).
+const MAX_PAGE_TOPOLOGY_JSON_BYTES: usize = 180 * 1024;
 
 pub(crate) fn summarize_page_metadata(page: &ArchitecturePage) -> Value {
     json!({

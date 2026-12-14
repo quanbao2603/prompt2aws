@@ -6,6 +6,7 @@
  * - Never writes credentials to browser storage and never puts tokens in query strings.
  * - Enforces `AbortController` request timeouts (15s CRUD default, 30s simulation, 135s discovery, 360s AI).
  * - Deduplicates concurrent icon fetches in-flight with a bounded RAM LRU cache.
+ * - Performs proactive refresh before 12h session expiry (~10h timer & >=8h visibilitychange, `W-P0-3`).
  */
 
 import {
@@ -31,10 +32,18 @@ export {
   type TransportRequestInit
 };
 
+export const PROACTIVE_REFRESH_MS = 10 * 3600 * 1000;
+export const VISIBILITY_REFRESH_MS = 8 * 3600 * 1000;
+
 export class HttpTransport implements TransportPort {
   readonly baseUrl: string;
   private sessionToken: string;
   private refreshInFlight: Promise<string | null> | null = null;
+  private lastValidatedAtMs: number = Date.now();
+  private proactiveTimer: ReturnType<typeof setTimeout> | null = null;
+  private visibilityListener: (() => void) | null = null;
+  private disposed = false;
+
   private readonly icons = createIconCache(async (cleaned) => {
     const res = await this.fetchWithTimeout(`/api/v1/catalog/icons/${cleaned.split("/").map(encodeURIComponent).join("/")}`, { includeJsonContentType: false, timeoutMs: CRUD_TIMEOUT_MS });
     if (!res.ok) return null;
@@ -47,6 +56,60 @@ export class HttpTransport implements TransportPort {
     this.sessionToken =
       sessionToken ??
       (typeof window !== "undefined" ? window.__P2A_BOOTSTRAP__?.token ?? "" : "");
+    this.scheduleProactiveRefresh();
+    this.attachVisibilityRefresh();
+  }
+
+  getSessionToken(): string {
+    return this.sessionToken;
+  }
+
+  updateSessionToken(token: string): void {
+    const trimmed = token.trim();
+    if (!trimmed) return;
+    this.sessionToken = trimmed;
+    this.lastValidatedAtMs = Date.now();
+    this.scheduleProactiveRefresh();
+  }
+
+  private scheduleProactiveRefresh(): void {
+    if (this.proactiveTimer !== null) {
+      clearTimeout(this.proactiveTimer);
+      this.proactiveTimer = null;
+    }
+    if (this.disposed || !this.sessionToken) return;
+    const t = setTimeout(() => {
+      this.proactiveTimer = null;
+      if (!this.disposed && this.sessionToken) {
+        void this.tryRefreshSession();
+      }
+    }, PROACTIVE_REFRESH_MS);
+    (t as unknown as { unref?: () => void }).unref?.();
+    this.proactiveTimer = t;
+  }
+
+  private attachVisibilityRefresh(): void {
+    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+    const onVisibility = () => {
+      if (this.disposed || document.visibilityState === "hidden" || !this.sessionToken) return;
+      if (Date.now() - this.lastValidatedAtMs >= VISIBILITY_REFRESH_MS) {
+        void this.tryRefreshSession();
+      }
+    };
+    this.visibilityListener = onVisibility;
+    document.addEventListener("visibilitychange", onVisibility);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    if (this.proactiveTimer !== null) {
+      clearTimeout(this.proactiveTimer);
+      this.proactiveTimer = null;
+    }
+    if (this.visibilityListener && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.visibilityListener);
+      this.visibilityListener = null;
+    }
   }
 
   headers(includeJsonContentType = true): Record<string, string> {
@@ -72,7 +135,11 @@ export class HttpTransport implements TransportPort {
       const h = extra && !(extra instanceof Headers) && !Array.isArray(extra) ? (extra as Record<string, string>) : {};
       const res = await fetch(`${this.baseUrl}${path}`, { ...rest, headers: { ...this.headers(includeJsonContentType), ...h }, signal: ctrl.signal });
       const rotated = res.headers?.get?.("X-P2A-Session-Rotated")?.trim();
-      if (rotated) this.sessionToken = rotated;
+      if (rotated) {
+        this.updateSessionToken(rotated);
+      } else if (res.ok) {
+        this.lastValidatedAtMs = Date.now();
+      }
       return res;
     } catch (err) {
       if (timedOut) throw new ApiClientError(408, "REQUEST_TIMEOUT", `Request to ${path} timed out after ${Math.round(timeoutMs / 1000)}s`);
@@ -94,7 +161,7 @@ export class HttpTransport implements TransportPort {
     return (await res.json()) as T;
   }
 
-  private async tryRefreshSession(signal?: AbortSignal): Promise<boolean> {
+  async tryRefreshSession(signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) throw cancelError();
     if (!this.refreshInFlight) {
       this.refreshInFlight = (async () => {
@@ -107,7 +174,7 @@ export class HttpTransport implements TransportPort {
           const body = (await res.json().catch(() => null)) as { api_token?: string } | null;
           const next = body?.api_token?.trim() || res.headers?.get?.("X-P2A-Session-Rotated")?.trim() || "";
           if (!next) return null;
-          this.sessionToken = next;
+          this.updateSessionToken(next);
           return next;
         } catch {
           return null;
@@ -128,7 +195,7 @@ export class HttpTransport implements TransportPort {
       if (err.code === "SECURITY_TOKEN_INVALID") {
         const refreshed = await this.tryRefreshSession(init?.signal);
         if (!refreshed) {
-          throw new ApiClientError(401, "SESSION_EXPIRED", "Local session expired. Reload the page to obtain a fresh session token.");
+          throw new ApiClientError(401, "SESSION_EXPIRED", "Session expired. Reload page to refresh token.");
         }
         res = await this.fetchWithTimeout(path, init);
       } else {

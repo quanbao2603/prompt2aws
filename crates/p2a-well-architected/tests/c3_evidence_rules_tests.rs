@@ -86,9 +86,9 @@ fn preview_cas_revalidate_rereview(
 }
 
 #[test]
-fn ruleset_hash_is_deterministic_and_reflects_32_rules() {
+fn ruleset_hash_is_deterministic_and_reflects_38_rules() {
     let catalog = builtin_rule_catalog();
-    assert_eq!(catalog.len(), 32);
+    assert_eq!(catalog.len(), 38);
     for expected_id in [
         "SEC-BEDROCK-GUARDRAILS-001",
         "OPS-BEDROCK-LOGGING-001",
@@ -99,6 +99,12 @@ fn ruleset_hash_is_deterministic_and_reflects_32_rules() {
         "SEC-CLOUDFRONT-WAF-001",
         "REL-ECS-MULTIAZ-001",
         "REL-EKS-MULTIAZ-001",
+        "PERF-VPC-ENDPOINT-001",
+        "SUS-GRAVITON-RIGHTSIZE-001",
+        "SUS-S3-LIFECYCLE-001",
+        "REL-DYNAMODB-PITR-001",
+        "SEC-EDGE-WAF-001",
+        "SEC-KMS-ROTATION-001",
     ] {
         let def = catalog.iter().find(|r| r.rule_id == expected_id);
         assert!(def.is_some(), "missing expected rule {expected_id}");

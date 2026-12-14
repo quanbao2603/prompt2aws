@@ -11,6 +11,11 @@ use crate::protocol::budget::{
     MAX_LIST_PAGE_SIZE,
 };
 use crate::protocol::mcp_apps;
+use crate::protocol::resources_policy::{
+    disabled_resource_err, is_resource_policy_visible, parse_query_map, policy_denied_resource_err,
+    read_policy_resource, read_topology_patch_schema_resource, resource_mapped_tool,
+    RESOURCE_TEMPLATES, RESOURCE_URI_POLICY, RESOURCE_URI_TOPOLOGY_PATCH_SCHEMA,
+};
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
 use crate::protocol::McpExecutionContext;
 use crate::tools::{
@@ -24,82 +29,18 @@ pub(crate) enum ResourceReadOutcome {
     PrebuiltBinary(Value),
 }
 
-const RESOURCE_TEMPLATES: &[(&str, &str, &str, &str, ToolToolset)] = &[
-    (
-        "p2a://documents/{id}/topology",
-        "Document Semantic Topology",
-        "Coordinate-free topology and optional ?page_id=...&section=summary|containers|nodes|edges|annotations&cursor=...",
-        "application/json",
-        ToolToolset::Core,
-    ),
-    (
-        "p2a://documents/{id}/validation",
-        "Document Validation Report",
-        "4-layer schema, catalog, AWS scope, and best-practice validation issues",
-        "application/json",
-        ToolToolset::Core,
-    ),
-    (
-        "p2a://documents/{id}/pages",
-        "Document Pages Metadata",
-        "Page IDs, names, directions, profiles, and element counts",
-        "application/json",
-        ToolToolset::Core,
-    ),
-    (
-        "p2a://documents/{id}/review",
-        "Document Well-Architected Review",
-        "Read-only 6-pillar AWS Well-Architected and guardrail report (zero audit/DB writes)",
-        "application/json",
-        ToolToolset::Eca,
-    ),
-    (
-        "p2a://documents/{id}/pricing",
-        "Document Offline Cost Estimate",
-        "Deterministic offline monthly USD cost estimate",
-        "application/json",
-        ToolToolset::Workbench,
-    ),
-    (
-        "p2a://documents/{id}/versions",
-        "Document Version History",
-        "Immutable version snapshots for a document",
-        "application/json",
-        ToolToolset::Core,
-    ),
-    (
-        "p2a://documents/{id}/history",
-        "Document Undo/Redo History Status",
-        "Read-only logical undo/redo cursor status and target version IDs",
-        "application/json",
-        ToolToolset::Core,
-    ),
-    (
-        "p2a://documents/{id}/preview.png",
-        "Document PNG Visual Preview",
-        "Rendered PNG preview image (?page_id=...&theme=aws_official|minimal_bw|dark&edge_routing=...&scale=0.5..=2.0), auto-scaled to fit <= 512 KiB JSON-RPC frame",
-        "image/png",
-        ToolToolset::Core,
-    ),
-    (
-        "p2a://proposals/{id}",
-        "Proposal Summary & Section Inspection",
-        "Whitelisted proposal status and optional ?section=...&cursor=... (never exposes approval tokens)",
-        "application/json",
-        ToolToolset::Lifecycle,
-    ),
-];
-
 impl McpExecutionContext {
-    fn enabled_toolsets(&self) -> Result<BTreeSet<ToolToolset>, (i32, String)> {
-        let allowed = self.effective_policy().allowed_toolsets;
-        Ok(ToolToolset::all()
+    fn enabled_toolsets(&self) -> (p2a_application::EffectiveMcpPolicy, BTreeSet<ToolToolset>) {
+        let policy = self.effective_policy();
+        let enabled = ToolToolset::all()
             .into_iter()
-            .filter(|ts| allowed.contains(ts.as_str()))
-            .collect())
+            .filter(|ts| policy.allowed_toolsets.contains(ts.as_str()))
+            .collect();
+        (policy, enabled)
     }
 
     pub(crate) fn handle_resources_list(&self, params: &Value) -> Result<Value, (i32, String)> {
+        self.shared.refresh_workspace_policy();
         let limit = match params.get("limit") {
             Some(v) => {
                 let raw = v.as_u64().ok_or_else(|| {
@@ -112,12 +53,19 @@ impl McpExecutionContext {
             }
             None => DEFAULT_LIST_PAGE_SIZE,
         };
-        let enabled = self.enabled_toolsets()?;
+        let (policy, enabled) = self.enabled_toolsets();
         let apps_active = self.mcp_apps_active_for_params(params);
         let ts_key = toolsets_filter_key(&enabled);
+        let denied_key: String = policy
+            .denied_tools
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(",");
         let filter_hash = hash_filter_parts(&[
             "resources/list",
             &ts_key,
+            &denied_key,
             if apps_active { "ui1" } else { "ui0" },
             &limit.to_string(),
         ]);
@@ -139,42 +87,53 @@ impl McpExecutionContext {
             .map_err(|e| (-32000, e.to_string()))?;
         docs.sort_by(|a, b| a.id.cmp(&b.id));
 
-        let mut resources = vec![json!({
-            "uri": "p2a://catalog/summary",
-            "name": "AWS Catalog Summary",
-            "mimeType": "application/json"
-        })];
-        if enabled.contains(&ToolToolset::Core) || enabled.contains(&ToolToolset::Workbench) {
+        let mut resources = vec![
+            json!({
+                "uri": RESOURCE_URI_POLICY,
+                "name": "Effective Workspace Policy",
+                "mimeType": "application/json"
+            }),
+            json!({
+                "uri": "p2a://catalog/summary",
+                "name": "AWS Catalog Summary",
+                "mimeType": "application/json"
+            }),
+        ];
+        if enabled.contains(&ToolToolset::Core)
+            && is_resource_policy_visible(&policy, RESOURCE_URI_TOPOLOGY_PATCH_SCHEMA)
+        {
+            resources.push(json!({
+                "uri": RESOURCE_URI_TOPOLOGY_PATCH_SCHEMA,
+                "name": "TopologyPatch JSON Schema & Examples",
+                "mimeType": "application/json"
+            }));
+        }
+        if (enabled.contains(&ToolToolset::Core) || enabled.contains(&ToolToolset::Workbench))
+            && is_resource_policy_visible(&policy, "p2a://samples")
+        {
             resources.push(json!({
                 "uri": "p2a://samples",
                 "name": "Built-in AWS Sample Templates",
                 "mimeType": "application/json"
             }));
         }
-        if enabled.contains(&ToolToolset::Ai) {
+        if enabled.contains(&ToolToolset::Ai) && is_resource_policy_visible(&policy, "p2a://models")
+        {
             resources.push(json!({
                 "uri": "p2a://models",
                 "name": "Configured AI Model Profiles & BYOK Readiness",
                 "mimeType": "application/json"
             }));
         }
-        let doc_suffixes: &[(&str, &str, ToolToolset)] = &[
-            ("topology", "application/json", ToolToolset::Core),
-            ("validation", "application/json", ToolToolset::Core),
-            ("pages", "application/json", ToolToolset::Core),
-            ("review", "application/json", ToolToolset::Eca),
-            ("pricing", "application/json", ToolToolset::Workbench),
-            ("versions", "application/json", ToolToolset::Core),
-            ("history", "application/json", ToolToolset::Core),
-            ("preview.png", "image/png", ToolToolset::Core),
-        ];
-        for d in docs {
-            for (suffix, mime, req_ts) in doc_suffixes {
-                if enabled.contains(req_ts) {
+        const MAX_ACTIVE_SUMMARY_DOCS: usize = 5;
+        if enabled.contains(&ToolToolset::Core) {
+            for d in docs.iter().take(MAX_ACTIVE_SUMMARY_DOCS) {
+                let doc_uri = format!("p2a://documents/{}/topology", d.id);
+                if is_resource_policy_visible(&policy, &doc_uri) {
                     resources.push(json!({
-                        "uri": format!("p2a://documents/{}/{suffix}", d.id),
-                        "name": format!("{} ({suffix})", d.title),
-                        "mimeType": mime
+                        "uri": doc_uri,
+                        "name": format!("{} (topology summary)", d.title),
+                        "mimeType": "application/json"
                     }));
                 }
             }
@@ -195,10 +154,13 @@ impl McpExecutionContext {
         &self,
         params: &Value,
     ) -> Result<Value, (i32, String)> {
-        let enabled = self.enabled_toolsets()?;
+        self.shared.refresh_workspace_policy();
+        let (policy, enabled) = self.enabled_toolsets();
         let mut templates: Vec<Value> = RESOURCE_TEMPLATES
             .iter()
-            .filter(|(_, _, _, _, req_ts)| enabled.contains(req_ts))
+            .filter(|(uri, _, _, _, req_ts)| {
+                enabled.contains(req_ts) && is_resource_policy_visible(&policy, uri)
+            })
             .map(|(uri, name, desc, mime, _)| {
                 json!({
                     "uriTemplate": uri,
@@ -220,14 +182,47 @@ impl McpExecutionContext {
         req_id: &Value,
         cancel: &dyn CancellationCheck,
     ) -> Result<ResourceReadOutcome, (i32, String)> {
+        self.handle_resources_read_inner(params, req_id, cancel, false)
+    }
+
+    pub(crate) fn handle_resources_read_with_preview_permit(
+        &self,
+        params: &Value,
+        req_id: &Value,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<ResourceReadOutcome, (i32, String)> {
+        self.handle_resources_read_inner(params, req_id, cancel, true)
+    }
+
+    fn handle_resources_read_inner(
+        &self,
+        params: &Value,
+        req_id: &Value,
+        cancel: &dyn CancellationCheck,
+        preacquired_preview_permit: bool,
+    ) -> Result<ResourceReadOutcome, (i32, String)> {
+        self.shared.refresh_workspace_policy();
         let uri = params
             .get("uri")
             .and_then(Value::as_str)
             .ok_or_else(|| (-32602, "missing 'uri' parameter".to_string()))?;
-        let enabled = self.enabled_toolsets()?;
+        let (policy, enabled) = self.enabled_toolsets();
         let (base_uri, query_str) = uri.split_once('?').unwrap_or((uri, ""));
 
         let payload = match base_uri {
+            RESOURCE_URI_POLICY => read_policy_resource(self),
+            RESOURCE_URI_TOPOLOGY_PATCH_SCHEMA => {
+                if !enabled.contains(&ToolToolset::Core) {
+                    return Err(disabled_resource_err(uri));
+                }
+                if !is_resource_policy_visible(&policy, base_uri) {
+                    return Err(policy_denied_resource_err(
+                        uri,
+                        resource_mapped_tool(base_uri),
+                    ));
+                }
+                read_topology_patch_schema_resource()
+            }
             "p2a://catalog/summary" => {
                 let snap = self.shared.services.catalog.snapshot();
                 let c = snap.catalog();
@@ -244,33 +239,65 @@ impl McpExecutionContext {
                 {
                     return Err(disabled_resource_err(uri));
                 }
+                if !is_resource_policy_visible(&policy, base_uri) {
+                    return Err(policy_denied_resource_err(
+                        uri,
+                        resource_mapped_tool(base_uri),
+                    ));
+                }
                 json!({ "samples": SampleDocumentService::list_sample_keys() })
             }
             "p2a://models" => {
                 if !enabled.contains(&ToolToolset::Ai) {
                     return Err(disabled_resource_err(uri));
                 }
+                if !is_resource_policy_visible(&policy, base_uri) {
+                    return Err(policy_denied_resource_err(
+                        uri,
+                        resource_mapped_tool(base_uri),
+                    ));
+                }
                 self.tool_list_model_profiles(ListModelProfilesArgs {})
                     .map_err(|e| e.into_rpc_pair())?
             }
             _ if base_uri.starts_with("p2a://documents/") => {
-                return self
-                    .read_document_resource(base_uri, uri, query_str, &enabled, req_id, cancel);
+                return self.read_document_resource(
+                    base_uri,
+                    uri,
+                    query_str,
+                    &policy,
+                    &enabled,
+                    req_id,
+                    cancel,
+                    preacquired_preview_permit,
+                );
             }
             _ if base_uri.starts_with("p2a://proposals/") => {
                 if !enabled.contains(&ToolToolset::Lifecycle) {
                     return Err(disabled_resource_err(uri));
+                }
+                if !is_resource_policy_visible(&policy, base_uri) {
+                    return Err(policy_denied_resource_err(
+                        uri,
+                        resource_mapped_tool(base_uri),
+                    ));
                 }
                 let rest = base_uri
                     .strip_prefix("p2a://proposals/")
                     .unwrap_or_default();
                 let pid = validate_resource_id(rest)?;
                 let q = parse_query_map(query_str);
+                let section = match q.get("section") {
+                    Some(s) => Some(serde_json::from_value(Value::String(s.clone())).map_err(
+                        |e| (-32602, format!("invalid 'section' query parameter: {e}")),
+                    )?),
+                    None => None,
+                };
                 self.tool_get_proposal(GetProposalArgs {
                     proposal_id: pid.to_string(),
                     document_id: q.get("document_id").cloned(),
                     page_id: q.get("page_id").cloned(),
-                    section: q.get("section").cloned(),
+                    section,
                     cursor: q.get("cursor").cloned(),
                     limit: q.get("limit").and_then(|v| v.parse::<usize>().ok()),
                 })
@@ -288,14 +315,17 @@ impl McpExecutionContext {
         })))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn read_document_resource(
         &self,
         base_uri: &str,
         full_uri: &str,
         query_str: &str,
+        policy: &p2a_application::EffectiveMcpPolicy,
         enabled: &BTreeSet<ToolToolset>,
         req_id: &Value,
         cancel: &dyn CancellationCheck,
+        preacquired_preview_permit: bool,
     ) -> Result<ResourceReadOutcome, (i32, String)> {
         let rest = base_uri
             .strip_prefix("p2a://documents/")
@@ -314,22 +344,39 @@ impl McpExecutionContext {
         if !enabled.contains(&req_ts) {
             return Err(disabled_resource_err(base_uri));
         }
+        if !is_resource_policy_visible(policy, base_uri) {
+            return Err(policy_denied_resource_err(
+                full_uri,
+                resource_mapped_tool(base_uri),
+            ));
+        }
         let doc_id = validate_resource_id(raw_id)?;
         let q = parse_query_map(query_str);
         if suffix == "preview.png" {
-            let binary_val =
-                self.render_preview_png_resource(doc_id, full_uri, &q, req_id, cancel)?;
+            let binary_val = if preacquired_preview_permit {
+                self.render_preview_png_resource_with_permit(doc_id, full_uri, &q, req_id, cancel)?
+            } else {
+                self.render_preview_png_resource(doc_id, full_uri, &q, req_id, cancel)?
+            };
             return Ok(ResourceReadOutcome::PrebuiltBinary(binary_val));
         }
 
         let payload = match suffix {
-            "topology" => self.tool_get_topology(GetTopologyArgs {
-                document_id: doc_id.to_string(),
-                page_id: q.get("page_id").cloned(),
-                section: q.get("section").cloned(),
-                cursor: q.get("cursor").cloned(),
-                limit: q.get("limit").and_then(|v| v.parse::<usize>().ok()),
-            }),
+            "topology" => {
+                let section = match q.get("section") {
+                    Some(s) => Some(serde_json::from_value(Value::String(s.clone())).map_err(
+                        |e| (-32602, format!("invalid 'section' query parameter: {e}")),
+                    )?),
+                    None => None,
+                };
+                self.tool_get_topology(GetTopologyArgs {
+                    document_id: doc_id.to_string(),
+                    page_id: q.get("page_id").cloned(),
+                    section,
+                    cursor: q.get("cursor").cloned(),
+                    limit: q.get("limit").and_then(|v| v.parse::<usize>().ok()),
+                })
+            }
             "validation" => self.tool_validate_architecture(ValidateArchitectureArgs {
                 document_id: doc_id.to_string(),
                 strict_aws: q.get("strict_aws").is_some_and(|v| v == "true"),
@@ -338,7 +385,6 @@ impl McpExecutionContext {
                 document_id: doc_id.to_string(),
             }),
             "review" => {
-                // Strictly zero-mutation: compute pure review WITHOUT writing audit_events or runtime_runs!
                 let doc = self
                     .open_document_or_not_found(doc_id)
                     .map_err(|e| e.into_rpc_pair())?;
@@ -346,7 +392,15 @@ impl McpExecutionContext {
                     .shared
                     .services
                     .governance
-                    .review_document(&doc, None, Vec::new(), unix_now_secs(), false, false)
+                    .review_document_with_budget_policy(
+                        &doc,
+                        policy.governance_monthly_budget_usd,
+                        None,
+                        Vec::new(),
+                        unix_now_secs(),
+                        false,
+                        false,
+                    )
                     .map_err(|e| ToolExecError::from_app_err(e).into_rpc_pair())?;
                 Ok(json!({
                     "document_id": doc.meta.id,
@@ -355,10 +409,12 @@ impl McpExecutionContext {
                 }))
             }
             "pricing" => self.tool_estimate_pricing(EstimatePricingArgs {
-                document_id: doc_id.to_string(),
+                document_id: Some(doc_id.to_string()),
+                proposal_id: None,
                 region: q.get("region").cloned(),
                 page_id: q.get("page_id").cloned(),
                 what_if_overrides: Vec::new(),
+                monthly_budget_usd: None,
             }),
             "versions" => self.tool_list_versions(ListVersionsArgs {
                 document_id: doc_id.to_string(),
@@ -379,64 +435,6 @@ impl McpExecutionContext {
     }
 }
 
-pub(crate) fn resource_required_toolset(base_uri: &str) -> Option<ToolToolset> {
-    if matches!(base_uri, "p2a://catalog/summary" | "p2a://samples") {
-        return Some(ToolToolset::Core);
-    }
-    if base_uri == "p2a://models" {
-        return Some(ToolToolset::Ai);
-    }
-    if let Some((u, _, _, _, ts)) = RESOURCE_TEMPLATES.iter().find(|(u, ..)| *u == base_uri) {
-        let _ = u;
-        return Some(*ts);
-    }
-    if let Some(rest) = base_uri.strip_prefix("p2a://documents/") {
-        if let Some((raw_id, suffix)) = rest.rsplit_once('/') {
-            if validate_resource_id(raw_id).is_ok() {
-                return match suffix {
-                    "topology" | "validation" | "pages" | "versions" | "history"
-                    | "preview.png" => Some(ToolToolset::Core),
-                    "review" => Some(ToolToolset::Eca),
-                    "pricing" => Some(ToolToolset::Workbench),
-                    _ => None,
-                };
-            }
-        }
-    }
-    base_uri
-        .strip_prefix("p2a://proposals/")
-        .filter(|rest| validate_resource_id(rest).is_ok())
-        .map(|_| ToolToolset::Lifecycle)
-}
-
-pub(crate) fn validate_resource_id(raw: &str) -> Result<&str, (i32, String)> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.contains("..")
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.chars().any(char::is_control)
-    {
-        return Err((-32602, format!("invalid resource identifier '{raw}'")));
-    }
-    Ok(trimmed)
-}
-
-fn disabled_resource_err(uri: &str) -> (i32, String) {
-    (
-        -32601,
-        format!("MCP resource '{uri}' is disabled by active --toolsets / workspace policy"),
-    )
-}
-
-fn parse_query_map(query: &str) -> std::collections::BTreeMap<String, String> {
-    let mut map = std::collections::BTreeMap::new();
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            if !k.is_empty() {
-                map.insert(k.to_string(), v.to_string());
-            }
-        }
-    }
-    map
-}
+pub(crate) use crate::protocol::resources_policy::{
+    resource_required_toolset, validate_resource_id,
+};

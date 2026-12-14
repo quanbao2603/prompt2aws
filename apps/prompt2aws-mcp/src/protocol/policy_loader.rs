@@ -64,21 +64,7 @@ pub fn compute_effective_mcp_policy(
 
 /// Fail-closed fallback `EffectiveMcpPolicy` exposing zero tools and disabling mutations.
 pub(crate) fn fail_closed_empty_policy() -> EffectiveMcpPolicy {
-    EffectiveMcpPolicy {
-        policy_applied: false,
-        read_only: true,
-        allow_mutations: false,
-        allowed_profiles: BTreeSet::new(),
-        allowed_toolsets: BTreeSet::new(),
-        denied_tools: BTreeSet::new(),
-        effective_tools: BTreeSet::new(),
-        allowed_export_globs: Some(Vec::new()),
-        default_waivers_file: None,
-        governance_fail_on: None,
-        fail_on_expired_waivers: true,
-        monthly_budget_advisory_only: true,
-        monthly_budget_enforced: false,
-    }
+    EffectiveMcpPolicy::fail_closed_empty()
 }
 
 /// Recomputes `EffectiveMcpPolicy` from flags and optional workspace policy, failing closed
@@ -103,7 +89,14 @@ pub(crate) fn check_effective_export_path(
         Err(ApplicationError::InvalidInput {
             code: code @ ("PATH_POLICY_BLOCKED" | "PATH_TRAVERSAL_BLOCKED"),
             message,
-        }) => Err(ToolExecError::policy_denied(code, message)),
+        }) => Err(ToolExecError::policy_denied(code, message).with_recovery(
+            "Choose a workspace-relative path matching allowed_export_globs (or read p2a://policy for current path rules).",
+            Some("resources/read"),
+            Some(json!({
+                "policy_uri": "p2a://policy",
+                "allowed_export_globs": policy.allowed_export_globs
+            })),
+        )),
         Err(other) => Err(ToolExecError::from_app_err(other)),
     }
 }

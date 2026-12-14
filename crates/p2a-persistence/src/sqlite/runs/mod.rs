@@ -26,13 +26,11 @@ pub(super) use queries::{
 impl RuntimeRunRepository for SqliteRepository {
     fn save_run(&self, run: &RuntimeRunRecord) -> Result<(), PortError> {
         let artifact_json = redact_artifact_json(&run.artifact).map_err(PortError::from)?;
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        queries::save_run_impl(&guard, run, &artifact_json).map_err(PortError::from)
+        self.with_write_conn(|conn| queries::save_run_impl(conn, run, &artifact_json))
     }
 
     fn get_run(&self, run_id: &str) -> Result<Option<RuntimeRunRecord>, PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        queries::get_run_impl(&guard, run_id).map_err(PortError::from)
+        self.with_read_conn(|conn| queries::get_run_impl(conn, run_id))
     }
 
     fn list_runs(
@@ -41,13 +39,11 @@ impl RuntimeRunRepository for SqliteRepository {
         kind: Option<&str>,
         limit: usize,
     ) -> Result<Vec<RuntimeRunRecord>, PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        queries::list_runs_impl(&guard, document_id, kind, limit).map_err(PortError::from)
+        self.with_read_conn(|conn| queries::list_runs_impl(conn, document_id, kind, limit))
     }
 
     fn purge_expired_runs(&self, now_epoch_secs: u64) -> Result<usize, PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        queries::purge_expired_runs_impl(&guard, now_epoch_secs).map_err(PortError::from)
+        self.with_write_conn(|conn| queries::purge_expired_runs_impl(conn, now_epoch_secs))
     }
 
     fn list_run_sync_summaries(
@@ -55,19 +51,16 @@ impl RuntimeRunRepository for SqliteRepository {
         kind: &str,
         limit: usize,
     ) -> Result<Vec<RuntimeRunSyncSummary>, PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        queries::list_run_sync_summaries_impl(&guard, kind, limit).map_err(PortError::from)
+        self.with_read_conn(|conn| queries::list_run_sync_summaries_impl(conn, kind, limit))
     }
 
     fn save_proposal(&self, record: &ProposalRecord) -> Result<(), PortError> {
         let artifact_json = redact_artifact_json(&record.artifact).map_err(PortError::from)?;
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        queries::save_proposal_impl(&guard, record, &artifact_json).map_err(PortError::from)
+        self.with_write_conn(|conn| queries::save_proposal_impl(conn, record, &artifact_json))
     }
 
     fn get_proposal(&self, run_id: &str) -> Result<Option<ProposalRecord>, PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        query_proposal_by_id(&guard, run_id).map_err(PortError::from)
+        self.with_read_conn(|conn| query_proposal_by_id(conn, run_id))
     }
 
     fn transition_run_cas(
@@ -96,8 +89,7 @@ impl RuntimeRunRepository for SqliteRepository {
         &self,
         filter: &ProposalQueryFilter,
     ) -> Result<(Vec<ProposalRecord>, Option<String>), PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        query_proposals_paged_impl(&guard, filter)
+        self.with_read_conn(|conn| query_proposals_paged_impl(conn, filter))
     }
 
     fn list_proposal_sync_summaries_paged(
@@ -106,16 +98,14 @@ impl RuntimeRunRepository for SqliteRepository {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<(Vec<ProposalSyncSummary>, Option<String>), PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        sync_summaries_paged_impl(&guard, kinds, cursor, limit)
+        self.with_read_conn(|conn| sync_summaries_paged_impl(conn, kinds, cursor, limit))
     }
 
     fn get_terminal_receipt(
         &self,
         run_id: &str,
     ) -> Result<Option<ProposalTerminalReceipt>, PortError> {
-        let guard = self.lock_conn().map_err(PortError::from)?;
-        query_terminal_receipt_impl(&guard, run_id).map_err(PortError::from)
+        self.with_read_conn(|conn| query_terminal_receipt_impl(conn, run_id))
     }
 
     fn purge_expired_with_retention(

@@ -74,7 +74,10 @@ pub async fn sse_events_handler(State(state): State<Arc<ServerState>>) -> Respon
             serde_json::json!({
                 "schema_version": 1,
                 "event": "connected",
-                "data": { "api_version": API_CONTRACT_VERSION }
+                "data": {
+                    "api_version": API_CONTRACT_VERSION,
+                    "workspace_revision_digest": state.workspace_revision_digest(),
+                }
             })
             .to_string(),
         ),

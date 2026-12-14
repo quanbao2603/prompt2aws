@@ -21,12 +21,22 @@ import type { SelectedElement } from "./useCanvasMutations";
 import type { CaptureConflictFn } from "./useConflictRecovery";
 
 export const mapChatRowsToEntries = (rows: ChatMessageDto[]): ChatEntry[] =>
-  rows.map((m) => ({
-    id: m.message_id,
-    role: m.role === "assistant" ? "assistant" : "user",
-    provider: m.model_id ?? undefined,
-    text: m.content_redacted
-  }));
+  rows.map((m) => {
+    const rawMode = (m as { mode?: unknown }).mode;
+    const mode =
+      rawMode === "ask" || rawMode === "patch" || rawMode === "generate"
+        ? rawMode
+        : m.message_id.includes("ask") || !m.proposal_id
+          ? "ask"
+          : undefined;
+    return {
+      id: m.message_id,
+      role: m.role === "assistant" ? "assistant" : "user",
+      ...(mode ? { mode } : {}),
+      provider: m.model_id ?? undefined,
+      text: m.content_redacted
+    };
+  });
 
 export function buildAiPreviewDiff(proposal: AiProposalDto): PreviewDiffSets | undefined {
   if (!proposal.diff) return undefined;
@@ -62,13 +72,11 @@ export async function execRunAiProposal({
   api, activeDocId, selected, selectedModelKey, sessionModels, opts, reqId,
   controller, isCurrentController, onClearReqId, onFinish, setLastRunInput,
   appendChatEntry, onProposalReady, triggerFit, showInfo, showError
-}: RunProposalExecArgs) {
+}: RunProposalExecArgs): Promise<boolean> {
   if (opts.mode === "ask" && !activeDocId) {
-    showError(
-      new ApiClientError(400, "ACTIVE_DOC_REQUIRED", "Open or generate a document before asking AI questions.")
-    );
+    showError(new ApiClientError(400, "ACTIVE_DOC_REQUIRED", "Open or generate a document first."));
     onFinish();
-    return;
+    return false;
   }
   try {
     let resolvedProvider = opts.provider;
@@ -96,11 +104,11 @@ export async function execRunAiProposal({
     if (opts.mode === "ask") {
       const askRes = await api.askAiQuestion(activeDocId, opts.prompt, {
         pageId: opts.pageId, selection, provider: resolvedProvider, model: resolvedModel,
-        model_profile_id: resolvedProfileId, requestId: reqId, signal: controller.signal
+        model_profile_id: resolvedProfileId, requestId: reqId, stream: true, signal: controller.signal
       });
       assertActive();
-      appendChatEntry({ id: `a-${reqId}`, role: "assistant", mode: "ask", provider: askRes.model_id || askRes.provider_id, text: askRes.answer_markdown, ok: true });
-      return;
+      appendChatEntry({ id: `a-${reqId}`, role: "assistant", mode: "ask", provider: askRes.model_id || askRes.provider_id, text: askRes.answer_markdown, ok: true, streaming: false });
+      return true;
     }
     const hasValidImg = Boolean(opts.image?.mime_type && opts.image?.base64_data);
     setLastRunInput({
@@ -138,13 +146,14 @@ export async function execRunAiProposal({
     if (hasPreview) triggerFit();
     showInfo(
       !isReady
-        ? `Proposal "${res.proposal_id}" failed validation (${res.status}). Check validation details in AI Architect.`
+        ? `Proposal "${res.proposal_id}" failed validation (${res.status}).`
         : firstPreviewLayout && !layoutHasElements
-          ? `Proposal "${res.proposal_id}" returned an empty preview (${res.status}).`
+          ? `Proposal "${res.proposal_id}" empty preview (${res.status}).`
           : `Proposal "${res.proposal_id}" ready (${res.status}).`
     );
+    return true;
   } catch (err) {
-    if (!isCurrentController()) return;
+    if (!isCurrentController()) return false;
     const isCancelled =
       (err instanceof ApiClientError && err.code === "REQUEST_CANCELLED") ||
       (typeof err === "object" && err !== null && "code" in err && (err as { code?: unknown }).code === "REQUEST_CANCELLED") ||
@@ -155,6 +164,7 @@ export async function execRunAiProposal({
     } else {
       showError(err);
     }
+    return false;
   } finally {
     if (isCurrentController()) onFinish();
   }
@@ -173,12 +183,9 @@ export async function execApproveAiCommit(args: {
   showError: (err: unknown) => void;
   onRevisionConflict?: CaptureConflictFn;
 }) {
-  const {
-    api, activeDocId, proposal, lastRunInput, clearProposal,
-    refreshAll, setChatHistory, setActiveTab, showInfo, showError, onRevisionConflict
-  } = args;
+  const { api, activeDocId, proposal, lastRunInput, clearProposal, refreshAll, setChatHistory, setActiveTab, showInfo, showError, onRevisionConflict } = args;
+  const targetId = proposal.document_id ?? proposal.provenance?.document_id ?? activeDocId;
   try {
-    const targetId = proposal.document_id ?? proposal.provenance.document_id ?? activeDocId;
     const res = await api.commitAiProposal(targetId, proposal);
     clearProposal();
     await refreshAll(res.document.meta.id);
@@ -187,16 +194,9 @@ export async function execApproveAiCommit(args: {
       if (rows.length > 0) setChatHistory(mapChatRowsToEntries(rows));
     }
     setActiveTab("canvas");
-    showInfo(`Approved & committed AI proposal to "${res.document.meta.title}" (rev ${res.document.document_revision}).`);
+    showInfo(`Approved & committed AI proposal to "${res.document.meta.title}" (r${res.document.document_revision}).`);
   } catch (err) {
-    const handled = onRevisionConflict?.(err, {
-      source: "ai_commit",
-      docId: proposal.document_id ?? proposal.provenance?.document_id ?? activeDocId,
-      expectedRevision: proposal.provenance?.base_document_revision,
-      retryAiInput: lastRunInput?.input,
-      imageLostOnRetry: lastRunInput?.imageLost
-    });
-    if (!handled) {
+    if (!onRevisionConflict?.(err, { source: "ai_commit", docId: targetId, expectedRevision: proposal.provenance?.base_document_revision, retryAiInput: lastRunInput?.input, imageLostOnRetry: lastRunInput?.imageLost })) {
       showError(isAlreadyDecidedProposalError(err) ? new ApiClientError(err.status, err.code, "Proposal was already committed/decided.") : err);
     }
   }

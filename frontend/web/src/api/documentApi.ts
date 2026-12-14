@@ -29,6 +29,7 @@ import type {
   MoveNodeParentRequest,
   PageMutationResponse,
   ResolvedTheme,
+  RestoreVersionResponse,
   SampleId,
   SseEnvelope,
   ThemePreset,
@@ -129,10 +130,11 @@ export interface DocumentApiPort {
   restoreVersion(
     docId: string,
     versionId: string,
-    expectedRevision: number
-  ): Promise<{ document: ArchitectureDocument; version: VersionSummary }>;
-  undoDocument(docId: string, expectedRevision: number): Promise<UndoRedoResponse>;
-  redoDocument(docId: string, expectedRevision: number): Promise<UndoRedoResponse>;
+    expectedRevision: number,
+    activePageId?: string
+  ): Promise<RestoreVersionResponse>;
+  undoDocument(docId: string, expectedRevision: number, activePageId?: string): Promise<UndoRedoResponse>;
+  redoDocument(docId: string, expectedRevision: number, activePageId?: string): Promise<UndoRedoResponse>;
   exportArtifact(
     docId: string,
     format: ExportFormat,

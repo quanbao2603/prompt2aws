@@ -476,6 +476,7 @@ fn build_services(store: Arc<MemStore>) -> Result<AppServices, Box<dyn std::erro
         aws_profiles: Arc::clone(&noop) as Arc<dyn AwsProfileDiscoveryPort>,
         workspace_iac: Arc::clone(&noop) as Arc<dyn WorkspaceIacFilePort>,
         workspace_lease: Arc::clone(&noop) as Arc<dyn WorkspaceLeasePort>,
+        watermark: None,
         cloud_pricing: None,
         secret_store: store,
         entropy,
@@ -496,6 +497,7 @@ fn app_services_raw_port_fields_are_pub_crate_not_pub() -> TestResult {
         "aws_profiles",
         "workspace_iac",
         "workspace_lease",
+        "watermark",
         "cloud_pricing",
         "secret_store",
         "entropy",
@@ -590,6 +592,7 @@ fn app_services_narrow_facades_cover_auth_chat_audit_cloud_and_approvals() -> Te
     assert_eq!(services.list_aws_profiles().names, vec!["default"]);
     assert_eq!(services.discovery_targets().len(), 1);
     assert!(!services.has_cloud_pricing());
+    assert!(services.workspace_change_watermark().is_err());
     assert!(matches!(
         services.evaluate_approval(
             &ApprovalActor::McpAgent {

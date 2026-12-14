@@ -1,27 +1,27 @@
-//! Era-isolated live MCP workspace subscriptions & WAL/revision watcher (`M3-1`).
+//! Era-isolated live MCP workspace subscriptions & WAL/revision watcher (`M3-1`, `M-P0-5`).
 //!
-//! - Modern `2026-07-28`: `subscriptions/listen` + `subscriptions/unsubscribe` / `subscriptions/cancel`,
-//!   emitting `notifications/subscriptions/acknowledged` as the first message with `subscriptionId`
-//!   and demultiplexing updates by `subscriptionId`.
-//! - Legacy `2025-03-26`: isolated `resources/subscribe` & `resources/unsubscribe`.
+//! - Modern `2026-07-28`: `subscriptions/listen` emitting `notifications/subscriptions/acknowledged`
+//!   first and correlating every notification/completion via `_meta["io.modelcontextprotocol/subscriptionId"] = request_id`.
+//! - Legacy `2025-03-26` / `2025-06-18`: isolated `resources/subscribe` & `resources/unsubscribe`.
 //! - Drives WAL/revision polling via `tokio::task::spawn_blocking` and `Arc<AppServices>` narrow
 //!   facades ONLY when `active_subscribers > 0` (zero `p2a-persistence`/`rusqlite`/`notify`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use p2a_application::AppServices;
-use serde_json::json;
+use serde_json::Value;
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 
 use crate::protocol::era::ProtocolEra;
-use crate::protocol::rpc_framing::{generate_random_nonce, ToolExecError};
+use crate::protocol::rpc_framing::request_id_key;
 pub(crate) use crate::protocol::subscriptions_parse::{
-    parse_modern_listen_params, validate_subscribable_uri, ModernListenSpec, SubscribableTarget,
-    WalSnapshot,
+    format_tools_list_changed, parse_modern_listen_params, validate_subscribable_uri,
+    ModernListenSpec, SubscribableTarget, WalSnapshot,
 };
+use crate::protocol::subscriptions_stdio::{build_ack_frame, check_subscription_capacity};
 use crate::protocol::subscriptions_wal::{
     run_watcher_loop, snapshot_workspace_state, snapshot_workspace_sync,
 };
@@ -31,12 +31,19 @@ pub const MAX_SUBSCRIPTIONS_PER_OWNER: usize = 16;
 const SUBSCRIPTION_CHANNEL_CAPACITY: usize = 32;
 
 pub(crate) struct SubscriptionEntry {
-    pub(crate) subscription_id: String,
+    pub(crate) request_id: Value,
     pub(crate) era: ProtocolEra,
     pub(crate) owner_key: String,
     pub(crate) targets: Vec<(String, SubscribableTarget)>,
     pub(crate) notify_updated: bool,
     pub(crate) notify_list_changed: bool,
+    pub(crate) notify_tools_list_changed: bool,
+    pub(crate) lifecycle_enabled: bool,
+    pub(crate) pending_coalesced_uris: BTreeSet<String>,
+    pub(crate) pending_coalesced_list_changed: bool,
+    pub(crate) pending_coalesced_tools_list_changed: bool,
+    pub(crate) dirty_resync_pending: bool,
+    pub(crate) overflow_strikes: u8,
     pub(crate) tx: mpsc::Sender<String>,
     pub(crate) _keepalive_rx: Option<mpsc::Receiver<String>>,
     pub(crate) cancel_notify: Arc<Notify>,
@@ -115,14 +122,52 @@ impl SubscriptionManager {
         self.shutting_down.store(false, Ordering::Release);
     }
 
+    pub(crate) fn notify_tools_list_changed(&self) {
+        let mut need_wake = false;
+        if let Ok(mut guard) = self.inner.lock() {
+            let mut drop_keys = Vec::new();
+            for (key, entry) in guard.entries.iter_mut() {
+                if entry.era != ProtocolEra::Modern20260728 || !entry.notify_tools_list_changed {
+                    continue;
+                }
+                let frame = format_tools_list_changed(&entry.request_id);
+                match entry.tx.try_send(frame) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        entry.pending_coalesced_tools_list_changed = true;
+                        entry.dirty_resync_pending = true;
+                        entry.overflow_strikes = entry.overflow_strikes.saturating_add(1);
+                        need_wake = true;
+                        if entry.overflow_strikes >= 4 {
+                            entry.cancel_notify.notify_waiters();
+                            drop_keys.push(key.clone());
+                        }
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        drop_keys.push(key.clone());
+                    }
+                }
+            }
+            for k in drop_keys {
+                guard.entries.remove(&k);
+            }
+            self.active_count
+                .store(guard.entries.len(), Ordering::Release);
+        }
+        if need_wake {
+            self.poll_wake.notify_waiters();
+        }
+    }
+
     pub(crate) async fn register_modern(
         self: &Arc<Self>,
         services: Arc<AppServices>,
         owner_key: String,
+        req_id: Value,
+        lifecycle_enabled: bool,
         spec: ModernListenSpec,
     ) -> Result<
         (
-            String,
             String,
             mpsc::Receiver<String>,
             Arc<Notify>,
@@ -133,11 +178,18 @@ impl SubscriptionManager {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err((-32600, "MCP server is shutting down".to_string()));
         }
+        let entry_key = format!("modern:{owner_key}:{}", request_id_key(&req_id));
         let needs_baseline = {
             let guard = self
                 .inner
                 .lock()
                 .map_err(|_| (-32603, "internal subscription lock error".to_string()))?;
+            if guard.entries.contains_key(&entry_key) {
+                return Err((
+                    -32600,
+                    "duplicate active subscriptions/listen request id".to_string(),
+                ));
+            }
             check_subscription_capacity(&guard.entries, &owner_key, None)?;
             guard.baseline.is_none()
         };
@@ -152,30 +204,42 @@ impl SubscriptionManager {
             None
         };
 
-        let nonce = generate_random_nonce().map_err(ToolExecError::into_rpc_pair)?;
-        let sub_id = format!("sub_{nonce}");
         let (tx, rx) = mpsc::channel(SUBSCRIPTION_CHANNEL_CAPACITY);
         let cancel_notify = Arc::new(Notify::new());
-        let ack_frame = build_ack_frame(&sub_id, &spec);
+        let ack_frame = build_ack_frame(&req_id, &spec);
 
         {
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| (-32603, "internal subscription lock error".to_string()))?;
+            if guard.entries.contains_key(&entry_key) {
+                return Err((
+                    -32600,
+                    "duplicate active subscriptions/listen request id".to_string(),
+                ));
+            }
             check_subscription_capacity(&guard.entries, &owner_key, None)?;
             if guard.baseline.is_none() {
                 guard.baseline = initial_snap;
             }
+            let notify_updated = !spec.targets.is_empty();
             guard.entries.insert(
-                sub_id.clone(),
+                entry_key.clone(),
                 SubscriptionEntry {
-                    subscription_id: sub_id.clone(),
+                    request_id: req_id,
                     era: ProtocolEra::Modern20260728,
                     owner_key,
                     targets: spec.targets,
-                    notify_updated: spec.notify_updated,
-                    notify_list_changed: spec.notify_list_changed,
+                    notify_updated,
+                    notify_list_changed: spec.notify_resources_list_changed,
+                    notify_tools_list_changed: spec.notify_tools_list_changed,
+                    lifecycle_enabled,
+                    pending_coalesced_uris: BTreeSet::new(),
+                    pending_coalesced_list_changed: false,
+                    pending_coalesced_tools_list_changed: false,
+                    dirty_resync_pending: false,
+                    overflow_strikes: 0,
                     tx,
                     _keepalive_rx: None,
                     cancel_notify: Arc::clone(&cancel_notify),
@@ -189,9 +253,9 @@ impl SubscriptionManager {
 
         let guard = SubscriptionGuard {
             manager: Arc::clone(self),
-            subscription_id: sub_id.clone(),
+            subscription_id: entry_key,
         };
-        Ok((sub_id, ack_frame, rx, cancel_notify, guard))
+        Ok((ack_frame, rx, cancel_notify, guard))
     }
 
     pub(crate) fn register_legacy(
@@ -240,12 +304,19 @@ impl SubscriptionManager {
             guard.entries.insert(
                 legacy_key.clone(),
                 SubscriptionEntry {
-                    subscription_id: legacy_key,
+                    request_id: Value::Null,
                     era: ProtocolEra::Legacy20250326,
                     owner_key: owner_key.to_string(),
                     targets: vec![(uri.to_string(), target)],
                     notify_updated: true,
                     notify_list_changed: false,
+                    notify_tools_list_changed: false,
+                    lifecycle_enabled: false,
+                    pending_coalesced_uris: BTreeSet::new(),
+                    pending_coalesced_list_changed: false,
+                    pending_coalesced_tools_list_changed: false,
+                    dirty_resync_pending: false,
+                    overflow_strikes: 0,
                     tx,
                     _keepalive_rx: keepalive_rx,
                     cancel_notify: Arc::new(Notify::new()),
@@ -265,33 +336,32 @@ impl SubscriptionManager {
         self.unregister(&format!("legacy:{owner_key}:{uri}"))
     }
 
-    pub(crate) fn cancel_modern_by_owner(&self, owner_key: &str, sub_id: &str) -> bool {
-        let removed = {
+    pub(crate) fn unregister_owner(&self, owner_key: &str) -> usize {
+        let removed_count = {
             let Ok(mut guard) = self.inner.lock() else {
-                return false;
+                return 0;
             };
-            let matches_owner = guard
-                .entries
-                .get(sub_id)
-                .is_some_and(|e| e.era == ProtocolEra::Modern20260728 && e.owner_key == owner_key);
-            if !matches_owner {
-                return false;
-            }
-            let entry = guard.entries.remove(sub_id);
+            let before = guard.entries.len();
+            guard.entries.retain(|_, entry| {
+                if entry.owner_key == owner_key {
+                    entry.cancel_notify.notify_waiters();
+                    false
+                } else {
+                    true
+                }
+            });
+            let removed = before.saturating_sub(guard.entries.len());
             if guard.entries.is_empty() {
                 guard.baseline = None;
             }
             self.active_count
                 .store(guard.entries.len(), Ordering::Release);
-            entry
+            removed
         };
-        if let Some(e) = removed {
-            e.cancel_notify.notify_waiters();
+        if removed_count > 0 {
             self.poll_wake.notify_waiters();
-            true
-        } else {
-            false
         }
+        removed_count
     }
 
     pub(crate) fn unregister(&self, sub_id: &str) -> bool {
@@ -358,54 +428,4 @@ impl SubscriptionManager {
             guard.watcher_handle = Some(rt.spawn(run_watcher_loop(mgr, services)));
         }
     }
-}
-
-fn check_subscription_capacity(
-    entries: &BTreeMap<String, SubscriptionEntry>,
-    owner_key: &str,
-    existing_key: Option<&str>,
-) -> Result<(), (i32, String)> {
-    if existing_key.is_some_and(|k| entries.contains_key(k)) {
-        return Ok(());
-    }
-    if entries.len() >= MAX_TOTAL_SUBSCRIPTIONS {
-        return Err((
-            -32000,
-            format!(
-                "SUBSCRIPTION_LIMIT_EXCEEDED: max {MAX_TOTAL_SUBSCRIPTIONS} active subscriptions"
-            ),
-        ));
-    }
-    let owner_count = entries
-        .values()
-        .filter(|e| e.owner_key == owner_key)
-        .count();
-    if owner_count >= MAX_SUBSCRIPTIONS_PER_OWNER {
-        return Err((
-            -32000,
-            format!("SUBSCRIPTION_LIMIT_EXCEEDED: max {MAX_SUBSCRIPTIONS_PER_OWNER} subscriptions per client"),
-        ));
-    }
-    Ok(())
-}
-
-fn build_ack_frame(sub_id: &str, spec: &ModernListenSpec) -> String {
-    let uris_out: Vec<&str> = spec.targets.iter().map(|(u, _)| u.as_str()).collect();
-    let mut types_out = Vec::new();
-    if spec.notify_updated {
-        types_out.push("notifications/resources/updated");
-    }
-    if spec.notify_list_changed {
-        types_out.push("notifications/resources/list_changed");
-    }
-    json!({
-        "jsonrpc": "2.0",
-        "method": "notifications/subscriptions/acknowledged",
-        "params": {
-            "subscriptionId": sub_id,
-            "uris": uris_out,
-            "notificationTypes": types_out
-        }
-    })
-    .to_string()
 }

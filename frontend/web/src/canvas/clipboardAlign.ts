@@ -11,7 +11,7 @@ import type {
   TopologyOperationPayload,
   TopologyPatchRequestPayload
 } from "../api/types";
-import type { CanvasClipboardSnapshot } from "./clipboardSnapshot";
+import { deepClone, type CanvasClipboardSnapshot } from "./clipboardSnapshot";
 import { makeLayoutPatch } from "./pinPatchBuilder";
 import { makeTopologyPatch } from "./topologyPatchBuilder";
 
@@ -117,42 +117,39 @@ function buildPastePlanInternal(
 
   const idMap: Record<string, string> = {};
   const sortedContainers = sortContainersParentsFirst(snapshot.containers);
-  for (const entry of sortedContainers) idMap[entry.container.id] = resolveId(entry.container.id);
-  for (const entry of snapshot.nodes) idMap[entry.node.id] = resolveId(entry.node.id);
+  for (const e of sortedContainers) idMap[e.container.id] = resolveId(e.container.id);
+  for (const e of snapshot.nodes) idMap[e.node.id] = resolveId(e.node.id);
 
   const topologyOperations: TopologyOperationPayload[] = [];
   const pinOperations: LayoutOperationPayload[] = [];
   const duplicatedIds: Array<{ type: "node" | "container"; id: string }> = [];
 
-  const cloneVal = <T>(v: T): T => (typeof structuredClone === "function" ? structuredClone(v) : (JSON.parse(JSON.stringify(v)) as T));
-
-  const buildItemBase = (el: { id: string; kind: string; label: string; subtitle?: string | null; parent?: string | null; icon_ref?: unknown; metadata?: Record<string, unknown> }) => {
-    const newId = idMap[el.id];
-    const remappedParent = el.parent
-      ? idMap[el.parent] ?? (existingContainerIds.has(el.parent) ? el.parent : null)
-      : null;
-    return {
-      newId,
-      base: {
-        id: newId,
-        kind: el.kind,
-        label: el.label,
-        ...(el.subtitle != null ? { subtitle: el.subtitle } : {}),
-        ...(remappedParent != null ? { parent: remappedParent } : options?.explicitNullParent ? { parent: null } : {}),
-        ...(el.icon_ref != null ? { icon_ref: cloneVal(el.icon_ref) } : {}),
-        ...(el.metadata && Object.keys(el.metadata).length > 0 ? { metadata: cloneVal(el.metadata) } : {})
-      }
-    };
+  const optFields = (src: Record<string, unknown>, keys: readonly string[]) => {
+    const out: Record<string, unknown> = {};
+    for (const k of keys) {
+      const v = src[k];
+      if (v != null && (typeof v !== "object" || Array.isArray(v) || Object.keys(v as object).length > 0)) out[k] = deepClone(v);
+    }
+    return out;
   };
 
-  const pushItem = (
+  const addCopied = (
     type: "container" | "node",
-    el: { id: string; kind: string; label: string; subtitle?: string | null; parent?: string | null; icon_ref?: unknown; metadata?: Record<string, unknown> },
+    el: { id: string; kind: string; label: string; subtitle?: string | null; parent?: string | null },
     rect: { x: number; y: number; w: number; h: number } | null | undefined,
-    opPayload: TopologyOperationPayload
+    extraKeys: readonly string[]
   ) => {
     const newId = idMap[el.id];
-    topologyOperations.push(opPayload);
+    const parent = el.parent ? idMap[el.parent] ?? (existingContainerIds.has(el.parent) ? el.parent : null) : null;
+    const item = {
+      id: newId, kind: el.kind, label: el.label,
+      ...(el.subtitle != null ? { subtitle: el.subtitle } : {}),
+      ...(parent != null ? { parent } : options?.explicitNullParent ? { parent: null } : {}),
+      ...optFields(el as unknown as Record<string, unknown>, ["icon_ref", "metadata", ...extraKeys])
+    };
+    topologyOperations.push(
+      (type === "container" ? { op: "add_container", container: item } : { op: "add_node", node: item }) as TopologyOperationPayload
+    );
     duplicatedIds.push({ type, id: newId });
     if (rect) {
       pinOperations.push({
@@ -164,57 +161,19 @@ function buildPastePlanInternal(
     }
   };
 
-  for (const { container, rect } of sortedContainers) {
-    const { base } = buildItemBase(container);
-    pushItem("container", container, rect, {
-      op: "add_container",
-      container: {
-        ...base,
-        ...(container.border_style != null ? { border_style: container.border_style } : {}),
-        ...(container.iac != null ? { iac: cloneVal(container.iac) } : {}),
-        ...(container.aws_ref != null ? { aws_ref: cloneVal(container.aws_ref) } : {})
-      } as Extract<TopologyOperationPayload, { op: "add_container" }>["container"]
-    });
-  }
-
-  for (const { node, rect } of snapshot.nodes) {
-    const { base } = buildItemBase(node);
-    pushItem("node", node, rect, {
-      op: "add_node",
-      node: {
-        ...base,
-        ...(node.icon_ref != null ? { icon_ref: cloneVal(node.icon_ref) } : {}),
-        ...(node.catalog_ref != null ? { catalog_ref: cloneVal(node.catalog_ref) } : {}),
-        ...(node.iac != null ? { iac: cloneVal(node.iac) } : {}),
-        ...(node.pricing != null ? { pricing: cloneVal(node.pricing) } : {}),
-        ...(node.simulation != null ? { simulation: cloneVal(node.simulation) } : {}),
-        ...(node.aws_ref != null ? { aws_ref: cloneVal(node.aws_ref) } : {}),
-        ...(node.custom_data && Object.keys(node.custom_data).length > 0 ? { custom_data: cloneVal(node.custom_data) } : {})
-      } as Extract<TopologyOperationPayload, { op: "add_node" }>["node"]
-    });
-  }
+  for (const { container, rect } of sortedContainers) addCopied("container", container, rect, ["border_style", "iac", "aws_ref"]);
+  for (const { node, rect } of snapshot.nodes) addCopied("node", node, rect, ["catalog_ref", "iac", "pricing", "simulation", "aws_ref", "custom_data"]);
 
   for (const edge of snapshot.edges) {
-    const newFrom = idMap[edge.from];
-    const newTo = idMap[edge.to];
+    const newFrom = idMap[edge.from], newTo = idMap[edge.to];
     if (!newFrom || !newTo) continue;
     topologyOperations.push({
       op: "add_edge",
       edge: {
-        id: resolveId(edge.id),
-        from: newFrom,
-        to: newTo,
-        ...(edge.label != null ? { label: edge.label } : {}),
-        ...(edge.description != null ? { description: edge.description } : {}),
-        ...(edge.direction ? { direction: edge.direction } : {}),
-        ...(edge.relation != null ? { relation: edge.relation } : {}),
+        id: resolveId(edge.id), from: newFrom, to: newTo,
+        ...optFields(edge as unknown as Record<string, unknown>, ["label", "description", "direction", "relation", "iac_dependency"]),
         ...(edge.style && typeof edge.style === "object" ? { style: { ...edge.style } } : {}),
-        ...(edge.iac_dependency !== undefined && edge.iac_dependency !== null
-          ? { iac_dependency: edge.iac_dependency }
-          : {}),
-        ...(edge.simulation_action && typeof edge.simulation_action === "object"
-          ? { simulation_action: { ...edge.simulation_action } }
-          : {})
+        ...(edge.simulation_action && typeof edge.simulation_action === "object" ? { simulation_action: { ...edge.simulation_action } } : {})
       }
     });
   }

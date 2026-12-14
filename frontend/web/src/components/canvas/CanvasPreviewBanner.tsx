@@ -32,14 +32,15 @@ export const CanvasPreviewBanner: React.FC<{ overlay: CanvasPreviewOverlay }> = 
       <div
         role="status"
         data-testid="canvas-preview-banner"
-        className="p2a-drawer p2a-sh pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-2 rounded-full border border-emerald-500 px-3 py-1.5 text-xs"
+        style={{ borderColor: "#10b981" }}
+        className="p2a-drawer p2a-sh pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-2 rounded-full border px-3 py-1.5 text-xs"
       >
-      <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+      <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
       <span className="whitespace-nowrap font-semibold">
         {overlay.title ?? "AI Preview Mode — Not committed yet"}
       </span>
       {overlay.summary ? (
-        <span className="hidden max-w-[200px] truncate p2a-sm opacity-75 md:inline">
+        <span className="hidden max-w-52 truncate p2a-sm opacity-75 md:inline">
           {overlay.summary}
         </span>
       ) : null}
@@ -74,7 +75,7 @@ export const CanvasPreviewBanner: React.FC<{ overlay: CanvasPreviewOverlay }> = 
           type="button"
           disabled={overlay.busy}
           onClick={overlay.onApprove}
-          className="rounded-full bg-emerald-600 px-2.5 py-0.5 p2a-sm font-semibold text-white disabled:opacity-40"
+          className="p2a-btn-emerald rounded-full px-2.5 py-0.5 p2a-sm"
         >
           {overlay.approveLabel ?? "Approve & Commit"}
         </button>

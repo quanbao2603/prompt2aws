@@ -91,20 +91,10 @@ export function useDocumentLifecycleActions(opts: UseDocumentLifecycleActionsOpt
       activeDocId ? runBusy(async () => showInfo(await fn(await import("../api/artifactDownload")))) : Promise.resolve(),
     [activeDocId, runBusy, showInfo]
   );
+  const pageId = () => getCtx().latestDocRef.current.pageId;
   const handleExport = useCallback(
     (format: ExportFormat, scale = 1.0, filenameExt?: string, themeOverride?: ExportThemePreset) =>
-      runExport((m) =>
-        m.execExportArtifact(
-          api,
-          activeDocId,
-          format,
-          resolvedTheme,
-          scale,
-          getCtx().latestDocRef.current.pageId,
-          filenameExt,
-          themeOverride
-        )
-      ),
+      runExport((m) => m.execExportArtifact(api, activeDocId, format, resolvedTheme, scale, pageId(), filenameExt, themeOverride)),
     [api, activeDocId, getCtx, resolvedTheme, runExport]
   );
   const handleExportBundle = useCallback(
@@ -112,10 +102,15 @@ export function useDocumentLifecycleActions(opts: UseDocumentLifecycleActionsOpt
       runExport((m) => m.execExportBundle(api, activeDocId, format, resolvedTheme, scale, themeOverride)),
     [api, activeDocId, resolvedTheme, runExport]
   );
+  const handleCopyExport = useCallback(
+    (format: "svg" | "png" | "mermaid", themeOverride?: ExportThemePreset) =>
+      runExport((m) => m.execCopyArtifact(api, activeDocId, format, resolvedTheme, pageId(), themeOverride)),
+    [api, activeDocId, getCtx, resolvedTheme, runExport]
+  );
 
   return {
     iacImportPreview, handleDuplicateDocument, handleSaveCopy, handleDeleteDocument,
     handleFileImport, handleSelectIacImportKind, handleApproveIacImport,
-    closeIacImportPreview, handleExport, handleExportBundle
+    closeIacImportPreview, handleExport, handleExportBundle, handleCopyExport
   };
 }

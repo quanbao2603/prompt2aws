@@ -5,16 +5,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use p2a_ai::{AiProgressSink, NoopProgressSink};
-use p2a_ports::CancellationCheck;
 use serde_json::{json, Value};
 
-use crate::protocol::budget::{format_tool_error_result, MAX_RESPONSE_BYTES};
+use crate::protocol::budget::{format_tool_error_result_for_era, MAX_RESPONSE_BYTES};
 use crate::protocol::dispatch::{
     finish_active_request, is_async_work, ClassifiedRpcItem, QueuedWorkItem,
 };
 use crate::protocol::progress::{TransportProgressSink, WriterHandle};
 use crate::protocol::rpc_framing::{json_rpc_error, json_rpc_error_value, ToolExecError};
-use crate::protocol::tool_router::{execute_work_async, execute_work_sync};
+use crate::protocol::tool_router::{execute_work_async, execute_work_sync_line};
 use crate::protocol::McpSharedState;
 
 pub(crate) enum WorkItem {
@@ -30,17 +29,7 @@ pub(crate) async fn process_work_item(
 ) {
     match work {
         WorkItem::Single(item) => {
-            if let Some(reply) = run_single_work(shared, writer, *item, deadline).await {
-                let s = reply.to_string();
-                let out = if s.len() > MAX_RESPONSE_BYTES {
-                    json_rpc_error(
-                        Value::Null,
-                        -32000,
-                        "MCP response exceeded bounded byte limit",
-                    )
-                } else {
-                    s
-                };
+            if let Some(out) = run_single_work_line(shared, writer, *item, deadline).await {
                 let _ = writer.send_reply(out).await;
             }
         }
@@ -51,8 +40,10 @@ pub(crate) async fn process_work_item(
                     ClassifiedRpcItem::Notification => {}
                     ClassifiedRpcItem::ImmediateReply(v) => replies.push(v),
                     ClassifiedRpcItem::Work(w) => {
-                        if let Some(r) = run_single_work(shared, writer, w, deadline).await {
-                            replies.push(r);
+                        if let Some(r) = run_single_work_line(shared, writer, w, deadline).await {
+                            if let Ok(v) = serde_json::from_str::<Value>(&r) {
+                                replies.push(v);
+                            }
                         }
                     }
                 }
@@ -74,13 +65,13 @@ pub(crate) async fn process_work_item(
     }
 }
 
-pub(crate) async fn run_single_work(
+pub(crate) async fn run_single_work_line(
     shared: &Arc<McpSharedState>,
     writer: &WriterHandle,
     work: QueuedWorkItem,
     deadline: Duration,
-) -> Option<Value> {
-    let cancel = Arc::clone(&work.cancel_flag);
+) -> Option<String> {
+    let cancel = work.cancel_signal.clone();
     if cancel.is_cancelled() {
         finish_active_request(shared, &work.req_key);
         return None;
@@ -89,27 +80,31 @@ pub(crate) async fn run_single_work(
     let req_id = work.req_id.clone();
     let req_key = work.req_key.clone();
     let method = work.method.clone();
+    let era = work.protocol_era;
 
     let timed = if is_async_work(&work) {
         let sink: Box<dyn AiProgressSink> = match work.progress_token.clone() {
             Some(tok) => Box::new(TransportProgressSink::new(
                 tok,
                 Arc::clone(&finished),
-                Arc::clone(&cancel),
+                cancel.flag_arc(),
                 writer.clone(),
             )),
             None => Box::new(NoopProgressSink),
         };
-        tokio::time::timeout(deadline, execute_work_async(&work, sink.as_ref())).await
+        tokio::time::timeout(deadline, execute_work_async(&work, sink.as_ref()))
+            .await
+            .map(|v| v.to_string())
     } else {
-        let blocking_fut = tokio::task::spawn_blocking(move || execute_work_sync(&work));
+        let blocking_fut = tokio::task::spawn_blocking(move || execute_work_sync_line(&work));
         match tokio::time::timeout(deadline, blocking_fut).await {
-            Ok(Ok(val)) => Ok(val),
+            Ok(Ok(line)) => Ok(line),
             Ok(Err(_join_err)) => Ok(json_rpc_error_value(
                 req_id.clone(),
                 -32603,
                 "internal MCP worker panic/join error",
-            )),
+            )
+            .to_string()),
             Err(elapsed) => Err(elapsed),
         }
     };
@@ -121,7 +116,12 @@ pub(crate) async fn run_single_work(
         return None;
     }
     match timed {
-        Ok(val) => Some(val),
+        Ok(line) if line.len() > MAX_RESPONSE_BYTES => Some(json_rpc_error(
+            Value::Null,
+            -32000,
+            "MCP response exceeded bounded byte limit",
+        )),
+        Ok(line) => Some(line),
         Err(_) => {
             cancel.cancel();
             if method == "tools/call" {
@@ -131,17 +131,19 @@ pub(crate) async fn run_single_work(
                     true,
                     -32000,
                 );
-                Some(json!({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": format_tool_error_result(&req_id, err)
-                }))
+                Some(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": format_tool_error_result_for_era(&req_id, era, err)
+                    })
+                    .to_string(),
+                )
             } else {
-                Some(json_rpc_error_value(
-                    req_id,
-                    -32000,
-                    "MCP request exceeded deadline",
-                ))
+                Some(
+                    json_rpc_error_value(req_id, -32000, "MCP request exceeded deadline")
+                        .to_string(),
+                )
             }
         }
     }
@@ -158,7 +160,7 @@ pub(crate) fn make_busy_reply(work: &QueuedWorkItem) -> Value {
         json!({
             "jsonrpc": "2.0",
             "id": work.req_id,
-            "result": format_tool_error_result(&work.req_id, err)
+            "result": format_tool_error_result_for_era(&work.req_id, work.protocol_era, err)
         })
     } else {
         json_rpc_error_value(

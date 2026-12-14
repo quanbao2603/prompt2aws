@@ -99,7 +99,7 @@ export const EdgePropertiesForm: React.FC<EdgePropertiesFormProps> = ({
           Reverse From ↔ To
         </button>
       </div>
-      {reverseConflictId ? <p data-testid="edge-reverse-conflict-warning" className="p2a-xs text-amber-500">Conflicts with "{reverseConflictId}" (APP_DUPLICATE_EDGE).</p> : null}
+      {reverseConflictId ? <p data-testid="edge-reverse-conflict-warning" className="p2a-xs p2a-twarn">Conflicts with "{reverseConflictId}" (APP_DUPLICATE_EDGE).</p> : null}
       <div>
         <label className={lblCls}>Label</label>
         <input
@@ -123,7 +123,7 @@ export const EdgePropertiesForm: React.FC<EdgePropertiesFormProps> = ({
           disabled={busy || !edgeDescriptionSupported}
           onChange={(e) => setDescription(e.target.value)}
           onBlur={commitTextFields}
-          placeholder={edgeDescriptionSupported ? "Protocol, API call, IAM/security notes..." : "Edge description unsupported by peer"}
+          placeholder={edgeDescriptionSupported ? "Protocol, API, IAM notes..." : "Unsupported"}
           className={inpCls}
         />
         {descTooLarge ? (
@@ -154,17 +154,12 @@ export const EdgePropertiesForm: React.FC<EdgePropertiesFormProps> = ({
           data-testid="edge-routing-style-select"
           value={routingStyle ?? ""}
           disabled={busy || !onUpdateEdgeRouting}
-          onChange={(e) => {
-            const v = e.target.value;
-            onUpdateEdgeRouting?.(edge.id, v ? (v as EdgeRoutingStyleValue) : null);
-          }}
+          onChange={(e) => onUpdateEdgeRouting?.(edge.id, e.target.value ? (e.target.value as EdgeRoutingStyleValue) : null)}
           className={inpCls}
         >
-          <option value="" className="p2a-option">Page Default</option>
-          <option value="orthogonal" className="p2a-option">Orthogonal</option>
-          <option value="smooth_step" className="p2a-option">Smooth Step</option>
-          <option value="bezier" className="p2a-option">Curved (Bezier)</option>
-          <option value="straight" className="p2a-option">Straight</option>
+          {[["", "Page Default"], ["orthogonal", "Orthogonal"], ["smooth_step", "Smooth Step"], ["bezier", "Curved (Bezier)"], ["straight", "Straight"]].map(([v, t]) => (
+            <option key={v} value={v} className="p2a-option">{t}</option>
+          ))}
         </select>
       </div>
       <div className="flex items-center gap-4 p2a-sm">
@@ -185,7 +180,7 @@ export const EdgePropertiesForm: React.FC<EdgePropertiesFormProps> = ({
         <button type="button" data-testid="edge-reset-waypoints-btn" disabled={busy} onClick={() => onResetWaypoints(edge.id)} className="p2a-btn-card p2a-sm">
           Reset Waypoints
         </button>
-        <button type="button" data-testid="edge-delete-btn" disabled={busy} onClick={() => onDeleteEdge(edge.id)} className="p2a-btn-danger ml-auto rounded border px-2 py-1 p2a-sm font-medium disabled:opacity-40">
+        <button type="button" data-testid="edge-delete-btn" disabled={busy} onClick={() => onDeleteEdge(edge.id)} className="p2a-btn-danger p2a-ib ml-auto px-2 py-1 p2a-sm">
           Delete Edge
         </button>
       </div>

@@ -3,30 +3,34 @@
 //! ONLY this module imports `p2a_infrastructure::AppContainer`. All CLI commands receive
 //! `Arc<AppServices>` and never import concrete outbound adapters or persistence directly.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use p2a_application::AppServices;
-use p2a_catalog::{
-    compute_uncovered_services, parse_aws_icon_zip, ArchiveParseOptions, ArchiveProvenance,
-    CatalogRegistry, OFFICIAL_AWS_ICONS_PAGE_URL,
-};
 use p2a_infrastructure::{
-    default_icon_cache_dir, write_staged_catalog, AppContainer, AppContainerConfig, P2aConfig,
-    ReadExistingContainer, ReadExistingDbState, WorkspaceProjectStore,
-    CURRENT_DB_MIGRATION_VERSION, GENERATED_CATALOG_FILENAME,
+    default_icon_cache_dir, log_redacted_stderr, write_staged_catalog, AppContainer,
+    AppContainerConfig, P2aConfig, ReadExistingContainer, ReadExistingDbState,
+    WorkspaceProjectStore, CURRENT_DB_MIGRATION_VERSION, GENERATED_CATALOG_FILENAME,
 };
-use p2a_schema::catalog::CatalogCounts;
+use prompt2aws_mcp::{ExportWriteFn, ToolProfile, ToolToolset};
+use prompt2aws_server::cli_args::ServerArgs;
+use prompt2aws_server::WorkspaceBytesWriteFn;
 
-use crate::commands::input::resolve_and_check_no_reparse;
-use crate::commands::output::{validate_and_confirm_output, OutputTargetKind};
-use crate::commands::CliFailure;
+use crate::commands::multicall::{execute_mcp_session, execute_serve_session};
+use crate::commands::output::{
+    preflight_output_path, validate_and_confirm_output, OutputTargetKind,
+};
+use crate::commands::{CliFailure, GlobalCliArgs};
 use crate::composition_opts::resolve_runtime_paths;
 pub use crate::composition_opts::{CliDbState, CliRuntimeMode, CliRuntimeOptions};
+use crate::composition_profiles::sync_icons_with_writer;
+pub use crate::composition_profiles::{official_aws_icons_page_url, LocalArchiveSyncSummary};
 use crate::composition_ws_fs::{
-    canonical_workspace_path, read_workspace_rel_bounded, validate_workspace_relative_str,
+    canonical_workspace_path, prepare_output_store_parent, read_regular_file_bounded,
+    read_workspace_rel_bounded, remove_workspace_rel_if_exists, user_cli_config_candidates,
+    validate_workspace_relative_str,
 };
 
 impl From<&ReadExistingDbState> for CliDbState {
@@ -109,6 +113,42 @@ impl CliRuntime {
         read_workspace_rel_bounded(&self.cwd, &self.workspace_dir, rel_path, max_bytes, label)
     }
 
+    pub fn read_first_user_config_bounded(
+        &self,
+        max_bytes: usize,
+    ) -> Result<Option<(PathBuf, String)>, CliFailure> {
+        for cand in user_cli_config_candidates() {
+            if let Some(raw) =
+                read_regular_file_bounded(&self.cwd, &cand, max_bytes, "user CLI config")?
+            {
+                return Ok(Some((cand, raw)));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn write_workspace_cli_config(
+        &self,
+        rel_path: &str,
+        bytes: &[u8],
+    ) -> Result<PathBuf, CliFailure> {
+        let clean_rel = validate_workspace_relative_str(rel_path, "CLI config")?;
+        let target = self.workspace_dir.join(clean_rel);
+        self.write_file_atomic(&target, bytes)
+    }
+
+    pub fn remove_workspace_cli_config(&self, rel_path: &str) -> Result<bool, CliFailure> {
+        remove_workspace_rel_if_exists(&self.cwd, &self.workspace_dir, rel_path, "CLI config")
+    }
+
+    pub fn preflight_output_file(&self, target: &Path) -> Result<PathBuf, CliFailure> {
+        preflight_output_path(target, &self.cwd, OutputTargetKind::File)
+    }
+
+    pub fn preflight_output_dir(&self, target: &Path) -> Result<PathBuf, CliFailure> {
+        preflight_output_path(target, &self.cwd, OutputTargetKind::Directory)
+    }
+
     pub fn write_workspace_rel_guarded(
         &self,
         rel_path: &str,
@@ -162,53 +202,14 @@ impl CliRuntime {
         &self,
         target: &Path,
     ) -> Result<(WorkspaceProjectStore, PathBuf), CliFailure> {
-        if target
-            .components()
-            .any(|c| matches!(c, Component::ParentDir))
-        {
-            return Err(CliFailure::runtime(format!(
-                "path traversal ('..') is forbidden in output path '{}'",
-                target.display()
-            )));
-        }
-        let resolved = resolve_and_check_no_reparse(target, &self.cwd)?;
-        if fs::symlink_metadata(&resolved).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(CliFailure::runtime(format!(
-                "refusing to write through symlink output path '{}'",
-                target.display()
-            )));
-        }
-        let file_name = resolved.file_name().ok_or_else(|| {
-            CliFailure::runtime(format!(
-                "output path '{}' must include a file or directory name",
-                target.display()
-            ))
-        })?;
-        let parent = resolved.parent().ok_or_else(|| {
-            CliFailure::runtime(format!(
-                "output path '{}' has no parent directory",
-                target.display()
-            ))
-        })?;
-        fs::create_dir_all(parent).map_err(|err| {
-            CliFailure::runtime(format!(
-                "failed creating parent directory '{}': {err}",
-                parent.display()
-            ))
-        })?;
-        let canon_parent = fs::canonicalize(parent).map_err(|err| {
-            CliFailure::runtime(format!(
-                "failed canonicalizing parent directory '{}': {err}",
-                parent.display()
-            ))
-        })?;
+        let (canon_parent, rel) = prepare_output_store_parent(&self.cwd, target)?;
         let scoped = WorkspaceProjectStore::new(&canon_parent).map_err(|err| {
             CliFailure::runtime(format!(
                 "failed opening output store '{}': {err}",
-                parent.display()
+                canon_parent.display()
             ))
         })?;
-        Ok((scoped, PathBuf::from(file_name)))
+        Ok((scoped, rel))
     }
 
     pub fn write_file_atomic(&self, target: &Path, bytes: &[u8]) -> Result<PathBuf, CliFailure> {
@@ -330,22 +331,6 @@ pub fn build_cli_runtime(opts: CliRuntimeOptions) -> Result<CliRuntime, CliFailu
     })
 }
 
-#[derive(Debug, Clone)]
-pub struct LocalArchiveSyncSummary {
-    pub target_dir: PathBuf,
-    pub archive_sha256: String,
-    pub content_hash: String,
-    pub release_date: Option<String>,
-    pub counts: CatalogCounts,
-    pub svg_assets_count: usize,
-    pub uncovered_services: Vec<String>,
-    pub unchanged: bool,
-}
-
-pub const fn official_aws_icons_page_url() -> &'static str {
-    OFFICIAL_AWS_ICONS_PAGE_URL
-}
-
 pub fn resolve_default_icon_cache_dir() -> Result<PathBuf, String> {
     default_icon_cache_dir()
         .ok_or_else(|| "cannot resolve home directory (USERPROFILE/HOME unset)".to_string())
@@ -375,32 +360,69 @@ pub fn sync_icons_from_local_archive(
     archive_path: &Path,
     target_dir: &Path,
 ) -> Result<LocalArchiveSyncSummary, String> {
-    let bytes = fs::read(archive_path).map_err(|err| {
-        format!(
-            "failed reading local archive '{}': {err}",
-            archive_path.display()
-        )
-    })?;
-    let provenance = ArchiveProvenance {
-        page_url: Some(OFFICIAL_AWS_ICONS_PAGE_URL.to_string()),
-        archive_url: None,
-        retrieved_at: None,
-    };
-    let output = parse_aws_icon_zip(&bytes, provenance, ArchiveParseOptions::default())
-        .map_err(|err| format!("archive sync failed: {err}"))?;
-    let unchanged = write_staged_catalog(target_dir, &output).map_err(|e| e.to_string())?;
-    let embedded = CatalogRegistry::from_embedded()
-        .map_err(|err| format!("failed loading curated rules: {err}"))?;
-    let uncovered_services = compute_uncovered_services(&output.catalog, embedded.rules());
-
-    Ok(LocalArchiveSyncSummary {
-        target_dir: target_dir.to_path_buf(),
-        archive_sha256: output.catalog.source.archive_sha256,
-        content_hash: output.catalog.content_hash,
-        release_date: output.catalog.source.release_date,
-        counts: output.catalog.counts,
-        svg_assets_count: output.assets.len(),
-        uncovered_services,
-        unchanged,
+    sync_icons_with_writer(archive_path, target_dir, |dir, output| {
+        write_staged_catalog(dir, output).map_err(|e| e.to_string())
     })
+}
+
+pub struct McpMulticallConfig {
+    pub read_only: bool,
+    pub enabled_toolsets: BTreeSet<ToolToolset>,
+    pub tool_profile: ToolProfile,
+    pub max_active: u16,
+    pub deadline_secs: u64,
+    pub enable_mcp_apps: bool,
+}
+
+fn build_multicall_container(global: &GlobalCliArgs) -> Result<AppContainer, CliFailure> {
+    let cwd = std::env::current_dir()
+        .map_err(|err| CliFailure::runtime(format!("failed resolving working directory: {err}")))?;
+    let paths = resolve_runtime_paths(&cwd, &CliRuntimeOptions::workspace_write(global));
+    let mut cfg = P2aConfig::default().with_env_overrides();
+    cfg.workspace_dir = paths.workspace_dir;
+    cfg.db_path = paths.db_path;
+    cfg.catalog_dir = paths.catalog_dir;
+    AppContainer::build(AppContainerConfig::from_p2a_config(cfg)).map_err(|err| {
+        CliFailure::runtime(format!("failed initializing application container: {err}"))
+    })
+}
+
+/// Runs `prompt2aws mcp` stdio JSON-RPC server through the single CLI composition root (`ADR-021`).
+pub fn run_multicall_mcp(
+    global: &GlobalCliArgs,
+    cfg_in: McpMulticallConfig,
+) -> Result<(), CliFailure> {
+    let container = build_multicall_container(global)?;
+    let ws_fs = container.workspace_fs.clone();
+    let ws_root = ws_fs.root().to_path_buf();
+    let writer: ExportWriteFn = Arc::new(move |rel, bytes| {
+        ws_fs
+            .write_bytes_atomic(rel, bytes)
+            .map_err(|e| e.to_string())
+    });
+    execute_mcp_session(container.services(), ws_root, writer, cfg_in)
+}
+
+/// Runs `prompt2aws serve` via `prompt2aws_server::run_server_with_services` (`ADR-021`, Gate 2).
+pub fn run_multicall_serve(
+    global: &GlobalCliArgs,
+    server_args: ServerArgs,
+) -> Result<(), CliFailure> {
+    let _ = prompt2aws_server::preflight_server_startup(&server_args, log_redacted_stderr)
+        .map_err(CliFailure::usage)?;
+    let container = build_multicall_container(global)?;
+    let ws_fs = container.workspace_fs.clone();
+    let ws_root = ws_fs.root().to_path_buf();
+    let writer: WorkspaceBytesWriteFn = Arc::new(move |rel, bytes| {
+        ws_fs
+            .write_bytes_atomic(rel, bytes)
+            .map_err(|e| e.to_string())
+    });
+    execute_serve_session(
+        server_args,
+        container.services(),
+        ws_root,
+        writer,
+        log_redacted_stderr,
+    )
 }

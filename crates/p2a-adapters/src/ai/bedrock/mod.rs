@@ -6,19 +6,21 @@
 
 mod payload;
 mod sigv4;
+mod streaming;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
-    AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState, PortError,
-    PortErrorCategory, SecretStore,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiDeltaSink,
+    AiProviderCapabilities, AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck,
+    NetworkState, PortError, PortErrorCategory, SecretStore,
 };
 use p2a_security::OutboundNetPolicy;
 
 use crate::ai::http_transport::{
-    build_http_client, read_bounded_response_bytes, validate_and_build_pinned_client, AiHttpConfig,
+    build_http_client, read_bounded_response_bytes, send_with_cancel,
+    validate_and_get_pooled_client, AiHttpConfig, SendOutcome,
 };
 use crate::ai::retry_policy::{
     build_retry_attempt_event, classify_http_status, classify_transport_error, compute_retry_delay,
@@ -123,7 +125,7 @@ impl BedrockAdapter {
         let base = self.base_endpoint();
         let (url, host_header, canonical_uri) =
             resolve_bedrock_target_url(&self.policy, &base, &model)?;
-        let (_endpoint, pinned_client) = validate_and_build_pinned_client(
+        let (_endpoint, pooled_client) = validate_and_get_pooled_client(
             &self.policy,
             &url,
             self.http_cfg.connect_timeout,
@@ -163,7 +165,7 @@ impl BedrockAdapter {
             let attempt_timeout = remaining.min(self.http_cfg.total_timeout);
             let res = self
                 .send_once(
-                    &pinned_client,
+                    &pooled_client,
                     &creds,
                     &url,
                     &host_header,
@@ -242,10 +244,14 @@ impl BedrockAdapter {
         for (k, v) in signed {
             rb = rb.header(k, v);
         }
-        let mut resp = tokio::time::timeout(attempt_timeout, rb.send())
-            .await
-            .map_err(|_| {
-                (
+        let mut resp = match send_with_cancel(rb, attempt_timeout, cancel).await {
+            SendOutcome::Response(r) => r,
+            SendOutcome::Cancelled => return Err((PortError::cancelled(), None)),
+            SendOutcome::Transport(e) => {
+                return Err((classify_transport_error("bedrock", &e), None))
+            }
+            SendOutcome::TimedOut => {
+                return Err((
                     bedrock_err(
                         port_error_codes::TIMEOUT,
                         PortErrorCategory::Timeout,
@@ -253,9 +259,9 @@ impl BedrockAdapter {
                         true,
                     ),
                     None,
-                )
-            })?
-            .map_err(|e| (classify_transport_error("bedrock", &e), None))?;
+                ))
+            }
+        };
         let status = resp.status().as_u16();
         let retry_after = parse_retry_after_secs(resp.headers());
         let raw_bytes = tokio::time::timeout(
@@ -329,5 +335,23 @@ impl AiProviderPort for BedrockAdapter {
         observer: Option<Arc<dyn AiRetryObserver>>,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move { self.execute_converse(request, cancel, observer).await })
+    }
+
+    fn complete_structured_streaming<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        cancel: &'a dyn CancellationCheck,
+        observer: Option<Arc<dyn AiRetryObserver>>,
+        delta_sink: Option<Arc<dyn AiDeltaSink>>,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        Box::pin(async move {
+            match delta_sink {
+                Some(sink) => {
+                    self.execute_converse_streaming(request, cancel, observer, sink)
+                        .await
+                }
+                None => self.execute_converse(request, cancel, observer).await,
+            }
+        })
     }
 }

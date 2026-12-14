@@ -8,6 +8,7 @@ use serde_json::Value;
 
 pub const MCP_TOOL_SCHEMA_VERSION: u32 = 1;
 pub const MCP_RESULT_VERSION: u32 = 2;
+pub const P2A_TOOL_SCHEMA_VERSION_META_KEY: &str = "io.github.quanbao2603.prompt2aws/schemaVersion";
 
 /// Logical workflow toolset for `--toolsets` filtering across `tools/list` and `tools/call`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -119,10 +120,38 @@ pub struct McpToolDescriptor {
     )]
     pub output_schema: Option<Value>,
     pub annotations: McpToolAnnotations,
-    #[serde(rename = "x-p2a-schema-version")]
-    pub schema_version: u32,
     #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<Value>,
+}
+
+impl McpToolDescriptor {
+    /// Builds the JSON object representation directly without re-traversing nested schema ASTs.
+    pub fn to_value(&self) -> Value {
+        let mut map = serde_json::Map::with_capacity(6);
+        map.insert("name".to_string(), Value::String(self.name.clone()));
+        map.insert(
+            "description".to_string(),
+            Value::String(self.description.clone()),
+        );
+        map.insert("inputSchema".to_string(), self.input_schema.clone());
+        if let Some(ref out_schema) = self.output_schema {
+            map.insert("outputSchema".to_string(), out_schema.clone());
+        }
+        map.insert(
+            "annotations".to_string(),
+            serde_json::json!({
+                "title": self.annotations.title,
+                "readOnlyHint": self.annotations.read_only_hint,
+                "destructiveHint": self.annotations.destructive_hint,
+                "idempotentHint": self.annotations.idempotent_hint,
+                "openWorldHint": self.annotations.open_world_hint,
+            }),
+        );
+        if let Some(ref meta) = self.meta {
+            map.insert("_meta".to_string(), meta.clone());
+        }
+        Value::Object(map)
+    }
 }
 
 /// Internal registry entry pairing the public descriptor with toolsets and enforcement policy.
@@ -140,8 +169,44 @@ impl RegisteredTool {
     }
 }
 
-pub(super) fn schema_value<T: JsonSchema>() -> Value {
-    serde_json::to_value(schema_for!(T)).unwrap_or_else(|_| serde_json::json!({ "type": "object" }))
+pub(crate) fn schema_value<T: JsonSchema>() -> Value {
+    let mut val = serde_json::to_value(schema_for!(T))
+        .unwrap_or_else(|_| serde_json::json!({ "type": "object" }));
+    strip_schema_boilerplate(&mut val, false);
+    val
+}
+
+pub(crate) fn strip_schema_boilerplate(val: &mut Value, in_keyed_map: bool) {
+    match val {
+        Value::Array(arr) => {
+            for item in arr {
+                strip_schema_boilerplate(item, false);
+            }
+        }
+        Value::Object(map) => {
+            if !in_keyed_map {
+                map.remove("$schema");
+                map.remove("title");
+                if let Some(Value::String(fmt)) = map.get("format") {
+                    if matches!(
+                        fmt.as_str(),
+                        "uint" | "uint8" | "uint16" | "uint32" | "uint64" | "int32" | "int64"
+                    ) {
+                        map.remove("format");
+                    }
+                }
+            }
+            for (k, v) in map.iter_mut() {
+                let child_is_keyed = !in_keyed_map
+                    && matches!(
+                        k.as_str(),
+                        "properties" | "patternProperties" | "definitions" | "$defs"
+                    );
+                strip_schema_boilerplate(v, child_is_keyed);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(super) fn build_tool<T: JsonSchema>(
@@ -158,8 +223,9 @@ pub(super) fn build_tool<T: JsonSchema>(
             input_schema: schema_value::<T>(),
             output_schema: None,
             annotations,
-            schema_version: MCP_TOOL_SCHEMA_VERSION,
-            meta: None,
+            meta: Some(serde_json::json!({
+                P2A_TOOL_SCHEMA_VERSION_META_KEY: MCP_TOOL_SCHEMA_VERSION
+            })),
         },
         toolsets,
         policy,

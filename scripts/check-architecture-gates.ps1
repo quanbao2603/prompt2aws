@@ -62,17 +62,19 @@ $script:ForbiddenInPureCrates = @(
     "p2a-security", "p2a-adapters", "p2a-persistence", "p2a-infrastructure"
 )
 
-# Verified 54 pure-core resolved packages (41 third-party pure packages + 13 pure workspace crates).
+# Verified 65 pure-core resolved packages (52 third-party pure packages + 13 pure workspace crates).
 $script:PureResolvedPackageAllowlist = @(
-    "adler2", "base64", "block-buffer", "cfg-if", "cpufeatures",
-    "crc32fast", "crypto-common", "digest", "dyn-clone", "equivalent",
-    "flate2", "generic-array", "hashbrown", "hex", "indexmap",
-    "itoa", "memchr", "miniz_oxide", "proc-macro2", "quote",
-    "ryu", "schemars", "schemars_derive", "serde", "serde_core",
-    "serde_derive", "serde_derive_internals", "serde_json", "serde_yaml_ng", "sha2",
-    "simd-adler32", "syn", "thiserror", "thiserror-impl", "typenum",
-    "unicode-ident", "unsafe-libyaml", "version_check", "zeroize", "zeroize_derive",
-    "zmij"
+    "adler2", "annotate-snippets", "anstyle", "arraydeque", "autocfg",
+    "base64", "block-buffer", "cfg-if", "core_detect", "cpufeatures",
+    "crc32fast", "crypto-common", "digest", "dyn-clone", "encoding_rs",
+    "encoding_rs_io", "flate2", "generic-array", "granit-parser", "hex",
+    "itoa", "memchr", "miniz_oxide", "multiversion_no_op", "nohash-hasher",
+    "num-traits", "proc-macro2", "quote", "rustversion", "schemars",
+    "schemars_derive", "scopeguard", "serde", "serde_core", "serde_derive",
+    "serde_derive_internals", "serde_json", "serde-saphyr", "sha2", "simd-adler32",
+    "simdutf8", "smallvec", "syn", "thiserror", "thiserror-impl",
+    "typenum", "unicode-ident", "unicode-width", "version_check", "zeroize",
+    "zeroize_derive", "zmij"
 ) + $script:PureCoreCrates
 
 $script:RawUniquePortRegex = [regex]::new(
@@ -680,7 +682,6 @@ function Test-DependencyRiskRegisterParity {
     }
 
     $trackedAdvisories = @(
-        @{ Id = "RUSTSEC-2024-0449"; Crate = "unsafe-libyaml"; Version = "0.2.11" },
         @{ Id = "RUSTSEC-2026-0206"; Crate = "rustybuzz"; Version = "0.20.1" },
         @{ Id = "RUSTSEC-2026-0192"; Crate = "ttf-parser"; Version = "0.25.1" }
     )
@@ -1108,7 +1109,10 @@ try {
     # GATE 5/11 — Shell / Subprocess Execution Boundary
     # =========================================================================
     Write-Output "=== [Gate 5/11] Shell / Subprocess Execution Boundary ==="
-    $subprocessAllowlist = @("crates/p2a-adapters/src/iac_sandbox.rs")
+    $subprocessAllowlist = @(
+        "crates/p2a-adapters/src/iac_sandbox.rs",
+        "apps/prompt2aws-cli/src/browser_launch.rs"
+    )
     $g5Pattern = '\bCommand::new\b|std::process::Command\b|tokio::process::Command\b|\bprocess::Command\b'
     $g5Violations = @()
     foreach ($f in $allRustSrcFiles) {

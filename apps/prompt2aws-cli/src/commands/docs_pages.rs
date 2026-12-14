@@ -1,11 +1,31 @@
 //! `docs pages` (`list`, `add`, `rename`, `delete`) CLI subcommands (`CLI-2`).
 
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use p2a_ports::ApprovalActor;
+use p2a_schema::FlowDirection;
 
 use crate::commands::output::confirm_or_require_yes;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
 use crate::composition::{self, CliDbState, CliRuntimeOptions};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum FlowDirectionArg {
+    Right,
+    Down,
+    Left,
+    Up,
+}
+
+impl FlowDirectionArg {
+    pub const fn into_flow(self) -> FlowDirection {
+        match self {
+            Self::Right => FlowDirection::Lr,
+            Self::Down => FlowDirection::Tb,
+            Self::Left => FlowDirection::Rl,
+            Self::Up => FlowDirection::Bt,
+        }
+    }
+}
 
 #[derive(Debug, Subcommand)]
 pub enum PagesCommands {
@@ -24,6 +44,9 @@ pub enum PagesCommands {
         /// New page name.
         #[arg(long)]
         name: String,
+        /// Layout flow direction (`right`, `down`, `left`, `up`).
+        #[arg(long, value_enum)]
+        direction: Option<FlowDirectionArg>,
         /// Expected live document revision.
         #[arg(long)]
         expected_revision: u64,
@@ -121,6 +144,7 @@ pub fn run_pages(cmd: PagesCommands, global: &GlobalCliArgs) -> Result<(), CliFa
         PagesCommands::Add {
             id,
             name,
+            direction,
             expected_revision,
             json,
         } => {
@@ -134,7 +158,7 @@ pub fn run_pages(cmd: PagesCommands, global: &GlobalCliArgs) -> Result<(), CliFa
                     &id,
                     expected_revision,
                     &name,
-                    None,
+                    direction.map(FlowDirectionArg::into_flow),
                     &ApprovalActor::CliUser,
                     now,
                 )

@@ -11,6 +11,7 @@ import { createDocumentReadApi } from "./documentReadApi";
 import type { DocumentWriteApiPort } from "./documentWriteApi";
 import type { GovernanceApiPort } from "./governanceApi";
 import { ApiClientError, HttpTransport } from "./httpTransport";
+import { createMcpReadApi, type McpReadApiPort, type McpTokenStatusDto } from "./mcpReadApi";
 import {
   isAlreadyDecidedProposalError,
   isRevisionConflictError,
@@ -34,6 +35,8 @@ export type {
   DocumentApiPort,
   GovernanceApiPort,
   IconLoaderPort,
+  McpReadApiPort,
+  McpTokenStatusDto,
   RunDiscoveryPreviewOptions,
   TransportPort,
   WorkbenchApiPort
@@ -69,20 +72,23 @@ const createLazyAiApi = (t: TransportPort): AiApiPort =>
 const createLazyGovernanceApi = (t: TransportPort): GovernanceApiPort =>
   lazyPort(() => import("./governanceApi").then((m) => m.createGovernanceApi(t)), [
     "getReview", "previewFindingAutofix", "validateIac", "compareDrift",
-    "listWorkspaceIacFiles", "compareDriftPath", "applyDriftSync", "importIacPreview"
+    "listWorkspaceIacFiles", "compareDriftPath", "applyDriftSync", "previewDriftToDiagram",
+    "listWorkspaceWaivers", "createWorkspaceWaiver", "updateWorkspaceWaiver", "deleteWorkspaceWaiver",
+    "importIacPreview"
   ]);
 
-const createLazyWorkbenchApi = (t: TransportPort): WorkbenchApiPort =>
+const createLazyWorkbenchApi = (t: TransportPort): Omit<WorkbenchApiPort, "listMcpProposals"> =>
   lazyPort(() => import("./workbenchApi").then((m) => m.createWorkbenchApi(t)), [
-    "getIacBundle", "getTerraformBundle", "getPricingReport", "estimatePricingWhatIf",
+    "getIacBundle", "getTerraformBundle", "downloadIacBundleZip", "getPricingReport", "estimatePricingWhatIf",
     "runSimulation", "getDiscoveryTargets", "runDiscoveryPreview",
-    "listMcpProposals", "previewMcpProposal", "decideMcpProposal"
+    "previewMcpProposal", "decideMcpProposal"
   ]);
 
 export type LocalCanvasApiPort = DocumentApiPort &
   CatalogApiPort &
   AiApiPort &
   WorkbenchApiPort &
+  McpReadApiPort &
   GovernanceApiPort & {
     subscribeEvents(onEvent: (envelope: SseEnvelope) => void, options?: SseSubscriptionOptions): () => void;
   };
@@ -102,6 +108,7 @@ export const LocalCanvasApiClient = function (
     createCatalogApi(t),
     createLazyAiApi(t),
     createLazyWorkbenchApi(t),
+    createMcpReadApi(t),
     createLazyGovernanceApi(t),
     {
       subscribeEvents: (onEvent: (envelope: SseEnvelope) => void, options?: SseSubscriptionOptions) => {

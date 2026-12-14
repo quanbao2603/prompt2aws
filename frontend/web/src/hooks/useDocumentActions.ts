@@ -25,8 +25,10 @@ export {
   buildIconAssetIndex,
   isExampleDocument,
   isExampleDocumentId,
+  readDeepLinkFromLocation,
   readDocIdFromHash,
   readPageIdFromHash,
+  readProposalIdFromHash,
   writeDocIdToHash
 } from "../canvas/docHelpers";
 
@@ -172,11 +174,7 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
           await (await loadDocActions()).execApproveDiscoveredDoc(api, doc, documents, refreshAll, onSwitchTab, showInfo);
           ok = true;
         },
-        () => ({
-          source: "page_mutation",
-          docId: doc.meta.id,
-          expectedRevision: documents.find((d) => d.id === doc.meta.id)?.document_revision
-        })
+        () => ({ source: "page_mutation", docId: doc.meta.id, expectedRevision: documents.find((d) => d.id === doc.meta.id)?.document_revision })
       );
       return ok;
     },

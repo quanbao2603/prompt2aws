@@ -253,7 +253,7 @@ pub(crate) fn handle_prompts_get(
         "iac_drift_triage" => format!(
             "Advisory workflow (does NOT grant approval):\n\
             1. List bounded IaC files via `p2a_list_workspace_iac_files`.\n\
-            2. Run `p2a_compare_workspace_drift` (document_id='{}', source_rel_path='{}').\n\
+            2. Run `p2a_compare_workspace_drift` (document_id='{}', rel_path='{}').\n\
             3. Preserve `stale_candidates` for human review; never auto-delete or auto-apply.",
             arg("document_id"),
             arg("source_rel_path")
