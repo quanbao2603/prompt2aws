@@ -122,11 +122,18 @@ fn p2_1_browser_multicall_and_release_tests() -> TestResult {
     assert!(help_txt.contains("--enable-mcp-http"));
     assert!(help_txt.contains("--auto-port"));
 
-    // 4. Distribution, ADR-021, Gate 5 allowlist, release.yml, installers, and manifests exist cleanly.
-    let adr = fs::read_to_string(repo_path(
-        "documents/adr/ADR-021-cli-browser-launch-and-multicall.md",
-    ))?;
-    assert!(adr.contains("browser_launch.rs"));
+    // 4. Distribution, Gate 5 allowlist, optional local ADR-021, release.yml, installers, and manifests exist cleanly.
+    let gate_script = fs::read_to_string(repo_path("scripts/check-architecture-gates.ps1"))?;
+    assert!(
+        gate_script.contains("apps/prompt2aws-cli/src/browser_launch.rs"),
+        "Gate 5 allowlist must track browser_launch.rs"
+    );
+    // `documents/` is intentionally local-only (`.git/info/exclude`), so verify ADR-021 only when present.
+    let adr_path = repo_path("documents/adr/ADR-021-cli-browser-launch-and-multicall.md");
+    if adr_path.is_file() {
+        let adr = fs::read_to_string(&adr_path)?;
+        assert!(adr.contains("browser_launch.rs"));
+    }
     let release_yml = fs::read_to_string(repo_path(".github/workflows/release.yml"))?;
     for target in [
         "aarch64-unknown-linux-gnu",
