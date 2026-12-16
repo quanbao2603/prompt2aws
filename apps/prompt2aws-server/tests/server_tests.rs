@@ -23,6 +23,62 @@ fn fresh_token() -> String {
         .unwrap_or_else(|| unreachable!())
 }
 
+async fn read_http_request_full(sock: &mut tokio::net::TcpStream) -> String {
+    use tokio::io::AsyncReadExt as _;
+
+    const MAX_REQ_BYTES: usize = 256 * 1024;
+    let mut req_buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let mut header_end = None;
+    let mut content_len = 0usize;
+    loop {
+        let n = sock.read(&mut tmp).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        let room = MAX_REQ_BYTES.saturating_sub(req_buf.len());
+        req_buf.extend_from_slice(&tmp[..n.min(room)]);
+        if header_end.is_none() {
+            if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let hdr_str = String::from_utf8_lossy(&req_buf[..pos]);
+                for line in hdr_str.lines() {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse::<usize>().unwrap_or(0);
+                        }
+                    }
+                }
+                header_end = Some(pos + 4);
+            }
+        }
+        if let Some(he) = header_end {
+            if req_buf.len() >= he.saturating_add(content_len) || req_buf.len() >= MAX_REQ_BYTES {
+                break;
+            }
+        } else if req_buf.len() >= MAX_REQ_BYTES {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&req_buf).to_string()
+}
+
+async fn write_http_response_close(
+    sock: &mut tokio::net::TcpStream,
+    status_line: &str,
+    extra_headers: &str,
+    body: &str,
+) {
+    use tokio::io::AsyncWriteExt as _;
+
+    let resp = format!(
+        "HTTP/1.1 {status_line}\r\n{extra_headers}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len(),
+    );
+    let _ = sock.write_all(resp.as_bytes()).await;
+    let _ = sock.flush().await;
+    let _ = sock.shutdown().await;
+}
+
 fn make_test_app() -> (axum::Router, String) {
     let dir = std::env::temp_dir().join("p2a_server_int_tests");
     let container = AppContainer::in_memory_with_workspace(&dir)
@@ -1931,7 +1987,6 @@ async fn server_ai_5_pillar_upgrade_byok_test_preview_selection_sse_progress_and
 
 #[tokio::test]
 async fn server_session_models_crud_ssrf_test_and_model_profile_id_routing() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     let dir = std::env::temp_dir().join("p2a_server_session_models_tests");
@@ -2069,25 +2124,22 @@ async fn server_session_models_crud_ssrf_test_and_model_profile_id_routing() {
     let mock_server = tokio::spawn(async move {
         // Call 1: POST /api/v1/session/models/test (probe)
         if let Ok((mut sock, _)) = listener.accept().await {
-            let mut buf = [0u8; 8192];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            let req_text = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            let req_text = read_http_request_full(&mut sock).await.to_ascii_lowercase();
             assert!(req_text.starts_with("post /v1/messages "));
             assert!(req_text.contains("x-api-key: sk-ant-session-secret-11223344"));
             assert!(req_text.contains("anthropic-version: 2023-06-01"));
             let body = r#"{"id":"msg_probe","model":"claude-3-7-sonnet-20250219","content":[{"type":"text","text":"OK"}],"usage":{"input_tokens":4,"output_tokens":2}}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = sock.write_all(resp.as_bytes()).await;
+            write_http_response_close(
+                &mut sock,
+                "200 OK",
+                "Content-Type: application/json\r\n",
+                body,
+            )
+            .await;
         }
         // Call 2: POST /api/v1/documents/generate using model_profile_id
         if let Ok((mut sock, _)) = listener.accept().await {
-            let mut buf = [0u8; 32768];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            let req_text = read_http_request_full(&mut sock).await;
             let req_lower = req_text.to_ascii_lowercase();
             assert!(req_lower.contains("x-api-key: sk-ant-session-secret-11223344"));
             assert!(req_lower.contains("claude-3-7-sonnet-20250219"));
@@ -2152,18 +2204,17 @@ async fn server_session_models_crud_ssrf_test_and_model_profile_id_routing() {
                 "usage": { "input_tokens": 50, "output_tokens": 30 }
             })
             .to_string();
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = sock.write_all(resp.as_bytes()).await;
+            write_http_response_close(
+                &mut sock,
+                "200 OK",
+                "Content-Type: application/json\r\n",
+                &body,
+            )
+            .await;
         }
         // Call 3: POST /api/v1/documents/{id}/ai/propose using model_profile_id
         if let Ok((mut sock, _)) = listener.accept().await {
-            let mut buf = [0u8; 32768];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            let req_text = read_http_request_full(&mut sock).await;
             let req_lower = req_text.to_ascii_lowercase();
             assert!(req_lower.contains("x-api-key: sk-ant-session-secret-11223344"));
             let body_json: serde_json::Value = req_text
@@ -2219,12 +2270,13 @@ async fn server_session_models_crud_ssrf_test_and_model_profile_id_routing() {
                 "usage": { "input_tokens": 45, "output_tokens": 25 }
             })
             .to_string();
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = sock.write_all(resp.as_bytes()).await;
+            write_http_response_close(
+                &mut sock,
+                "200 OK",
+                "Content-Type: application/json\r\n",
+                &body,
+            )
+            .await;
         }
     });
 
@@ -6201,7 +6253,6 @@ async fn server_edge_update_cas_reverse_duplicate_guard_waypoint_clear_and_expor
 #[tokio::test]
 async fn wl4_ai_ask_is_read_only_enforces_limits_redaction_and_streams_retrying_provider() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     let dir = std::env::temp_dir().join(format!(
@@ -6251,21 +6302,20 @@ async fn wl4_ai_ask_is_read_only_enforces_limits_redaction_and_streams_retrying_
     let mock_server = tokio::spawn(async move {
         for attempt in 1..=5usize {
             if let Ok((mut sock, _)) = listener.accept().await {
-                let mut buf = [0u8; 32768];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let req_text = read_http_request_full(&mut sock).await;
                 let current = attempts_srv.fetch_add(1, Ordering::SeqCst) + 1;
                 assert!(!req_text.contains("sk-wl4-user-secret-1234567890"));
                 if attempt < 5 {
                     let err_body = format!(
                         r#"{{"error":{{"message":"upstream overloaded Bearer sk-secret-leak-999 attempt {current}"}}}}"#
                     );
-                    let resp = format!(
-                        "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
-                        err_body.len(),
-                        err_body
-                    );
-                    let _ = sock.write_all(resp.as_bytes()).await;
+                    write_http_response_close(
+                        &mut sock,
+                        "503 Service Unavailable",
+                        "Retry-After: 0\r\nContent-Type: application/json\r\n",
+                        &err_body,
+                    )
+                    .await;
                 } else {
                     let ok_body = serde_json::json!({
                         "id": "msg_ask_5",
@@ -6277,12 +6327,13 @@ async fn wl4_ai_ask_is_read_only_enforces_limits_redaction_and_streams_retrying_
                         "usage": { "input_tokens": 32, "output_tokens": 14 }
                     })
                     .to_string();
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
-                        ok_body.len(),
-                        ok_body
-                    );
-                    let _ = sock.write_all(resp.as_bytes()).await;
+                    write_http_response_close(
+                        &mut sock,
+                        "200 OK",
+                        "Content-Type: application/json\r\n",
+                        &ok_body,
+                    )
+                    .await;
                 }
             }
         }
@@ -6967,7 +7018,7 @@ pages:
 
 #[tokio::test]
 async fn b73_server_long_spec_admission_bounded_chat_and_restart_commit() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::net::TcpListener;
 
     let dir = std::env::temp_dir().join(format!(
@@ -6992,6 +7043,8 @@ async fn b73_server_long_spec_admission_bounded_chat_and_restart_commit() {
         OutboundNetPolicy::for_openai_compatible().with_allowed_loopback_ports(vec![addr.port()]),
     ));
 
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let msg_counter = Arc::new(AtomicUsize::new(0));
     let mock_server = tokio::spawn(async move {
         let bp = serde_json::json!({
             "project_summary": "3-tier commerce platform",
@@ -7009,58 +7062,71 @@ async fn b73_server_long_spec_admission_bounded_chat_and_restart_commit() {
         })
         .to_string();
 
-        for idx in 1..=4usize {
-            if let Ok((mut sock, _)) = listener.accept().await {
-                let mut buf = [0u8; 65536];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
-                let body_json: serde_json::Value = req_text
-                    .split_once("\r\n\r\n")
-                    .and_then(|(_, rhs)| serde_json::from_str(rhs).ok())
-                    .unwrap_or_default();
-                let user_prompt = body_json["messages"][0]["content"]
-                    .as_str()
-                    .unwrap_or_default();
-                let fp = user_prompt
-                    .split("\"base_topology_fingerprint\":\"")
-                    .nth(1)
-                    .and_then(|s| s.split('"').next())
-                    .unwrap_or("sha256:0");
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((mut sock, _)) = accepted else {
+                        break;
+                    };
+                    let bp = bp.clone();
+                    let counter = Arc::clone(&msg_counter);
+                    tokio::spawn(async move {
+                        let req_text = read_http_request_full(&mut sock).await;
+                        let body_json: serde_json::Value = req_text
+                            .split_once("\r\n\r\n")
+                            .and_then(|(_, rhs)| serde_json::from_str(rhs).ok())
+                            .unwrap_or_default();
+                        let user_prompt = body_json["messages"][0]["content"]
+                            .as_str()
+                            .unwrap_or_default();
+                        let fp = user_prompt
+                            .split("\"base_topology_fingerprint\":\"")
+                            .nth(1)
+                            .and_then(|s| s.split('"').next())
+                            .unwrap_or("sha256:0");
 
-                let mk_patch = |pid: &str, nid: &str, lbl: &str| {
-                    serde_json::json!({
-                        "patch_kind": "topology",
-                        "patch_version": 1,
-                        "target_page_id": pid,
-                        "base_topology_fingerprint": fp,
-                        "summary": format!("Add {pid}"),
-                        "source": { "actor": "ai", "request_id": "req-b73" },
-                        "operations": [
-                            { "op": "add_container", "container": { "id": format!("aws_{pid}"), "kind": "aws_cloud", "label": "AWS Cloud" } },
-                            { "op": "add_node", "node": { "id": nid, "kind": "service", "label": lbl, "parent": format!("aws_{pid}") } }
-                        ]
-                    })
-                    .to_string()
-                };
-                let reply = match idx {
-                    1 => bp.clone(),
-                    2 => mk_patch("page_edge", "cf_1", "Amazon CloudFront"),
-                    3 => mk_patch("page_app", "ecs_1", "Amazon ECS"),
-                    _ => mk_patch("page_data", "s3_1", "Amazon S3"),
-                };
-                let ok_body = serde_json::json!({
-                    "id": format!("msg_{idx}"),
-                    "model": "claude-3-7-sonnet-20250219",
-                    "content": [{ "type": "text", "text": reply }],
-                    "usage": { "input_tokens": 30, "output_tokens": 20 }
-                })
-                .to_string();
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
-                    ok_body.len(),
-                    ok_body
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
+                        let mk_patch = |pid: &str, nid: &str, lbl: &str| {
+                            serde_json::json!({
+                                "patch_kind": "topology",
+                                "patch_version": 1,
+                                "target_page_id": pid,
+                                "base_topology_fingerprint": fp,
+                                "summary": format!("Add {pid}"),
+                                "source": { "actor": "ai", "request_id": "req-b73" },
+                                "operations": [
+                                    { "op": "add_container", "container": { "id": format!("aws_{pid}"), "kind": "aws_cloud", "label": "AWS Cloud" } },
+                                    { "op": "add_node", "node": { "id": nid, "kind": "service", "label": lbl, "parent": format!("aws_{pid}") } }
+                                ]
+                            })
+                            .to_string()
+                        };
+                        let reply = if user_prompt.contains("TARGET PAGE: page_edge") {
+                            mk_patch("page_edge", "cf_1", "Amazon CloudFront")
+                        } else if user_prompt.contains("TARGET PAGE: page_app") {
+                            mk_patch("page_app", "ecs_1", "Amazon ECS")
+                        } else if user_prompt.contains("TARGET PAGE: page_data") {
+                            mk_patch("page_data", "s3_1", "Amazon S3")
+                        } else {
+                            bp
+                        };
+                        let idx = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                        let ok_body = serde_json::json!({
+                            "id": format!("msg_{idx}"),
+                            "model": "claude-3-7-sonnet-20250219",
+                            "content": [{ "type": "text", "text": reply }],
+                            "usage": { "input_tokens": 30, "output_tokens": 20 }
+                        })
+                        .to_string();
+                        write_http_response_close(
+                            &mut sock,
+                            "200 OK",
+                            "Content-Type: application/json\r\n",
+                            &ok_body,
+                        )
+                        .await;
+                    });
+                }
             }
         }
     });
@@ -7191,15 +7257,21 @@ async fn b73_server_long_spec_admission_bounded_chat_and_restart_commit() {
         .await
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(gen_resp.status(), StatusCode::OK);
-    let gen_json: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(gen_resp.into_body(), 1024 * 1024)
-            .await
-            .ok()
-            .unwrap_or_else(|| unreachable!()),
-    )
-    .ok()
-    .unwrap_or_else(|| unreachable!());
+    let gen_status = gen_resp.status();
+    let gen_bytes = axum::body::to_bytes(gen_resp.into_body(), 1024 * 1024)
+        .await
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        gen_status,
+        StatusCode::OK,
+        "generate failed: {}",
+        String::from_utf8_lossy(&gen_bytes)
+    );
+    let gen_json: serde_json::Value = serde_json::from_slice(&gen_bytes)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let _ = stop_tx.send(());
     let _ = mock_server.await;
 
     assert_eq!(gen_json["committed"], false);

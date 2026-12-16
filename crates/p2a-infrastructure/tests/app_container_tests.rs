@@ -573,10 +573,9 @@ fn b72_sqlite_persists_long_spec_preview_and_commits_three_pages_atomically() ->
     };
     use std::future::Future;
     use std::pin::Pin;
-    use std::sync::Mutex;
     use std::task::{Context, Poll, Waker};
 
-    struct SqliteMockProvider(Mutex<usize>);
+    struct SqliteMockProvider;
     impl AiProviderPort for SqliteMockProvider {
         fn provider_id(&self) -> &str {
             "b72-sqlite-mock"
@@ -619,11 +618,6 @@ fn b72_sqlite_persists_long_spec_preview_and_commits_three_pages_atomically() ->
                 "cross_page_links": []
             }).to_string();
             Box::pin(async move {
-                let idx = {
-                    let mut g = self.0.lock().map_err(|_| PortError::conflict("lock"))?;
-                    *g += 1;
-                    *g
-                };
                 let fp = request
                     .user_prompt
                     .split("\"base_topology_fingerprint\":\"")
@@ -644,11 +638,14 @@ fn b72_sqlite_persists_long_spec_preview_and_commits_three_pages_atomically() ->
                         ]
                     }).to_string()
                 };
-                let content = match idx {
-                    1 => bp,
-                    2 => mk_patch("page_edge", "cf_1", "Amazon CloudFront"),
-                    3 => mk_patch("page_app", "ecs_1", "Amazon ECS"),
-                    _ => mk_patch("page_data", "s3_1", "Amazon S3"),
+                let content = if request.user_prompt.contains("TARGET PAGE: page_edge") {
+                    mk_patch("page_edge", "cf_1", "Amazon CloudFront")
+                } else if request.user_prompt.contains("TARGET PAGE: page_app") {
+                    mk_patch("page_app", "ecs_1", "Amazon ECS")
+                } else if request.user_prompt.contains("TARGET PAGE: page_data") {
+                    mk_patch("page_data", "s3_1", "Amazon S3")
+                } else {
+                    bp
                 };
                 Ok(AiCompletionResponse {
                     provider_id: "b72-sqlite-mock".to_string(),
@@ -669,7 +666,7 @@ fn b72_sqlite_persists_long_spec_preview_and_commits_three_pages_atomically() ->
         "Use Amazon ECS Fargate. ".repeat(30),
         "Use Amazon S3. ".repeat(30),
     );
-    let provider = SqliteMockProvider(Mutex::new(0));
+    let provider = SqliteMockProvider;
     let gen_req = GenerateTopologyRequest {
         document_id: "b72-sqlite-doc".to_string(),
         document_title: "SQLite 3-Page".to_string(),
